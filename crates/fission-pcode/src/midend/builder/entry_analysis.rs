@@ -303,8 +303,11 @@ pub(super) fn infer_entry_stack_layout(
             .into_iter()
             .enumerate()
         {
-            if let Some(delta) =
-                coordinate.and_then(|coordinate| coordinate.checked_sub(frame_size))
+            // A coordinate past an assumed pop is no proof; the block table
+            // carries it ([`BlockStackPointerTable::assumed`]).
+            if let Some(delta) = coordinate
+                .filter(|&(_, assumed)| !assumed)
+                .and_then(|(coordinate, _)| coordinate.checked_sub(frame_size))
             {
                 rsp_prologue_delta_table.insert(
                     LoweringSite {
@@ -914,7 +917,7 @@ pub(super) fn infer_frame_relative_rsp_offsets(
     Some(offsets)
 }
 
-/// [`infer_block_stack_pointer_table`]'s coordinates alone.
+/// [`infer_block_stack_pointer_table`]'s proven coordinates alone.
 #[cfg(test)]
 pub(super) fn infer_block_stack_pointer_deltas(
     pcode: &PcodeFunction,
@@ -924,28 +927,41 @@ pub(super) fn infer_block_stack_pointer_deltas(
     stack_frame_size: i64,
     frame_pointer_bias: Option<i64>,
 ) -> HashMap<LoweringSite, i64> {
-    infer_block_stack_pointer_table(
+    let table = infer_block_stack_pointer_table(
         pcode,
         options,
         type_context,
         successors,
         stack_frame_size,
         frame_pointer_bias,
-    )
-    .deltas
+    );
+    table
+        .deltas
+        .into_iter()
+        .filter(|(site, _)| !table.assumed.contains(site))
+        .collect()
 }
 
-/// The block stack-pointer walk's result: the proven coordinates, and the
-/// blocks it found two predecessors reaching with different proven ones.
+/// The block stack-pointer walk's result: the coordinates, which of them
+/// rest on a call's pop the walk assumed, and the blocks that have no one
+/// coordinate because two of their predecessors disagree.
 #[derive(Default)]
 pub(super) struct BlockStackPointerTable {
-    /// See [`infer_block_stack_pointer_table`].
+    /// See [`infer_block_stack_pointer_table`]. Past the entry block every
+    /// coordinate the walk has, and in the entry block (whose proven ones the
+    /// prologue table holds) the assumed ones.
     pub(super) deltas: HashMap<LoweringSite, i64>,
+    /// The sites of `deltas` whose coordinate rests on a pop the walk
+    /// assumed ([`BlockStackWalker::assumed_release`]): good for naming a
+    /// slot one way on both sides of the call, not proof of where the stack
+    /// pointer stands.
+    pub(super) assumed: HashSet<LoweringSite>,
     /// Blocks two predecessors reach with the stack pointer proven at
-    /// different depths. A site there has no one coordinate, and the block's
-    /// start is not one of them. A block unproven only because a predecessor
-    /// is (a call whose pop nothing proves, an `esp` write the walk does not
-    /// read) is not here.
+    /// different depths, and every block one of those reaches before the
+    /// stack pointer is known again: a site there has no one coordinate,
+    /// and the block's start is not one of them. A block unproven for
+    /// another reason (an `esp` write the walk does not read, an assumed pop
+    /// that disagrees with a proven depth) is not here.
     pub(super) join_conflicts: HashSet<usize>,
 }
 
@@ -970,10 +986,14 @@ pub(super) struct BlockStackPointerTable {
 /// proves (the fact `stack_address_sight` reads, through
 /// `callee_stack_frame_of_call`); the cspec's default prototype
 /// (`extrapop`, which for `x86gcc.cspec` is the return address alone); and
-/// otherwise unproven, with every later site of the block.
+/// otherwise what the caller's own code says, assumed
+/// ([`BlockStackWalker::assumed_release`]). The sites past an assumed pop
+/// are named from it but are not proven
+/// ([`BlockStackPointerTable::assumed`]).
 ///
-/// The joins whose predecessors disagree are returned beside the
-/// coordinates ([`BlockStackPointerTable::join_conflicts`]).
+/// The joins whose predecessors disagree, and the blocks past them, are
+/// returned beside the coordinates
+/// ([`BlockStackPointerTable::join_conflicts`]).
 pub(super) fn infer_block_stack_pointer_table(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
@@ -1006,22 +1026,38 @@ pub(super) fn infer_block_stack_pointer_table(
     ) else {
         return table;
     };
+    // Each block's start only moves up this order, so the walk ends:
+    // unreached, at one coordinate (proven, then assumed), unproven, and in
+    // conflict.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Start {
         Unreached,
-        At(i64),
+        /// The coordinate, and whether it rests on an assumed pop.
+        At(i64, bool),
         Unproven,
+        Conflict,
     }
     let mut start = vec![Start::Unreached; pcode.blocks.len()];
-    start[0] = Start::At(stack_frame_size);
+    start[0] = Start::At(stack_frame_size, false);
     let mut worklist = VecDeque::from([0usize]);
     while let Some(block_idx) = worklist.pop_front() {
         let Some(block) = pcode.blocks.get(block_idx) else {
             continue;
         };
+        // What the block hands on: a block in conflict hands on the
+        // conflict, so its pushes past the join do not take one guessed
+        // coordinate either, unless the block sets the stack pointer again
+        // whatever it began at (`mov esp, ebp`).
         let exit = match start[block_idx] {
-            Start::At(at) => walker.walk(block, at).exit,
-            _ => None,
+            Start::At(at, assumed) => match walker.walk_settled(block, at, assumed).exit {
+                Some((at, assumed)) => Start::At(at, assumed),
+                None => Start::Unproven,
+            },
+            Start::Conflict => match walker.walk_from_anywhere(block).exit {
+                Some((at, assumed)) => Start::At(at, assumed),
+                None => Start::Conflict,
+            },
+            _ => Start::Unproven,
         };
         for &successor in &successors[block_idx] {
             // The entry block begins at entry-rsp; an edge back to it does
@@ -1030,12 +1066,12 @@ pub(super) fn infer_block_stack_pointer_table(
                 continue;
             };
             let joined = match (*slot, exit) {
-                (Start::Unreached, Some(at)) => Start::At(at),
-                (Start::At(seen), Some(at)) if seen == at => Start::At(seen),
-                (Start::At(_), Some(_)) => {
-                    table.join_conflicts.insert(successor);
-                    Start::Unproven
-                }
+                (Start::Conflict, _) | (_, Start::Conflict) => Start::Conflict,
+                (Start::Unreached, flow) => flow,
+                (Start::At(seen, a), Start::At(at, b)) if seen == at => Start::At(seen, a || b),
+                // Two proven depths: no one coordinate.
+                (Start::At(_, false), Start::At(_, false)) => Start::Conflict,
+                // An assumed pop is no proof that the depths differ.
                 _ => Start::Unproven,
             };
             if joined != *slot {
@@ -1044,15 +1080,27 @@ pub(super) fn infer_block_stack_pointer_table(
             }
         }
     }
-    for (block_idx, block) in pcode.blocks.iter().enumerate().skip(1) {
-        let Start::At(at) = start[block_idx] else {
-            continue;
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        let walk = match start[block_idx] {
+            Start::At(at, assumed) => walker.walk_settled(block, at, assumed),
+            Start::Conflict => {
+                table.join_conflicts.insert(block_idx);
+                walker.walk_from_anywhere(block)
+            }
+            _ => continue,
         };
-        for (op_idx, coordinate) in walker.walk(block, at).at_op.into_iter().enumerate() {
-            if let Some(coordinate) = coordinate {
-                table
-                    .deltas
-                    .insert(LoweringSite { block_idx, op_idx }, coordinate);
+        for (op_idx, coordinate) in walk.at_op.into_iter().enumerate() {
+            let Some((coordinate, assumed)) = coordinate else {
+                continue;
+            };
+            // The entry block's proven coordinates are the prologue table's.
+            if block_idx == 0 && !assumed {
+                continue;
+            }
+            let site = LoweringSite { block_idx, op_idx };
+            table.deltas.insert(site, coordinate);
+            if assumed {
+                table.assumed.insert(site);
             }
         }
     }
@@ -1072,13 +1120,36 @@ struct BlockStackWalker<'a> {
     /// The frame pointer's coordinate, when the prologue established one and
     /// nothing past the prologue rewrites it, for `mov esp, ebp`.
     frame_pointer: Option<i64>,
+    /// The coordinate the function is entered at, where it stands again at
+    /// every `ret`.
+    entry: i64,
 }
 
 struct BlockStackWalk {
-    /// The coordinate each op reads, `None` once it is unproven.
-    at_op: Vec<Option<i64>>,
-    /// The coordinate the block ends with.
-    exit: Option<i64>,
+    /// The coordinate each op reads, `None` once it is unproven, and whether
+    /// it rests on a pop the walk assumed.
+    at_op: Vec<Option<(i64, bool)>>,
+    /// The coordinate the block ends with, the same way.
+    exit: Option<(i64, bool)>,
+    /// Where the block's only assumed pop could be checked, when the block
+    /// began at a proven coordinate and a later `ret` ends it.
+    ret_check: Option<RetCheck>,
+}
+
+/// A block's one assumed pop and the `ret` after it
+/// ([`BlockStackWalker::walk_settled`]).
+#[derive(Clone, Copy)]
+struct RetCheck {
+    /// The call's address.
+    call: u64,
+    /// The bytes assumed for its pop.
+    assumed: i64,
+    /// The coordinate the call was entered at.
+    call_at: i64,
+    /// Where the frame pointer stood at the call, if anywhere known.
+    frame_pointer_at_call: Option<i64>,
+    /// The coordinate at the `ret`.
+    at_ret: i64,
 }
 
 impl<'a> BlockStackWalker<'a> {
@@ -1115,17 +1186,174 @@ impl<'a> BlockStackWalker<'a> {
             frame_pointer: frame_pointer_bias
                 .filter(|_| !frame_pointer_rewritten)
                 .and_then(|bias| frame_size.checked_add(bias)?.checked_sub(pointer_size)),
+            entry: frame_size,
         })
     }
 
-    /// The coordinate each op of `block` reads, where proven, for a block
-    /// that begins at `start`.
+    /// The coordinate each op of `block` reads, where the walk has one, and
+    /// whether it rests on an assumed pop, for a block that begins at the
+    /// proven `start`.
     fn block_coordinates(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         start: i64,
-    ) -> Vec<Option<i64>> {
-        self.walk(block, start).at_op
+    ) -> Vec<Option<(i64, bool)>> {
+        self.walk_settled(block, start, false).at_op
+    }
+
+    /// The coordinates of `block` that do not depend on where it begins:
+    /// those past a move that sets the stack pointer from something the walk
+    /// knows (`mov esp, ebp`), for a block whose start has no one
+    /// coordinate. Read as the ones two walks from different starts agree on.
+    fn walk_from_anywhere(&self, block: &crate::pcode::PcodeBasicBlock) -> BlockStackWalk {
+        // Starts far below any frame, and apart by more than one: a pop
+        // assumed from the pushes since the start moves both alike.
+        let low = self.walk(block, -(1 << 40), false, None);
+        let high = self.walk(block, -(1 << 41), false, None);
+        let agree = |a: Option<(i64, bool)>, b: Option<(i64, bool)>| match (a, b) {
+            (Some((a, a_assumed)), Some((b, b_assumed))) if a == b => {
+                Some((a, a_assumed || b_assumed))
+            }
+            _ => None,
+        };
+        BlockStackWalk {
+            at_op: low
+                .at_op
+                .iter()
+                .zip(&high.at_op)
+                .map(|(&a, &b)| agree(a, b))
+                .collect(),
+            exit: agree(low.exit, high.exit),
+            ret_check: None,
+        }
+    }
+
+    /// [`Self::walk`], with the block's one assumed pop settled where a
+    /// `ret` later in the block pins it: the stack pointer stands at the
+    /// entry coordinate when the function returns, so with every other move
+    /// in between proven, that pop is the one that puts it there (the
+    /// equation Ghidra's stack solver reads off a return). Kept only where
+    /// the walk with the settled pop does reach the entry coordinate there:
+    /// a restore in between (`mov esp, ebp`) leaves the `ret` independent of
+    /// the pop. Never past the frame pointer: the frame's own slots lie below
+    /// it, so no callee pops the stack pointer above it, and a `ret` such a
+    /// pop would explain is one a restore the walk does not see reaches.
+    fn walk_settled(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        start: i64,
+        start_assumed: bool,
+    ) -> BlockStackWalk {
+        let walk = self.walk(block, start, start_assumed, None);
+        let Some(check) = walk.ret_check else {
+            return walk;
+        };
+        if check.at_ret == self.entry {
+            return walk;
+        }
+        let Some(release) = self
+            .entry
+            .checked_sub(check.at_ret)
+            .and_then(|missing| check.assumed.checked_add(missing))
+            .filter(|&release| release >= 0)
+            .filter(|&release| {
+                check.frame_pointer_at_call.is_none_or(|frame_pointer| {
+                    check
+                        .call_at
+                        .checked_add(release)
+                        .is_some_and(|after| after <= frame_pointer)
+                })
+            })
+        else {
+            return walk;
+        };
+        let settled = self.walk(block, start, start_assumed, Some((check.call, release)));
+        if settled
+            .ret_check
+            .is_some_and(|settled| settled.at_ret == self.entry)
+        {
+            settled
+        } else {
+            walk
+        }
+    }
+
+    /// The bytes the callee of a call whose pop nothing proves is assumed to
+    /// release beyond its return address, read from what the caller does
+    /// around the call (`end` is the op after the call instruction, `entry`
+    /// the coordinate it began at, and `pushed_from` the coordinate before
+    /// the pushes since the previous call or other stack-pointer move):
+    ///
+    /// - the first stack-pointer move after the call raises it (`add esp,
+    ///   8`): the caller releases the arguments itself, and the callee pops
+    ///   only its return address (`cdecl`);
+    /// - it lowers it without a store (`sub esp, 4`): the caller reserves
+    ///   again what the callee popped (GCC after a `stdcall` callee);
+    /// - otherwise the callee pops what was pushed for it (`stdcall`, the
+    ///   Win32 API convention), which leaves the stack pointer where it was
+    ///   before those pushes.
+    ///
+    /// No reading is proof: the walk marks every coordinate past an assumed
+    /// pop as such. What it gives is one reading for the whole block, so a
+    /// slot written before the call and read after it is named one way.
+    /// The `ret` check ([`Self::walk_settled`]) corrects it where it can.
+    fn assumed_release(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        end: usize,
+        entry: i64,
+        pushed_from: i64,
+    ) -> i64 {
+        let empty = HashMap::default();
+        let mut first = end;
+        while first < block.ops.len() {
+            let address = block.ops[first].address;
+            let next = first
+                + block.ops[first..]
+                    .iter()
+                    .take_while(|op| op.address == address)
+                    .count();
+            let instruction = &block.ops[first..next];
+            if instruction.iter().any(|op| op.opcode.is_control_flow()) {
+                break;
+            }
+            if instruction.iter().any(|op| self.writes_stack_pointer(op)) {
+                let moved = instruction.iter().try_fold(0_i64, |delta, op| {
+                    self.transfer(op, delta, None, &empty, &empty)
+                });
+                let pushes = instruction.iter().any(|op| {
+                    op.opcode == PcodeOpcode::Store
+                        && op
+                            .inputs
+                            .get(1)
+                            .is_some_and(|address| self.is_stack_pointer(address))
+                });
+                match moved {
+                    Some(raised) if raised > 0 => return 0,
+                    Some(lowered) if lowered < 0 && !pushes => return -lowered,
+                    _ => break,
+                }
+            }
+            first = next;
+        }
+        pushed_from.saturating_sub(entry).max(0)
+    }
+
+    /// Whether `vn` is the stack pointer register itself.
+    fn is_stack_pointer(&self, vn: &Varnode) -> bool {
+        is_register_varnode(vn)
+            && vn.offset == self.stack_pointer
+            && vn.size == self.options.pointer_size
+    }
+
+    /// Whether `op` writes any byte of the stack pointer register.
+    fn writes_stack_pointer(&self, op: &PcodeOp) -> bool {
+        let pointer_size = u64::from(self.options.pointer_size);
+        op.output.as_ref().is_some_and(|output| {
+            is_register_varnode(output)
+                && output.offset < self.stack_pointer + pointer_size
+                && self.stack_pointer < output.offset + u64::from(output.size)
+        })
     }
 
     /// The bytes the callee of the call in `instruction` releases beyond its
@@ -1143,13 +1371,32 @@ impl<'a> BlockStackWalker<'a> {
             .filter(|&bytes| bytes >= 0)
     }
 
-    /// Walk `block` from coordinate `start`.
-    fn walk(&self, block: &crate::pcode::PcodeBasicBlock, start: i64) -> BlockStackWalk {
+    /// Walk `block` from coordinate `start` (itself assumed or not), with
+    /// `settled` the bytes to take for one call's assumed pop in place of
+    /// [`Self::assumed_release`].
+    fn walk(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        start: i64,
+        start_assumed: bool,
+        settled: Option<(u64, i64)>,
+    ) -> BlockStackWalk {
         let mut at_op = Vec::with_capacity(block.ops.len());
         // Registers holding a constant (`mov eax, 0x2000`), for a `sub esp,
         // eax` or an alloca probe's size.
         let mut known_consts: HashMap<VarnodeKey, i64> = HashMap::default();
         let mut state = Some(start);
+        let mut assumed = start_assumed;
+        // The calls whose pop the walk assumed, the last one's address and
+        // bytes, and the `ret` check that can settle it.
+        let mut assumed_pops = 0_usize;
+        let mut last_assumed: Option<(u64, i64, i64, Option<i64>)> = None;
+        let mut ret_check = None;
+        // The coordinate before the pushes since the previous call or other
+        // stack-pointer move: the bytes pushed for a call are counted from
+        // here. Never above the post-prologue depth, where the caller's own
+        // frame and saved registers are.
+        let mut pushed_from = start.min(0);
         // Where `ebp` stands: the function-wide reading at the block's start,
         // then whatever this block sets it to.
         let mut frame_pointer = self.frame_pointer;
@@ -1176,10 +1423,26 @@ impl<'a> BlockStackWalker<'a> {
             // Temporaries this instruction computed from the stack pointer
             // (`lea ebp, [esp+8]` adds into one, then copies it).
             let mut stack_addresses: HashMap<VarnodeKey, i64> = HashMap::default();
+            if instruction
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::Return)
+                && !start_assumed
+                && assumed_pops == 1
+                && let (Some(at_ret), Some((call, assumed, call_at, frame_pointer_at_call))) =
+                    (state, last_assumed)
+            {
+                ret_check = Some(RetCheck {
+                    call,
+                    assumed,
+                    call_at,
+                    frame_pointer_at_call,
+                    at_ret,
+                });
+            }
             for op in instruction {
                 // The call op itself reads the stack pointer the callee is
                 // entered with: its return address already pushed.
-                at_op.push(state);
+                at_op.push(state.map(|at| (at, assumed)));
                 let before = state;
                 state = state.and_then(|delta| {
                     self.transfer(op, delta, frame_pointer, &known_consts, &stack_addresses)
@@ -1228,14 +1491,52 @@ impl<'a> BlockStackWalker<'a> {
                         _ => None,
                     }
                 }
-                Some(CallStackEffect::ReturnAddress { callee_may_pop }) => entry
-                    .zip(self.callee_released_bytes(instruction, callee_may_pop))
-                    .and_then(|(coordinate, released)| coordinate.checked_add(released)),
+                Some(CallStackEffect::ReturnAddress { callee_may_pop }) => {
+                    match (
+                        entry,
+                        self.callee_released_bytes(instruction, callee_may_pop),
+                    ) {
+                        (Some(coordinate), Some(released)) => coordinate.checked_add(released),
+                        (Some(coordinate), None) => {
+                            let released = settled
+                                .filter(|&(call, _)| call == address)
+                                .map(|(_, bytes)| bytes)
+                                .unwrap_or_else(|| {
+                                    self.assumed_release(block, end, coordinate, pushed_from)
+                                });
+                            assumed = true;
+                            assumed_pops += 1;
+                            last_assumed = Some((address, released, coordinate, frame_pointer));
+                            coordinate.checked_add(released)
+                        }
+                        (None, _) => None,
+                    }
+                }
                 None => None,
             };
+            // A push leaves `pushed_from` where it was; a call or any other
+            // move of the stack pointer starts the count again.
+            let pushes = instruction.iter().any(|op| {
+                op.opcode == PcodeOpcode::Store
+                    && op
+                        .inputs
+                        .get(1)
+                        .is_some_and(|address| self.is_stack_pointer(address))
+            });
+            let moves = instruction.iter().any(|op| self.writes_stack_pointer(op));
+            if let Some(at) = state
+                && (matches!(effect, Some(CallStackEffect::ReturnAddress { .. }))
+                    || moves && !pushes)
+            {
+                pushed_from = at.min(0);
+            }
             first = end;
         }
-        BlockStackWalk { at_op, exit: state }
+        BlockStackWalk {
+            at_op,
+            exit: state.map(|at| (at, assumed)),
+            ret_check,
+        }
     }
 
     /// Whether `vn` is any part of the frame pointer register.
@@ -2481,6 +2782,90 @@ mod tests {
             None,
         );
         assert_eq!(coordinate(&table, 1, 2), Some(-0x5c));
+    }
+
+    /// A join whose predecessors disagree hands its conflict on: the block
+    /// after it begins at no one coordinate either. Until `mov esp, ebp`:
+    /// from there the stack pointer is where the frame pointer is, whatever
+    /// the join began at, and so is the next block.
+    #[test]
+    fn a_join_conflict_reaches_on_until_the_stack_pointer_is_set_again() {
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let mut join = probe(0x1300);
+        join.extend(at_address(
+            0x1301,
+            vec![op(0, PcodeOpcode::Copy, Some(esp), vec![ebp])],
+        ));
+        join.extend(probe(0x1303));
+        let successors = vec![vec![1, 2], vec![3], vec![3], vec![4], vec![5], vec![]];
+        let func = function(
+            vec![
+                esp_move(0x1000, true, 0x10),
+                push_eax(0x1100),
+                probe(0x1200),
+                probe(0x1280),
+                join,
+                probe(0x1400),
+            ],
+            &successors,
+        );
+        let table = infer_block_stack_pointer_table(
+            &func,
+            &x86_32_options(),
+            None,
+            &successors,
+            0x10,
+            Some(0),
+        );
+        let site = |block_idx, op_idx| {
+            table
+                .deltas
+                .get(&LoweringSite { block_idx, op_idx })
+                .copied()
+        };
+        assert!(table.join_conflicts.contains(&3));
+        assert!(table.join_conflicts.contains(&4), "the conflict reaches on");
+        assert_eq!(site(4, 0), None);
+        // The frame pointer stands at `frame_size + bias - pointer_size`.
+        assert_eq!(site(4, 2), Some(0xc));
+        assert!(!table.join_conflicts.contains(&5));
+        assert_eq!(site(5, 0), Some(0xc));
+    }
+
+    /// `push eax; call g; add esp, 0x10; ret` in a function without a frame
+    /// pointer whose prologue reserved 0x10 bytes, `g`'s pop unknown. Read
+    /// from the `add` alone, `g` is caller-clean and the `ret` finds the
+    /// stack pointer four bytes short of the entry; the `ret` says instead
+    /// that `g` popped the pushed slot and the `add` releases the frame. The
+    /// coordinate past the call is the one the `ret` pins, and it is still
+    /// assumed, not proven.
+    #[test]
+    fn a_ret_settles_the_one_assumed_pop_before_it() {
+        let successors = vec![vec![1], vec![]];
+        let mut body = push_eax(0x1100);
+        body.extend(call_to(0x1101, 0x2000));
+        body.extend(probe(0x1106));
+        body.extend(esp_move(0x1107, false, 0x10));
+        body.extend(at_address(
+            0x110a,
+            vec![op(0, PcodeOpcode::Return, None, vec![imm(0, 4)])],
+        ));
+        let func = function(vec![esp_move(0x1000, true, 0x10), body], &successors);
+        let table = infer_block_stack_pointer_table(
+            &func,
+            &x86_32_options(),
+            None,
+            &successors,
+            0x10,
+            None,
+        );
+        let after_call = LoweringSite {
+            block_idx: 1,
+            op_idx: 5,
+        };
+        assert_eq!(table.deltas.get(&after_call).copied(), Some(0));
+        assert!(table.assumed.contains(&after_call));
     }
 
     /// What a call takes off the stack beyond its return address: the

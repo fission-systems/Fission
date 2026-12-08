@@ -1438,18 +1438,19 @@ impl<'a> PreviewBuilder<'a> {
             if site.block_idx != 0 && self.block_writes_rsp_register(site.block_idx) {
                 return None;
             }
-            // An x86-32 block two predecessors reach at different proven
-            // depths has no one coordinate, and its start is not one of
-            // them: taken for it, two pushes there printed as one `local_0`.
-            // Such a site has none. A site unproven only because a
-            // predecessor is (after a call whose pop nothing proves) keeps
-            // the block's start: refusing it there turned staged `mov
-            // [esp+k]` arguments after every unknown call into raw stores,
-            // dropped them from their call (10 and 15 call sites on two
-            // 32-bit PEs), and made an x86-64 `_start` store diverge under
-            // `verify`.
+            // A block two predecessors reach at different proven depths, or
+            // one past it before the stack pointer is known again, has no one
+            // coordinate, and its start is not one of them: taken for it, two
+            // pushes there printed as one `local_0`. Such a site has none. A
+            // site past a call whose pop nothing proves has the coordinate
+            // the walk assumes for that pop (`stack_pointer_assumed_sites`):
+            // refusing it one turned staged `mov [esp+k]` arguments after
+            // every unknown call into raw stores, dropped them from their
+            // call (10 and 15 call sites on two 32-bit PEs), and made an
+            // x86-64 `_start` store diverge under `verify`; taking the
+            // post-prologue depth for it named a slot written before the
+            // call and read after it two ways.
             if self.options.calling_convention.call_pushes_return_address()
-                && !self.options.is_64bit
                 && self.stack_pointer_join_conflicts.contains(&site.block_idx)
                 && !self.stack_pointer_coordinate_proven(site)
             {
@@ -1477,6 +1478,24 @@ impl<'a> PreviewBuilder<'a> {
         }
         !self.block_writes_rsp_register(site.block_idx)
             && self.block_stack_pointer_deltas.contains_key(&site)
+            && !self.stack_pointer_assumed_sites.contains(&site)
+    }
+
+    /// The bare stack pointer's coordinate at `site` where the block walk
+    /// has one, proven or resting on a pop it assumed
+    /// (`stack_pointer_assumed_sites`), and `None` elsewhere: the coordinate
+    /// the slots named at `site` were named from, for what has to agree with
+    /// them and needs no proof.
+    pub(in crate::midend::builder) fn walked_stack_pointer_coordinate(
+        &self,
+        site: LoweringSite,
+    ) -> Option<i64> {
+        if !self.stack_pointer_coordinate_proven(site)
+            && !self.stack_pointer_assumed_sites.contains(&site)
+        {
+            return None;
+        }
+        self.rsp_register_space_offset_at(Some(site))
     }
 
     /// The bare stack pointer's coordinate at `site` where
@@ -1491,11 +1510,10 @@ impl<'a> PreviewBuilder<'a> {
         self.rsp_register_space_offset_at(Some(site))
     }
 
-    /// The bare stack pointer's coordinate at `site` past the entry block:
-    /// the post-prologue depth its block is taken to begin at, moved by what
-    /// the block has pushed or released before `site`. Zero -- the block's
-    /// own entry depth -- where that move is not proven, and in the entry
-    /// block, whose prologue the callers above place.
+    /// The bare stack pointer's coordinate at `site` as the block walk has
+    /// it: where its block begins, moved by what the block has pushed or
+    /// released before `site`, proven or resting on an assumed pop. Zero --
+    /// the post-prologue depth -- where the walk has none.
     fn block_stack_pointer_delta_at(&self, site: Option<LoweringSite>) -> i64 {
         site.and_then(|site| self.block_stack_pointer_deltas.get(&site))
             .copied()

@@ -1,5 +1,6 @@
 use super::state::CallArgumentMergePlan;
 use super::*;
+use crate::midend::builder::memory::signed_const_displacement;
 use fission_midend_core::ir::sanitize_c_identifier;
 
 fn resolve_add_op_stack_address(
@@ -1095,9 +1096,14 @@ impl<'a> PreviewBuilder<'a> {
     /// store's resolved stack offset counts from the post-prologue depth;
     /// the two differ by whatever the caller pushed or released since:
     /// `push 3000; push 1; call f` leaves both values below that depth, at
-    /// the two slots the call's own stack pointer starts at. Zero -- the
-    /// offsets are used as they are -- where the coordinate at the call is
-    /// not proven, and under a convention whose call pushes nothing: the
+    /// the two slots the call's own stack pointer starts at. The coordinate
+    /// is the one the stores' offsets were resolved from, so one assumed past
+    /// an earlier call whose pop nothing proves counts too: taken as zero
+    /// there, `mov [esp], eax; call fprintf` after `call __acrt_iob_func`
+    /// read every staged slot as lying off the call's area, and `fprintf`
+    /// lost all its arguments. Zero -- the offsets are used as they are -- where the
+    /// coordinate at the call is not walked at all, and under a convention
+    /// whose call pushes nothing: the
     /// caller there writes its outgoing arguments at fixed offsets from a
     /// stack pointer it does not move around a call, and the coordinate a
     /// fixed-frame table gives its calls is no argument base. Subtracted on
@@ -1119,7 +1125,7 @@ impl<'a> PreviewBuilder<'a> {
                 .rposition(|op| op.address != call.address)
                 .map_or(0, |last_other| last_other + 1)
         });
-        self.proven_stack_pointer_coordinate(LoweringSite {
+        self.walked_stack_pointer_coordinate(LoweringSite {
             block_idx: self.lowering_block_index(block),
             op_idx: call_instruction_start,
         })
@@ -1349,7 +1355,7 @@ impl<'a> PreviewBuilder<'a> {
                     continue;
                 }
                 let room = area.is_none_or(|slots| out.len() < slots);
-                if room && Self::x86_32_push_run_setup_op(prev) {
+                if room && self.x86_32_push_run_setup_op(prev) {
                     past_setup = true;
                     continue;
                 }
@@ -1371,8 +1377,15 @@ impl<'a> PreviewBuilder<'a> {
     /// run: it writes a register or temporary only (`mov`, `lea`, a load, an
     /// arithmetic op). A store, a `CALLOTHER` and control flow can write
     /// memory or leave the block, and a write of `esp` moves the slots.
-    fn x86_32_push_run_setup_op(op: &PcodeOp) -> bool {
-        op.output.is_some()
+    ///
+    /// The output is checked, not only the opcode: SLEIGH lifts a directly
+    /// addressed operand to a varnode in RAM (x86's `addr32` exports
+    /// `*[const]:4`), so `mov dword [g], ecx` is a `COPY` that writes
+    /// memory, and `push dword [g]` past it passed the new `g` for the old.
+    fn x86_32_push_run_setup_op(&self, op: &PcodeOp) -> bool {
+        op.output
+            .as_ref()
+            .is_some_and(|output| self.is_scratch_varnode(output))
             && !op.opcode.is_control_flow()
             && !matches!(op.opcode, PcodeOpcode::Store | PcodeOpcode::CallOther)
     }
@@ -1445,8 +1458,15 @@ impl<'a> PreviewBuilder<'a> {
     /// ([`Self::x86_32_store_registers_rewritten_before`]), it is not an
     /// address computed from an `esp` that moves in between
     /// ([`Self::x86_32_value_reads_esp_moved_before`]), and it is not the
-    /// caller's own value of a callee-saved register the function never
-    /// writes -- a save, not an argument.
+    /// caller's own value of a callee-saved register -- a save, not an
+    /// argument.
+    ///
+    /// The save is read off the push itself: it pushes the value the register
+    /// held on entry, and nothing writes the register on any path to the
+    /// push. Whether the function writes it anywhere says nothing: the
+    /// epilogue's `pop esi` that restores a save writes `esi`, and with that
+    /// read `push esi; mov eax, [esp+8]; push eax; call [ecx+4]; pop esi`
+    /// passed the caller's `esi` as an argument.
     fn x86_32_pushed_value_holds_at_call(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1456,6 +1476,7 @@ impl<'a> PreviewBuilder<'a> {
         if !self
             .x86_32_store_registers_rewritten_before(block, push_idx, call_idx)
             .is_empty()
+            || self.x86_32_store_memory_rewritten_before(block, push_idx, call_idx)
             || self.x86_32_value_reads_esp_moved_before(block, push_idx, call_idx)
         {
             return false;
@@ -1470,7 +1491,7 @@ impl<'a> PreviewBuilder<'a> {
         let saved = self.with_lowering_site(site, |this| {
             this.entry_register_origin(value).is_some_and(|origin| {
                 this.is_callee_saved_register_varnode(&origin)
-                    && !this.register_written_in_function(&origin)
+                    && !this.register_written_on_a_path_to(block, push_idx, &origin)
             })
         });
         !saved
@@ -1491,14 +1512,36 @@ impl<'a> PreviewBuilder<'a> {
         call_idx: usize,
         args: &mut Vec<PreHirExpr>,
     ) {
-        let Some(call) = block.ops.get(call_idx) else {
+        let kept = self.x86_32_stack_args_kept_past_pads(block, call_idx, args.len());
+        if kept >= args.len() {
             return;
+        }
+        let keep_effects = args
+            .iter()
+            .rposition(fission_midend_prehir::util::expr::expr_has_side_effecting_call)
+            .map_or(0, |last| last + 1);
+        args.truncate(kept.max(keep_effects));
+    }
+
+    /// How many of `len` stack arguments of the call at `call_idx`
+    /// [`Self::cap_x86_32_stack_args_at_callee_reach`] keeps once it drops
+    /// the trailing alignment pads, before it keeps an argument back for an
+    /// effect of its own. Nothing is lowered here, so the store suppression
+    /// that has to agree with the final argument list can ask too.
+    fn x86_32_stack_args_kept_past_pads(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+        len: usize,
+    ) -> usize {
+        let Some(call) = block.ops.get(call_idx) else {
+            return len;
         };
         let Some(bound) = self.x86_32_callee_stack_slot_bound(call) else {
-            return;
+            return len;
         };
-        if args.len() <= bound {
-            return;
+        if len <= bound {
+            return len;
         }
         let declared = self
             .exact_call_prototype_summary(call)
@@ -1506,7 +1549,7 @@ impl<'a> PreviewBuilder<'a> {
                 summary.locked_exact_arity.is_some() || summary.variadic_fixed_arity.is_some()
             });
         if declared {
-            return;
+            return len;
         }
         // The pads sit at the top of the area the caller releases, which may
         // reach past the printed arguments (`sub esp, 0xc; push eax; call f;
@@ -1518,18 +1561,39 @@ impl<'a> PreviewBuilder<'a> {
             .filter(|released| ptr_size > 0 && released % ptr_size == 0)
             .and_then(|released| usize::try_from(released / ptr_size).ok())
             .unwrap_or(0);
-        let area = args
-            .len()
-            .max(released_slots.min(args.len() + self.max_alignment_pad_slots()));
+        let area = len.max(released_slots.min(len + self.max_alignment_pad_slots()));
         let Some(stores) = self.x86_32_argument_slot_stores(block, call_idx, area) else {
-            return;
+            return len;
         };
-        let pads = self.x86_32_trailing_pad_slots(block, &stores, area, bound, args.len());
-        let keep_effects = args
-            .iter()
-            .rposition(fission_midend_prehir::util::expr::expr_has_side_effecting_call)
-            .map_or(0, |last| last + 1);
-        args.truncate(args.len().min(area - pads).max(keep_effects));
+        let pads = self.x86_32_trailing_pad_slots(block, &stores, area, bound, len);
+        len.min(area - pads)
+    }
+
+    /// Whether one of the stack arguments at `stores` -- the call's trailing
+    /// ones, which [`Self::x86_32_stack_args_kept_past_pads`] drops as
+    /// pads -- lowers to an expression with an effect of its own, which keeps
+    /// it, and every argument before it, in the call.
+    fn x86_32_trailing_stack_args_have_an_effect(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        stores: &[usize],
+    ) -> bool {
+        stores.iter().any(|&op_idx| {
+            let Some(value) = block.ops.get(op_idx).and_then(|op| op.inputs.last()) else {
+                return false;
+            };
+            let value = value.clone();
+            let site = LoweringSite {
+                block_idx: block.index as usize,
+                op_idx,
+            };
+            self.with_lowering_site(site, |this| {
+                this.lower_varnode(&value, &mut HashSet::default())
+                    .map_or(true, |expr| {
+                        fission_midend_prehir::util::expr::expr_has_side_effecting_call(&expr)
+                    })
+            })
+        })
     }
 
     /// An alignment pad only rounds the outgoing area up to the stack
@@ -1975,6 +2039,360 @@ impl<'a> PreviewBuilder<'a> {
             .collect()
     }
 
+    /// Whether the value stored at `store_idx` is read from memory by its own
+    /// instruction (`push dword [g]`, `push dword [ebx]`) and an op before
+    /// `call_idx` may write memory: the value at the store is then not the
+    /// one the memory holds at the call, and the output, which names the
+    /// memory (`g`, `*ebx`), would print the newer one.
+    ///
+    /// A push writes below the stack pointer, where nothing the instruction
+    /// read from lies, so the pushes in between do not count; any other
+    /// store, a write of a directly addressed global, a `CALLOTHER` and a
+    /// call do. A store into the frame (`mov [esp+0x14], ecx`, a spill)
+    /// counts only where the value was read from the frame too, or where an
+    /// address into the frame reaches anything but a load or store
+    /// ([`Self::x86_32_frame_address_escapes`]): with none, no pointer the
+    /// function holds points into its frame, and `push dword [ecx]` reads
+    /// none of it. Counted anyway, a spill between the pushes cut
+    /// `memcpy(dst, *src, n)` to `memcpy(dst)`. Where the value was read
+    /// only from `esp`-relative slots and the store is `esp`-relative too,
+    /// the block's own moves of `esp` between them say which bytes each
+    /// touches ([`Self::x86_32_esp_moved_between`]), and a store to other
+    /// bytes leaves the value as it was: `push [esp+0x18]; push ecx; mov
+    /// [esp+0x14], ecx; push edx; call f` spills four bytes below the slot
+    /// the first push read, and counting it cut `f`'s third argument.
+    fn x86_32_store_memory_rewritten_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+        call_idx: usize,
+    ) -> bool {
+        let Some(store) = block.ops.get(store_idx) else {
+            return false;
+        };
+        let Some(value) = store.inputs.last() else {
+            return false;
+        };
+        let instruction = &block.ops[..store_idx];
+        let mut pending = vec![value.clone()];
+        let mut reads_memory = false;
+        let mut reads_frame_only = true;
+        // Where each load the value came from read, as the op that read
+        // `esp`, the displacement from it and the width; `None` once one is
+        // not an `esp`-relative slot.
+        let mut esp_reads: Option<Vec<(usize, i64, i64)>> = Some(Vec::new());
+        let mut visited = 0;
+        while let Some(vn) = pending.pop() {
+            if vn.is_constant {
+                continue;
+            }
+            if !self.is_scratch_varnode(&vn) {
+                // A directly addressed global, not the frame.
+                reads_memory = true;
+                reads_frame_only = false;
+                continue;
+            }
+            visited += 1;
+            if visited > 16 {
+                // Not followed to its end: take it as read from memory.
+                reads_memory = true;
+                break;
+            }
+            let Some(def) = instruction
+                .iter()
+                .rev()
+                .take_while(|op| op.address == store.address)
+                .find(|op| op.output.as_ref() == Some(&vn))
+            else {
+                continue;
+            };
+            if def.opcode == PcodeOpcode::Load {
+                reads_memory = true;
+                let def_idx = instruction
+                    .iter()
+                    .rposition(|op| std::ptr::eq(op, def))
+                    .unwrap_or(store_idx);
+                reads_frame_only &= def.inputs.get(1).is_some_and(|address| {
+                    self.x86_32_frame_address_in_instruction(block, def_idx, address)
+                });
+                let slot = def.inputs.get(1).and_then(|address| {
+                    self.x86_32_esp_displacement_in_instruction(block, def_idx, address)
+                });
+                esp_reads = match (esp_reads, slot, def.output.as_ref()) {
+                    (Some(mut reads), Some((esp_at, displacement)), Some(output)) => {
+                        reads.push((esp_at, displacement, i64::from(output.size)));
+                        Some(reads)
+                    }
+                    _ => None,
+                };
+                continue;
+            }
+            pending.extend(def.inputs.iter().cloned());
+        }
+        if !reads_memory {
+            return false;
+        }
+        if visited > 16 {
+            esp_reads = None;
+        }
+        let frame_writes_count = reads_frame_only || self.x86_32_frame_address_escapes();
+        // Whether the store at `op_idx` writes bytes the value was read
+        // from, where both are `esp`-relative slots the block's moves of
+        // `esp` relate; `true` where that cannot be told.
+        let store_may_reach_read = |op_idx: usize, op: &PcodeOp| -> bool {
+            let Some(reads) = esp_reads.as_ref().filter(|_| reads_frame_only) else {
+                return true;
+            };
+            let (Some(address), Some(stored)) = (op.inputs.get(1), op.inputs.get(2)) else {
+                return true;
+            };
+            let Some((store_esp_at, store_displacement)) =
+                self.x86_32_esp_displacement_in_instruction(block, op_idx, address)
+            else {
+                return true;
+            };
+            let store_width = i64::from(stored.size);
+            reads.iter().any(|&(read_esp_at, displacement, width)| {
+                let Some(moved) = self.x86_32_esp_moved_between(block, read_esp_at, store_esp_at)
+                else {
+                    return true;
+                };
+                // Both in the coordinate of `esp` at the read.
+                let store_start = moved + store_displacement;
+                store_start < displacement + width && displacement < store_start + store_width
+            })
+        };
+        let call_address = block.ops.get(call_idx).map(|call| call.address);
+        block
+            .ops
+            .iter()
+            .take(call_idx)
+            .skip(store_idx + 1)
+            .filter(|op| Some(op.address) != call_address)
+            .enumerate()
+            .any(|(offset, op)| {
+                let op_idx = store_idx + 1 + offset;
+                op.opcode.is_call()
+                    || op.opcode == PcodeOpcode::Store
+                        && !self.x86_32_stack_push_store(op)
+                        && (!op.inputs.get(1).is_some_and(|address| {
+                            self.x86_32_frame_address_in_instruction(block, op_idx, address)
+                        }) || frame_writes_count && store_may_reach_read(op_idx, op))
+                    || op
+                        .output
+                        .as_ref()
+                        .is_some_and(|output| !self.is_scratch_varnode(output))
+            })
+    }
+
+    /// Whether `vn`, read by the op at `op_idx`, is an address into the
+    /// frame computed within that op's instruction: `esp`, the frame pointer
+    /// while it holds the frame, or one of those moved by constants.
+    fn x86_32_frame_address_in_instruction(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        vn: &Varnode,
+    ) -> bool {
+        let Some(address) = block.ops.get(op_idx).map(|op| op.address) else {
+            return false;
+        };
+        let mut vn = vn.clone();
+        let mut reader = op_idx;
+        loop {
+            if self.x86_32_frame_base(&vn) {
+                return true;
+            }
+            let Some((def_idx, def)) = block.ops[..reader]
+                .iter()
+                .enumerate()
+                .rev()
+                .take_while(|(_, op)| op.address == address)
+                .find(|(_, op)| op.output.as_ref() == Some(&vn))
+            else {
+                return false;
+            };
+            let mut moved = def.inputs.iter().filter(|input| !input.is_constant);
+            match (def.opcode, moved.next(), moved.next()) {
+                (
+                    PcodeOpcode::Copy
+                    | PcodeOpcode::IntAdd
+                    | PcodeOpcode::IntSub
+                    | PcodeOpcode::PtrAdd
+                    | PcodeOpcode::PtrSub,
+                    Some(base),
+                    None,
+                ) => {
+                    vn = base.clone();
+                    reader = def_idx;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Where `vn`, read by the op at `op_idx`, points when it is `esp`
+    /// moved by constants within that op's instruction: the index of the op
+    /// that read `esp` and the displacement from it.
+    fn x86_32_esp_displacement_in_instruction(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        vn: &Varnode,
+    ) -> Option<(usize, i64)> {
+        let address = block.ops.get(op_idx)?.address;
+        let mut vn = vn.clone();
+        let mut reader = op_idx;
+        let mut displacement = 0_i64;
+        loop {
+            if self.is_x86_32_esp(&vn) {
+                return Some((reader, displacement));
+            }
+            let (def_idx, def) = block.ops[..reader]
+                .iter()
+                .enumerate()
+                .rev()
+                .take_while(|(_, op)| op.address == address)
+                .find(|(_, op)| op.output.as_ref() == Some(&vn))?;
+            let step = match (def.opcode, def.inputs.as_slice()) {
+                (PcodeOpcode::Copy, [base]) if !base.is_constant => 0,
+                (PcodeOpcode::IntAdd, [base, constant])
+                | (PcodeOpcode::IntAdd, [constant, base])
+                    if !base.is_constant && constant.is_constant =>
+                {
+                    signed_const_displacement(constant)?
+                }
+                (PcodeOpcode::IntSub, [base, constant])
+                    if !base.is_constant && constant.is_constant =>
+                {
+                    signed_const_displacement(constant)?.checked_neg()?
+                }
+                _ => return None,
+            };
+            displacement = displacement.checked_add(step)?;
+            vn = def.inputs.iter().find(|input| !input.is_constant)?.clone();
+            reader = def_idx;
+        }
+    }
+
+    /// How far the ops of `block` from `from` up to `to` move `esp`, where
+    /// each op among them that writes it adds or subtracts a constant.
+    fn x86_32_esp_moved_between(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        from: usize,
+        to: usize,
+    ) -> Option<i64> {
+        if to < from {
+            return None;
+        }
+        let mut moved = 0_i64;
+        for op in block.ops.get(from..to)? {
+            if !op
+                .output
+                .as_ref()
+                .is_some_and(|output| self.is_x86_32_esp(output))
+            {
+                continue;
+            }
+            let step = match (op.opcode, op.inputs.as_slice()) {
+                (PcodeOpcode::IntAdd, [base, constant])
+                    if self.is_x86_32_esp(base) && constant.is_constant =>
+                {
+                    signed_const_displacement(constant)?
+                }
+                (PcodeOpcode::IntSub, [base, constant])
+                    if self.is_x86_32_esp(base) && constant.is_constant =>
+                {
+                    signed_const_displacement(constant)?.checked_neg()?
+                }
+                _ => return None,
+            };
+            moved = moved.checked_add(step)?;
+        }
+        Some(moved)
+    }
+
+    /// `esp`, or `ebp` while it holds the frame.
+    fn x86_32_frame_base(&self, vn: &Varnode) -> bool {
+        self.is_x86_32_esp(vn) || self.frame_pointer_holds_frame && self.is_x86_32_frame_pointer(vn)
+    }
+
+    /// Whether an address into the frame -- `esp` or the frame pointer,
+    /// moved by constants -- leaves the instruction that computes it as a
+    /// value: stored (`lea eax, [esp+0x1c]; push eax`), kept in a register
+    /// (`mov eax, esp`), or handed to a call or branch. A load or store
+    /// through it, a flag computed from it, a move of the stack pointer and
+    /// the frame pointer's setup keep it in. Where none leaves, nothing the
+    /// function holds points into its frame.
+    fn x86_32_frame_address_escapes(&self) -> bool {
+        if let Some(known) = self.x86_32_frame_address_escapes.get() {
+            return known;
+        }
+        let escapes = self.pcode.blocks.iter().any(|block| {
+            let mut first = 0;
+            while first < block.ops.len() {
+                let address = block.ops[first].address;
+                let end = first
+                    + block.ops[first..]
+                        .iter()
+                        .take_while(|op| op.address == address)
+                        .count();
+                let mut derived: HashSet<Varnode> = HashSet::default();
+                for op in &block.ops[first..end] {
+                    let is_address = |vn: &Varnode| self.x86_32_frame_base(vn) || derived.contains(vn);
+                    let mut moved = op.inputs.iter().filter(|input| !input.is_constant);
+                    let derives = matches!(
+                        op.opcode,
+                        PcodeOpcode::Copy
+                            | PcodeOpcode::IntAdd
+                            | PcodeOpcode::IntSub
+                            | PcodeOpcode::PtrAdd
+                            | PcodeOpcode::PtrSub
+                    ) && matches!((moved.next(), moved.next()), (Some(base), None) if is_address(base));
+                    if derives {
+                        let Some(output) = op.output.as_ref() else {
+                            continue;
+                        };
+                        if self.x86_32_frame_base(output) {
+                            continue;
+                        }
+                        if self.is_scratch_varnode(output) && !is_register_varnode(output) {
+                            derived.insert(output.clone());
+                            continue;
+                        }
+                        return true;
+                    }
+                    // Any other read of an address: it leaves only as a value
+                    // stored, a call's operand, or a register it is kept in;
+                    // a load or store through it, a flag it sets (`add esp,
+                    // 0x10` computes carry and parity from it) and a move of
+                    // the stack pointer keep it in.
+                    let leaves = match op.opcode {
+                        PcodeOpcode::Load => false,
+                        PcodeOpcode::Store => op.inputs.get(2).is_some_and(is_address),
+                        opcode if opcode.is_control_flow() => op.inputs.iter().any(is_address),
+                        _ => {
+                            op.inputs.iter().any(is_address)
+                                && op.output.as_ref().is_some_and(|output| {
+                                    is_register_varnode(output)
+                                        && !self.x86_32_frame_base(output)
+                                        && output.size >= self.options.pointer_size
+                                })
+                        }
+                    };
+                    if leaves {
+                        return true;
+                    }
+                }
+                first = end;
+            }
+            false
+        });
+        self.x86_32_frame_address_escapes.set(Some(escapes));
+        escapes
+    }
+
     /// Whether the value stored at `store_idx` was computed, within this
     /// block, from `esp` at a point where `esp` differs from its value at the
     /// call at `call_idx`, in a way the output does not tell apart. The call
@@ -1994,7 +2412,6 @@ impl<'a> PreviewBuilder<'a> {
         store_idx: usize,
         call_idx: usize,
     ) -> bool {
-        const MAX_DEFS: usize = 16;
         let call_address = block.ops.get(call_idx).map(|call| call.address);
         let esp_moves_after = |reader_idx: usize| {
             block
@@ -2013,9 +2430,16 @@ impl<'a> PreviewBuilder<'a> {
         // (varnode, index of the op that reads it, whether it reaches the
         // stored value as a load's address)
         let mut pending = vec![(value.clone(), store_idx, false)];
-        let mut visited = 0;
+        // Every chain is followed to its end, each read once: a definition
+        // lies before its reader, so the walk ends within the block, and the
+        // set keeps a value shared down many paths (`imul`/`add` chains) from
+        // being walked once per path. A bound on the definitions walked had
+        // to answer for what lay past it, and either answer was wrong
+        // somewhere: "no `esp`" passed a moved stack pointer as an argument,
+        // and "`esp`" cut `memcpy`'s arguments at a long product.
+        let mut seen = HashSet::default();
         while let Some((vn, reader_idx, loaded_through)) = pending.pop() {
-            if vn.is_constant {
+            if vn.is_constant || !seen.insert((vn.clone(), reader_idx, loaded_through)) {
                 continue;
             }
             if self.is_x86_32_esp(&vn) {
@@ -2036,10 +2460,6 @@ impl<'a> PreviewBuilder<'a> {
             // where the function uses it as an ordinary register.
             if self.frame_pointer_holds_frame && self.is_x86_32_frame_pointer(&vn) {
                 continue;
-            }
-            visited += 1;
-            if visited > MAX_DEFS {
-                return false;
             }
             // A call in between defines the result registers without saying
             // so in p-code: what an earlier op wrote there is gone.
@@ -2103,7 +2523,9 @@ impl<'a> PreviewBuilder<'a> {
             // which pushes move before the call: `lea eax,[esp+0x1c]; push
             // eax; lea eax,[esp+0x1c]; push eax` passes two addresses four
             // bytes apart, which the output would show as one.
-            if self.x86_32_value_reads_esp_moved_before(block, op_idx, call_idx) {
+            if self.x86_32_value_reads_esp_moved_before(block, op_idx, call_idx)
+                || self.x86_32_store_memory_rewritten_before(block, op_idx, call_idx)
+            {
                 break;
             }
             if rewritten.iter().any(|name| {
@@ -2747,8 +3169,13 @@ impl<'a> PreviewBuilder<'a> {
         }
         let found = if staged.is_empty() {
             let pushes = self.x86_32_push_arg_stores(block, call_idx);
-            if pushes.contains(&store_idx) {
-                return true;
+            if let Some(position) = pushes.iter().position(|&index| index == store_idx) {
+                // A push the call drops as an alignment pad is no argument
+                // either (unless an effect keeps it), and the store is all
+                // that is left of it.
+                let kept = self.x86_32_stack_args_kept_past_pads(block, call_idx, pushes.len());
+                return position < kept
+                    || self.x86_32_trailing_stack_args_have_an_effect(block, &pushes[position..]);
             }
             pushes.len()
         } else {
@@ -2761,8 +3188,10 @@ impl<'a> PreviewBuilder<'a> {
             return false;
         };
         position >= found
+            && position < self.x86_32_stack_args_kept_past_pads(block, call_idx, declared.len())
             && declared[..=position].iter().all(|&index| {
                 !self.x86_32_value_reads_esp_moved_before(block, index, call_idx)
+                    && !self.x86_32_store_memory_rewritten_before(block, index, call_idx)
                     && self
                         .x86_32_store_registers_rewritten_before(block, index, call_idx)
                         .is_empty()
@@ -3247,6 +3676,52 @@ impl<'a> PreviewBuilder<'a> {
                         && register.offset < output.offset.saturating_add(u64::from(output.size))
                 })
             })
+    }
+
+    /// Whether an op on some path from the function's entry to op `op_idx` of
+    /// `block` writes a byte of `register`: one before it in its block, or
+    /// any op of a block that reaches that block (all of the block itself,
+    /// where a loop reaches it again).
+    fn register_written_on_a_path_to(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        register: &Varnode,
+    ) -> bool {
+        let end = register.offset.saturating_add(u64::from(register.size));
+        let writes = |op: &PcodeOp| {
+            op.output.as_ref().is_some_and(|output| {
+                output.space_id == register.space_id
+                    && output.offset < end
+                    && register.offset < output.offset.saturating_add(u64::from(output.size))
+            })
+        };
+        if block.ops.iter().take(op_idx).any(writes) {
+            return true;
+        }
+        let start = self.lowering_block_index(block);
+        let mut visited = HashSet::default();
+        let mut pending = self.predecessors.get(start).cloned().unwrap_or_default();
+        while let Some(predecessor) = pending.pop() {
+            let index = self.pcode_block_idx(predecessor);
+            if !visited.insert(index) {
+                continue;
+            }
+            let Some(reaching) = self.pcode.blocks.get(index) else {
+                continue;
+            };
+            if reaching.ops.iter().any(writes) {
+                return true;
+            }
+            pending.extend(
+                self.predecessors
+                    .get(predecessor)
+                    .into_iter()
+                    .flatten()
+                    .copied(),
+            );
+        }
+        false
     }
 
     /// The register whose entry value `value` is, through copies: a register
