@@ -349,6 +349,7 @@ impl<'a> PreviewBuilder<'a> {
             entry_frame_pointer_established,
             rbp_frame_bias,
         );
+        let frame_pointer_holds_frame = entry_analysis::frame_pointer_holds_frame(pcode, options);
         let block_stack_pointer_deltas = entry_analysis::infer_block_stack_pointer_deltas(
             pcode,
             options,
@@ -449,6 +450,7 @@ impl<'a> PreviewBuilder<'a> {
             rsp_prologue_delta_table,
             rsp_frame_coordinate_table,
             block_stack_pointer_deltas,
+            frame_pointer_holds_frame,
             linear_exit_cache: BuilderCacheMap::default(),
             linear_body_cache: BuilderCacheMap::default(),
             active_linear_body_keys: BuilderCacheSet::default(),

@@ -254,6 +254,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// block began, at each op where that is proven. See
     /// `entry_analysis::infer_block_stack_pointer_deltas`.
     pub(crate) block_stack_pointer_deltas: HashMap<LoweringSite, i64>,
+    /// Whether the frame pointer holds this function's frame wherever it is
+    /// read, so `[ebp+k]` names a frame slot. See
+    /// `entry_analysis::frame_pointer_holds_frame`.
+    pub(crate) frame_pointer_holds_frame: bool,
     pub(crate) linear_exit_cache: BuilderCacheMap<usize, Option<LinearExit>>,
     pub(crate) linear_body_cache: BuilderCacheMap<LinearBodyCacheKey, LinearBodyCachedOutcome>,
     pub(crate) active_linear_body_keys: BuilderCacheSet<LinearBodyCacheKey>,

@@ -3833,3 +3833,54 @@ fn x86_32_alignment_pad_is_shorter_than_the_stack_boundary() {
         "{rendered}"
     );
 }
+
+/// `mov ebp, ecx; mov edi, [ebp]; mov [global], edi` in a function with no
+/// frame pointer: `ebp` is an ordinary register holding a pointer, so the
+/// load reads through it. Taken as the frame base whatever wrote it, the
+/// load was named as the frame slot at `ebp` (`local_0`), a stack variable
+/// the function never has.
+#[test]
+fn x86_32_load_through_ebp_used_as_an_ordinary_register_is_no_frame_slot() {
+    let ebp = reg(0x14, 4);
+    let edi = reg(0x1c, 4);
+    let mut ops = x86_32_set_register(0x401000, ebp.clone(), reg(0x4, 4));
+    ops.extend(x86_32_ops(
+        0x401002,
+        vec![
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x17300, 4)),
+                vec![cst(3, 4), ebp],
+            ),
+            (PcodeOpcode::Copy, Some(edi.clone()), vec![uniq(0x17300, 4)]),
+        ],
+    ));
+    ops.extend(x86_32_store_global(0x401005, 0x404000, edi));
+    ops.extend(x86_32_ops(
+        0x40100b,
+        vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])],
+    ));
+    for (seq, op) in ops.iter_mut().enumerate() {
+        op.seq_num = seq as u32;
+    }
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x401000,
+            successors: vec![],
+            ops,
+        }],
+    };
+    let options = preview_options_for(CallingConvention::X86_32);
+    let rendered = render_mlil_preview_with_context(
+        &func,
+        "reader",
+        0x401000,
+        &options,
+        Some(&PreviewTypeContext::default()),
+    )
+    .expect("preview render should succeed");
+
+    let read = stored_to_global(&rendered, 0x404000);
+    assert!(!rendered.contains("local_"), "{read}:\n{rendered}");
+}

@@ -1291,7 +1291,7 @@ impl<'a> PreviewBuilder<'a> {
                     let offset = self.rsp_frame_coordinate_table.as_ref()?.get(&use_site)?;
                     return Some((StackBase::Rsp, *offset));
                 }
-                "rbp" | "ebp" | "fp" => {
+                "rbp" | "ebp" | "fp" if self.frame_pointer_holds_frame => {
                     return Some((StackBase::Rbp, self.rbp_frame_bias));
                 }
                 _ => {}
@@ -1592,18 +1592,27 @@ impl<'a> PreviewBuilder<'a> {
                     0x20 => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x28 => Some((StackBase::Rbp, self.rbp_frame_bias)),
+                    0x28 if self.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    }
                     0x10 if !self.options.is_64bit => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x14 if !self.options.is_64bit => Some((StackBase::Rbp, self.rbp_frame_bias)),
+                    0x14 if !self.options.is_64bit && self.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    }
                     _ => None,
                 },
                 CallingConvention::X86_32 => match ptr.offset {
                     0x10 => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x14 => Some((StackBase::Rbp, self.rbp_frame_bias)),
+                    // `ebp` is a frame base only where nothing but the
+                    // frame writes it; elsewhere `[ebp]` reads through an
+                    // ordinary pointer.
+                    0x14 if self.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    }
                     _ => None,
                 },
                 CallingConvention::Generic => self
@@ -1624,8 +1633,10 @@ impl<'a> PreviewBuilder<'a> {
             // score says that costs more than it recovers: perfect 641 -> 605
             // and distance 7,399 -> 7,663 over 1,095 ARM rows. So it is the
             // readable layer's trade, not the scored layer's -- which is what
-            // the two output modes are for. x86 never reaches here: rsp and
-            // rbp are architectural and always hit the whitelist above.
+            // the two output modes are for. On x86 only a register the
+            // whitelist leaves out reaches here: one that is not rsp, and
+            // rbp where the function uses it as an ordinary register
+            // (`frame_pointer_holds_frame`).
             if self.options.selection_axis != SelectionAxis::Jumps {
                 return None;
             }
@@ -1637,7 +1648,7 @@ impl<'a> PreviewBuilder<'a> {
                 "rsp" | "esp" => self
                     .rsp_register_space_offset_at(use_site)
                     .map(|offset| (StackBase::Rsp, offset)),
-                "rbp" | "ebp" => Some((StackBase::Rbp, 0)),
+                "rbp" | "ebp" if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
                 _ => None,
             };
         }
@@ -2316,7 +2327,10 @@ impl<'a> PreviewBuilder<'a> {
                 }
             });
         }
-        if let Some(rest) = mem.strip_prefix("RBP") {
+        if let Some(rest) = mem
+            .strip_prefix("RBP")
+            .filter(|_| self.frame_pointer_holds_frame)
+        {
             return parse_stack_displacement(rest).and_then(|disp| {
                 let offset = if self.stack_frame_backing.is_some() {
                     self.rbp_frame_bias.checked_add(disp)?
@@ -2337,7 +2351,10 @@ impl<'a> PreviewBuilder<'a> {
                 }
             });
         }
-        if let Some(rest) = mem.strip_prefix("EBP") {
+        if let Some(rest) = mem
+            .strip_prefix("EBP")
+            .filter(|_| self.frame_pointer_holds_frame)
+        {
             return parse_stack_displacement(rest).and_then(|disp| {
                 let offset = if self.stack_frame_backing.is_some() {
                     self.rbp_frame_bias.checked_add(disp)?

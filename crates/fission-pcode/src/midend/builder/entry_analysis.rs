@@ -440,6 +440,75 @@ fn is_stack_pointer(name: Option<&str>) -> bool {
     matches!(name, Some("esp") | Some("rsp") | Some("sp"))
 }
 
+/// Whether the x86 frame pointer holds this function's frame wherever it is
+/// read: every write to it sets it from the stack pointer (`mov ebp, esp`,
+/// `lea ebp, [esp+k]`) or restores the saved one from the stack top (`pop
+/// ebp`, `leave`). Any other write (`mov ebp, [esp+8]`, `mov ebp, esi`, `add
+/// ebp, 4`) makes it an ordinary register, and `[ebp]` a load through
+/// whatever pointer it holds, not a frame slot. A function that never writes
+/// it keeps reading it as the frame (a split-off cold part reads its
+/// parent's).
+///
+/// Judged per instruction over the def-use inside it, since a `pop` lowers
+/// to a load into a temporary and a copy of that into the register. Only the
+/// conventions whose call pushes a return address (x86) are judged: their
+/// `pop` reads the bare stack top. Elsewhere the answer is `true`, the old
+/// reading.
+pub(super) fn frame_pointer_holds_frame(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> bool {
+    if !options.calling_convention.call_pushes_return_address() {
+        return true;
+    }
+    let namer = RegisterNamer::from_options(options);
+    let named = |vn: &Varnode| register_name(&namer, vn);
+    let is_frame_pointer = |vn: &Varnode| {
+        named(vn).is_some_and(|name| matches!(name.as_str(), "rbp" | "ebp" | "bp" | "bpl"))
+    };
+    let is_bare_stack_pointer = |vn: &Varnode| is_stack_pointer(named(vn).as_deref());
+    // A value the stack pointer gives the frame pointer: the pointer itself,
+    // the pointer moved by a constant, or the word at the stack top.
+    let from_stack_pointer = |op: &PcodeOp| match op.opcode {
+        PcodeOpcode::Copy => op.inputs.first().is_some_and(is_bare_stack_pointer),
+        PcodeOpcode::IntAdd | PcodeOpcode::IntSub | PcodeOpcode::PtrAdd | PcodeOpcode::PtrSub => {
+            op.inputs.first().is_some_and(is_bare_stack_pointer)
+                && op.inputs.get(1).is_some_and(|amount| amount.is_constant)
+        }
+        PcodeOpcode::Load => op.inputs.get(1).is_some_and(is_bare_stack_pointer),
+        _ => false,
+    };
+    pcode.blocks.iter().all(|block| {
+        block.ops.iter().enumerate().all(|(op_idx, op)| {
+            if !op.output.as_ref().is_some_and(is_frame_pointer) {
+                return true;
+            }
+            if from_stack_pointer(op) {
+                return true;
+            }
+            // `pop ebp`: the load lands in a temporary this instruction
+            // computed just before, and a copy moves it into the register.
+            let (PcodeOpcode::Copy, Some(source)) = (op.opcode, op.inputs.first()) else {
+                return false;
+            };
+            block.ops[..op_idx]
+                .iter()
+                .rev()
+                .take_while(|earlier| earlier.address == op.address)
+                .find(|earlier| {
+                    earlier.output.as_ref().is_some_and(|output| {
+                        output.space_id == source.space_id
+                            && output.offset == source.offset
+                            && output.size == source.size
+                    })
+                })
+                .is_some_and(|definition| {
+                    !is_register_varnode(source) && from_stack_pointer(definition)
+                })
+        })
+    })
+}
+
 /// What one source instruction does to the stack pointer as a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallStackEffect {
@@ -542,7 +611,9 @@ fn call_instruction_stack_effect(
     // nothing `ret`s to pop that word: it stays on the stack.
     let pushed_return_address = instruction_ops
         .iter()
-        .find(|op| op.opcode == PcodeOpcode::Store && op.inputs.last().is_some_and(|v| v.is_constant))
+        .find(|op| {
+            op.opcode == PcodeOpcode::Store && op.inputs.last().is_some_and(|v| v.is_constant)
+        })
         .and_then(|op| op.inputs.last().map(const_address));
     let call_target = instruction_ops
         .iter()
@@ -850,12 +921,8 @@ pub(super) fn infer_block_stack_pointer_deltas(
     // the blocks after it would name one slot two ways: measured on an
     // AArch64 binary, where the same `[sp+0x48]` was `local_48` in the entry
     // block and `local_18` after it.
-    if !matches!(
-        options.calling_convention,
-        crate::midend::support::CallingConvention::X86_32
-            | crate::midend::support::CallingConvention::WindowsX64
-            | crate::midend::support::CallingConvention::SystemVAmd64
-    ) || pcode.blocks.len() < 2
+    if !options.calling_convention.call_pushes_return_address()
+        || pcode.blocks.len() < 2
         || successors.len() != pcode.blocks.len()
     {
         return deltas;
@@ -961,17 +1028,19 @@ impl<'a> BlockStackWalker<'a> {
         let namer = RegisterNamer::from_options(options);
         // `mov esp, ebp` returns to where the prologue set `ebp` only while
         // `ebp` still holds it. A write to it past the entry block that is
-        // not a load (`pop ebp`) ends that.
-        let frame_pointer_rewritten = pcode.blocks.iter().skip(1).any(|block| {
-            block.ops.iter().any(|op| {
-                op.opcode != PcodeOpcode::Load
-                    && op.output.as_ref().is_some_and(|output| {
-                        is_register_varnode(output)
-                            && register_name(&namer, output)
-                                .is_some_and(|name| matches!(name.as_str(), "ebp" | "rbp"))
-                    })
-            })
-        });
+        // not a load (`pop ebp`) ends that, and so does any write that is
+        // not a frame write at all ([`frame_pointer_holds_frame`]).
+        let frame_pointer_rewritten = !frame_pointer_holds_frame(pcode, options)
+            || pcode.blocks.iter().skip(1).any(|block| {
+                block.ops.iter().any(|op| {
+                    op.opcode != PcodeOpcode::Load
+                        && op.output.as_ref().is_some_and(|output| {
+                            is_register_varnode(output)
+                                && register_name(&namer, output)
+                                    .is_some_and(|name| matches!(name.as_str(), "ebp" | "rbp"))
+                        })
+                })
+            });
         Some(Self {
             namer,
             options,
@@ -1055,7 +1124,9 @@ impl<'a> BlockStackWalker<'a> {
             }
             state = match effect {
                 Some(CallStackEffect::None) => state,
-                Some(CallStackEffect::ReturnAddress { .. }) if self.probe_calls.contains(&address) => {
+                Some(CallStackEffect::ReturnAddress { .. })
+                    if self.probe_calls.contains(&address) =>
+                {
                     // The probe itself moves the stack pointer down by the
                     // size it was handed (x86win.cspec's `alloca_probe`
                     // callfixup).
@@ -1071,10 +1142,7 @@ impl<'a> BlockStackWalker<'a> {
             };
             first = end;
         }
-        BlockStackWalk {
-            at_op,
-            exit: state,
-        }
+        BlockStackWalk { at_op, exit: state }
     }
 
     /// The displacement after `op`, given the one before it.
@@ -2145,11 +2213,12 @@ mod tests {
         block_idx: usize,
         probe_idx: usize,
     ) -> Option<i64> {
-        table.get(&LoweringSite {
-            block_idx,
-            op_idx: probe_idx,
-        })
-        .copied()
+        table
+            .get(&LoweringSite {
+                block_idx,
+                op_idx: probe_idx,
+            })
+            .copied()
     }
 
     /// An optimizing compiler lets arguments accumulate across a branch: a
@@ -2322,7 +2391,12 @@ mod tests {
         let build = |rewrite: bool| {
             let mut leave = at_address(
                 0x1100,
-                vec![op(0, PcodeOpcode::Copy, Some(esp.clone()), vec![ebp.clone()])],
+                vec![op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(esp.clone()),
+                    vec![ebp.clone()],
+                )],
             );
             leave.extend(probe(0x1102));
             let mut other = at_address(
@@ -2353,5 +2427,156 @@ mod tests {
         // The frame pointer stands at `frame_size + bias - pointer_size`.
         assert_eq!(coordinate(&run(false), 1, 1), Some(0xc));
         assert_eq!(coordinate(&run(true), 1, 1), None);
+    }
+
+    /// `ebp` holds the frame only while every write to it is a frame write:
+    /// set from `esp` or restored from the stack top. The shapes of a
+    /// frame-pointer function hold it; an optimized function that loads a
+    /// pointer into `ebp` (`mov ebp, [esp+8]`), copies one in, or steps it
+    /// does not, and `[ebp]` there is no frame slot.
+    #[test]
+    fn the_frame_pointer_holds_the_frame_only_without_a_non_frame_write() {
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let esi = reg(0x18, 4);
+        let one = |address: u64, ops: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>| {
+            at_address(
+                address,
+                ops.into_iter()
+                    .map(|(opcode, output, inputs)| op(0, opcode, output, inputs))
+                    .collect(),
+            )
+        };
+        // push ebp; mov ebp, esp; lea ebp, [esp+8]; leave; pop ebp
+        let frame_writes = vec![
+            one(
+                0x1000,
+                vec![
+                    (PcodeOpcode::Copy, Some(tmp(0x100, 4)), vec![ebp.clone()]),
+                    (
+                        PcodeOpcode::IntSub,
+                        Some(esp.clone()),
+                        vec![esp.clone(), imm(4, 4)],
+                    ),
+                    (
+                        PcodeOpcode::Store,
+                        None,
+                        vec![imm(3, 4), esp.clone(), tmp(0x100, 4)],
+                    ),
+                ],
+            ),
+            one(
+                0x1001,
+                vec![(PcodeOpcode::Copy, Some(ebp.clone()), vec![esp.clone()])],
+            ),
+            one(
+                0x1003,
+                vec![
+                    (
+                        PcodeOpcode::IntAdd,
+                        Some(tmp(0x200, 4)),
+                        vec![esp.clone(), imm(8, 4)],
+                    ),
+                    (PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x200, 4)]),
+                ],
+            ),
+            one(
+                0x1007,
+                vec![
+                    (PcodeOpcode::Copy, Some(esp.clone()), vec![ebp.clone()]),
+                    (
+                        PcodeOpcode::Load,
+                        Some(ebp.clone()),
+                        vec![imm(3, 4), esp.clone()],
+                    ),
+                    (
+                        PcodeOpcode::IntAdd,
+                        Some(esp.clone()),
+                        vec![esp.clone(), imm(4, 4)],
+                    ),
+                ],
+            ),
+            one(
+                0x1008,
+                vec![
+                    (PcodeOpcode::Copy, Some(tmp(0x300, 4)), vec![imm(0, 4)]),
+                    (
+                        PcodeOpcode::Load,
+                        Some(tmp(0x300, 4)),
+                        vec![imm(3, 4), esp.clone()],
+                    ),
+                    (
+                        PcodeOpcode::IntAdd,
+                        Some(esp.clone()),
+                        vec![esp.clone(), imm(4, 4)],
+                    ),
+                    (PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x300, 4)]),
+                ],
+            ),
+        ];
+        let with = |extra: Option<Vec<PcodeOp>>| {
+            let mut ops: Vec<PcodeOp> = frame_writes.iter().flatten().cloned().collect();
+            ops.extend(extra.into_iter().flatten());
+            function(vec![ops], &[vec![]])
+        };
+        let options = x86_32_options();
+        assert!(frame_pointer_holds_frame(&with(None), &options));
+
+        let non_frame_writes = [
+            (
+                "mov ebp, [esp+8]",
+                one(
+                    0x1100,
+                    vec![
+                        (
+                            PcodeOpcode::IntAdd,
+                            Some(tmp(0x400, 4)),
+                            vec![esp.clone(), imm(8, 4)],
+                        ),
+                        (
+                            PcodeOpcode::Load,
+                            Some(tmp(0x500, 4)),
+                            vec![imm(3, 4), tmp(0x400, 4)],
+                        ),
+                        (PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x500, 4)]),
+                    ],
+                ),
+            ),
+            (
+                "mov ebp, esi",
+                one(
+                    0x1100,
+                    vec![(PcodeOpcode::Copy, Some(ebp.clone()), vec![esi.clone()])],
+                ),
+            ),
+            (
+                "add ebp, 4",
+                one(
+                    0x1100,
+                    vec![(
+                        PcodeOpcode::IntAdd,
+                        Some(ebp.clone()),
+                        vec![ebp.clone(), imm(4, 4)],
+                    )],
+                ),
+            ),
+            // The stack-top load belongs to the instruction before: this
+            // copy moves whatever the temporary holds, not a restore.
+            (
+                "pop's temporary copied by a later instruction",
+                one(
+                    0x1100,
+                    vec![(PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x300, 4)])],
+                ),
+            ),
+        ];
+        for (shape, write) in non_frame_writes {
+            let func = with(Some(write));
+            assert!(!frame_pointer_holds_frame(&func, &options), "{shape}");
+            // The judgment is the x86 one: elsewhere the old reading stands.
+            let mut other = options.clone();
+            other.calling_convention = CallingConvention::AArch64;
+            assert!(frame_pointer_holds_frame(&func, &other), "{shape}");
+        }
     }
 }

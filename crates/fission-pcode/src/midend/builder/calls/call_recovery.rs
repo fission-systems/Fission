@@ -1844,8 +1844,9 @@ impl<'a> PreviewBuilder<'a> {
             }
             // The frame pointer is set once from `esp` (`mov ebp, esp`) and
             // stays put; what is computed from it is a frame address the
-            // builder names (`&local_14`), whatever `esp` does later.
-            if self.is_x86_32_frame_pointer(&vn) {
+            // builder names (`&local_14`), whatever `esp` does later. Not
+            // where the function uses it as an ordinary register.
+            if self.frame_pointer_holds_frame && self.is_x86_32_frame_pointer(&vn) {
                 continue;
             }
             visited += 1;
