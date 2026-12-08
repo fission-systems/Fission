@@ -2851,7 +2851,13 @@ on macOS. macOS launch and attach depend on task-port access and debugger policy
 Windows uses the Win32 debug API for x86-64 processes and for 32-bit x86 processes
 under WOW64. It is the <code>windows_native_debugger</code> build feature, on by default in
 release builds; a build without default features leaves it out. Check
-<code>debug capabilities</code> on the installed build for operation-level availability.</p>
+<code>debug capabilities</code> on the installed build for operation-level availability.
+On Linux, register reads, software breakpoints and every operation that takes a
+stop (launch, continue, single-step, event polling) are implemented for x86-64
+hosts only. On other Linux hosts (for example AArch64) the report lists them as
+<code>unsupported</code> with reason <code>native_debugger_not_implemented</code>, and each is refused
+with that reason before a child is started or the target is resumed or written.
+Attach, detach, memory access and module lists work there.</p>
 <p>Linux launch starts
 the child with <code>PTRACE_TRACEME</code> and returns at the exec stop, before the target
 executes its first user-space instruction. Use <code>debug session</code> to consume the
