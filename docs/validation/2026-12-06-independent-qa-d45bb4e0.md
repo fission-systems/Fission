@@ -11,7 +11,26 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 
 ## Release-readiness grid
 
-**v1.0.0 was tagged at `cdd2764e4` and published 2026-12-08 03:03 UTC (40 assets).** The QA verdict below was posted before the tag and still stands for the published release. #2112 ships unfixed and is not listed, and the release body still says the open semantic defects are listed under Known limitations. Both can still be addressed in v1.0.1, and the release body can be edited.
+**v1.0.0 was tagged at `cdd2764e4` and published 2026-12-08 03:03 UTC (40 assets).**
+
+**Published v1.0.0 assets, checked 2026-12-08 03:20–03:40 UTC (Linux x86-64):**
+- `SHA256SUMS` (38 entries) verifies every asset downloaded: the Linux tarball, the standalone binary, the `.deb`, the Windows zip, the Homebrew formula, the Scoop manifest and the AUR PKGBUILD.
+- `release.json` names `cdd2764e4`, and `--version` prints that commit.
+- The tarball binary, the standalone asset and the `.deb`'s `/usr/bin/fission_cli` are byte-identical (`1f7f8282…`).
+- The `.deb` declares `libc6 (>= 2.35)`, and the binary's highest symbol version is `GLIBC_2.35`, as `docs/` says.
+- **Output parity:** the release binary (fat LTO) prints the same output as my quick-release build of the same engine: 0 of 3,027 corpus functions and 0 of 186 reproducers differ. So every measurement in this report made on `83372f941` applies to the shipped binary.
+- **#2112 on the shipped binary:** x64_and3 `--all --timeout-ms 3000` exits 0 in 13 s, with 445 of 502 functions refused as "worker concurrency quota exhausted" and 5 timed out.
+- **`install.sh` from the tag, in a scratch prefix:**
+  - v0.8.0 install, then upgrade to latest: ok, prints v1.0.0.
+  - A downgrade without `--allow-downgrade` is refused (exit 1) and the active version is unchanged.
+  - `--rollback` restores 0.8.0.
+  - A tarball with one corrupted byte fails `checksum mismatch` (exit 1) and the active version is unchanged.
+  - `--uninstall` removes the managed files.
+- `resources status` resolves with an empty `HOME`.
+- CLI smoke: `info`, `list`, `disasm`, `decomp --addr` and `resources status` exit 0. A removed flag gives exit 2 and a `usage_error` envelope.
+- **New: #2137 (P3).** Without `--contract v1`, `decomp` exits 0 when every requested function failed (text and plain `--json`; v0.8.0 the same). The contract and `--name` exit 1.
+- **MSVC x64 (the release's own `fission_cli.exe`):** #2127 fixes #2125 A in `__security_init_cookie` (0x141d354e0), and #2128 fixes #2125 C in `__scrt_common_main_seh` (0x141d34c30), with the `rsi` defs placed as the machine code has them. Neither PR is merged.
+- **Not exercised:** macOS, Windows, rpm, Homebrew, Scoop and AUR installs, and the arm64 and Android assets. The QA verdict below was posted before the tag and still stands for the published release. #2112 ships unfixed and is not listed, and the release body still says the open semantic defects are listed under Known limitations. Both can still be addressed in v1.0.1, and the release body can be edited.
 
 **v1.0.0 re-cut (`cdd2764e4`, #2134 + #2131), assessed 2026-12-08 while Release Tag run 47972895952 was packaging it: FAIL to tag as is** ([#1121 comment](https://github.com/fission-systems/Fission/issues/1121#issuecomment-7503885487)).
 - **CI Heavy on `cdd2764e4` is green.** Native Win32 Debugger passes after #2131, which I checked before it merged. Code Coverage still fails (#2132); the heavy summary treats it as a warning.
@@ -311,6 +330,7 @@ Checked against `verify`, which needs #1978's register names fixed (a local rena
 | #2126 | P1 | verify | `/` and `%` take signedness from the node type, not from the C operands, so a signed `%` printed over an unsigned value reads `equivalent` (#2032 family) |
 | #2132 | P2 | CI coverage | `coverage_summary.py` rejects real llvm-cov LCOV (LF sums per function, DA lists each line once): no coverage measured since 2026-11-25 |
 | #2133 | P2 | CLI | `decomp --addr` at a non-executable address (ELF header, `.rodata`, `.init_array`) prints a C function with `ok: true` and no warning |
+| #2137 | P3 | CLI exit status | Without `--contract v1`, `decomp` exits 0 when no requested function was decompiled (text and `--json`); the contract and `--name` exit 1 |
 
 Every P0/P1 decompiler issue also reproduces on v0.8.0. Each issue names whether PreHIR is already wrong (lift/build) or only HIR (presentation), so the owner is known before anyone opens the code. AArch64 issues carry P1 labels because AArch64 is a best-effort cell. Their defects are P0-class.
 
