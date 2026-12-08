@@ -1099,6 +1099,26 @@ impl<'a> PreviewBuilder<'a> {
 
         let scan_end = call_idx.min(block.ops.len());
         let call_address = block.ops.get(call_idx).map(|op| op.address);
+        // A stack argument's index counts from the stack pointer the call
+        // instruction starts with, before its return-address push. A store's
+        // resolved `rsp` offset counts from the post-prologue depth instead,
+        // and the two differ by whatever the caller pushed or released since:
+        // `push 3000; push 1; call f` leaves both values below that depth,
+        // at the two slots the call's own stack pointer starts at. Where the
+        // coordinate at the call is not proven, both readings take the block
+        // to stand at that depth, and the offset is used as it is.
+        let call_instruction_start = call_address.map_or(scan_end, |address| {
+            block.ops[..scan_end]
+                .iter()
+                .rposition(|op| op.address != address)
+                .map_or(0, |last_other| last_other + 1)
+        });
+        let call_coordinate = self
+            .proven_stack_pointer_coordinate(LoweringSite {
+                block_idx: self.lowering_block_index(block),
+                op_idx: call_instruction_start,
+            })
+            .unwrap_or(0);
         let mut recovered = std::collections::BTreeMap::<usize, PreHirExpr>::new();
         for prev_idx in (0..scan_end).rev() {
             let prev = &block.ops[prev_idx];
@@ -1152,7 +1172,10 @@ impl<'a> PreviewBuilder<'a> {
             let Some((StackBase::Rsp, offset)) = stack_address else {
                 continue;
             };
-            let Some(stack_index) = abi.stack_argument_index(offset) else {
+            let Some(stack_index) = offset
+                .checked_sub(call_coordinate)
+                .and_then(|offset| abi.stack_argument_index(offset))
+            else {
                 continue;
             };
             if recovered.contains_key(&stack_index) {

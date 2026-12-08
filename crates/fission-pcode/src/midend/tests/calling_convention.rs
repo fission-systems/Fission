@@ -1234,6 +1234,142 @@ fn x86_64_call_retaddr_push_is_not_a_stack_argument() {
     );
 }
 
+/// `push 8; push 7; call f` after the six register arguments, in a block past
+/// the entry block whose stack pointer the block walk tracks: the shape a
+/// clang `-O2` caller of an eight-parameter function lowers to (`push rbx;
+/// sub rsp, 0x10` shrink-wrapped below an early-exit test). The two pushes
+/// are `f`'s seventh and eighth arguments, at the stack pointer the call
+/// starts with and one slot above it.
+///
+/// Read by their offsets from the post-prologue depth instead, the two
+/// stores sat below it, matched no argument slot, and the call printed with
+/// six arguments; 25 call sites in 14 functions of one x86-64 library lost
+/// their stack arguments that way.
+#[test]
+fn x86_64_pushed_stack_arguments_count_from_the_calls_stack_pointer() {
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.format = "ELF64".to_string();
+    options.pointer_size = 8;
+    options.is_64bit = true;
+
+    let rsp = reg(0x20, 8);
+    let rbx = reg(0x18, 8);
+    let ram = |off: u64| Varnode {
+        space_id: 3,
+        offset: off,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |address: u64, opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        PcodeOp {
+            seq_num: 0,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    };
+    let push = |address: u64, value: Varnode| {
+        vec![
+            op(
+                address,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), cst(8, 8)],
+            ),
+            op(
+                address,
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3, 8), rsp.clone(), value],
+            ),
+        ]
+    };
+    let rsp_by = |address: u64, opcode: PcodeOpcode, bytes: i64| {
+        op(
+            address,
+            opcode,
+            Some(rsp.clone()),
+            vec![rsp.clone(), cst(bytes, 8)],
+        )
+    };
+
+    let mut body = push(0x1010, rbx.clone());
+    body.push(rsp_by(0x1011, PcodeOpcode::IntSub, 0x10));
+    // rdi, rsi, rdx, rcx, r8, r9 = 1..6
+    for (index, register) in [0x38u64, 0x30, 0x10, 0x08, 0x80, 0x88]
+        .into_iter()
+        .enumerate()
+    {
+        body.push(op(
+            0x1015 + index as u64 * 5,
+            PcodeOpcode::Copy,
+            Some(reg(register, 8)),
+            vec![cst(index as i64 + 1, 8)],
+        ));
+    }
+    body.extend(push(0x1033, cst(8, 8)));
+    body.extend(push(0x1035, cst(7, 8)));
+    body.extend(push(0x1037, cst(0x103c, 8)));
+    body.push(op(0x1037, PcodeOpcode::Call, None, vec![ram(0x2000)]));
+    body.push(rsp_by(0x103c, PcodeOpcode::IntAdd, 0x10));
+    body.push(rsp_by(0x1040, PcodeOpcode::IntAdd, 0x10));
+    body.push(op(
+        0x1044,
+        PcodeOpcode::Load,
+        Some(rbx.clone()),
+        vec![cst(3, 8), rsp.clone()],
+    ));
+    body.push(rsp_by(0x1044, PcodeOpcode::IntAdd, 8));
+    body.push(op(0x1045, PcodeOpcode::Return, None, vec![cst(0, 8)]));
+
+    let mut blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![2, 1],
+            ops: vec![op(
+                0x1000,
+                PcodeOpcode::CBranch,
+                None,
+                vec![ram(0x1100), reg(0x0, 1)],
+            )],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x1010,
+            successors: vec![],
+            ops: body,
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x1100,
+            successors: vec![],
+            ops: vec![op(0x1100, PcodeOpcode::Return, None, vec![cst(0, 8)])],
+        },
+    ];
+    let mut seq = 0;
+    for block in &mut blocks {
+        for op in &mut block.ops {
+            op.seq_num = seq;
+            seq += 1;
+        }
+    }
+    let func = PcodeFunction { blocks };
+
+    let code = render_mlil_preview(&func, "caller", 0x1000, &options).expect("preview render");
+    let call = code
+        .lines()
+        .find(|line| line.contains("sub_2000(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call to sub_2000 in:\n{code}"));
+    assert!(
+        call.contains("sub_2000(1, 2, 3, 4, 5, 6, 7, 8)"),
+        "the pushed seventh and eighth arguments are lost or misplaced: {call}\n{code}"
+    );
+}
+
 /// Ghidra `X86FunctionPurgeAnalyzer` scorecard item, isolated to just the
 /// arity-floor mechanism (no ebp-relative reads modeled -- that's a
 /// separate, already-covered code path with its own prologue-detection
