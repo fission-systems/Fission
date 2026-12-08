@@ -938,6 +938,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#bump-rule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bump rule
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cadence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cadence
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Cadence">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#maintenance-branch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Maintenance branch
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#additive-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Additive changes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#deprecation-policy" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1723,6 +1773,56 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#bump-rule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Bump rule
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#cadence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Cadence
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Cadence">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#maintenance-branch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Maintenance branch
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#additive-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Additive changes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#deprecation-policy" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1798,7 +1898,7 @@
 
 
 <h1 id="versioning-policy">Versioning policy<a class="headerlink" href="#versioning-policy" title="Permanent link">&para;</a></h1>
-<p><strong>Last verified:</strong> 2026-12-05</p>
+<p><strong>Last verified:</strong> 2026-12-08</p>
 <h2 id="semantic-versioning">Semantic versioning<a class="headerlink" href="#semantic-versioning" title="Permanent link">&para;</a></h2>
 <p>Fission follows <strong>SemVer</strong> (<code>MAJOR.MINOR.PATCH</code>), including during <strong><code>0.y.z</code></strong>:</p>
 <ul>
@@ -1807,6 +1907,92 @@
 <li><strong><code>PATCH</code></strong>: Bug fixes and internal refactors that do not change outward contracts.</li>
 </ul>
 <p>While in <code>0.x</code>, <strong>minor releases may still introduce significant behavior changes</strong> if they are flagged in release notes and evaluation docs; patch releases should remain low-risk.</p>
+<h2 id="bump-rule">Bump rule<a class="headerlink" href="#bump-rule" title="Permanent link">&para;</a></h2>
+<p>The version of a release is set by the largest change merged since the
+previous tag:</p>
+<table>
+<thead>
+<tr>
+<th>A PR since the previous tag</th>
+<th>Release notes section</th>
+<th>Minimum bump</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>labelled <code>risk:breaking</code>, or titled <code>type!: ...</code></td>
+<td>Breaking Changes</td>
+<td><code>MAJOR</code>, and only under the <a href="#deprecation-policy">deprecation policy</a>: the item was deprecated at least two minor releases and six months earlier</td>
+</tr>
+<tr>
+<td>labelled <code>enhancement</code>, or titled <code>feat: ...</code>: a new command, flag, JSON field or MCP tool</td>
+<td>New Capabilities</td>
+<td><code>MINOR</code></td>
+</tr>
+<tr>
+<td>anything else</td>
+<td>any other section</td>
+<td><code>PATCH</code></td>
+</tr>
+</tbody>
+</table>
+<p>The classification is the one the release notes use
+(<code>scripts/release/draft_notes.py</code>, the sections of <code>.github/release.yml</code>):
+the first matching label wins, a conventional title prefix decides only when
+no managed label is present, and a <code>type!:</code> title is a breaking change
+whatever its labels. PRs the notes exclude (bot authors, <code>skip-changelog</code>,
+Release PRs) set no bump. <strong>Prepare Release PR</strong> refuses a version smaller
+than the minimum and names the PRs that force it. If a PR is misclassified,
+fix its label or title and re-run; do not pick a smaller version by hand.</p>
+<p>A pre-release follows the rule on its base version: <code>v1.1.0-rc.1</code> needs what
+<code>v1.1.0</code> needs, and after <code>v1.1.0-rc.1</code> the same changes allow <code>v1.1.0-rc.2</code>
+and <code>v1.1.0</code>. To see the minimum before dispatching, from a checkout with
+main and the tags fetched (<code>git fetch origin main --tags</code>):</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>python3<span class="w"> </span>scripts/release/draft_notes.py<span class="w"> </span>bump<span class="w"> </span>--target<span class="w"> </span>origin/main
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>python3<span class="w"> </span>scripts/release/draft_notes.py<span class="w"> </span>bump<span class="w"> </span>--target<span class="w"> </span>origin/main<span class="w"> </span>--version<span class="w"> </span>v1.0.1<span class="w">   </span><span class="c1"># exit 1 if too small</span>
+</span></code></pre></div>
+<p><code>--target</code> is the candidate commit (default <code>HEAD</code>, the local checkout, which
+need not be main). The previous tag is the nearest <code>v*</code> tag reachable from
+that commit (<code>git describe</code>), not counting pre-release tags unless
+<code>--version</code> is itself a pre-release; <code>--prev</code> overrides it. The PRs counted
+are those whose merge commits are in <code>previous..target</code>, read with <code>gh api</code>,
+the same range Prepare Release PR drafts the notes from.</p>
+<h2 id="cadence">Cadence<a class="headerlink" href="#cadence" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>P0 correctness fixes ship promptly as <code>PATCH</code> releases</strong> (<code>1.0.1</code>,
+  <code>1.0.2</code>, ...): a fix for wrong output, a false proof, a crash or a hang does
+  not wait for the next feature release.</li>
+<li><strong>Features ship in <code>MINOR</code> releases</strong> (<code>1.1.0</code>, ...), when the maintainer
+  cuts one.</li>
+</ul>
+<h3 id="maintenance-branch">Maintenance branch<a class="headerlink" href="#maintenance-branch" title="Permanent link">&para;</a></h3>
+<p>A <code>release/1.0.x</code> branch is created <strong>only when it is first needed</strong>: when a
+P0 fix must ship while main already holds a feature.</p>
+<p>Until then there is no maintenance branch, and every release is cut from main.
+<code>release-tag.yml</code> today accepts only the merge of a Release PR on main, on top
+of a candidate that is itself on main. A patch release therefore contains
+everything on main since the previous tag, and one feature merged since then
+makes the bump rule refuse a patch version. <strong>So while a patch batch is being
+cut, feature merges are held</strong>: nothing labelled <code>enhancement</code>, <code>risk:breaking</code>
+or titled <code>feat:</code> / <code>type!:</code> merges between the previous tag and the patch
+release's tag. Creating <code>release/1.0.x</code> means changing <code>prepare-release.yml</code>
+and <code>release-tag.yml</code> to accept it, documented here and in
+<a href="../RELEASE/"><code>docs/RELEASE.md</code></a> in the same PR.</p>
+<h2 id="additive-changes">Additive changes<a class="headerlink" href="#additive-changes" title="Permanent link">&para;</a></h2>
+<p>These are <code>MINOR</code> changes, not breaking ones, and clients must be written to
+tolerate them (both accepted by the owner on 2026-12-08):</p>
+<ol>
+<li><strong>A new error code.</strong> Adding an error code to the contract is a minor
+   change. A client must treat an error code it does not know as a generic
+   failure (fission-plugin-api RFC 0001, Q12). Removing or renaming a code, or
+   changing its meaning, is still breaking.</li>
+<li><strong>A new value of an open string field.</strong> Adding a value to an existing open
+   string field (for example <code>backend</code>, <code>reason</code>, <code>requirements</code>, or a future
+   <code>transport</code>) is a minor change. A client must treat a value it does not
+   know as unknown, not as an error (ADR 0025, Q4; PR #2135). Removing a
+   value, or changing what an existing value means, is still breaking.</li>
+</ol>
+<p>New JSON fields were already additive: clients must tolerate unknown keys.</p>
 <h2 id="deprecation-policy">Deprecation policy<a class="headerlink" href="#deprecation-policy" title="Permanent link">&para;</a></h2>
 <p>This covers everything the 1.0 promise covers: subcommands, their flags and
 argument syntax, exit codes, error codes, and the fields of <code>--contract v1</code>
@@ -1866,7 +2052,7 @@ change in the release notes (<a href="../CLI/#removed-before-10"><code>CLI.md</c
 <h2 id="branches">Branches<a class="headerlink" href="#branches" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong><code>main</code></strong> is the integration branch; tags are cut from commits that pass merge gates described in <a href="https://github.com/fission-systems/Fission/blob/main/CONTRIBUTING.md"><code>CONTRIBUTING.md</code></a>.</li>
-<li>Long-lived release branches are <strong>optional</strong>; if adopted later, document them here and in <a href="../RELEASE/"><code>docs/RELEASE.md</code></a>.</li>
+<li>There is no maintenance branch yet; <code>release/1.0.x</code> is created only when first needed (<a href="#maintenance-branch">Maintenance branch</a>). The <code>release/vX.Y.Z</code> branches <strong>Prepare Release PR</strong> pushes are the Release PRs' heads, not maintenance branches.</li>
 </ul>
 <h2 id="pre-releases">Pre-releases<a class="headerlink" href="#pre-releases" title="Permanent link">&para;</a></h2>
 <p>If you need <code>-alpha</code> / <code>-beta</code> suffixes, prefer <strong>GitHub prerelease</strong> toggles plus clear notes; keep tag names consistent with tooling expectations in <code>cd.yml</code>.</p>

@@ -2535,7 +2535,10 @@ and dispatches, and never changes the run's result.</p>
    <code>release/vX.Y.Z</code>. Re-running it for the same version updates that branch
    and PR in place; it never opens a second one, never force-pushes, and keeps
    the notes' maintainer blocks. <code>dry_run</code> only writes the draft into the run
-   summary. It never tags or publishes.
+   summary. It never tags or publishes. It refuses, dry run included, a
+   version smaller than the PRs since the previous tag allow, naming the PRs
+   that force the bump (<a href="../VERSIONING/#bump-rule">bump rule</a>;
+   <code>python3 scripts/release/draft_notes.py bump</code> prints the minimum).
 2. <strong>Start CI on the PR.</strong> GitHub does not start workflows for a PR or push
    made with <code>GITHUB_TOKEN</code>, so the required checks do not appear on their
    own. This repository also has "Allow GitHub Actions to create and approve
