@@ -59,6 +59,7 @@ const COVERED: &[&str] = &[
     "script",
     "search",
     "similar",
+    "skill",
     "types",
     "whatis",
 ];
@@ -413,6 +414,23 @@ fn every_contract_command_has_a_typed_payload() {
     for command in COVERED {
         assert!(typed.contains(command), "`{command}` is not typed");
     }
+}
+
+#[test]
+fn skill() {
+    let scratch = Scratch::new("skill");
+    let dir = scratch.path("skills");
+    let installed = check("skill", &["skill", "--install", "--dir", &dir, "--json"]);
+    assert_eq!(installed["targets"][0]["status"], "installed");
+    let unchanged = check("skill", &["skill", "--install", "--dir", &dir, "--json"]);
+    assert_eq!(unchanged["targets"][0]["status"], "unchanged");
+    std::fs::write(scratch.path("skills/fission/SKILL.md"), "edited\n").unwrap();
+    let skipped = check(
+        "skill",
+        &["skill", "--install", "--dir", &dir, "--dry-run", "--json"],
+    );
+    assert_eq!(skipped["targets"][0]["status"], "skipped");
+    assert_eq!(skipped["warnings"][0]["code"], "skill_differs");
 }
 
 #[test]

@@ -465,6 +465,12 @@ Windows uses the Win32 debug API for x86-64 processes and for 32-bit x86 process
 under WOW64. It is the `windows_native_debugger` build feature, on by default in
 release builds; a build without default features leaves it out. Check
 `debug capabilities` on the installed build for operation-level availability.
+On Linux, register reads, software breakpoints and every operation that takes a
+stop (launch, continue, single-step, event polling) are implemented for x86-64
+hosts only. On other Linux hosts (for example AArch64) the report lists them as
+`unsupported` with reason `native_debugger_not_implemented`, and each is refused
+with that reason before a child is started or the target is resumed or written.
+Attach, detach, memory access and module lists work there.
 
 Linux launch starts
 the child with `PTRACE_TRACEME` and returns at the exec stop, before the target
@@ -2016,6 +2022,47 @@ guide that matches the version it is about to drive. A unit test checks every
 nested subcommands, flags) and every error code it names against the registry,
 so a renamed flag fails CI instead of an agent's session.
 
+### Installing the guide for coding agents (`skill --install`)
+
+```bash
+fission_cli skill --install                        # every agent found in your home directory
+fission_cli skill --install --dry-run              # print the paths, write nothing
+fission_cli skill --install --dir .claude/skills   # DIR/fission/SKILL.md instead
+fission_cli skill --install --force                # also replace a SKILL.md that differs
+fission_cli --contract v1 skill --install --json
+```
+
+`--install` writes the same bytes `fission_cli skill` prints as
+`fission/SKILL.md` in the user skill directory of each coding agent present on
+the machine. Nothing is downloaded. An agent counts as present when its own
+home directory exists:
+
+| Agent | Present when | Installs to | Source (checked 2026-12-08) |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude` | `~/.claude/skills/fission/SKILL.md` | [Skills](https://code.claude.com/docs/en/skills), "Personal" |
+| Codex | `$CODEX_HOME` (default `~/.codex`) | `~/.agents/skills/fission/SKILL.md` | [Skills](https://developers.openai.com/codex/skills), "USER" (`$HOME/.agents/skills`) |
+| OpenCode | `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`) | `<that dir>/skills/fission/SKILL.md` | [Skills](https://opencode.ai/docs/skills), "Global" |
+
+OpenCode also reads `~/.claude/skills` and `~/.agents/skills`, so with several
+agents installed it sees the same guide more than once; the copies are
+identical. With no agent found and no `--dir`, the command is a usage error
+(exit 2, `usage_error`). `--dir DIR` installs into `DIR/fission/SKILL.md` only
+(for example a project's `.claude/skills` or `.agents/skills`), creating
+directories as needed. `--dir`, `--dry-run`, `--force` and `--json` need
+`--install`.
+
+Each target is reported as `installed`, `unchanged` (already this build's
+guide, not rewritten) or `skipped (differs)`: a file that differs from this
+build's guide, such as a local edit or another version's guide, is never
+replaced without `--force`. A skip is not a failure (exit 0); under
+`--json` the row says `"status": "skipped"` with `"previous": "differs"`, and
+a `skill_differs` warning reaches the envelope's `warnings`. With
+`--dry-run`, each status is what a real run would do and nothing is written.
+The `--json` payload is `{dry_run, force, skill, bytes, targets: [{agent,
+path, previous, status}], warnings}`; `agent` is `claude-code`, `codex`,
+`opencode`, or null for `--dir`. Schema: `fission_cli schema skill`
+([`cli-skill-data.v1.schema.json`](schemas/cli-skill-data.v1.schema.json)).
+
 ## MCP server (`mcp`)
 
 ```bash
@@ -2109,8 +2156,8 @@ the copy matches). Design:
 For AI agents and scripts that must branch on the result without parsing human
 text. Combine `--contract v1` (or `FISSION_CONTRACT=v1`) with the
 command's `--json` flag. `debug session --interactive` has a separate JSON
-Lines protocol, `schema` and `skill` return their own documents, and `mcp`
-is a JSON-RPC server that sets the contract on each call it makes. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
+Lines protocol, `schema` and plain `skill` return their own documents
+(`skill --install --json` is a contract command), and `mcp` is a JSON-RPC server that sets the contract on each call it makes. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
 
 ```bash
 fission_cli --contract v1 list app.exe --json

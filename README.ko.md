@@ -5,9 +5,9 @@
   <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
 </picture>
 
-**에이전트와 스크립트를 위해 만든 디컴파일러 CLI.**
+**에이전트와 스크립트를 위해 만든 바이너리 분석 툴킷.**
 
-ELF·PE·Mach-O를 C로 · 버전 관리되는 JSON 계약과 MCP 서버 · 실행해서 검사한 출력
+ELF·PE·Mach-O · 디스어셈블, 디컴파일, 에뮬레이션, 퍼징, 검증 · 버전 관리되는 JSON 계약과 MCP 서버
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
@@ -27,9 +27,12 @@ ELF·PE·Mach-O를 C로 · 버전 관리되는 JSON 계약과 MCP 서버 · 실�
 
 ---
 
-Fission은 ELF, PE, Mach-O 바이너리를 C로 디컴파일합니다. 기계어는 Ghidra의
-Sleigh 프로세서 명세로 lift하고, 그 이후(IR, 타입 복원, 제어 흐름 구조화,
-C 출력)는 모두 Fission 자체의 Rust 코드가 처리합니다. 주 인터페이스는
+Fission은 ELF, PE, Mach-O 바이너리를 분석합니다. 기계어는 Ghidra의 Sleigh
+프로세서 명세로 lift하고, 그 이후는 모두 Fission 자체의 Rust 코드가
+처리합니다. 디스어셈블리, 상호 참조와 호출 그래프, 함수 식별과 타입 복원,
+C 디컴파일러, 함수 하나나 프로그램 전체를 샌드박스에서 실행하는 에뮬레이터,
+커버리지 기반 퍼징, 그리고 디컴파일한 C를 기계어와 대조해 검사하는 `verify`가
+여기에 들어갑니다. 주 인터페이스는
 `fission_cli` 명령줄이며, 에이전트와 스크립트를 위한 버전 관리되는 JSON 계약을
 제공합니다. 네이티브 데스크톱 GUI는 의도적으로 두지 않습니다.
 [Fission Studio](https://studio.fission-systems.dev)는 같은 엔진을 WebAssembly로
@@ -57,8 +60,8 @@ Remotion으로 애니메이션만 입혔습니다. 다시 입력하거나 편집
   보고합니다([동작 방식](https://fission-systems.dev/blog/checking-a-decompiler-by-running-it.html)).
 - **자체 Rust 파이프라인.** Sleigh 프로세서 명세는 데이터로 읽고, lift 이후는
   모두 Fission 자체 코드입니다. Ghidra를 실행하지 않습니다.
-- **디컴파일러 그 이상.** 디스어셈블리, 상호 참조, 호출 그래프, 패치, 스크립팅,
-  에뮬레이터 샌드박스, 디버거, 그리고 실행 취소·다시 실행을 지원하는 분석
+- **분석 흐름 전체.** 디스어셈블리, 상호 참조, 호출 그래프, 패치, 스크립팅,
+  에뮬레이터 샌드박스, 퍼저, 디버거, 그리고 실행 취소·다시 실행을 지원하는 분석
   프로젝트(이름, 시그니처, 메모).
 - **어디서나 실행됩니다.** Linux, macOS, Windows, Android(Termux), 그리고
   브라우저. Homebrew, deb/rpm, Nix, Cargo, 설치 스크립트로 설치합니다.

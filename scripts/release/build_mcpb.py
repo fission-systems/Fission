@@ -38,9 +38,10 @@ SERVER_NAME = "io.github.fission-systems/fission"
 ASSET = "fission-mcp.mcpb"
 SCHEMA = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
 # The registry caps `description` at 100 characters.
-SHORT = "Decompile ELF, PE and Mach-O binaries to C, and check the result by running it."
+SHORT = "Binary analysis for ELF, PE and Mach-O: disassemble, decompile to C, emulate, and verify by running."
 LONG = (
-    "Fission is an open-source decompiler written in Rust. This extension runs "
+    "Fission is an open-source binary analysis toolkit written in Rust, with a "
+    "decompiler to C. This extension runs "
     "`fission_cli mcp`, which gives an agent the CLI's production commands as "
     "tools: info, list_functions, decompile, xrefs, verify, disassemble, strings, "
     "search and more, plus call, sandbox and fuzz, which run guest code only in "

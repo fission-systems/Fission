@@ -220,7 +220,9 @@ fn unsigned_mod_mask_recognition_collapses_to_percent() {
         Default::default(),
     );
     normalize_stmt(&mut stmt);
-    assert_eq!(print_dir_stmt(&stmt), "return uVar1 % 4;");
+    // `uVar1` carries no type at this level; `%` reads its operand's
+    // signedness, so the rewrite states the unsigned view the mask had.
+    assert_eq!(print_dir_stmt(&stmt), "return (uint)uVar1 % 4;");
 }
 
 #[test]
@@ -244,7 +246,7 @@ fn unsigned_div_shift_recognition_collapses_to_div() {
         Default::default(),
     );
     normalize_stmt(&mut stmt);
-    assert_eq!(print_dir_stmt(&stmt), "return uVar1 / 4;");
+    assert_eq!(print_dir_stmt(&stmt), "return (uint)uVar1 / 4;");
 }
 
 #[test]

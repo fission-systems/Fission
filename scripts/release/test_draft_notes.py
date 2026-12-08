@@ -1,8 +1,12 @@
+import contextlib
 import copy
+import io
 import json
+import tempfile
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import draft_notes
 
@@ -223,6 +227,125 @@ class RerunTests(unittest.TestCase):
                 "version": "1.2.0",
             },
         )
+
+
+def pr(number: int, title: str, labels: tuple[str, ...] = ()) -> dict:
+    return {"author": "m", "body": "", "labels": list(labels), "number": number, "title": title}
+
+
+def since(previous: str, *prs: dict) -> dict:
+    return {"previous_tag": previous, "target_sha": "0" * 40, "pull_requests": list(prs)}
+
+
+class BumpTests(unittest.TestCase):
+    """docs/VERSIONING.md, "Bump rule": the version is at least the largest
+    change since the previous tag."""
+
+    FIX = pr(201, "fix(loader): keep the last section")
+    PERF = pr(202, "perf: one fewer pass", ("type:performance",))
+
+    def assertRefused(self, data: dict, version: str) -> str:
+        with self.assertRaises(SystemExit) as caught:
+            draft_notes.check_version(data, version)
+        return str(caught.exception)
+
+    def test_a_feat_pr_forces_at_least_minor(self):
+        data = since("v1.0.0", self.FIX, pr(203, "feat(cli): add --since"), self.PERF)
+        self.assertEqual(draft_notes.required_bump(data)[0], "minor")
+        self.assertRefused(data, "v1.0.1")
+        draft_notes.check_version(data, "v1.1.0")
+        draft_notes.check_version(data, "v2.0.0")
+        # The `enhancement` label forces it too, whatever the title says.
+        labelled = since("v1.0.0", pr(204, "cli: a languages command", ("enhancement",)))
+        self.assertEqual(draft_notes.required_bump(labelled)[0], "minor")
+
+    def test_a_breaking_pr_forces_major(self):
+        data = since("v1.4.2", self.FIX, pr(205, "cli: rename --json-out", ("risk:breaking",)))
+        self.assertEqual(draft_notes.required_bump(data)[0], "major")
+        self.assertRefused(data, "v1.5.0")
+        draft_notes.check_version(data, "v2.0.0")
+        # `type!:` is breaking even when a lower section's label is present.
+        bang = since("v1.4.2", pr(206, "fix(cli)!: exit 2 on a bad address", ("bug",)))
+        self.assertEqual(draft_notes.required_bump(bang)[0], "major")
+        self.assertIn("#206 fix(cli)!: exit 2", self.assertRefused(bang, "v1.4.3"))
+        # Before 1.0 a breaking change needs only a minor bump.
+        self.assertEqual(draft_notes.minimum_version("v0.8.0", "major"), (0, 9, 0))
+
+    def test_patch_only_allows_patch(self):
+        data = since("v1.0.0", self.FIX, self.PERF, pr(207, "docs: typo"), pr(208, "untitled"))
+        self.assertEqual(draft_notes.required_bump(data), ("patch", []))
+        draft_notes.check_version(data, "v1.0.1")
+        draft_notes.check_version(data, "1.0.1-rc.1")
+        # Not newer than the previous tag is still refused.
+        self.assertRefused(data, "v1.0.0")
+        # A feature from a bot or under skip-changelog is not in the notes and
+        # forces nothing.
+        hidden = since(
+            "v1.0.0",
+            dict(pr(209, "feat: bump serde"), author="dependabot[bot]"),
+            pr(210, "feat: internal knob", ("skip-changelog",)),
+        )
+        self.assertEqual(draft_notes.required_bump(hidden), ("patch", []))
+
+    def test_a_too_small_request_is_refused_naming_the_prs(self):
+        data = since(
+            "v1.0.0",
+            self.FIX,
+            pr(211, "feat(mcp): a disasm tool"),
+            pr(212, "cli: a --since flag", ("enhancement",)),
+        )
+        message = self.assertRefused(data, "v1.0.1")
+        self.assertIn("refusing v1.0.1", message)
+        self.assertIn("Minimum bump from v1.0.0: minor (v1.1.0 or later).", message)
+        self.assertIn("#211 feat(mcp): a disasm tool (New Capabilities)", message)
+        self.assertIn("#212 cli: a --since flag (New Capabilities)", message)
+        self.assertNotIn("#201", message)
+        # A pre-release follows the rule on its base version.
+        self.assertIn("refusing v1.0.1-rc.1", self.assertRefused(data, "v1.0.1-rc.1"))
+        draft_notes.check_version(data, "v1.1.0-rc.1")
+        # After v1.1.0-rc.1 the same changes allow v1.1.0 itself.
+        draft_notes.check_version(dict(data, previous_tag="v1.1.0-rc.1"), "v1.1.0-rc.2")
+        draft_notes.check_version(dict(data, previous_tag="v1.1.0-rc.1"), "v1.1.0")
+
+    def test_the_bump_command_reads_collected_json(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        scratch = Path(tmp.name) / "prs.json"
+        scratch.write_text(json.dumps(since("v1.0.0", pr(213, "feat: x"))), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(draft_notes.main(["bump", "--data", str(scratch)]), 0)
+        self.assertIn("Minimum bump from v1.0.0: minor (v1.1.0 or later).", out.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(
+                draft_notes.main(["bump", "--data", str(scratch), "--version", "v1.0.1"]), 1
+            )
+        self.assertIn("#213 feat: x", err.getvalue())
+
+    def test_draft_refuses_a_too_small_version_before_writing_anything(self):
+        # prepare-release.yml runs `draft`; collect() is the only network step.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        outputs = {
+            "--out": out / "notes.md",
+            "--data-out": out / "prs.json",
+            "--pr-body-out": out / "pr-body.md",
+            "--candidate-out": out / "release-candidate.json",
+        }
+        argv = ["draft", "--prev", "v1.0.0", "--target", "0" * 40]
+        for flag, path in outputs.items():
+            argv += [flag, str(path)]
+        data = since("v1.0.0", self.FIX, pr(214, "feat(cli): add --since"))
+        with mock.patch.object(draft_notes, "collect", return_value=data):
+            with self.assertRaises(SystemExit) as caught:
+                draft_notes.main([*argv, "--version", "v1.0.1"])
+            message = str(caught.exception)
+            self.assertIn("refusing v1.0.1", message)
+            self.assertIn("#214 feat(cli): add --since (New Capabilities)", message)
+            self.assertEqual([p.name for p in outputs.values() if p.exists()], [])
+            # Positive control: the allowed version writes all four.
+            self.assertEqual(draft_notes.main([*argv, "--version", "v1.1.0"]), 0)
+            self.assertEqual([p.name for p in outputs.values() if not p.exists()], [])
 
 
 class ReleaseYmlTests(unittest.TestCase):

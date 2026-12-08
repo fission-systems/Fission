@@ -417,6 +417,7 @@ impl<'a> PreviewBuilder<'a> {
             call_argument_merges: super::state::CallArgumentMergePlan::default(),
             call_result_bindings: HashMap::default(),
             call_result_types: HashMap::default(),
+            call_result_carriers: HashMap::default(),
             selector_representatives: BuilderCacheMap::default(),
             current_lowering_site: None,
             instruction_loops: HashMap::default(),
