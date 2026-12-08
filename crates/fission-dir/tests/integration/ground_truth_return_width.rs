@@ -22,7 +22,7 @@ use fission_midend_core::ir::NirType;
 use fission_static::analysis::decomp::facts::FactStore;
 use std::path::PathBuf;
 
-const RUNS: usize = 256;
+pub(crate) const RUNS: usize = 256;
 const FIXTURES: [&str; 2] = ["return_width_x64_o2.elf", "return_width_a64_o2.elf"];
 
 const INT: NirType = NirType::Int {
@@ -30,7 +30,11 @@ const INT: NirType = NirType::Int {
     signed: true,
 };
 
-fn check(fixture: &str, name: &str, edit: impl FnOnce(&mut PreHirHirPair)) -> GroundTruthReport {
+pub(crate) fn check(
+    fixture: &str,
+    name: &str,
+    edit: impl FnOnce(&mut PreHirHirPair),
+) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
@@ -144,5 +148,141 @@ fn a_correct_sub_word_return_written_to_the_low_byte_stays_equivalent() {
             }
             other => panic!("{fixture} either: expected agreement, got {other:?}"),
         }
+    }
+}
+
+const U8: NirType = NirType::Int {
+    bits: 8,
+    signed: false,
+};
+const I16: NirType = NirType::Int {
+    bits: 16,
+    signed: true,
+};
+const U64: NirType = NirType::Int {
+    bits: 64,
+    signed: false,
+};
+const U32: NirType = NirType::Int {
+    bits: 32,
+    signed: false,
+};
+
+fn set_param(pair: &mut PreHirHirPair, index: usize, ty: &NirType) {
+    pair.hir.params[index].ty = ty.clone();
+    pair.prehir.params[index].ty = ty.clone();
+}
+
+/// What the argument side must say about a tree that narrows a parameter the
+/// machine reads whole: never Equivalent, never a run count that hides it.
+fn assert_width_not_agreed(fixture: &str, what: &str, report: &GroundTruthReport) {
+    match &report.outcome {
+        VerifyOutcome::Equivalent { checked } => {
+            panic!("{fixture} {what}: a wrongly narrowed parameter agreed on {checked} runs")
+        }
+        VerifyOutcome::Diverged(_) => {}
+        VerifyOutcome::Inconclusive { reason } => assert!(
+            reason.contains("argument width is unresolved"),
+            "{fixture} {what}: {reason}"
+        ),
+        other => panic!("{fixture} {what}: unexpected {other:?}"),
+    }
+}
+
+/// The machine's argument registers are drawn without the tree's parameter
+/// types. `wide_pass` hands its 64-bit `x` back whole; a tree that calls `x` a
+/// `bool`, `u8` or `short` used to be handed a `bool`, `u8` or `short` in the
+/// machine's register too, so the two agreed. Now the machine's high half
+/// is the draw's, and the difference is a divergence.
+#[test]
+fn a_64_bit_parameter_narrowed_to_a_byte_or_bool_is_diverged() {
+    for fixture in FIXTURES {
+        for (what, ty) in [("u8", U8), ("i16", I16), ("bool", NirType::Bool)] {
+            // The source returns `u64`; the x86-64 tree prints `uint` (#2081),
+            // which is the return side's own gap, so the type is the source's.
+            let report = check(fixture, "wide_pass", |pair| {
+                set_param(pair, 0, &ty);
+                pair.hir.return_type = U64;
+                pair.prehir.return_type = U64;
+            });
+            assert!(
+                matches!(report.outcome, VerifyOutcome::Diverged(_)),
+                "{fixture} wide_pass x as {what}: {:?}",
+                report.outcome
+            );
+        }
+    }
+}
+
+/// `narrow_sum`'s `n` is a whole 32-bit word. The review probe narrowed it to
+/// `bool`/`u8`/`i16` and read Equivalent 256/256 on both targets. The bits
+/// that tell are 1..31 (8..31 for `u8`), which an ABI that extends a narrow
+/// argument defines as zero, so a difference there may be a callee that
+/// relies on the extension: the width is unresolved, not Equivalent.
+#[test]
+fn a_32_bit_parameter_narrowed_below_a_word_is_not_equivalent() {
+    for fixture in FIXTURES {
+        for (what, ty) in [("u8", U8), ("i16", I16), ("bool", NirType::Bool)] {
+            let report = check(fixture, "narrow_sum", |pair| set_param(pair, 1, &ty));
+            assert_width_not_agreed(fixture, &format!("narrow_sum n as {what}"), &report);
+        }
+    }
+}
+
+/// The negative controls: correct narrow signatures (`bool`, `unsigned char`,
+/// `short`) on a callee that does not read the bits the type does not have.
+/// AArch64 clang extends inside the callee; gcc does on x86-64. The AArch64
+/// trees come out wide (`uint`) and are given the source's parameter types.
+#[test]
+fn correct_narrow_parameters_stay_equivalent() {
+    let cases: [(&str, &[NirType]); 3] = [
+        ("sel", &[NirType::Bool, U32]),
+        ("lt_u8", &[U8, U8]),
+        ("lt_i16", &[I16, I16]),
+    ];
+    for (name, tys) in cases {
+        for (fixture, retype) in [
+            ("return_width_a64_o2.elf", true),
+            ("return_width_gcc_x64_o2.elf", false),
+        ] {
+            // The AArch64 tree of `lt_i16` zero-extends one operand
+            // (`(ushort)param_1`) where the source sign-extends: a body
+            // defect of its own, not what is checked here.
+            if name == "lt_i16" && retype {
+                continue;
+            }
+            let report = check(fixture, name, |pair| {
+                if retype {
+                    for (i, ty) in tys.iter().enumerate() {
+                        set_param(pair, i, ty);
+                    }
+                }
+            });
+            match report.outcome {
+                VerifyOutcome::Equivalent { checked } => {
+                    assert_eq!(checked, RUNS, "{fixture} {name}")
+                }
+                other => panic!("{fixture} {name}: correct narrow signature, got {other:?}"),
+            }
+        }
+    }
+}
+
+/// clang on x86-64 reads a narrow argument's bits 8..31 (`testl %edi,%edi`
+/// for a bool), trusting the caller's extension. A run that leaves those
+/// bits as the caller had them may differ from the correct `u8` tree, and
+/// that must not be a divergence.
+#[test]
+fn a_callee_relying_on_the_callers_extension_is_not_diverged() {
+    let report = check("return_width_x64_o2.elf", "sel", |pair| {
+        set_param(pair, 0, &NirType::Bool);
+        set_param(pair, 1, &U32);
+    });
+    match &report.outcome {
+        VerifyOutcome::Equivalent { .. } => {}
+        VerifyOutcome::Inconclusive { reason } => {
+            assert!(reason.contains("argument width is unresolved"), "{reason}")
+        }
+        other => panic!("a correct u8 tree over an extension-relying callee: {other:?}"),
     }
 }
