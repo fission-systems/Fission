@@ -846,7 +846,7 @@ impl<'a> PreviewBuilder<'a> {
     /// rather than unique. Offsets cannot stand in for this -- a PIE image
     /// maps sections from a low base, so `is_mapped_global` is true of the
     /// runtime's own unique offsets too.
-    fn pcode_uses_runtime_space_numbering(&self) -> bool {
+    pub(in crate::midend::builder) fn pcode_uses_runtime_space_numbering(&self) -> bool {
         if let Some(known) = self.runtime_space_numbering.get() {
             return known;
         }
@@ -862,6 +862,28 @@ impl<'a> PreviewBuilder<'a> {
         });
         self.runtime_space_numbering.set(Some(runtime));
         runtime
+    }
+
+    /// Whether `vn` is storage nothing outside this function sees: a
+    /// register, or a temporary in this function's own space numbering
+    /// ([`Self::pcode_uses_runtime_space_numbering`]). Not memory: SLEIGH
+    /// lifts a directly addressed global (`mov [0x404000], ecx`) to a
+    /// varnode in RAM, space 3 in the runtime numbering, which the legacy
+    /// numbering uses for temporaries.
+    pub(in crate::midend::builder) fn is_scratch_varnode(&self, vn: &Varnode) -> bool {
+        if vn.is_constant {
+            return false;
+        }
+        if self.pcode_uses_runtime_space_numbering() {
+            matches!(
+                vn.space_id,
+                RUST_SLEIGH_UNIQUE_SPACE_ID
+                    | RUST_SLEIGH_REGISTER_SPACE_ID
+                    | RUST_SLEIGH_ALT_REGISTER_SPACE_ID
+            )
+        } else {
+            matches!(vn.space_id, UNIQUE_SPACE_ID | REGISTER_SPACE_ID)
+        }
     }
 
     fn output_is_read_by_phi(&mut self, block_idx: Option<usize>, op_idx: usize) -> bool {

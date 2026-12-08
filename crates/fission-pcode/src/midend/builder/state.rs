@@ -250,12 +250,17 @@ pub(crate) struct PreviewBuilder<'a> {
     /// available only when CFG propagation proves every reachable stack
     /// adjustment and join.
     pub(crate) rsp_frame_coordinate_table: Option<HashMap<LoweringSite, i64>>,
-    /// Past the entry block, how far the stack pointer has moved since its
-    /// block began, at each op where that is proven. See
-    /// `entry_analysis::infer_block_stack_pointer_deltas`.
+    /// Past the entry block, the stack pointer's coordinate at each op where
+    /// the walk has one, and in the entry block where it rests on an assumed
+    /// pop. See `entry_analysis::infer_block_stack_pointer_table`.
     pub(crate) block_stack_pointer_deltas: HashMap<LoweringSite, i64>,
+    /// The sites of `block_stack_pointer_deltas` whose coordinate rests on a
+    /// call's pop the walk assumed: named from it, not proven. See
+    /// `entry_analysis::BlockStackPointerTable`.
+    pub(crate) stack_pointer_assumed_sites: HashSet<LoweringSite>,
     /// Blocks two predecessors reach with the stack pointer proven at
-    /// different depths. See `entry_analysis::BlockStackPointerTable`.
+    /// different depths, and the blocks past them. See
+    /// `entry_analysis::BlockStackPointerTable`.
     pub(crate) stack_pointer_join_conflicts: HashSet<usize>,
     /// Whether the frame pointer holds this function's frame wherever it is
     /// read, so `[ebp+k]` names a frame slot. See

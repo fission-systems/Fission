@@ -452,6 +452,7 @@ impl<'a> PreviewBuilder<'a> {
             rsp_prologue_delta_table,
             rsp_frame_coordinate_table,
             block_stack_pointer_deltas: block_stack_pointer_table.deltas,
+            stack_pointer_assumed_sites: block_stack_pointer_table.assumed,
             stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
             frame_pointer_holds_frame,
             linear_exit_cache: BuilderCacheMap::default(),
