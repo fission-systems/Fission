@@ -11,6 +11,15 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 
 ## Release-readiness grid
 
+**v1.0.0 (release merge `83372f941`, #2129, tag not yet cut), assessed 2026-12-08: FAIL to tag as is** ([#1121 comment](https://github.com/fission-systems/Fission/issues/1121#issuecomment-7502123844)).
+- **Built and re-run on `83372f941`:** P0 #2112 is present. The 7 reproducers hit the 20 s cap, and x64_and3 `--all` refuses 442 of 502 functions and exits 0. Over all 113 repository test binaries, 7,102 functions are refused in 16 binaries. The fix, #2117, is verified and open.
+- **Release notes:** "Known limitations" says it lists the open semantic defects, but it leaves out the 16 open confirmed QA issues, including #2112 and the verify false-equivalent #2032. The drafter only picks up labelled issues, and these issues have no labels.
+- **CI Heavy on `83372f941` is red:**
+  - Win32 TTD `stdout_cursor_tests` use a step count that depends on the host path (#2086).
+  - `coverage_summary.py` rejects the lcov file.
+- **Unchanged against a3c27a91:** corpus 0 of 3,027, reproducers 0 of 186, negative controls 42/44.
+- **MCP host-file guards:** verified.
+
 | area | grade | basis |
 |---|---|---|
 | Build & CI | **FAIL** (from 2026-12-07) | All non-skipped checks on `d45bb4e0` are green: Linux core 1/2 and 2/2, extras, macOS, lint, wasm, verify-gate, decomp-corpus, CLI smoke and security. The local quick-release build was clean. On `main` 50900773, CI Fast Gate is green on both the push and the merge queue. On the current `main` e6942daa (#1925), 40 checks have passed and 0 failed so far, with 3 still running when this was written. The only red checks are the `free-model-draft.yml` dispatch (an automation job, not a gate). The last `ci-heavy` run is the 2026-12-06 nightly on 3342ab53, so no `ci-heavy` result exists for 50900773. A release tag needs one on the exact SHA (`release-tag.yml`). The merge queue is also blocked intermittently by the macOS debugger flake #2000; its fix, #2033, needs macOS and was not run here. Code review of 9d5a7bb5 found one logic gap, posted on the PR: a handler that returns through `sigreturn` restores the registers, so on the dropped-step path it would be classified as "signal not delivered", and its second breakpoint hit would be lost. That is predicted from the code, not observed. **2026-12-07:** the scheduled CI Heavy Validation is red on `main` de631af0 (#2086, [triage](https://github.com/fission-systems/Fission/issues/2086#issuecomment-7483607425)). Three causes: (1) two #2055 TTD tests seek to a hard-coded step 5,500, but the guest's exit step depends on the host path length given as argv[0] (4,885 at 1 byte, 5,623 at 126), so they fail on the Windows runner; (2) RUSTSEC-2026-0649/0650 against `serde_json` 1.0.150, which is not exploitable with the workspace's default features (the advisory payload parses; it overflows only with `raw_value` on); fixed by bumping to 1.0.157; (3) the coverage summary rejects the lcov (LF/DA mismatch in `fission-core/src/architecture.rs`), cause not established. |
