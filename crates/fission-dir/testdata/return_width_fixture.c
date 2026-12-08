@@ -17,6 +17,14 @@
  *   clang --target=aarch64-linux-gnu -O2 -ffreestanding -fno-inline -fno-pic \
  *     -nostdlib -static -fuse-ld=lld -Wl,--build-id=none -Wl,-e,_start \
  *     -o return_width_a64_o2.elf return_width_fixture.c
+ *
+ * and, for the narrow-parameter controls (GCC Ubuntu 13.3.0-6ubuntu2~24.04.1
+ * in the same image `fission-qa-clang18:noble`, linux/amd64 host; gcc extends
+ * a narrow argument itself, clang on x86-64 relies on the caller doing it):
+ *
+ *   gcc -O2 -ffreestanding -fno-inline -fno-pic -no-pie -nostdlib -static \
+ *     -fno-asynchronous-unwind-tables -Wl,--build-id=none -Wl,-e,_start \
+ *     -o return_width_gcc_x64_o2.elf return_width_fixture.c
  */
 typedef unsigned long long u64;
 typedef unsigned int u32;
@@ -44,11 +52,23 @@ NI _Bool either(int a, int b) {
     return a > 7 && b < 3;
 }
 
+/* Narrow parameters (the argument side of #2073). A tree that narrows
+ * `narrow_sum`'s `n` or `wide_pass`'s `x` to `bool`/`u8`/`i16` must not agree:
+ * ground truth draws the machine's registers without looking at the tree's
+ * parameter types. These are the correct narrow functions (negative
+ * controls): the machine reads exactly the bits the type has. */
+NI u32 sel(_Bool c, u32 x) { return c ? x + 1 : x ^ 0x55u; }
+NI int lt_u8(unsigned char a, unsigned char b) { return a < b ? 7 : 9; }
+NI int lt_i16(short a, short b) { return a < b ? 7 : 9; }
+
 void _start(void) {
     volatile u64 g = wide_pass(1, 2);
     g = narrow_sum(3, 4);
     g = lt(1, 2);
     g = either(1, 2);
+    g = sel(1, 2);
+    g = lt_u8(1, 2);
+    g = lt_i16(1, 2);
     for (;;) {
     }
 }

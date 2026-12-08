@@ -1024,7 +1024,29 @@ fn run_ground_truth_suite(
     // Runs that ended Unknown because a step budget ran out on either side.
     let mut budget_unknown_runs = 0usize;
 
-    for run_idx in 0..planned_runs {
+    // A run that handed the machine unextended narrow arguments, and what
+    // the suite held before it: if it ends in a difference, that difference
+    // is withdrawn into an unresolved run (see `demote_unextended_run`).
+    let mut unextended_pending: Option<UnextendedRun> = None;
+    let mut unextended_ran = false;
+    let unextended_param = hir
+        .params
+        .iter()
+        .any(|p| crate::initial_state::is_extended_narrow(&p.ty));
+
+    for run_idx in 0..=planned_runs {
+        if let Some(pending) = unextended_pending.take() {
+            demote_unextended_run(
+                pending,
+                &mut divergences,
+                &mut witnesses,
+                &mut denominators,
+                &mut first_unknown,
+            );
+        }
+        if run_idx == planned_runs {
+            break;
+        }
         if divergences.len() >= MAX_REPORTED_DIVERGENCES {
             break;
         }
@@ -1036,12 +1058,27 @@ fn run_ground_truth_suite(
             break;
         }
         denominators.attempted_runs += 1;
+        if unextended_param
+            && matches!(suite, RunSuiteKind::SyntheticPlan(_))
+            && crate::initial_state::runs_unextended(run_idx as u32)
+        {
+            unextended_ran = true;
+            unextended_pending = Some(UnextendedRun {
+                denominators,
+                divergences: divergences.len(),
+                witnesses: witnesses.len(),
+            });
+        }
+        let unextended = unextended_pending.is_some();
 
         let (raw_slots, seed_opt, run_opt, state_opt, image_slice) = match suite {
             RunSuiteKind::SyntheticPlan(plan) => {
                 let state = InitialState::new(plan.seed, run_idx as u32);
                 let raw: Vec<u64> = (0..slot_count)
                     .map(|slot| match slots.iter().position(|&s| s == slot) {
+                        Some(i) if unextended => {
+                            state.argument_word_unextended(slot, &hir.params[i].ty, slot_bits)
+                        }
                         Some(i) => state.argument_word(slot, &hir.params[i].ty, slot_bits),
                         None => state.argument_word(slot, &NirType::Unknown, slot_bits),
                     })
@@ -1073,12 +1110,12 @@ fn run_ground_truth_suite(
         let args: Vec<i64> = slots
             .iter()
             .zip(&hir.params)
-            .map(|(&slot, p)| normalize(raw_slots.get(slot).copied().unwrap_or(0) as i64, &p.ty))
+            .map(|(&slot, p)| tree_argument(raw_slots.get(slot).copied().unwrap_or(0), &p.ty))
             .collect();
         let prehir_args: Vec<i64> = prehir_slots
             .iter()
             .zip(&prehir.params)
-            .map(|(&slot, p)| normalize(raw_slots.get(slot).copied().unwrap_or(0) as i64, &p.ty))
+            .map(|(&slot, p)| tree_argument(raw_slots.get(slot).copied().unwrap_or(0), &p.ty))
             .collect();
 
         let setup_res = match &state_opt {
@@ -2624,6 +2661,18 @@ fn run_ground_truth_suite(
                     .unwrap_or_default(),
             ),
         }
+    } else if unextended_param && matches!(suite, RunSuiteKind::SyntheticPlan(_)) && !unextended_ran
+    {
+        // A short plan (`--runs` small) can end before any run leaves a
+        // narrow argument's high bits as the caller had them; then nothing
+        // here could tell a narrowed parameter from a real one.
+        VerifyOutcome::Inconclusive {
+            reason: format!(
+                "the argument width is unresolved: the tree has a parameter narrower than 32 \
+                 bits and none of the {} planned runs left its high bits unextended",
+                denominators.planned_runs
+            ),
+        }
     } else {
         VerifyOutcome::Equivalent {
             checked: denominators.checked_runs,
@@ -3211,6 +3260,70 @@ fn param_slots<'a>(
             slots
         }
         _ => (0..count).collect(),
+    }
+}
+
+/// The register word `raw` as a tree parameter of type `ty` receives it, by
+/// C conversion: an integer is truncated to its width; a `bool` is the byte
+/// the ABI gives it (a byte compared with zero, as a callee that tests the
+/// whole byte does), so a byte the caller left at 2..255 is true.
+fn tree_argument(raw: u64, ty: &NirType) -> i64 {
+    match ty {
+        NirType::Bool => i64::from(raw & 0xff != 0),
+        _ => normalize(raw as i64, ty),
+    }
+}
+
+/// What the suite held before a run that handed the machine unextended
+/// narrow arguments, to withdraw that run's difference if it ends in one.
+struct UnextendedRun {
+    denominators: GroundTruthDenominators,
+    divergences: usize,
+    witnesses: usize,
+}
+
+/// A run whose narrow arguments carried unextended high bits ends in a
+/// difference: a tree that wrongly narrows a parameter the machine reads
+/// whole, and a callee that is right but relies on the caller extending a
+/// narrow argument to 32 bits (an x86-64 and AArch64 convention some
+/// toolchains assume, the ABI document does not promise), look the same.
+/// The difference is not called a divergence and the run is unresolved, so
+/// the function cannot be Equivalent on the strength of the extended runs
+/// alone. The runs that extend the arguments still decide Diverged.
+fn demote_unextended_run(
+    pending: UnextendedRun,
+    divergences: &mut Vec<Divergence>,
+    witnesses: &mut [ConcreteWitness],
+    denominators: &mut GroundTruthDenominators,
+    first_unknown: &mut Option<String>,
+) {
+    if divergences.len() == pending.divergences {
+        return;
+    }
+    let why = divergences
+        .get(pending.divergences)
+        .and_then(|d| d.detail.clone())
+        .unwrap_or_else(|| "the return value differed".to_string());
+    let msg = format!(
+        "with the high bits of a narrow argument left as the caller had them the machine and \
+         the tree differ ({why}); a tree that narrows a parameter the machine reads whole and a \
+         callee that relies on the caller's 32-bit extension are indistinguishable, so the \
+         argument width is unresolved"
+    );
+    divergences.truncate(pending.divergences);
+    *denominators = pending.denominators;
+    denominators.unknown_runs += 1;
+    first_unknown.get_or_insert_with(|| msg.clone());
+    for witness in witnesses.iter_mut().skip(pending.witnesses) {
+        if matches!(
+            witness.kind,
+            WitnessKind::Divergence | WitnessKind::AsymmetricFault
+        ) {
+            witness.kind = WitnessKind::Unknown;
+            witness.initial_state.admissibility = StateAdmissibility::Unknown;
+            witness.initial_state.admissibility_reasons = vec![msg.clone()];
+            witness.detail = Some(msg.clone());
+        }
     }
 }
 
