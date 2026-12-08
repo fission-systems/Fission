@@ -3883,4 +3883,174 @@ fn x86_32_load_through_ebp_used_as_an_ordinary_register_is_no_frame_slot() {
 
     let read = stored_to_global(&rendered, 0x404000);
     assert!(!rendered.contains("local_"), "{read}:\n{rendered}");
+    // The load reads through what `ebp` holds: `ecx`, directly or through
+    // an `ebp` the function sets from it.
+    let through_ecx = read.contains("ecx");
+    let through_ebp = read.contains("ebp")
+        && rendered
+            .lines()
+            .any(|line| line.trim_start().starts_with("ebp = ") && line.contains("ecx"));
+    assert!(through_ecx || through_ebp, "{read}:\n{rendered}");
+}
+
+/// `mov ebp, [ecx+4]; test ebp, ebp; jz out; loop: mov al, [ebp]; add ebp,
+/// 8; test al, al; jnz loop; mov eax, [ebp]; mov [global], eax`: `ebp` is an
+/// ordinary register, used as a load address, and its first value is itself
+/// loaded. The loop reads it through a merge with no binding of its own,
+/// which prints the register's name. Renaming the first write to a fresh
+/// temporary (the load-address-role rule: a name used as an address is not
+/// reused for a loaded integer) left that read with the caller's `ebp`.
+#[test]
+fn x86_32_register_loaded_before_a_loop_that_advances_it_keeps_its_name() {
+    let ebp = reg(0x14, 4);
+    let ecx = reg(0x4, 4);
+    let al = reg(0x0, 1);
+    let eax = reg(0x0, 4);
+    let ram = |address: u64| Varnode {
+        space_id: 3,
+        offset: address,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mut entry = x86_32_ops(
+        0x401000,
+        vec![
+            (
+                PcodeOpcode::IntAdd,
+                Some(uniq(0x6600, 4)),
+                vec![ecx.clone(), cst(4, 4)],
+            ),
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x17300, 4)),
+                vec![cst(3, 4), uniq(0x6600, 4)],
+            ),
+            (PcodeOpcode::Copy, Some(ebp.clone()), vec![uniq(0x17300, 4)]),
+        ],
+    );
+    entry.extend(x86_32_ops(
+        0x401003,
+        vec![
+            (
+                PcodeOpcode::IntEqual,
+                Some(uniq(0xd000, 1)),
+                vec![ebp.clone(), cst(0, 4)],
+            ),
+            (
+                PcodeOpcode::CBranch,
+                None,
+                vec![ram(0x401030), uniq(0xd000, 1)],
+            ),
+        ],
+    ));
+    let mut body = x86_32_ops(
+        0x401010,
+        vec![
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x17400, 1)),
+                vec![cst(3, 4), ebp.clone()],
+            ),
+            (PcodeOpcode::Copy, Some(al.clone()), vec![uniq(0x17400, 1)]),
+        ],
+    );
+    body.extend(x86_32_ops(
+        0x401012,
+        vec![(
+            PcodeOpcode::IntAdd,
+            Some(ebp.clone()),
+            vec![ebp.clone(), cst(8, 4)],
+        )],
+    ));
+    body.extend(x86_32_ops(
+        0x401015,
+        vec![
+            (
+                PcodeOpcode::IntNotEqual,
+                Some(uniq(0xd100, 1)),
+                vec![al, cst(0, 1)],
+            ),
+            (
+                PcodeOpcode::CBranch,
+                None,
+                vec![ram(0x401010), uniq(0xd100, 1)],
+            ),
+        ],
+    ));
+    let mut after = x86_32_ops(
+        0x401020,
+        vec![
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x17500, 4)),
+                vec![cst(3, 4), ebp.clone()],
+            ),
+            (PcodeOpcode::Copy, Some(eax.clone()), vec![uniq(0x17500, 4)]),
+        ],
+    );
+    after.extend(x86_32_store_global(0x401022, 0x404000, eax));
+    after.extend(x86_32_ops(
+        0x401028,
+        vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])],
+    ));
+    let out = x86_32_ops(0x401030, vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])]);
+    let mut blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: 0x401000,
+            successors: vec![3, 1],
+            ops: entry,
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![1, 2],
+            ops: body,
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401020,
+            successors: vec![],
+            ops: after,
+        },
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x401030,
+            successors: vec![],
+            ops: out,
+        },
+    ];
+    let mut seq = 0;
+    for block in &mut blocks {
+        for op in &mut block.ops {
+            op.seq_num = seq;
+            seq += 1;
+        }
+    }
+    let func = PcodeFunction { blocks };
+    let options = preview_options_for(CallingConvention::X86_32);
+    let rendered = render_mlil_preview_with_context(
+        &func,
+        "walker",
+        0x401000,
+        &options,
+        Some(&PreviewTypeContext::default()),
+    )
+    .expect("preview render should succeed");
+
+    // Whatever the loop and the final load read `ebp` through, the function
+    // sets it from the first load before the loop: no read of the caller's.
+    let reads_ebp = rendered
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("ebp = "))
+        .any(|line| {
+            line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|word| word == "ebp")
+        });
+    let sets_ebp_from_the_load = rendered.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("ebp = ") && !line.contains("ebp + ") && !line.contains("ebp) + ")
+    });
+    assert!(!reads_ebp || sets_ebp_from_the_load, "{rendered}");
 }

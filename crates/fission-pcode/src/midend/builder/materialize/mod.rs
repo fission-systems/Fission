@@ -1576,7 +1576,17 @@ impl<'a> PreviewBuilder<'a> {
         // isn't recognized as `Ptr` until later type inference), leaving the
         // loop's induction variable never reassigned -- an infinite loop at
         // runtime, not merely a readability regression.
+        //
+        // A definition that reaches a merge with no binding of its own
+        // (`MissingMergeBinding`) is in the same position: the merged read
+        // prints the register's name, not this definition's, so a fresh temp
+        // here leaves that read with the value from before it. Measured on an
+        // i686 `-O2` row: `mov ebp, [esi+4]` before a loop that advances
+        // `ebp` printed `p = *(esi + 4)` while the loop read `ebp`, the
+        // caller's value.
         if !lhs_name_is_proven_loop_carried
+            && replacement_plan.rejection_reason()
+                != Some(MaterializationRejectionReason::MissingMergeBinding)
             && self.materialized_lhs_conflicts_with_load_address_role(&lhs_name, &rhs)
         {
             lhs_name = self.bind_materialized_output_to_fresh_temp(
