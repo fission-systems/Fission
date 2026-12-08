@@ -1,6 +1,6 @@
 site_name: Fission
 site_url: https://docs.fission-systems.dev/
-site_description: A decompiler CLI for agents and scripts. ELF, PE and Mach-O to C, with a JSON contract and emulator-checked output.
+site_description: A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.
 repo_url: https://github.com/fission-systems/Fission
 repo_name: fission-systems/Fission
 
