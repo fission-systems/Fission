@@ -378,8 +378,13 @@ fission_cli --language ARM:LE:32:Cortex decomp blink.uf2 --addr 0x10000101
 
 `--base` without `--language`, `--entry` without `--base` or outside the image,
 and a headerless file given only `--language` each fail with what to add.
-Commands that load the file their own way (`sandbox`, `verify`, `call`, `db`,
-`script`, `debug`) warn that they ignore both flags.
+`sandbox`, `verify` and `call` load the file through the same path as `decomp`,
+so a raw image runs in Fission's emulator (a bare-metal environment, no operating
+system under it) and is verified as the bytes `decomp` shows. `verify` also puts
+the analysis database's decisions on the tree it checks, as `decomp` does
+(`--no-db` skips them); the oracle always runs the image as loaded. Commands that
+load the file their own way (`db`, `script`, `quotient`, `evidence`, `debug`) warn
+that they ignore both flags.
 
 ### Ask what something is
 
@@ -797,12 +802,13 @@ jump) is a harness failure; a call in the tree with no machine call
 instruction behind it, a global name shared by several objects, and 32-bit PE
 (callee-cleaned `__stdcall`) are reported unsupported.
 
-Outcomes: `equivalent` (every sample agreed), `diverged` (with the first
-difference), `unsupported` (the interpreter refused the body; the reason is
-kept), `harness` (every sample the interpreter could run failed in the
-emulator). A batch prints one JSON line per function and a summary of
-outcomes and the most common reasons on stderr. `unsupported` is not a pass:
-report its count next to the `diverged` count.
+Outcomes include `equivalent` when every planned sample agreed, `diverged`
+when a difference was found, and `inconclusive` when the tier has insufficient
+evidence, including agreement across only part of the planned samples.
+`unsupported` reports an interpreter or model limitation and `harness`
+reports a failed emulator setup or run. A batch prints one JSON line per
+function and a summary of outcomes and the most common reasons on stderr.
+Include the `unsupported` count alongside the `diverged` count.
 
 The `concrete` tier compares the pre-structuring tree with the printed one on
 boundary inputs, and `symbolic` asks the solver to prove them equivalent for
@@ -847,7 +853,7 @@ ground-truth tier.
 `--seed N` chooses the ground-truth tier's initial states (arguments,
 registers, memory); run `n` of a seed is always the same state, so a
 divergence is replayable from its seed and run. JSON output echoes `seed` and
-carries each tier's result as fields: `checked` (inputs that agreed),
+carries each tier's result as fields: `checked` (inputs compared by a sampled tier),
 `counterexamples` (each with `run`, `args`, `prehir_result`, `hir_result`,
 `emulator_result`, `detail`), `proved` for the symbolic tier, and `reason`.
 Single-function JSON keeps each tier's original string and puts the fields
@@ -861,7 +867,7 @@ what it rests on:
   `suspect_runs`, `asymmetric_fault_runs`, `unknown_runs` (with
   `abi_violation_runs` and `unjustified_frame_runs` among them), runs skipped
   because the interpreter or the emulator failed, `budget_stopped_runs`
-  (planned runs not attempted because the first 64 runs all exhausted a step
+  (planned runs not attempted because the first 66 runs all exhausted a step
   budget and nothing was checked; the verdict is then `inconclusive`, and
   `attempted_runs + budget_stopped_runs == planned_runs`), and
   `consistency_error` (`null` when every run sits in exactly one bucket).
@@ -976,13 +982,20 @@ its argument registers are recorded in `calls`, VALUE is returned, and every
 byte stored outside the function's frame is listed in `writes`. This executes
 the binary's code in the emulator; use it only on binaries you may run.
 
+`--host-files allow|deny` (also on `sandbox` and `fuzz`) decides whether the
+emulated program may open host files: `allow` (the default) lets it open any
+existing host path, which dynamic-loader library search relies on; `deny`
+leaves it only the binary itself and the files the command was explicitly given
+(`fuzz --file`, `sandbox --stdin-mock`). The MCP tools always pass `deny`. The ground-truth emulator that `verify` runs on always starts at `deny` (it never needs host files).
+`call` prints only its report on stdout: guest console output is not echoed.
+
 ## Fuzz Command
 
-`fuzz` is **experimental** and only in builds with the `fuzz` cargo feature
-(`cargo build -p fission-cli --release --features fuzz`); other builds parse
-it and answer that it is not compiled in. It searches for inputs that crash a
-function or a whole program, running every execution in the emulator, guided
-by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
+`fuzz` is **experimental**. It is in the default build (the `fuzz` cargo
+feature, on by default); a build with `--no-default-features` and without
+`--features fuzz` parses it and answers that it is not compiled in. It
+searches for inputs that crash a function or a whole program, running every
+execution in the emulator, guided by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
 
 ```sh
 fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json
@@ -2010,17 +2023,63 @@ fission_cli mcp
 fission_cli --resource-root /opt/fission/share/fission --no-db mcp
 ```
 
-Serves five commands to AI agents as a Model Context Protocol server: one
-JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
+Serves the CLI's production commands to AI agents as a Model Context Protocol
+server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
 2024-11-05 to 2025-11-25. It exits when stdin closes.
 
-| Tool | Arguments | Runs |
-|---|---|---|
-| `info` | `binary` | `info <binary> --json` |
-| `list_functions` | `binary` | `list <binary> --json` |
-| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` |
-| `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` |
-| `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` |
+Every `binary` argument is a path. Addresses are hex virtual addresses (`0x401230`).
+`--json` is always appended, so the last column is the command line a call becomes.
+
+| Tool | Arguments | Runs | Guards |
+|---|---|---|---|
+| `info` | `binary` | `info <binary> --json` | read-only |
+| `list_functions` | `binary` | `list <binary> --json` | read-only |
+| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` | read-only |
+| `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` | read-only |
+| `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` | read-only; ground truth runs in the emulator |
+| `disassemble` | `binary`, `address`, optional `function`, `count` | `disasm` | `count` at most 2000 |
+| `read_bytes` | `binary`, `address`, optional `count` | `hex` | `count` at most 65536 |
+| `strings` | `binary`, optional `min_len`, `contains`, `sections`, `xrefs`, `context` | `strings` | `min_len` defaults to 8; the command has no result limit |
+| `search` | `binary`, one of `bytes` / `text` / `value`, optional `value_size`, `sections`, `limit`, `xrefs` | `search` | `limit` at most 10000 |
+| `whatis` | `binary`, `address` | `whatis` | read-only |
+| `types` | `binary`, optional `source`, `name` | `types` | read-only |
+| `callgraph` | `binary`, optional `function` | `callgraph` | read-only |
+| `leads` | `binary`, optional `sinks`, `sources`, `no_default_sinks`, `no_default_sources`, `max_depth`, `max_flows`, `max_callers` | `leads` | depth, flows and callers capped |
+| `identify` | `binary`, optional `function` | `identify` | read-only |
+| `similar` | `binary`, optional `function`, `top`, `index` | `similar` | query only: no `update_index` |
+| `program_metadata` | `binary` | `inventory program-metadata` | no `output` |
+| `raw_pcode` | `binary`, `address`, optional `max_bytes`, `instruction_limit`, `continue_past_indirect` | `raw-pcode` | lift limits capped |
+| `pcode_stages` | `binary`, `address`, optional `max_bytes`, `instruction_limit`, `strict_indirect_stop` | `pcode-stages` | lift limits capped |
+| `api` | `name`, optional `bits32` | `api` | no binary |
+| `languages` | optional `processor` | `languages` | no binary |
+| `resources_status` | none | `resources status` | no binary |
+| `db_query` | `binary`, `query` (`show` / `history` / `diff`), `other` for `diff` | `db <binary> show/history/diff` | reads only: no edit subcommand |
+| `evidence_explain` | `binary`, `address`, `store` | `evidence explain` | reads an existing evidence file; `evidence import` is not a tool |
+| `call` | `binary`, one of `address` / `name`, optional `args`, `stub_calls`, `max_inst` | `call` | emulator only; `max_inst` at most 50,000,000 |
+| `sandbox` | `binary`, optional `args`, `stdin`, `max_inst`, `timeout_ms`, `taint`, `coverage`, `sym_explore`, `find`, `avoid`, `sym_max_steps` | `sandbox ... -- <args>` | emulator only; always runs with `max_inst` (default 10,000,000, at most 100,000,000) and `timeout_ms` (default 60,000, at most 600,000); no snapshot, trace, TTD, SRD or metrics file; the server strips the dynamic-loader variables from its children, so no host dynamic loader |
+| `fuzz` | `binary`, optional `address` / `name`, `args`, `stdin`, `file`, `argv`, `seed`, `execs`, `max_inst`, `max_len`, `dict`, `feedback`, `no_cmplog`, `stop_on_crash`, `snapshot_at`, `minimize_execs` | `fuzz` | emulator only; always runs with `execs` (default 20,000, at most 1,000,000), `max_inst` at most 1,000,000, `max_len` at most 65,536; no `out` directory and no `corpus` directory, so nothing is written on the host |
+| `patch` | `binary`, `address`, one of `bytes` / `nop`, optional `output` | `patch` | writes one new file at `output`, never overwrites (no `force`); without `output` it only reports |
+
+`call`, `sandbox` and `fuzz` run guest code only inside Fission's emulator, never
+natively; use them only on binaries you are allowed to execute. Through MCP
+the guest has no host filesystem access: the server always passes
+`--host-files=deny`, which is not a tool property, so a guest cannot read host
+files and return them in its output, and `verify`'s ground-truth emulator
+always runs with host files denied. The server also removes `FISSION_ENABLE_DYNLINK`,
+`FISSION_LD_SO`, `FISSION_LIB_PATH` and `FISSION_LAZY_BIND` from every tool
+child's environment, so an operator's dynamic-loader opt-ins never make a tool
+read host libraries. (On the plain CLI the default is `--host-files allow`, and
+those variables are operator opt-ins that read host files at image load.) A
+`fuzz` or `sandbox` call that outlives the call timeout below is stopped, so raise
+`FISSION_MCP_CALL_TIMEOUT_SECS` for a larger run. About 100,000 executions a
+second is typical for a small function.
+
+Not tools, by design: `debug` (native process control and stateful sessions),
+`script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`, `quotient`
+(experimental), `fid build` and `evidence import` (they write host files),
+the editing `db` subcommands, `inventory function-facts` and `preview-candidates`
+(batch writers), `nir-stats` and `pcode-topology` (developer telemetry), and the
+TTD record and replay options of `sandbox`.
 
 Each call runs `fission_cli --contract v1 <command> ... --json` as a child
 process and returns its envelope as the tool's text result, with `isError` set

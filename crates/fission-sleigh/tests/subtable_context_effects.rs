@@ -173,6 +173,39 @@ fn x86_64_evex_disp8_scaling_matches_llvm_mc() {
     }
 }
 
+/// EVEX.L'L = 11 is reserved for a memory operand (Intel SDM Vol. 2A, EVEX
+/// vector length: 11b raises #UD), and `evexDisp8N` (`ia.sinc`) has no row
+/// for `evexL=3`, so a memory form with L'L = 11 and EVEX.b = 0 matches no
+/// constructor. An operand such as
+/// `XmmReg2_m128_m32bcst: m128 is m128 & evexDisp8N { export m128; }` must
+/// resolve `evexDisp8N` like every other operand; replacing the constructor
+/// with its `m128` child skipped it and accepted these encodings.
+#[test]
+fn x86_64_evex_reserved_vector_length_memory_forms_are_refused() {
+    let frontend = RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 runtime");
+    // Memory forms whose EVEX P2 byte has L'L = 11 and b = 0.
+    let reserved: &[&[u8]] = &[
+        &[0x62, 0xe1, 0x24, 0x6f, 0x5a, 0x8e, 0xb5, 0xf8, 0xb4, 0x86],
+        &[0x62, 0x71, 0xae, 0xe6, 0xe6, 0x8d, 0xcd, 0xd8, 0xcf, 0x29],
+        &[
+            0x2e, 0x62, 0x83, 0x3c, 0x69, 0x66, 0x86, 0x1e, 0x4c, 0x9f, 0x40, 0x8f,
+        ],
+        &[0x2e, 0x62, 0xc5, 0x3c, 0xe8, 0x5d, 0x14, 0x0b],
+    ];
+    for bytes in reserved {
+        assert!(
+            frontend.decode_and_lift_with_len(bytes, 0x1000).is_err(),
+            "{bytes:02x?}: EVEX.L'L = 11 memory form lifted"
+        );
+    }
+    // The first encoding with L'L = 10 (512-bit) is valid and lifts whole.
+    let valid = [0x62, 0xe1, 0x24, 0x4f, 0x5a, 0x8e, 0xb5, 0xf8, 0xb4, 0x86];
+    let (_, len) = frontend
+        .decode_and_lift_with_len(&valid, 0x1000)
+        .expect("EVEX.L'L = 10 memory form lifts");
+    assert_eq!(len as usize, valid.len());
+}
+
 #[test]
 fn arm_blx_haddr24_subtable_globalset_commits_thumb_mode() {
     let frontend = RuntimeSleighFrontend::new_for_language("ARM8_le").expect("ARM8_le runtime");

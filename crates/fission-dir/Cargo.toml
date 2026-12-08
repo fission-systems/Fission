@@ -1,6 +1,6 @@
 [package]
 name = "fission-dir"
-version = "0.8.0"
+version = "1.0.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Internal verification tool: checks decompiler output against p-code with Fission's emulator and solver"
@@ -30,4 +30,5 @@ thiserror = "2.0"
 tracing = "0.1"
 
 [dev-dependencies]
+fission-core = { path = "../fission-core" }
 serde_json = "1.0"

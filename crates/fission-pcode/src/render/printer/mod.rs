@@ -307,7 +307,7 @@ impl<'a> PrintCtx<'a> {
         if !self.address_spelling?.hex.contains(&address)
             || (address >> 31 == 1)
             || address >> 63 != 0
-            || print_integer_const(value, ty) != value.to_string()
+            || print_const(value, ty) != value.to_string()
         {
             return None;
         }

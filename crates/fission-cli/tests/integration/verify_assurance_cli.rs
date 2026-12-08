@@ -4,6 +4,7 @@
 //! options reach the solver. Runs only the checked-in fixture, in the
 //! emulator.
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::process::Command;
 
 const GROUND_TRUTH: &str = concat!(
@@ -15,8 +16,56 @@ const GROUND_TRUTH: &str = concat!(
 /// paths, no loop, so the symbolic tier can decide it.
 const PICK: &str = "0x2014e0";
 
+#[test]
+fn verify_all_checks_the_same_discovered_functions_as_decomp_all() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-decompiler/testdata/fid_program_stripped.elf"
+    );
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+            .args(args)
+            .env("FISSION_BENCHMARK_NO_CACHE", "1")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .output()
+            .expect("run fission_cli");
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).expect("UTF-8 JSON")
+    };
+    let decompiled = run(&["decomp", fixture, "--all", "--json", "--no-db"]);
+    let verified = run(&["verify", fixture, "--all", "--tier", "concrete", "--json"]);
+    let targets = |rows: Vec<Value>| {
+        rows.into_iter()
+            .map(|row| {
+                let address = row["address"]
+                    .as_str()
+                    .expect("function address")
+                    .to_owned();
+                let name = row["name"].as_str().expect("function name").to_owned();
+                (address, name)
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let decompiled = targets(serde_json::from_str(&decompiled).expect("decomp JSON"));
+    let verified = targets(
+        verified
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("verify JSON line"))
+            .collect(),
+    );
+    assert!(
+        decompiled.len() > 1,
+        "fixture should exercise runtime discovery"
+    );
+    assert_eq!(verified, decompiled);
+}
+
 fn verify(extra: &[&str]) -> Value {
-    let mut argv = vec!["verify", GROUND_TRUTH, "--addr", PICK, "--name", "pick"];
+    verify_at(GROUND_TRUTH, PICK, "pick", extra)
+}
+
+fn verify_at(fixture: &str, address: &str, name: &str, extra: &[&str]) -> Value {
+    let mut argv = vec!["verify", fixture, "--addr", address, "--name", name];
     argv.extend(extra);
     argv.push("--json");
     let out = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
@@ -85,6 +134,8 @@ fn ground_truth_reports_its_run_accounting() {
     let body = verify(&["--tier", "ground-truth", "--runs", "5", "--seed", "11"]);
     let gt = &body["tiers"]["ground_truth"];
     let d = &gt["denominators"];
+    assert_eq!(gt["category"], "equivalent", "{gt}");
+    assert_eq!(gt["checked"], 5, "{gt}");
     assert_eq!(d["planned_runs"], 5, "{gt}");
     let n = |k: &str| d[k].as_u64().unwrap_or_else(|| panic!("{k}: {gt}"));
     assert!(n("attempted_runs") <= n("planned_runs"), "{gt}");
@@ -97,6 +148,54 @@ fn ground_truth_reports_its_run_accounting() {
     assert!(gt["assumptions"].is_array(), "{gt}");
     assert!(gt["native_admissible_divergences"].is_u64(), "{gt}");
     assert_eq!(body["seed"], 11);
+}
+
+#[test]
+fn incomplete_ground_truth_agreement_is_inconclusive() {
+    let body = verify_at(
+        GROUND_TRUTH,
+        "0x201470",
+        "sum_bytes",
+        &[
+            "--tier",
+            "ground-truth",
+            "--runs",
+            "64",
+            "--seed",
+            "11",
+            "--max-inst",
+            "4",
+        ],
+    );
+    let ground_truth = &body["tiers"]["ground_truth"];
+    assert_eq!(ground_truth["category"], "inconclusive", "{ground_truth}");
+    assert_eq!(ground_truth["checked"], 14, "{ground_truth}");
+    assert_eq!(
+        ground_truth["denominators"]["planned_runs"], 64,
+        "{ground_truth}"
+    );
+    assert_eq!(
+        ground_truth["denominators"]["unknown_runs"], 50,
+        "{ground_truth}"
+    );
+}
+
+#[test]
+fn incomplete_concrete_agreement_is_inconclusive() {
+    let body = verify_at(
+        GROUND_TRUTH,
+        "0x2014b0",
+        "list_len",
+        &["--tier", "concrete"],
+    );
+    let concrete = &body["tiers"]["concrete"];
+    assert_eq!(concrete["category"], "inconclusive", "{concrete}");
+    assert_eq!(
+        concrete["sample_status"], "partial_sampled_agreement",
+        "{concrete}"
+    );
+    assert_eq!(concrete["checked"], 1, "{concrete}");
+    assert_eq!(concrete["samples"]["requested"], 7, "{concrete}");
 }
 
 /// `--cross-check-oracle` runs the lifted `pick` on the emulator and on the

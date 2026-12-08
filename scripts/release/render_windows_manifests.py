@@ -18,6 +18,13 @@ Both install the zip as is: Scoop's shim and winget's portable link start
 resources (ADR 0022); the archive adds only licences, notices and the
 optional FID installer.
 
+`fission_cli.exe` links the Visual C++ runtime dynamically (it imports
+`VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` and the `api-ms-win-crt-*` sets), so
+both manifests name the VC++ 2015+ redistributable: winget as a package
+dependency it installs first, Scoop as a `suggest` entry, which is how the
+Main and Extras buckets declare it (a `depends` would install the admin-only
+redistributable unasked and fails where the extras bucket is not added).
+
 `--base-url` replaces `https://github.com/<repo>/releases/download/<tag>` so
 the smoke test can install from a local server; published files always use
 the release URL.
@@ -35,6 +42,9 @@ ARCHIVE = f"fission-{TARGET}.zip"
 IDENTIFIER = "FissionSystems.FissionCli"
 MANIFEST_VERSION = "1.6.0"
 DESCRIPTION = "Agent-first binary analysis and decompilation CLI"
+# The winget package and Scoop app that provide the VC++ 2015+ x64 runtime.
+VCREDIST_WINGET = "Microsoft.VCRedist.2015+.x64"
+VCREDIST_SCOOP = "extras/vcredist2022"
 SHA_RE = re.compile(r"^([0-9a-f]{64})\b")
 TAG_RE = re.compile(r"^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)$")
 
@@ -65,6 +75,7 @@ def scoop(tag: str, repo: str, sha: str, base: str) -> str:
         "architecture": {"64bit": {"url": f"{base}/{ARCHIVE}", "hash": sha}},
         "extract_dir": f"fission-{TARGET}",
         "bin": "bin\\fission_cli.exe",
+        "suggest": {"vcredist": VCREDIST_SCOOP},
         "checkver": {"github": home},
         "autoupdate": {
             "architecture": {
@@ -99,6 +110,9 @@ def winget(tag: str, repo: str, sha: str, base: str) -> dict[str, str]:
         + f"  - RelativeFilePath: fission-{TARGET}\\bin\\fission_cli.exe\n"
         + "    PortableCommandAlias: fission_cli\n"
         + "Commands:\n  - fission_cli\n"
+        + "Dependencies:\n"
+        + "  PackageDependencies:\n"
+        + f"    - PackageIdentifier: {VCREDIST_WINGET}\n"
         + "Installers:\n"
         + "  - Architecture: x64\n"
         + f"    InstallerUrl: {base}/{ARCHIVE}\n"

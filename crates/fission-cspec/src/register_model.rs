@@ -78,6 +78,8 @@ pub struct RegisterModel {
 }
 
 impl RegisterModel {
+    /// Return the lowercase register name for `(offset, size)`, falling back to the smallest
+    /// covering register at `offset` with width `>= size`.
     pub fn name_for(&self, offset: u64, size: u32) -> Option<&str> {
         self.exact_name_for(offset, size).or_else(|| {
             // Wider covering register (e.g. RAX covers EAX at same offset).
@@ -93,34 +95,42 @@ impl RegisterModel {
         })
     }
 
+    /// Return the lowercase register name matching `(offset, size)` exactly.
     pub fn exact_name_for(&self, offset: u64, size: u32) -> Option<&str> {
         self.by_offset.get(&(offset, size)).map(String::as_str)
     }
 
+    /// Return the alias-family index for `name` (case-insensitive), if known.
     pub fn family_index(&self, name: &str) -> Option<usize> {
         self.family_by_name.get(&name.to_ascii_lowercase()).copied()
     }
 
+    /// Return the widest representative `(offset, size)` pair recorded for `family`.
     pub fn family_repr(&self, family: usize) -> Option<(u64, u32)> {
         self.family_repr.get(&family).copied()
     }
 
+    /// Return the configured return-value register offset, if set.
     pub fn return_offset(&self) -> Option<u64> {
         self.return_offset
     }
 
+    /// Return the detected link-register `(offset, size)` pair, if known.
     pub fn return_target_offset(&self) -> Option<(u64, u32)> {
         self.return_target_offset
     }
 
+    /// Clone the name-to-`(offset, size)` register map in SLA map format.
     pub fn to_sla_register_map(&self) -> SlaRegisterMap {
         self.name_index.clone()
     }
 
+    /// Clone the `(offset, size)`-to-name register map.
     pub fn to_offset_map(&self) -> HashMap<(u64, u32), String> {
         self.by_offset.clone()
     }
 
+    /// Look up `(offset, size)` for a register `name`, falling back to uppercase and lowercase.
     pub fn lookup_name(&self, name: &str) -> Option<(u64, u32)> {
         self.name_index
             .get(name)
@@ -129,6 +139,8 @@ impl RegisterModel {
             .copied()
     }
 
+    /// Build a [`RegisterModel`] with alias families and link-register detection from parsed
+    /// registers.
     pub fn build_from_parsed(parsed: &[ParsedRegister]) -> Self {
         let mut by_offset = HashMap::default();
         let mut name_index = SlaRegisterMap::default();
@@ -175,6 +187,7 @@ impl RegisterModel {
         }
     }
 
+    /// Return this model with `return_offset` updated.
     pub fn with_return_offset(mut self, offset: Option<u64>) -> Self {
         self.return_offset = offset;
         self
@@ -263,6 +276,7 @@ pub fn register_model_for_language(language_id: &str) -> Option<Arc<RegisterMode
     model
 }
 
+/// Build an uncached [`RegisterModel`] directly from the `.slaspec` for `language_id`.
 pub fn build_register_model_for_language(language_id: &str) -> Option<Arc<RegisterModel>> {
     let languages_root = sleigh_languages_root();
     let slaspec = global_language_slaspec_index(&languages_root)
@@ -411,6 +425,7 @@ fn sla_maps_for_abi(abi: CallingConvention) -> SlaMaps {
     maps
 }
 
+/// Construct a [`RegisterNamer`] for `abi` populated with its cached model and SLA register map.
 pub fn register_namer_for_abi(abi: CallingConvention) -> RegisterNamer {
     let model = register_model_for_abi(abi);
     let (sla_map, sla_map_by_offset) = sla_maps_for_abi(abi);
@@ -430,6 +445,7 @@ pub fn register_namer_for_abi(abi: CallingConvention) -> RegisterNamer {
     }
 }
 
+/// Construct a [`RegisterNamer`] from `options` (delegates to [`RegisterNamer::from_options`]).
 pub fn register_namer_from_options(options: &crate::NirRenderOptions) -> RegisterNamer {
     RegisterNamer::from_options(options)
 }
@@ -457,7 +473,9 @@ pub fn apply_register_model_for_options(options: &mut crate::NirRenderOptions) -
 /// Space-aware SLA-first register naming helper.
 #[derive(Debug, Clone)]
 pub struct RegisterNamer {
+    /// Active calling convention used for ABI fallback naming and width rules.
     pub abi: CallingConvention,
+    /// Optional `(offset, size)`-to-name register map extracted from the `.sla` artifact.
     pub sla_map: Option<std::sync::Arc<HashMap<(u64, u32), String>>>,
     /// `sla_map` grouped by offset, built once alongside it. `hw_name_at`'s
     /// "any size >= prefer_size at this offset" fallback used to do
@@ -466,21 +484,27 @@ pub struct RegisterNamer {
     /// the deep SESE-region-search recursion). Grouping by offset up front
     /// turns that into an O(variants at this offset) scan instead.
     sla_map_by_offset: Option<std::sync::Arc<HashMap<u64, Vec<(u32, String)>>>>,
+    /// Ordered integer parameter register offsets in REGISTER space.
     pub int_param_offsets: Vec<u64>,
     /// Float parameter register offsets from `.cspec`. See
     /// `ResolvedPrototype::float_param_offsets`.
     pub float_param_offsets: Vec<u64>,
     /// True when `<group>` pairs the float and integer lists slot-for-slot.
     pub float_shares_int_slots: bool,
+    /// Primary integer return register offset in REGISTER space, if known.
     pub return_offset: Option<u64>,
     /// Float/double return register offset (e.g. x86's `ST0`) from `.cspec`,
     /// when the active prototype declares one. See
     /// `ResolvedPrototype::float_return_offset` for why this is distinct
     /// from `return_offset`.
     pub float_return_offset: Option<u64>,
+    /// Link-register `(offset, size)` pair when known.
     pub return_target: Option<(u64, u32)>,
+    /// Stack pointer offset in REGISTER space, if configured.
     pub stack_pointer_offset: Option<u64>,
+    /// Resolved [`RegisterModel`] for alias families and register lookups.
     pub model: Option<Arc<RegisterModel>>,
+    /// Target pointer width in bytes used for default register sizing.
     pub pointer_size: u32,
 }
 
@@ -536,7 +560,8 @@ impl RegisterNamer {
             CallingConvention::Mips32
             | CallingConvention::Mips64
             | CallingConvention::LoongArch32
-            | CallingConvention::LoongArch64 => name == "sp",
+            | CallingConvention::LoongArch64
+            | CallingConvention::Generic => name == "sp",
         }
     }
 
@@ -559,21 +584,29 @@ impl RegisterNamer {
             CallingConvention::LoongArch32 | CallingConvention::LoongArch64 => {
                 matches!(name.as_str(), "fp" | "s9" | "r22")
             }
+            CallingConvention::Generic => name == "fp",
         }
     }
 
     pub fn hw_name(&self, vn: &Varnode) -> Option<String> {
         if vn.space_id == UNIQUE_SPACE_ID {
-            if let Some(name) = unique_x86_register_name(vn.offset, vn.size) {
-                return Some(name.to_string());
-            }
-            if vn.offset >= X86_REG_BASE {
-                let native = vn.offset - X86_REG_BASE;
-                return self.hw_name_at(native, vn.size).or_else(|| {
-                    self.model
-                        .as_ref()
-                        .and_then(|m| m.name_for(native, vn.size).map(str::to_string))
-                });
+            if matches!(
+                self.abi,
+                CallingConvention::WindowsX64
+                    | CallingConvention::SystemVAmd64
+                    | CallingConvention::X86_32
+            ) {
+                if let Some(name) = unique_x86_register_name(vn.offset, vn.size) {
+                    return Some(name.to_string());
+                }
+                if vn.offset >= X86_REG_BASE {
+                    let native = vn.offset - X86_REG_BASE;
+                    return self.hw_name_at(native, vn.size).or_else(|| {
+                        self.model
+                            .as_ref()
+                            .and_then(|m| m.name_for(native, vn.size).map(str::to_string))
+                    });
+                }
             }
             return None;
         }
@@ -588,6 +621,24 @@ impl RegisterNamer {
     pub fn is_architectural_register_varnode(&self, vn: &Varnode) -> bool {
         is_register_space_id(vn.space_id)
             || (vn.space_id == UNIQUE_SPACE_ID && self.hw_name(vn).is_some())
+    }
+
+    /// Whether this exact register stores the Windows TEB segment base.
+    /// Callers must first establish the Windows target environment.
+    pub fn is_windows_teb_base(&self, vn: &Varnode) -> bool {
+        let name = match self.abi {
+            CallingConvention::WindowsX64 => "gs_offset",
+            CallingConvention::X86_32 => "fs_offset",
+            _ => return false,
+        };
+        if !is_register_space_id(vn.space_id) || vn.size != self.pointer_size {
+            return false;
+        }
+        self.sla_map
+            .as_ref()
+            .and_then(|map| map.get(&(vn.offset, vn.size)).map(String::as_str))
+            .or_else(|| self.model.as_ref()?.exact_name_for(vn.offset, vn.size))
+            .is_some_and(|register| register.eq_ignore_ascii_case(name))
     }
 
     pub fn hw_name_at(&self, offset: u64, size: u32) -> Option<String> {
@@ -814,6 +865,7 @@ impl RegisterNamer {
             | CallingConvention::LoongArch32 => 4,
             CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64 => 8,
             CallingConvention::X86_32 => 4,
+            CallingConvention::Generic => self.pointer_size.clamp(1, 8),
         }
     }
 
@@ -1013,6 +1065,7 @@ impl RegisterNamer {
             CallingConvention::WindowsX64
             | CallingConvention::SystemVAmd64
             | CallingConvention::X86_32 => vn.offset == 0x00,
+            CallingConvention::Generic => false,
         }
     }
 
@@ -1060,7 +1113,8 @@ impl RegisterNamer {
             }
             CallingConvention::WindowsX64
             | CallingConvention::SystemVAmd64
-            | CallingConvention::X86_32 => false,
+            | CallingConvention::X86_32
+            | CallingConvention::Generic => false,
         }
     }
 
@@ -1084,6 +1138,9 @@ impl RegisterNamer {
     /// as a second candidate everywhere rather than removed, in case some
     /// other consumer still needs it for real Ghidra-space-numbered input.
     pub fn primary_return_registers(&self) -> Vec<Varnode> {
+        if self.abi == CallingConvention::Generic && self.return_offset.is_none() {
+            return Vec::new();
+        }
         let pointer_size = self.pointer_size;
         let offset = self
             .return_offset
@@ -1140,14 +1197,32 @@ impl RegisterNamer {
         self.model
             .as_ref()
             .and_then(|m| m.family_index(&hw_name))
-            .or_else(|| fission_pcode_ir::arch::x86::x86_gpr_family_index(hw_name.as_str()))
+            .or_else(|| {
+                matches!(
+                    self.abi,
+                    CallingConvention::WindowsX64
+                        | CallingConvention::SystemVAmd64
+                        | CallingConvention::X86_32
+                )
+                .then(|| fission_pcode_ir::arch::x86::x86_gpr_family_index(hw_name.as_str()))
+                .flatten()
+            })
     }
 
     pub fn gpr_family_index_for_name(&self, name: &str) -> Option<usize> {
         self.model
             .as_ref()
             .and_then(|m| m.family_index(name))
-            .or_else(|| fission_pcode_ir::arch::x86::x86_gpr_family_index(name))
+            .or_else(|| {
+                matches!(
+                    self.abi,
+                    CallingConvention::WindowsX64
+                        | CallingConvention::SystemVAmd64
+                        | CallingConvention::X86_32
+                )
+                .then(|| fission_pcode_ir::arch::x86::x86_gpr_family_index(name))
+                .flatten()
+            })
     }
 
     pub fn is_known_gpr(&self, offset: u64, size: u32) -> bool {
@@ -1230,6 +1305,7 @@ fn default_return_offset(abi: CallingConvention) -> u64 {
         CallingConvention::WindowsX64
         | CallingConvention::SystemVAmd64
         | CallingConvention::X86_32 => 0x00,
+        CallingConvention::Generic => 0x00,
     }
 }
 
@@ -1735,6 +1811,85 @@ mod preparation_cache_tests {
                 namer.register_name_with_param_owned(0x01, 1),
                 Some(("ah".to_string(), None))
             );
+        }
+    }
+
+    #[test]
+    fn promoted_non_x86_languages_resolve_native_registers_without_x86_leaks() {
+        use fission_core::architecture::BinaryLoadSpec;
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+        for (lang_id, is_64bit, expected_reg) in [
+            ("s390x:BE:64:default", true, "r2"),
+            ("21264:LE:64:unix", true, "v0"),
+            ("MicroBlaze:BE:32:default", false, "r3"),
+            ("nios2:LE:32:R1", false, "r2"),
+            ("RX:LE:32:RXv3", false, "r1"),
+            ("Allegrex:LE:32:default", false, "v0"),
+            ("VAX:LE:32:default", false, "r0"),
+            ("lanai:BE:32:default", false, "rv"),
+            ("xCORE:LE:32:XS3", false, "r0"),
+            ("sBPF:LE:64:v2", true, "r0"),
+            ("Wasm:LE:32:default", false, "ri0"),
+            ("EBC:LE:64:default", true, "r7"),
+            ("CSKY:LE:32:v2", false, "r0"),
+            ("CSKY:BE:32:v1", false, "r2"),
+            ("Blackfin:LE:32:default", false, "r0"),
+            ("PRU:LE:32:v4", false, "r14"),
+            ("M32R:BE:32:default", false, "r0"),
+            ("SPU:BE:32:default", false, "r3_w0"),
+        ] {
+            let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
+            let binary = LoadedBinaryBuilder::new("sample.elf".into(), DataBuffer::Heap(vec![]))
+                .format("ELF")
+                .is_64bit(is_64bit)
+                .arch_spec(lang_id)
+                .load_spec(load_spec)
+                .build()
+                .expect("binary");
+            let options = crate::seed_nir_render_options(&binary);
+            assert_eq!(options.calling_convention, CallingConvention::Generic);
+            assert_eq!(options.language_id.as_deref(), Some(lang_id));
+            assert!(
+                options.sla_register_map.is_some(),
+                "{lang_id} missing sla_register_map"
+            );
+
+            let namer = RegisterNamer::from_options(&options);
+            let ret_off = namer
+                .return_offset
+                .unwrap_or_else(|| panic!("{lang_id} missing cspec_return_offset"));
+            let ret_name = namer
+                .hw_name_at(ret_off, options.pointer_size)
+                .unwrap_or_else(|| {
+                    panic!("{lang_id} missing return register name at {ret_off:#x}")
+                });
+            assert_eq!(ret_name, expected_reg, "{lang_id}");
+
+            // Non-x86 architectures must never map x86 unique-space aliases (RAX/RBX/RDX).
+            let x86_unique = Varnode {
+                space_id: UNIQUE_SPACE_ID,
+                offset: X86_REG_BASE,
+                size: options.pointer_size,
+                is_constant: false,
+                constant_val: 0,
+            };
+            assert_eq!(namer.hw_name(&x86_unique), None, "{lang_id}");
+            for reg_name in namer
+                .sla_map
+                .as_ref()
+                .expect("sla_map")
+                .values()
+                .map(|v| v.to_ascii_lowercase())
+            {
+                assert!(
+                    !matches!(
+                        reg_name.as_str(),
+                        "rax" | "rbx" | "rcx" | "rdx" | "eax" | "ebx" | "ecx" | "edx"
+                    ),
+                    "{lang_id} leaked x86 reg {reg_name}"
+                );
+            }
         }
     }
 }

@@ -30,18 +30,18 @@ fn ram_write(emu: &mut Emulator, addr: u64, data: &[u8]) -> Result<()> {
 fn write_stat(emu: &mut Emulator, statbuf: u64, stat: &TargetStat) -> Result<()> {
     let number = emu.raw_syscall_number();
     let layout = StatLayout::for_syscall(&emu.arch, number);
-    ram_write(emu, statbuf, &stat.to_bytes(layout))
+    let big_endian = emu.state.spaces_layout.big_endian;
+    ram_write(emu, statbuf, &stat.to_bytes(layout, big_endian))
 }
 
-/// A pointer-sized little-endian word of guest memory, or 0 where it cannot
-/// be read.
+/// A pointer-sized word of guest memory in the guest's byte order, or 0
+/// where it cannot be read.
 fn read_word(emu: &mut Emulator, addr: u64) -> u64 {
     let width = usize::from(emu.arch.pointer_size).min(8);
-    let mut raw = [0u8; 8];
-    if let Ok(bytes) = ram_read(emu, addr, width) {
-        raw[..width].copy_from_slice(&bytes);
+    match ram_read(emu, addr, width) {
+        Ok(bytes) => super::guest_load(emu, &bytes),
+        Err(_) => 0,
     }
-    u64::from_le_bytes(raw)
 }
 
 fn ram_read(emu: &mut Emulator, addr: u64, size: usize) -> Result<Vec<u8>> {
@@ -361,7 +361,7 @@ impl SimProcedure for SysOpenat {
         if let Some(sz) = emu.vfs.file_size(fd) {
             if sz == 0
                 && !emu.vfs.path_seeds.contains_key(&filename)
-                && !std::path::Path::new(&filename).is_file()
+                && !emu.vfs.host_path_exists(&filename)
                 && !filename.is_empty()
                 && filename.starts_with('/')
             {
@@ -1047,12 +1047,12 @@ pub struct SysClockGettime;
 impl SimProcedure for SysClockGettime {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tp = emu.syscall_arg(1);
-        // timespec { tv_sec: i64, tv_nsec: i64 }
+        // timespec { time_t tv_sec; long tv_nsec; }: two guest words.
         let sec: i64 = 1_700_000_000;
         let nsec: i64 = 0;
         let mut buf = Vec::with_capacity(16);
-        buf.extend_from_slice(&sec.to_le_bytes());
-        buf.extend_from_slice(&nsec.to_le_bytes());
+        buf.extend_from_slice(&super::guest_word(emu, sec as u64));
+        buf.extend_from_slice(&super::guest_word(emu, nsec as u64));
         ram_write(emu, tp, &buf)?;
         emu.set_syscall_return(0)?;
         Ok(HleResult::Continue)
@@ -1067,8 +1067,8 @@ impl SimProcedure for SysGettimeofday {
             let sec: i64 = 1_700_000_000;
             let usec: i64 = 0;
             let mut buf = Vec::with_capacity(16);
-            buf.extend_from_slice(&sec.to_le_bytes());
-            buf.extend_from_slice(&usec.to_le_bytes());
+            buf.extend_from_slice(&super::guest_word(emu, sec as u64));
+            buf.extend_from_slice(&super::guest_word(emu, usec as u64));
             ram_write(emu, tv, &buf)?;
         }
         emu.set_syscall_return(0)?;
@@ -1082,7 +1082,8 @@ impl SimProcedure for SysTime {
         let tloc = emu.syscall_arg(0);
         let t: i64 = 1_700_000_000;
         if tloc != 0 {
-            ram_write(emu, tloc, &t.to_le_bytes())?;
+            let bytes = super::guest_word(emu, t as u64);
+            ram_write(emu, tloc, &bytes)?;
         }
         emu.set_syscall_return(t as u64)?;
         Ok(HleResult::Continue)
@@ -1115,9 +1116,9 @@ impl SimProcedure for SysRtSigaction {
                     return Ok(HleResult::Continue);
                 }
             };
-            let handler = u64::from_le_bytes(raw[0..8].try_into().unwrap());
-            let flags = u64::from_le_bytes(raw[8..16].try_into().unwrap());
-            let mask = u64::from_le_bytes(raw[24..32].try_into().unwrap());
+            let handler = super::guest_load(emu, &raw[0..8]);
+            let flags = super::guest_load(emu, &raw[8..16]);
+            let mask = super::guest_load(emu, &raw[24..32]);
             let action = match handler {
                 0 => SigAction::Default,
                 1 => SigAction::Ignore,
@@ -1159,9 +1160,9 @@ impl SimProcedure for SysRtSigaction {
                 SigAction::Ignore => 1u64,
                 SigAction::Handler(h) => h,
             };
-            buf[0..8].copy_from_slice(&handler.to_le_bytes());
-            buf[8..16].copy_from_slice(&prev_flags.to_le_bytes());
-            buf[24..32].copy_from_slice(&prev_mask.to_le_bytes());
+            buf[0..8].copy_from_slice(&super::guest_bytes(emu, handler, 8));
+            buf[8..16].copy_from_slice(&super::guest_bytes(emu, prev_flags, 8));
+            buf[24..32].copy_from_slice(&super::guest_bytes(emu, prev_mask, 8));
             if let Err(errno) = copy_to_guest_exact(emu, oldact, &buf) {
                 emu.set_syscall_return((-errno) as u64)?;
                 return Ok(HleResult::Continue);
@@ -1197,7 +1198,7 @@ impl SimProcedure for SysRtSigprocmask {
                     return Ok(HleResult::Continue);
                 }
             };
-            let new_mask = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+            let new_mask = super::guest_load(emu, &raw[0..8]);
             let next = match how {
                 0 => old_mask | new_mask,  // SIG_BLOCK
                 1 => old_mask & !new_mask, // SIG_UNBLOCK
@@ -1212,7 +1213,8 @@ impl SimProcedure for SysRtSigprocmask {
         }
 
         if oldset != 0 {
-            if let Err(errno) = copy_to_guest_exact(emu, oldset, &old_mask.to_le_bytes()) {
+            let old_bytes = super::guest_bytes(emu, old_mask, 8);
+            if let Err(errno) = copy_to_guest_exact(emu, oldset, &old_bytes) {
                 emu.set_syscall_return((-errno) as u64)?;
                 return Ok(HleResult::Continue);
             }
@@ -1328,7 +1330,7 @@ impl SimProcedure for SysFutex {
         // Support FUTEX_WAIT (0) and FUTEX_WAIT_BITSET (9) value check
         if (op == 0 || op == 9) && uaddr != 0 {
             if let Ok(bytes) = emu.state.read_space(emu.state.ram_space(), uaddr, 4) {
-                let current = u32::from_le_bytes(bytes.try_into().unwrap_or([0; 4]));
+                let current = super::guest_load(emu, &bytes) as u32;
                 if current as u64 != (val & 0xffff_ffff) {
                     emu.set_syscall_return((-11i64) as u64)?; // -EAGAIN
                     return Ok(HleResult::Continue);
@@ -1406,8 +1408,8 @@ impl SimProcedure for SysPrlimit64 {
                 _ => (u64::MAX, u64::MAX),
             };
             let mut buf = [0u8; 16];
-            buf[..8].copy_from_slice(&cur.to_le_bytes());
-            buf[8..].copy_from_slice(&max.to_le_bytes());
+            buf[..8].copy_from_slice(&super::guest_bytes(emu, cur, 8));
+            buf[8..].copy_from_slice(&super::guest_bytes(emu, max, 8));
             ram_write(emu, old_limit, &buf)?;
         }
         emu.set_syscall_return(0)?;

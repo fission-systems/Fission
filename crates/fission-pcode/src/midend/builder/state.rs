@@ -88,6 +88,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// it tries.
     pub(crate) scalar_ssa: std::rc::Rc<NirScalarSsa>,
     pub(super) ssa_emission: super::ssa_emission::SsaEmissionPlan,
+    /// Issue #2060: observation of join readers that took the hardware-name
+    /// fallback (see `join_web.rs`).
+    pub(super) join_web: super::join_web::JoinWebState,
     pub(crate) successors: Vec<Vec<usize>>,
     pub(crate) predecessors: Vec<Vec<usize>>,
     pub(crate) reachability_cache: RefCell<BuilderCacheMap<(usize, usize, usize), bool>>,
@@ -287,6 +290,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// bound the selector; a re-entry for the same block gets no bound.
     pub(crate) branchind_bound_probes: HashSet<usize>,
     pub(crate) lowering_site_depth: usize,
+    /// The outermost site being lowered: the site the lowered expression is
+    /// placed at, whatever nested sites its operands are lowered at.
+    pub(crate) placement_site: Option<LoweringSite>,
     pub(in crate::midend::builder) materialize_owner_repartition:
         RefCell<super::materialize::MaterializeOwnerRepartition>,
     pub(crate) current_stack_home_ptr: Option<Varnode>,

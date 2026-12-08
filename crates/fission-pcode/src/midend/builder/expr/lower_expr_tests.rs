@@ -3699,6 +3699,134 @@ fn cdq_piece_int_srem_uses_low_half_only() {
     );
 }
 
+/// `IntSExt` must state its sign extension in the tree: a cast to a wider signed
+/// type extends by the *operand's* signedness, so the operand is viewed at its
+/// own signed width first. A `uint` (or a `u32` constant with bit 31 set) cast
+/// straight to `long long` would zero-extend.
+#[test]
+fn int_sext_views_its_source_as_signed_at_the_input_width() {
+    let eax = register(0x0, 4);
+    let low = unique_sized(0x500, 4);
+    let mut wide = varnode(0x510);
+    wide.size = 8;
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntOr,
+                Some(low.clone()),
+                vec![eax, constant_sized(0x9249_2493, 4)],
+            ),
+            op(1, PcodeOpcode::IntSExt, Some(wide.clone()), vec![low]),
+            op(
+                2,
+                PcodeOpcode::Return,
+                None,
+                vec![constant(0), wide.clone()],
+            ),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    let lowered = builder
+        .lower_varnode(&wide, &mut HashSet::default())
+        .expect("lower the sign-extended value");
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected the widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, i64_ty, "{lowered:?}");
+    assert!(
+        matches!(expr.as_ref(), PreHirExpr::Cast { ty, .. } if *ty == i32_ty),
+        "the operand must be viewed as a signed 32-bit value before widening: {lowered:?}"
+    );
+}
+
+fn render_x64(ops: Vec<PcodeOp>, name: &str) -> String {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    render_mlil_preview(&pcode, name, 0x1000, &test_options()).expect("preview")
+}
+
+/// The real `smull` / one-operand `imul r32` shape, end to end: a 32-bit
+/// constant with bit 31 set, sign-extended and multiplied at 64 bits, prints
+/// as the negative constant the p-code extends it to.
+#[test]
+fn signed_widening_multiply_prints_its_sign_extended_constant() {
+    let c = unique_sized(0x500, 4);
+    let a_wide = unique_sized(0x510, 8);
+    let c_wide = unique_sized(0x520, 8);
+    let prod = unique_sized(0x530, 8);
+    let code = render_x64(
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(c.clone()),
+                vec![constant_sized(0x9249_2493, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntSExt,
+                Some(a_wide.clone()),
+                vec![register(0x38, 4)],
+            ),
+            op(2, PcodeOpcode::IntSExt, Some(c_wide.clone()), vec![c]),
+            op(
+                3,
+                PcodeOpcode::IntMult,
+                Some(prod.clone()),
+                vec![a_wide, c_wide],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![constant(0), prod]),
+        ],
+        "smull_shape",
+    );
+    assert!(code.contains("-1840700269"), "{code}");
+    assert!(!code.contains("2454267027"), "{code}");
+}
+
+/// Negative control: `INT_ZEXT` of a folded 32-bit result with bit 31 set stays
+/// the zero-extended value.
+#[test]
+fn zero_extension_of_a_folded_constant_stays_unsigned() {
+    let low = unique_sized(0x500, 4);
+    let wide = unique_sized(0x510, 8);
+    let code = render_x64(
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(low.clone()),
+                vec![constant_sized(0x7fff_ffff, 4), constant_sized(1, 4)],
+            ),
+            op(1, PcodeOpcode::IntZExt, Some(wide.clone()), vec![low]),
+            op(
+                2,
+                PcodeOpcode::Store,
+                None,
+                vec![constant_sized(3, 4), register(0x08, 8), wide],
+            ),
+            op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+        ],
+        "zext_fold",
+    );
+    assert!(code.contains("= 2147483648"), "{code}");
+    assert!(!code.contains("-2147483648"), "{code}");
+}
+
 /// SLEIGH idiv form: IntSExt → SubPiece(hi) → (ZExt(hi)<<32)|ZExt(lo) → IntSRem.
 #[test]
 fn cdq_sext_subpiece_or_int_srem_uses_low_half_only() {
@@ -7179,6 +7307,113 @@ fn signedness_view_wraps_signed_computed_operand() {
             false
         ),
         unsigned_sum
+    );
+}
+
+#[test]
+fn float_ops_retype_constant_operands_as_float_while_int2float_keeps_int() {
+    use crate::midend::{print_prehir_function, render_mlil_preview};
+
+    let xmm0 = register(0x5000, 8);
+    let xmm1 = register(0x5020, 8);
+    let cmp_out = register(0x200, 1);
+    let bound_bits = (2147483648.0_f64).to_bits() as i64;
+    let rax = register(0x0, 8);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let pcode = pcode_function(vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::FloatLess,
+                    Some(cmp_out.clone()),
+                    vec![xmm0.clone(), Varnode::constant(bound_bits, 8)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant(0x1020), cmp_out],
+                ),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![
+                op(
+                    2,
+                    PcodeOpcode::Copy,
+                    Some(rax.clone()),
+                    vec![Varnode::constant(0, 8)],
+                ),
+                op(3, PcodeOpcode::Return, None, vec![rax.clone()]),
+            ],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                op(
+                    4,
+                    PcodeOpcode::FloatAdd,
+                    Some(xmm0.clone()),
+                    vec![
+                        xmm0.clone(),
+                        Varnode::constant((1.5_f64).to_bits() as i64, 8),
+                    ],
+                ),
+                op(
+                    5,
+                    PcodeOpcode::FloatInt2Float,
+                    Some(xmm1.clone()),
+                    vec![Varnode::constant(42, 4)],
+                ),
+                op(
+                    6,
+                    PcodeOpcode::FloatAdd,
+                    Some(xmm0.clone()),
+                    vec![xmm0.clone(), xmm1],
+                ),
+                op(7, PcodeOpcode::FloatTrunc, Some(rax.clone()), vec![xmm0]),
+                op(8, PcodeOpcode::Return, None, vec![rax]),
+            ],
+        ),
+    ]);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let func = builder
+        .build_hir("float_const_test", 0x1000)
+        .expect("build prehir");
+    let prehir = print_prehir_function(&func);
+    assert!(
+        prehir.contains("2147483648.0"),
+        "expected float literal 2147483648.0 in PreHIR:\n{prehir}"
+    );
+    assert!(
+        prehir.contains("1.5"),
+        "expected float literal 1.5 in PreHIR:\n{prehir}"
+    );
+    assert!(
+        prehir.contains("(double)42"),
+        "FloatInt2Float input must remain an integer literal in PreHIR:\n{prehir}"
+    );
+    assert!(
+        !prehir.contains("4746794007248502784"),
+        "integer bit pattern leaked into PreHIR:\n{prehir}"
+    );
+
+    let rendered =
+        render_mlil_preview(&pcode, "float_const_test", 0x1000, &options).expect("render");
+    assert!(
+        rendered.contains("2147483648.0") || rendered.contains("1.5"),
+        "expected rendered float literals:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("4746794007248502784"),
+        "integer bit pattern leaked into rendered C:\n{rendered}"
     );
 }
 

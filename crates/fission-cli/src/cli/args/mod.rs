@@ -4,6 +4,7 @@ mod decomp;
 mod fuzz;
 pub(crate) mod ignored_flags;
 mod inventory;
+mod load_flags;
 mod oneshot;
 mod work_limit;
 
@@ -12,6 +13,7 @@ pub use fuzz::FuzzArgs;
 #[cfg(feature = "fuzz")]
 pub use fuzz::FuzzFeedbackArg;
 pub use inventory::{InventoryArgs, InventoryCommand};
+pub use load_flags::GlobalLoadFlags;
 pub use oneshot::OneShotArgs;
 pub use work_limit::{WorkLimitFlag, overrides_with_flags};
 
@@ -95,7 +97,7 @@ pub enum ParsedInvocation {
 /// the loaded image, with the arguments given, and report how it ended.
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 #[command(
-    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with the arguments in the calling convention's integer argument slots and a return address nothing maps, and the run ends when it returns there. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThis runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
+    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with the arguments in the calling convention's integer argument slots and a return address nothing maps, and the run ends when it returns there. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThe emulated program may open any existing host file unless `--host-files deny` is given (then only the binary itself exists for it). This runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
     after_help = "Examples:\n  fission_cli call app.elf --name add --arg 2 --arg 3 --json\n  fission_cli call app.elf --addr 0x401130 --arg 0x10 --stub-calls 0 --json"
 )]
 pub struct CallArgs {
@@ -123,9 +125,39 @@ pub struct CallArgs {
     #[arg(long, default_value_t = 1_000_000)]
     pub max_inst: u64,
 
+    /// Host filesystem the emulated program may open: `allow` (default: any
+    /// existing host path, as dynamic-loader library search needs) or `deny`
+    /// (only the binary and files this command was explicitly given)
+    #[arg(long, value_enum, default_value_t = HostFilesArg::Allow)]
+    pub host_files: HostFilesArg,
+
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,
+
+    /// The global load flags, copied in by the canonical parser (never a
+    /// flag of this command's own).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
+}
+
+/// Whether the emulated program may open host files (`--host-files`).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HostFilesArg {
+    /// Any existing host path can be opened (library search, plain files)
+    #[default]
+    Allow,
+    /// Only the binary itself and files given by an explicit flag exist
+    Deny,
+}
+
+impl From<HostFilesArg> for fission_emulator::os::vfs::HostFiles {
+    fn from(value: HostFilesArg) -> Self {
+        match value {
+            HostFilesArg::Allow => Self::Allow,
+            HostFilesArg::Deny => Self::Deny,
+        }
+    }
 }
 
 /// `fission_cli evidence`: runtime observations kept apart from static
@@ -669,7 +701,7 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Skill,
     /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
     #[command(
-        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers five tools: info, list_functions, decompile, xrefs and verify. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. Every other command is still available from the command line; `fission_cli skill` is the guide to all of them.",
+        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, quotient, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
         after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  fission_cli --resource-root /opt/fission/share/fission mcp"
     )]
     Mcp,
@@ -900,6 +932,11 @@ pub struct VerifyArgs {
     /// Emit the result as JSON instead of human-readable text
     #[arg(long)]
     pub json: bool,
+
+    /// The global load flags, copied in by the canonical parser (never a
+    /// flag of this command's own).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
 }
 
 // ── Sandbox subcommand types ──────────────────────────────────────────────────
@@ -933,6 +970,12 @@ pub struct SandboxArgs {
     /// Mock standard input string to feed into console reads
     #[arg(long)]
     pub stdin_mock: Option<String>,
+
+    /// Host filesystem the emulated program may open: `allow` (default: any
+    /// existing host path, as dynamic-loader library search needs) or `deny`
+    /// (only the binary and files this command was explicitly given)
+    #[arg(long, value_enum, default_value_t = HostFilesArg::Allow)]
+    pub host_files: HostFilesArg,
 
     /// Write the emulator's event trace as JSON lines to this file
     ///
@@ -1099,6 +1142,11 @@ pub struct SandboxArgs {
     /// -x password1` gives the guest `argv = ["a.out", "-x", "password1"]`.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
+
+    /// The global load flags, copied in by the canonical parser (never a
+    /// flag of this command's own).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
 }
 
 // ── AI subcommand types ───────────────────────────────────────────────────────
@@ -1816,6 +1864,16 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
         base: raw_base.is_some(),
         entry: raw_entry.is_some(),
     };
+    let load_flags = GlobalLoadFlags {
+        language: language_override.clone(),
+        arch: arch.clone(),
+        member: member.clone(),
+        raw_base,
+        raw_entry,
+        library_paths: library_paths.clone(),
+        analysis_db: analysis_db.clone(),
+        no_analysis_db,
+    };
     let invocation = normalize_canonical(cli);
     let invocation = match invocation {
         ParsedInvocation::OneShot(mut parsed) => {
@@ -1829,6 +1887,18 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
             parsed.no_analysis_db = no_analysis_db;
             parsed.no_unpack = no_unpack;
             ParsedInvocation::OneShot(parsed)
+        }
+        ParsedInvocation::Call(mut call) => {
+            call.load = load_flags;
+            ParsedInvocation::Call(call)
+        }
+        ParsedInvocation::Verify(mut verify) => {
+            verify.load = load_flags;
+            ParsedInvocation::Verify(verify)
+        }
+        ParsedInvocation::Sandbox(mut sandbox) => {
+            sandbox.load = load_flags;
+            ParsedInvocation::Sandbox(sandbox)
         }
         ParsedInvocation::Db(mut db) => {
             db.project_path = analysis_db.clone();

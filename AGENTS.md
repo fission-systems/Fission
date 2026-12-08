@@ -90,11 +90,12 @@ NIR is internal, must be semantically identical to source, owns the structuring 
 Order: observe on a real row (a FreshBench row `<build>/<project>/<binary>` at an address, a `verify` divergence, or a real-binary `decomp`) -> record baseline -> generalize to an invariant -> implement at the owner -> remeasure the same path -> report.
 
 ```bash
-freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after --builds gcc-O2  # quick pre-check
-freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after                 # what a claim cites
+freshbench sweep run <sample-m1> --cli target/release/fission_cli --repo "$PWD" --label after  # default check (sample set)
+freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after         # what a claim cites (off the Mac)
 freshbench sweep diff runs/before runs/after
 ```
 
+- Two tiers (owner, 2026-12-08). The **sample set** (27 binaries, 3,252 rows, about 7 minutes locally at load < 30) is the default per-PR check: did output change, did failures appear. It is go/stop evidence only, never a tuning target and never cited as an improvement. The **whole M1 corpus** runs only for a quality claim or before a release, on the Azure VM or a GitHub runner, never on the shared Mac. Correctness is still `verify`'s call in both tiers.
 - A similarity claim cites the **whole M1 corpus** (285,875 rows), not a slice. Compare output hashes (`sweep diff`) before scores; report total or mean distance next to the perfect count, failures, and CPU next to wall time. A correctness fix may land with a worse score when the PR shows the correctness evidence and explains the drop.
 - Local runs are never official rankings; FreshBench publishes them.
 - Before production code for builder/materialize/normalize/structuring/type/HIR-readability quality work, fill `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006): measured row anchor, owner proof, invariant proof, validation matrix.

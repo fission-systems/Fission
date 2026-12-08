@@ -1,5 +1,6 @@
 //! Emitted identities for complete scalar phi storage. Heritage owns the
 //! values; this plan owns only their names and placement of edge copies.
+use super::expr::binary_op_folds_to_constant_zero;
 use super::*;
 use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -176,6 +177,36 @@ impl SsaEmissionPlan {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    /// The branch conditions the prelude lowered for per-edge copy snapshots
+    /// (`bVarN = condition` is emitted from them).
+    pub(super) fn ssa_conditional_edge_conditions(&self) -> Vec<(usize, PreHirExpr)> {
+        self.ssa_emission
+            .conditional_edges
+            .iter()
+            .map(|(&block, copies)| (block, copies.condition.clone()))
+            .collect()
+    }
+
+    pub(super) fn ssa_conditional_edge_condition(&self, block: usize) -> Option<&PreHirExpr> {
+        self.ssa_emission
+            .conditional_edges
+            .get(&block)
+            .map(|copies| &copies.condition)
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_test_conditional_edge(&mut self, block: usize, condition: PreHirExpr) {
+        self.ssa_emission.conditional_edges.insert(
+            block,
+            SsaConditionalCopies {
+                condition,
+                snapshot: "bVarTest".to_string(),
+                true_successor: 0,
+                false_successor: 0,
+            },
+        );
+    }
+
     pub(super) fn ssa_conditional_snapshot(&self, block: usize) -> Option<&str> {
         self.ssa_emission
             .conditional_edges
@@ -220,12 +251,14 @@ impl<'a> PreviewBuilder<'a> {
             })
             .map(|phi| phi.output)
             .collect();
+        // ABI return reads do not appear among the raw Return inputs.
+        // Admit the storage for every phi the plan has agreed to transport.
         let mut candidates: BTreeSet<_> = self
             .scalar_ssa
             .phis
             .values()
             .flat_map(|phis| phis.iter())
-            .filter(|phi| operand_live.contains(&phi.output))
+            .filter(|phi| self.ssa_emission.transported_phis.contains(&phi.output))
             .map(|phi| phi.storage)
             .collect();
         // Entry and later definitions have distinct identities even without
@@ -461,7 +494,24 @@ impl<'a> PreviewBuilder<'a> {
         bodies: &[Vec<PreHirStmt>],
         terminators: &[LoweredTerminator],
     ) -> bool {
-        let tracked = SsaTrackedNames::new(&self.ssa_initialization_tracked_names());
+        let bodies: Vec<&[PreHirStmt]> = bodies.iter().map(Vec::as_slice).collect();
+        let terminators: Vec<&LoweredTerminator> = terminators.iter().collect();
+        self.ssa_names_are_initialized(
+            &self.ssa_initialization_tracked_names(),
+            &bodies,
+            &terminators,
+        )
+    }
+
+    /// Whether every read of a name in `names` finds it written on every
+    /// path that reaches the read, over the lowered `bodies`.
+    pub(super) fn ssa_names_are_initialized(
+        &self,
+        names: &BTreeSet<String>,
+        bodies: &[&[PreHirStmt]],
+        terminators: &[&LoweredTerminator],
+    ) -> bool {
+        let tracked = SsaTrackedNames::new(names);
         // Defined on entry: the parameters, temps with an initializer, and
         // global memory read before any write reaches it (memory holds a
         // value on entry).
@@ -599,7 +649,9 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Storages among `candidates` with a value live across a call or user
     /// op: defined before it and still read after it. A phi counts as read
-    /// when its value reaches an operation input (`operand_live`).
+    /// when its value reaches an operation input (`operand_live`). The
+    /// Return's implicit ABI read is not an operand; the caller rejects
+    /// return pieces separately.
     fn ssa_storages_live_across_calls(
         &self,
         candidates: &BTreeSet<SsaStorageKey>,
@@ -662,12 +714,16 @@ impl<'a> PreviewBuilder<'a> {
             reject!();
         }
         let has_calls = self.pcode.blocks.iter().any(|block| {
-            block.ops.iter().any(|op| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                )
-            })
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .any(|(idx, op)| match op.opcode {
+                    PcodeOpcode::Call | PcodeOpcode::CallInd => true,
+                    // Return-target bookkeeping does not clobber ABI slots.
+                    PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, idx),
+                    _ => false,
+                })
         });
         if has_calls {
             let preserved = self
@@ -693,8 +749,14 @@ impl<'a> PreviewBuilder<'a> {
             // exact for it and its merges can be emitted; refusing them sent
             // a join of loop-exit values to the legacy lookup, which named it
             // after a dominating write that does not reach it.
+            //
+            // The Return's own ABI read is not an operand, so a value read
+            // only there is invisible to the liveness above. A return piece
+            // therefore keeps the restriction outright; matching the primary
+            // register by offset alone would miss a piece such as `ah`.
             if (!preserved && live_across_calls.contains(&storage))
                 || self.register_namer().is_primary_return_register(&vn)
+                || self.ssa_storage_is_return_piece(storage)
             {
                 reject!();
             }
@@ -945,6 +1007,15 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
                 if self.is_callee_saved_push_store(op) {
+                    return false;
+                }
+                // An operation that operand lowering folds to a constant
+                // (`xor r, r`, `sub r, r`, `and r, 0`, `mult r, 0`) reads
+                // nothing: no emitted statement mentions its inputs. Counted
+                // as a read, `xor edx, edx` makes the register look like it
+                // carries a caller value in, and its whole storage is refused
+                // (#1986). The predicate is the one `lower_binary_op` folds by.
+                if binary_op_folds_to_constant_zero(op) {
                     return false;
                 }
                 if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
@@ -1657,7 +1728,7 @@ fn ssa_transfer_definitions(
     true
 }
 
-fn ssa_piece_type(size: u32) -> NirType {
+pub(super) fn ssa_piece_type(size: u32) -> NirType {
     type_from_size(size.next_power_of_two(), false)
 }
 

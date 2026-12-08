@@ -1822,6 +1822,138 @@ fn preview_branch_to_an_ambiguously_named_stub_is_not_guessed() {
     assert!(!code.contains("return puts();"), "{code}");
 }
 
+/// A stripped binary's `jmp helper`: the target is the entry of a function
+/// the loader found but no symbol names, so it has no `call_target_refs`
+/// identity and is printed through `global_names` as `sub_<address>`, the
+/// way `NirRenderOptions::from_loaded_binary` names unnamed function entries.
+/// `entry_is_function` decides whether the binary lists a function there.
+fn render_branch_to_unnamed_entry(
+    options: MlilPreviewOptions,
+    arg_reg: Option<Varnode>,
+    entry_is_function: bool,
+    context: PreviewTypeContext,
+) -> String {
+    let (base, target) = (0x406000_u64, 0x407000_u64);
+    let mut ops = Vec::new();
+    if let Some(arg_reg) = arg_reg {
+        ops.push(PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::Copy,
+            address: base,
+            output: Some(arg_reg.clone()),
+            inputs: vec![cst(7, arg_reg.size)],
+            asm_mnemonic: Some("MOV arg,0x7".to_string()),
+        });
+    }
+    ops.push(PcodeOp {
+        seq_num: ops.len() as u32,
+        opcode: PcodeOpcode::Branch,
+        address: base + 5,
+        output: None,
+        inputs: vec![cst(target as i64, options.pointer_size)],
+        asm_mnemonic: Some("JMP 0x407000".to_string()),
+    });
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![],
+            ops,
+        }],
+    };
+    let mut options = options;
+    options
+        .global_names
+        .insert(target, format!("sub_{target:x}"));
+    let functions = [base]
+        .into_iter()
+        .chain(entry_is_function.then_some(target))
+        .map(|address| fission_loader::loader::FunctionInfo {
+            address,
+            size: 0x10,
+            ..Default::default()
+        });
+    let binary = LoadedBinaryBuilder::new("stripped".to_string(), DataBuffer::Heap(vec![0; 64]))
+        .format("ELF")
+        .image_base(0x400000)
+        .is_64bit(options.is_64bit)
+        .add_functions(functions)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: base,
+            virtual_size: 0x2000,
+            file_offset: 0,
+            file_size: 0x40,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("test binary builds");
+    render_mlil_preview_with_binary_and_context(
+        &func,
+        "stripped_tail",
+        base,
+        &options,
+        Some(&binary),
+        Some(&context),
+        None,
+    )
+    .expect("preview render")
+}
+
+#[test]
+fn preview_direct_branch_to_unnamed_function_entry_is_a_tail_call() {
+    // i686 gcc -O2: `jmp helper` to a static function of a stripped binary.
+    let code = render_branch_to_unnamed_entry(
+        preview_options_x86(),
+        None,
+        true,
+        PreviewTypeContext::default(),
+    );
+    assert!(code.contains("return sub_407000();"), "{code}");
+    assert!(!code.contains("(*)())("), "{code}");
+    // The callee is no data object either.
+    assert!(!code.contains(" sub_407000;"), "{code}");
+}
+
+#[test]
+fn preview_direct_branch_to_unnamed_function_entry_recovers_its_args() {
+    // The same identity lets the tail call's staged arguments be recovered,
+    // as for a named callee.
+    let rcx = reg(0x08, 8);
+    let code = render_branch_to_unnamed_entry(
+        preview_options_win64(),
+        Some(rcx),
+        true,
+        PreviewTypeContext::default(),
+    );
+    assert!(code.contains("return sub_407000(7);"), "{code}");
+}
+
+#[test]
+fn preview_direct_branch_to_an_ambiguous_unnamed_entry_is_not_guessed() {
+    // The entry is listed, but the address has several identities: naming
+    // it `sub_407000` would pick one of them, so the jump keeps its surface.
+    let mut context = PreviewTypeContext::default();
+    context.ambiguous_call_targets.insert(0x407000);
+    let code = render_branch_to_unnamed_entry(preview_options_x86(), None, true, context);
+    assert!(!code.contains("return sub_407000();"), "{code}");
+}
+
+#[test]
+fn preview_direct_branch_to_a_non_entry_is_not_named_a_call() {
+    // Negative control: the address names no function entry, so the jump is
+    // not proven to be a call and keeps its indirect-transfer surface.
+    let code = render_branch_to_unnamed_entry(
+        preview_options_x86(),
+        None,
+        false,
+        PreviewTypeContext::default(),
+    );
+    assert!(!code.contains("return sub_407000();"), "{code}");
+}
+
 #[test]
 fn preview_proven_void_external_tail_call_is_expr_then_bare_return() {
     let func = PcodeFunction {

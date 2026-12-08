@@ -30,6 +30,14 @@ Licensed under the Apache License, Version 2.0.
   compiler, made through kuna (below). The upstream LICENSE, NOTICE and
   DISCLAIMER are in crates/fission-resources/data/ghidra-data/ and are
   compiled into fission_cli: `fission_cli resources notices` prints them.
+  Additional SLEIGH processor packages imported from coleleavitt/unlace
+  (Apache-2.0, Copyright 2026 Cole Leavitt) are attributed in
+  licenses/sleigh/unlace/NOTICE; Unlace's LICENSE and the individual license
+  texts are embedded beside it and printed by the same command, and
+  licenses/sleigh/unlace/PROVENANCE.md records each processor's origin.
+  The processor smoke test data in crates/fission-sleigh/testdata/
+  unlace_processors/ (images, fixtures and their sources) is taken from
+  Unlace's crates/unlace-cli/tests/ under the same licence; see its README.md.
 
 ------------------------------------------------------------------------------
 kuna

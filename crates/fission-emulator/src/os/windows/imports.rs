@@ -45,7 +45,7 @@ pub fn bare_api_name(raw: &str) -> String {
     raw.to_string()
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ImportTable {
     /// Magic trampoline address → bare API name.
     by_magic: HashMap<u64, String>,
@@ -58,6 +58,16 @@ pub struct ImportTable {
 }
 
 impl ImportTable {
+    /// A rough count of the heap the trampoline table holds.
+    pub fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self
+                .by_magic
+                .values()
+                .map(|name| 48 + name.len())
+                .sum::<usize>()
+    }
+
     pub fn clear(&mut self) {
         self.by_magic.clear();
         self.next_index = 0;
@@ -152,3 +162,18 @@ impl ImportTable {
 
 /// Shared import table for WindowsEnv (interior mutability for GetProcAddress).
 pub type SharedImportTable = Mutex<ImportTable>;
+
+impl std::fmt::Debug for ImportTable {
+    /// Sorted by trampoline address: the map's own order is not stable, and
+    /// this text is compared between machines.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut by_magic: Vec<_> = self.by_magic.iter().collect();
+        by_magic.sort();
+        f.debug_struct("ImportTable")
+            .field("by_magic", &by_magic)
+            .field("next_index", &self.next_index)
+            .field("base", &self.base)
+            .field("ptr_size", &self.ptr_size)
+            .finish()
+    }
+}

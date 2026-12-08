@@ -233,10 +233,12 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 `fission-mcp.mcpb` 并打开即可。包内带有 macOS、Linux x86_64 和 Windows x86_64 的
 `fission_cli`，无需另外安装。它也已登记在官方
 [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission)，
-名称为 `io.github.fission-systems/fission`。
+名称为 `io.github.fission-systems/fission`，也已收录于
+[Glama](https://glama.ai/mcp/servers/fission-systems/Fission)。
 
 MCP 服务器是 `fission_cli mcp`。它提供 `info`、`list_functions`、`decompile`、
-`xrefs` 和 `verify` 五个工具，每个工具以 `--contract v1` 运行同名命令并返回其
+`xrefs`、`verify`，以及 `disassemble`、`strings`、`search`、`call`、`sandbox`、
+`fuzz`、`patch` 等共 27 个工具（`call`、`sandbox`、`fuzz` 只在模拟器内运行客体代码），每个工具以 `--contract v1` 运行同名命令并返回其
 envelope，因此智能体得到的答案与命令行相同。只添加服务器：
 
 ```bash

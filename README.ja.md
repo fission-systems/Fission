@@ -246,10 +246,13 @@ Claude Desktop(または MCP バンドルをインストールできる他のク
 バンドルには macOS、Linux x86_64、Windows x86_64 用の `fission_cli` が入っているので、
 ほかに何もインストールする必要はありません。公式の
 [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission) にも
-`io.github.fission-systems/fission` として登録されています。
+`io.github.fission-systems/fission` として登録されており、[Glama](https://glama.ai/mcp/servers/fission-systems/Fission)
+にも掲載されています。
 
 MCP サーバーは `fission_cli mcp` です。ツールは `info`、`list_functions`、
-`decompile`、`xrefs`、`verify` の 5 つで、それぞれ同名のコマンドを
+`decompile`、`xrefs`、`verify` をはじめ `disassemble`、`strings`、`search`、`call`、
+`sandbox`、`fuzz`、`patch` など 27 個で（`call`、`sandbox`、`fuzz` はゲストコードを
+エミュレータ内だけで実行します）、それぞれ同名のコマンドを
 `--contract v1` で実行してその envelope を返すため、エージェントはコマンドラインと
 同じ答えを受け取ります。サーバーだけを追加するには:
 

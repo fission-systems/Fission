@@ -79,7 +79,7 @@ impl ThreadSignals {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct ThreadContext {
     registers: RegisterState,
     fs_base: u64,
@@ -127,7 +127,7 @@ enum TaskStatus {
     Exited(u32),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct GuestTask {
     context: ThreadContext,
     status: TaskStatus,
@@ -219,7 +219,7 @@ impl Default for LinuxProcessCapabilities {
 /// Per-process cooperative thread state. `LinuxEnv` protects this with a
 /// mutex because its HLE interface is shared; guest execution itself remains
 /// single-host-thread and deterministic.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub struct LinuxTaskScheduler {
     process_identity: GuestProcessIdentity,
     lifecycle: GuestProcessLifecycle,
@@ -233,6 +233,19 @@ pub struct LinuxTaskScheduler {
 }
 
 impl LinuxTaskScheduler {
+    /// A rough count of the heap this scheduler holds: tasks, the run queue
+    /// and the futex wait lists. For the TTD runtime byte budget.
+    pub fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.tasks.len() * (std::mem::size_of::<GuestTask>() + 48)
+            + self.runnable.len() * 8
+            + self
+                .futex_waiters
+                .values()
+                .map(|waiters| 48 + waiters.len() * 8)
+                .sum::<usize>()
+    }
+
     /// Construct a scheduler anchored to an explicit guest process identity.
     pub fn with_process_identity(identity: GuestProcessIdentity) -> Self {
         Self {
@@ -910,7 +923,7 @@ impl LinuxTaskScheduler {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct CloneLayout {
     child_tid_arg: usize,
     tls_arg: usize,

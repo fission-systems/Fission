@@ -3,6 +3,7 @@ use crate::midend::support::{CallingConvention, RUST_SLEIGH_REGISTER_SPACE_ID};
 use crate::midend::{PreviewBuilder, render_mlil_preview};
 use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr};
+use fission_pcode_ir::space::UNIQUE_SPACE_ID;
 
 use super::{
     InferredJumpTableTargets, branchind_decode_modes, extract_selector_upper_bound_from_cond,
@@ -1607,6 +1608,50 @@ fn x64_return_join_copy_uses_edge_source_register() {
             }
         ))
     );
+
+    let exit_effects = [
+        ("call", PcodeOpcode::Call, None, vec![constant(0x3800, 8)]),
+        (
+            "store",
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3, 8), constant(0x3810, 8), constant(9, 8)],
+        ),
+        (
+            "direct global write",
+            PcodeOpcode::Copy,
+            Some(Varnode {
+                space_id: UNIQUE_SPACE_ID,
+                offset: 0x3810,
+                size: 8,
+                is_constant: false,
+                constant_val: 0,
+            }),
+            vec![constant(9, 8)],
+        ),
+    ];
+    for (name, opcode, output, inputs) in exit_effects {
+        let mut effectful_pcode = pcode.clone();
+        effectful_pcode.blocks[2].ops.insert(
+            0,
+            PcodeOp {
+                seq_num: 0,
+                opcode,
+                address: 0x3000,
+                output,
+                inputs,
+                asm_mnemonic: None,
+            },
+        );
+        let mut builder = PreviewBuilder::new(&effectful_pcode, &options, None);
+        assert_eq!(
+            builder
+                .lower_return_join_expr_for_predecessor(1, 2)
+                .expect("return join recovery"),
+            None,
+            "must execute the {name} in the return block"
+        );
+    }
 }
 
 /// Match-path early RET after a loop-carried primary return register update:

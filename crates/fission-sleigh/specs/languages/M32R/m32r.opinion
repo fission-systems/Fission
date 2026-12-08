@@ -1,0 +1,6 @@
+<opinions>
+    <!-- EM_M32R = 88 -->
+    <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+        <constraint primary="88" processor="M32R" endian="big" size="32" variant="default"/>
+    </constraint>
+</opinions>

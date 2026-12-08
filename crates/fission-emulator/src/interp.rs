@@ -24,7 +24,7 @@ use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 use crate::block::{GuestInsn, remap_relative_branches};
-use crate::core::Emulator;
+use crate::core::{Emulator, GuestTrap};
 use crate::pcode::eval::{Evaluator, StepResult};
 
 /// How a block stopped.
@@ -154,25 +154,35 @@ impl CompactOp {
 impl crate::pcode::state::MachineState {
     #[inline(always)]
     fn compact_load(&self, slot: Slot, size: u8) -> u64 {
+        let be = self.spaces_layout.big_endian;
         match slot {
             Slot::Const(value) => value,
-            Slot::Reg(off) => crate::pcode::state::le_load(
-                &self.host_reg_file[off as usize..off as usize + usize::from(size)],
-            ),
-            Slot::Uniq(off) => self.unique_file.load(u64::from(off), usize::from(size)),
+            Slot::Reg(off) => {
+                let slice = &self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                crate::pcode::state::decode_u64(slice, be)
+            }
+            Slot::Uniq(off) => self
+                .unique_file
+                .load_endian(u64::from(off), usize::from(size), be),
         }
     }
 
     #[inline(always)]
     fn compact_store(&mut self, slot: Slot, size: u8, value: u64) {
+        let be = self.spaces_layout.big_endian;
         match slot {
-            Slot::Reg(off) => crate::pcode::state::le_store(
-                &mut self.host_reg_file[off as usize..off as usize + usize::from(size)],
-                value,
-            ),
-            Slot::Uniq(off) => self
-                .unique_file
-                .store(u64::from(off), usize::from(size), value),
+            Slot::Reg(off) => {
+                let slice = &mut self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                if be {
+                    crate::pcode::state::be_store(slice, value);
+                } else {
+                    crate::pcode::state::le_store(slice, value);
+                }
+            }
+            Slot::Uniq(off) => {
+                self.unique_file
+                    .store_endian(u64::from(off), usize::from(size), value, be)
+            }
             Slot::Const(_) => unreachable!("CompactOp::of rejects a constant output"),
         }
     }
@@ -236,6 +246,10 @@ impl PreparedBlock {
         // op indices.
         let mut flat: Vec<PcodeOp> = Vec::new();
         let mut starts_at: Vec<Vec<(u64, u32)>> = Vec::new();
+        // Flat indices where an instruction that holds a userop ends: the
+        // block can exit there (a signal made deliverable), so no op before
+        // it may be dropped for a write after it.
+        let mut userop_insn_ends: Vec<usize> = Vec::new();
         for insn in &insns {
             let base = flat.len();
             while starts_at.len() <= base {
@@ -247,11 +261,18 @@ impl PreparedBlock {
                 remap_relative_branches(&mut op, base, local_i, insn.ops.len());
                 flat.push(op);
             }
+            if insn
+                .ops
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::CallOther)
+            {
+                userop_insn_ends.push(flat.len());
+            }
         }
         while starts_at.len() <= flat.len() {
             starts_at.push(Vec::new());
         }
-        let dead = dead_value_ops(&flat, register, unique);
+        let dead = dead_value_ops(&flat, register, unique, &userop_insn_ends);
         let memory = |vn: &Varnode| {
             !vn.is_constant && vn.space_id != 0 && vn.space_id != register && vn.space_id != unique
         };
@@ -313,10 +334,20 @@ impl PreparedBlock {
 ///   pending `EAX` write.
 /// - **Only pure value ops are ever dropped**: never a barrier, and never
 ///   one whose output is memory.
+/// - **The end of an instruction that holds a userop is a barrier** (the flat
+///   indices in `userop_insn_ends`). A userop can leave a signal deliverable,
+///   and the block then exits at that instruction boundary, before the next
+///   instruction overwrites what this one computed after the userop. The
+///   write the exit leaves behind has to have been made.
 ///
 /// A block is also cut short by the instruction budget, but only the budget's
 /// last few instructions run as a block slice, which this never sees whole.
-pub(crate) fn dead_value_ops(flat: &[PcodeOp], register: u64, unique: u64) -> Vec<bool> {
+pub(crate) fn dead_value_ops(
+    flat: &[PcodeOp],
+    register: u64,
+    unique: u64,
+    userop_insn_ends: &[usize],
+) -> Vec<bool> {
     use std::collections::HashSet;
 
     let memory = |vn: &Varnode| {
@@ -344,6 +375,12 @@ pub(crate) fn dead_value_ops(flat: &[PcodeOp], register: u64, unique: u64) -> Ve
     let mut pending: HashSet<(u64, u64, u32)> = HashSet::new();
 
     for (index, op) in flat.iter().enumerate().rev() {
+        // The boundary right after this op: a block exit there sees the
+        // registers as they are, so nothing later may kill what is written
+        // up to it.
+        if userop_insn_ends.contains(&(index + 1)) {
+            pending.clear();
+        }
         if barrier(op) {
             // Not even its own output counts as a later write: a load that
             // faults never writes it, and what it would have overwritten is
@@ -427,7 +464,21 @@ impl Emulator {
         let mut ops_run: u64 = 0;
         let op_ceiling = self.max_inst.map(pcode_budget).unwrap_or(u64::MAX);
 
+        // The instruction whose execution left a signal deliverable: the block
+        // ends at the boundary right after it. See the CALLOTHER arm.
+        let mut signal_after: Option<u64> = None;
+
         while idx < flat.len() {
+            // Exit at the first instruction that starts here unless the raising
+            // instruction itself starts here (a relative branch back into it,
+            // where a zero-op instruction can be listed ahead of it).
+            if let Some(raised_at) = signal_after
+                && let Some(&(next_pc, _)) = starts_at[idx].first()
+                && starts_at[idx].iter().all(|&(pc, _)| pc != raised_at)
+            {
+                self.pc = next_pc;
+                return Ok(InterpExit::FallThrough(next_pc));
+            }
             for &(pc, len) in &starts_at[idx] {
                 self.pc = pc;
                 // Before counting it: a budget of N runs N instructions. This
@@ -608,7 +659,10 @@ impl Emulator {
 
             let (step, unimplemented) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
-                    .with_nan_policy(self.arch.nan_policy);
+                    .with_nan_policy(self.arch.nan_policy)
+                    .with_default_nan(self.arch.default_nan)
+                    .with_trunc_overflow(self.arch.trunc_overflow)
+                    .with_float_arithmetic(self.arch.float_arithmetic);
                 let step = if facts.wide {
                     evaluator.step(op)?
                 } else {
@@ -620,7 +674,7 @@ impl Emulator {
                 self.metrics.note_unimplemented(opcode);
             }
             if let Some((addr, size)) = smc_write {
-                for page in self.state.page_map.exec_pages_in_range(addr, size as usize) {
+                for page in self.state.exec_pages_written(addr, size as usize) {
                     let page = page & !0xFFF;
                     self.block_cache.note_exec_write(page);
                 }
@@ -780,7 +834,8 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
-                    self.call_other(userop_id, &input_vals, output_size);
+                    let site = self.pc;
+                    self.call_other(userop_id, &input_vals, output_size)?;
                     if let Some(out) = flat[idx].output.clone() {
                         // The userop's data result, not its control result
                         // (halt, jump, continue): AArch64's
@@ -798,13 +853,34 @@ impl Emulator {
                         self.task_switch_requested = false;
                         return Ok(InterpExit::Branch(pc));
                     }
+                    // A userop (a syscall: `kill`, `tgkill`, `rt_sigprocmask`
+                    // unblocking, a scheduler hand-over) that leaves a signal
+                    // deliverable. Linux delivers it on the way back to user
+                    // mode, before the next instruction, wherever this
+                    // instruction sits in a translation block. Block ends move
+                    // with breakpoints, single steps, instruction budgets and
+                    // what the cache already holds, so the block ends at the
+                    // instruction boundary instead and the run loop delivers
+                    // there on every path. The rest of this instruction's own
+                    // p-code still runs.
+                    if signal_after.is_none() && self.signals.peek_deliverable().is_some() {
+                        signal_after = Some(site);
+                    }
                     idx += 1;
                 }
             }
         }
 
         // Trailing instructions that lifted to nothing: reached only by
-        // falling out of the block.
+        // falling out of the block. Past an instruction that left a signal
+        // deliverable they are the next block's.
+        if let Some(raised_at) = signal_after
+            && let Some(&(next_pc, _)) = starts_at[flat.len()].first()
+            && starts_at[flat.len()].iter().all(|&(pc, _)| pc != raised_at)
+        {
+            self.pc = next_pc;
+            return Ok(InterpExit::FallThrough(next_pc));
+        }
         for &(pc, len) in &starts_at[flat.len()] {
             self.pc = pc;
             self.note_guest_instruction(pc, len);
@@ -821,7 +897,12 @@ impl Emulator {
     /// named userop the environment answers. Its data result is left in
     /// `callother_result`; the control result is applied to the emulator
     /// (`halt_requested`, `pc_override`, `task_switch_requested`).
-    pub(crate) fn call_other(&mut self, userop_id: u32, input_vals: &[u64], output_size: u32) {
+    pub(crate) fn call_other(
+        &mut self,
+        userop_id: u32,
+        input_vals: &[u64],
+        output_size: u32,
+    ) -> Result<()> {
         use crate::os::env::HleResult;
         let userop_name = self
             .userop_map
@@ -831,17 +912,32 @@ impl Emulator {
         tracing::debug!("CallOther: {} (id={})", userop_name, userop_id);
         self.metrics.note_userop(&userop_name);
 
+        // The in-process emulator has no guest handler for this exception.
+        // Stop before the lifted indirect branch consumes a userop result.
+        if userop_name == "invalidInstructionException" {
+            return Err(GuestTrap::InvalidInstruction {
+                pc: self.current_instruction_pc(),
+            }
+            .into());
+        }
         self.callother_result = 0;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
                 tracing::warn!("syscall dispatch error: {:?}", e);
+                // The run goes on as if the call had returned, so the value
+                // after it is one nothing answered. Say so.
+                self.metrics.note_hle_miss("syscall (dispatch error)");
                 HleResult::Continue
             })
         } else {
             os.dispatch_userop(self, &userop_name, input_vals, output_size)
                 .unwrap_or_else(|e| {
                     tracing::warn!("CallOther dispatch error: {:?}", e);
+                    // A failed dispatch is swallowed into a no-op: the output
+                    // keeps whatever it held, which nothing answered.
+                    self.metrics
+                        .note_unhandled_userop(&format!("{userop_name} (dispatch error)"));
                     HleResult::Continue
                 })
         };
@@ -858,6 +954,7 @@ impl Emulator {
             HleResult::JumpTo(pc) => self.pc_override = Some(pc),
             HleResult::Continue => {}
         }
+        Ok(())
     }
 
     /// The inputs of `op` as they were before it ran: concrete values and
@@ -1288,6 +1385,207 @@ mod tests {
         assert_eq!(u64::from_le_bytes(value.try_into().unwrap()), 0);
     }
 
+    /// A userop that raises a signal and says nothing else.
+    struct RaiseEnv;
+
+    impl OsEnvironment for RaiseEnv {
+        fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolve_stub(&self, _binary: &LoadedBinary, _magic_addr: u64) -> Option<String> {
+            None
+        }
+
+        fn dispatch_hle(&self, _emu: &mut Emulator, _func_name: &str) -> Result<HleResult> {
+            Ok(HleResult::Continue)
+        }
+
+        fn dispatch_userop(
+            &self,
+            emu: &mut Emulator,
+            _userop_name: &str,
+            _input_vals: &[u64],
+            _output_size: u32,
+        ) -> Result<HleResult> {
+            emu.raise_signal(crate::os::linux::signal::sig::SIGUSR1);
+            Ok(HleResult::Continue)
+        }
+    }
+
+    fn copy_const(pc: u64, out: Varnode, value: i64) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::Copy,
+            address: pc,
+            output: Some(out),
+            inputs: vec![constant(value, 1)],
+            asm_mnemonic: None,
+        }
+    }
+
+    /// An instruction `A` that raises a signal with a userop and then writes a
+    /// flag, followed by `B` that overwrites the flag. The block exits between
+    /// them (the signal is delivered at that boundary), so `A`'s flag write
+    /// is the machine's value there and must have been made: liveness may not
+    /// call it dead because `B` would overwrite it.
+    #[test]
+    fn a_write_after_a_userop_survives_the_block_exit_at_the_instruction_end() {
+        let mut emu = test_emulator();
+        let userop_id = 0xD00F;
+        emu.os = std::sync::Arc::new(RaiseEnv);
+        emu.userop_map.insert(userop_id, "raise_test".to_string());
+        let flag = || register(0x200, 1);
+
+        let insns = [
+            GuestInsn {
+                pc: 0x1000,
+                len: 4,
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::CallOther,
+                        address: 0x1000,
+                        output: None,
+                        inputs: vec![constant(userop_id as i64, 4)],
+                        asm_mnemonic: None,
+                    },
+                    copy_const(0x1000, flag(), 1),
+                ],
+            },
+            GuestInsn {
+                pc: 0x1004,
+                len: 4,
+                ops: vec![copy_const(0x1004, flag(), 2)],
+            },
+        ];
+        let exit = emu
+            .interpret_translation_block(&insns)
+            .expect("interpret raise block");
+        assert!(
+            matches!(exit, InterpExit::FallThrough(0x1004)),
+            "the block ends at the boundary after the raising instruction"
+        );
+        assert_eq!(emu.inst_count, 1, "only the raising instruction ran");
+        let value = emu
+            .state
+            .read_space(emu.state.register_space(), 0x200, 1)
+            .expect("read flag");
+        assert_eq!(
+            value,
+            vec![1],
+            "the raising instruction's own write after the userop was made"
+        );
+    }
+
+    /// The raising instruction loops back to its own first op with a zero-op
+    /// instruction listed ahead of it at that index. Re-entering the raising
+    /// instruction is not reaching the next one: the block runs the loop out
+    /// and exits at the boundary after it, not at the zero-op instruction
+    /// that merely shares the index.
+    #[test]
+    fn re_entering_the_raising_instruction_is_not_the_next_instruction() {
+        let mut emu = test_emulator();
+        let userop_id = 0xD010;
+        emu.os = std::sync::Arc::new(RaiseEnv);
+        emu.userop_map.insert(userop_id, "raise_test".to_string());
+        let op = |opcode, out, inputs| PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0x1000,
+            output: Some(out),
+            inputs,
+            asm_mnemonic: None,
+        };
+        let back = Varnode {
+            space_id: 0,
+            offset: u64::from(-3i32 as u32),
+            size: 4,
+            is_constant: true,
+            constant_val: -3,
+        };
+        let insns = [
+            GuestInsn {
+                pc: 0xFFC,
+                len: 4,
+                ops: vec![],
+            },
+            GuestInsn {
+                pc: 0x1000,
+                len: 4,
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::CallOther,
+                        address: 0x1000,
+                        output: None,
+                        inputs: vec![constant(userop_id as i64, 4)],
+                        asm_mnemonic: None,
+                    },
+                    op(
+                        PcodeOpcode::IntAdd,
+                        register(0x210, 1),
+                        vec![register(0x210, 1), constant(1, 1)],
+                    ),
+                    op(
+                        PcodeOpcode::IntNotEqual,
+                        register(0x218, 1),
+                        vec![register(0x210, 1), constant(2, 1)],
+                    ),
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::CBranch,
+                        address: 0x1000,
+                        output: None,
+                        inputs: vec![back, register(0x218, 1)],
+                        asm_mnemonic: None,
+                    },
+                ],
+            },
+            GuestInsn {
+                pc: 0x1004,
+                len: 4,
+                ops: vec![copy_const(0x1004, register(0x200, 1), 2)],
+            },
+        ];
+        let exit = emu
+            .interpret_translation_block(&insns)
+            .expect("interpret loop block");
+        assert!(
+            matches!(exit, InterpExit::FallThrough(0x1004)),
+            "the loop ran out and the block ended after the raising instruction"
+        );
+        let counter = emu
+            .state
+            .read_space(emu.state.register_space(), 0x210, 1)
+            .expect("read counter");
+        assert_eq!(counter, vec![2], "the loop ran to its end");
+    }
+
+    /// The liveness pass itself: a userop instruction's end is a barrier.
+    #[test]
+    fn the_end_of_a_userop_instruction_is_a_dead_value_barrier() {
+        // [userop, flag = 1 | flag = 2]: the first instruction ends at index 2.
+        let userop = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::CallOther,
+            address: 0,
+            output: None,
+            inputs: vec![constant(1, 4)],
+            asm_mnemonic: None,
+        };
+        let flat = [userop, set_flag(1), set_flag(2)];
+        assert_eq!(
+            dead_value_ops(&flat, REG, UNIQ, &[]),
+            [false, true, false],
+            "without the boundary the write is dead"
+        );
+        assert_eq!(
+            dead_value_ops(&flat, REG, UNIQ, &[2]),
+            [false, false, false]
+        );
+    }
+
     // ── dead_value_ops ───────────────────────────────────────────────────
     //
     // Spaces as the liveness pass sees them: 4 = register, 1 = unique,
@@ -1328,7 +1626,7 @@ mod tests {
     #[test]
     fn a_value_overwritten_before_any_read_is_dead() {
         let flat = [set_flag(1), set_flag(2)];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [true, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [true, false]);
     }
 
     #[test]
@@ -1339,7 +1637,7 @@ mod tests {
             value_op(PcodeOpcode::Copy, register(0x18, 8), vec![register(0, 8)]),
             value_op(PcodeOpcode::Copy, register(0, 4), vec![constant(2, 4)]),
         ];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false, false]);
     }
 
     #[test]
@@ -1349,7 +1647,7 @@ mod tests {
             value_op(PcodeOpcode::Copy, register(0, 4), vec![constant(1, 4)]),
             value_op(PcodeOpcode::Copy, register(0, 8), vec![constant(2, 8)]),
         ];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false]);
     }
 
     #[test]
@@ -1362,12 +1660,12 @@ mod tests {
             vec![constant(3, 8), register(0x18, 8)],
         );
         let flat = [set_flag(1), load, set_flag(2)];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false, false]);
 
         // The same with memory named directly by a varnode.
         let direct = value_op(PcodeOpcode::Copy, register(0, 8), vec![ram(0x1000, 8)]);
         let flat = [set_flag(1), direct, set_flag(2)];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false, false]);
     }
 
     #[test]
@@ -1381,7 +1679,7 @@ mod tests {
                 vec![constant(3, 8), register(0x18, 8)],
             ),
         ];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false]);
     }
 
     #[test]
@@ -1390,7 +1688,7 @@ mod tests {
             value_op(PcodeOpcode::Copy, ram(0x1000, 8), vec![constant(1, 8)]),
             value_op(PcodeOpcode::Copy, ram(0x1000, 8), vec![constant(2, 8)]),
         ];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false]);
     }
 
     // ── Symbolic shadow coverage ─────────────────────────────────────────

@@ -1,7 +1,10 @@
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
-    fn collect_var_names_in_expr(expr: &PreHirExpr, vars: &mut HashSet<String>) {
+    pub(in crate::midend::builder) fn collect_var_names_in_expr(
+        expr: &PreHirExpr,
+        vars: &mut HashSet<String>,
+    ) {
         match expr {
             PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
                 vars.insert(name.clone());

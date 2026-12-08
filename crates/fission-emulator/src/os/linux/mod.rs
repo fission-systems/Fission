@@ -19,6 +19,27 @@ use crate::os::env::{HleResult, OsEnvironment};
 use crate::os::procedure::SimOS;
 use crate::pcode::state::MachineState;
 use anyhow::Result;
+
+/// `value` as the `width` low bytes of a guest word, in the guest's byte
+/// order (`width` at most 8).
+pub(crate) fn guest_bytes(emu: &Emulator, value: u64, width: usize) -> Vec<u8> {
+    let width = width.min(8);
+    crate::pcode::state::encode_u64(value, width, emu.state.spaces_layout.big_endian)[..width]
+        .to_vec()
+}
+
+/// `value` as a C `long` / pointer of the guest, in its byte order. Linux
+/// is ILP32 or LP64, so `long`, `time_t` and `size_t` are as wide as a
+/// pointer: four bytes on a 32-bit guest, where writing eight overruns the
+/// caller's field into the next one.
+pub(crate) fn guest_word(emu: &Emulator, value: u64) -> Vec<u8> {
+    guest_bytes(emu, value, usize::from(emu.arch.pointer_size))
+}
+
+/// The guest word in `bytes` (at most 8 of them), in the guest's byte order.
+pub(crate) fn guest_load(emu: &Emulator, bytes: &[u8]) -> u64 {
+    crate::pcode::state::decode_u64(bytes, emu.state.spaces_layout.big_endian)
+}
 use fission_loader::loader::LoadedBinary;
 
 pub const MAGIC_BASE: u64 = 0xFFFFFFF100000000;
@@ -294,6 +315,19 @@ impl OsEnvironment for LinuxEnv {
         Ok(Some(std::sync::Arc::new(snapshot)))
     }
 
+    fn concolic_state_bytes(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> usize {
+        snapshot
+            .downcast_ref::<task::LinuxTaskScheduler>()
+            .map_or(0, task::LinuxTaskScheduler::approx_bytes)
+    }
+
+    fn describe_concolic_state(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
+        match snapshot.downcast_ref::<task::LinuxTaskScheduler>() {
+            Some(scheduler) => format!("{scheduler:?}"),
+            None => "mismatched snapshot type".to_string(),
+        }
+    }
+
     fn restore_concolic_state(
         &self,
         snapshot: Option<&(dyn std::any::Any + Send + Sync)>,
@@ -363,7 +397,8 @@ impl OsEnvironment for LinuxEnv {
                     addr,
                     mark
                 );
-                let mark_bytes = mark.to_le_bytes();
+                let mark_bytes =
+                    crate::pcode::state::encode_u64(mark, ptr_size, state.spaces_layout.big_endian);
                 state.write_space(state.ram_space(), addr, &mark_bytes[..ptr_size])?;
             }
             self.set_plt_lazy(table);
@@ -375,11 +410,7 @@ impl OsEnvironment for LinuxEnv {
             // already holds a non-magic guest VA, leave it alone.
             if let Ok(cur) = state.read_space(state.ram_space(), addr, ptr_size) {
                 if cur.len() == ptr_size {
-                    let val = if is_64bit {
-                        u64::from_le_bytes(cur.try_into().unwrap_or([0; 8]))
-                    } else {
-                        u32::from_le_bytes(cur.try_into().unwrap_or([0; 4])) as u64
-                    };
+                    let val = crate::pcode::state::decode_u64(&cur, state.spaces_layout.big_endian);
                     if dynlink::is_bound_got_slot(state, binary, val) {
                         tracing::debug!(
                             "PLT/GOT keep resolved: {} @ 0x{:X} → 0x{:X}",
@@ -398,7 +429,11 @@ impl OsEnvironment for LinuxEnv {
                 addr,
                 trampoline
             );
-            let tramp_bytes = trampoline.to_le_bytes();
+            let tramp_bytes = crate::pcode::state::encode_u64(
+                trampoline,
+                ptr_size,
+                state.spaces_layout.big_endian,
+            );
             state.write_space(state.ram_space(), addr, &tramp_bytes[..ptr_size])?;
         }
         Ok(())
@@ -924,6 +959,27 @@ mod tests {
     use super::*;
     use crate::pcode::page_map::prot;
     use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+    /// A Linux snapshot's fingerprint carries the scheduler's content, so two
+    /// machines with different process identities do not compare equal.
+    #[test]
+    fn a_linux_snapshot_fingerprints_the_scheduler() {
+        let env = LinuxEnv::new();
+        let first = env.capture_concolic_state().unwrap().unwrap();
+        *env.task_scheduler.lock().unwrap() =
+            task::LinuxTaskScheduler::with_process_identity(task::GuestProcessIdentity {
+                pid: 4242,
+                ppid: 1,
+                pgid: 4242,
+                sid: 4242,
+            });
+        let second = env.capture_concolic_state().unwrap().unwrap();
+        assert_ne!(
+            env.describe_concolic_state(&*first),
+            env.describe_concolic_state(&*second)
+        );
+        assert!(env.concolic_state_bytes(&*first) > 0);
+    }
 
     #[test]
     fn patch_imports_32bit_does_not_clobber_adjacent_slot() {

@@ -129,9 +129,10 @@ assert.ok(decomp.result[0].code.includes("sum_bytes"));
 const verified = call({ op: "verify", address: SUM_BYTES });
 const groundTruth = verified.result.tiers.ground_truth;
 assert.equal(groundTruth.denominators.planned_runs, 256);
-assert.equal(groundTruth.category, "equivalent");
+assert.equal(groundTruth.category, "inconclusive");
 assert.equal(groundTruth.checked, 253);
 assert.equal(groundTruth.denominators.checked_runs, 253);
+assert.equal(groundTruth.denominators.agreed_runs, 253);
 console.log(`verify ground_truth: ${groundTruth.detail}; symbolic: ${verified.result.symbolic}`);
 
 const created = call({ op: "emu.create" });
@@ -214,7 +215,9 @@ if (goPath) {
   const second = call(request);
   assert.deepEqual(second.result, first.result, "a repeated verify answers the same");
   const tier = first.result.tiers.ground_truth;
-  if (tier.category === "equivalent") assert.ok(tier.checked > 0, "equivalent on no run");
+  if (tier.category === "equivalent") {
+    assert.equal(tier.checked, tier.denominators.planned_runs, "equivalent requires all planned runs");
+  }
   console.log(
     `go: ${offered.length} functions offered; verify main.main ${tier.category}, ` +
       `${Math.round(firstMs)} ms then ${Math.round(lastMs)} ms`,
