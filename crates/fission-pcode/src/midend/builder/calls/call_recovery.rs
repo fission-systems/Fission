@@ -1087,6 +1087,45 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// The stack pointer's coordinate where the call at `call_idx` begins,
+    /// which is what its stack arguments are numbered from.
+    ///
+    /// A stack argument's index counts from the stack pointer the call
+    /// instruction starts with, before its return-address push, while a
+    /// store's resolved stack offset counts from the post-prologue depth;
+    /// the two differ by whatever the caller pushed or released since:
+    /// `push 3000; push 1; call f` leaves both values below that depth, at
+    /// the two slots the call's own stack pointer starts at. Zero -- the
+    /// offsets are used as they are -- where the coordinate at the call is
+    /// not proven, and under a convention whose call pushes nothing: the
+    /// caller there writes its outgoing arguments at fixed offsets from a
+    /// stack pointer it does not move around a call, and the coordinate a
+    /// fixed-frame table gives its calls is no argument base. Subtracted on
+    /// AArch64, it read the frame record `stp x29, x30, [sp, #-16]!` saves
+    /// as stack argument 0: `say("GRANT\n")` printed as `say("GRANT\n",
+    /// x29)`.
+    pub(in crate::midend::builder) fn call_stack_pointer_coordinate(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> i64 {
+        if !self.options.calling_convention.call_pushes_return_address() {
+            return 0;
+        }
+        let scan_end = call_idx.min(block.ops.len());
+        let call_instruction_start = block.ops.get(call_idx).map_or(scan_end, |call| {
+            block.ops[..scan_end]
+                .iter()
+                .rposition(|op| op.address != call.address)
+                .map_or(0, |last_other| last_other + 1)
+        });
+        self.proven_stack_pointer_coordinate(LoweringSite {
+            block_idx: self.lowering_block_index(block),
+            op_idx: call_instruction_start,
+        })
+        .unwrap_or(0)
+    }
+
     fn recover_call_stack_args_from_block(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1102,26 +1141,7 @@ impl<'a> PreviewBuilder<'a> {
 
         let scan_end = call_idx.min(block.ops.len());
         let call_address = block.ops.get(call_idx).map(|op| op.address);
-        // A stack argument's index counts from the stack pointer the call
-        // instruction starts with, before its return-address push. A store's
-        // resolved `rsp` offset counts from the post-prologue depth instead,
-        // and the two differ by whatever the caller pushed or released since:
-        // `push 3000; push 1; call f` leaves both values below that depth,
-        // at the two slots the call's own stack pointer starts at. Where the
-        // coordinate at the call is not proven, both readings take the block
-        // to stand at that depth, and the offset is used as it is.
-        let call_instruction_start = call_address.map_or(scan_end, |address| {
-            block.ops[..scan_end]
-                .iter()
-                .rposition(|op| op.address != address)
-                .map_or(0, |last_other| last_other + 1)
-        });
-        let call_coordinate = self
-            .proven_stack_pointer_coordinate(LoweringSite {
-                block_idx: self.lowering_block_index(block),
-                op_idx: call_instruction_start,
-            })
-            .unwrap_or(0);
+        let call_coordinate = self.call_stack_pointer_coordinate(block, call_idx);
         let mut recovered = std::collections::BTreeMap::<usize, PreHirExpr>::new();
         for prev_idx in (0..scan_end).rev() {
             let prev = &block.ops[prev_idx];
@@ -1236,9 +1256,51 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(out);
         }
 
+        out = Vec::new();
+        for op_idx in self.x86_32_push_arg_stores(block, call_idx) {
+            let site = LoweringSite {
+                block_idx: block.index as usize,
+                op_idx,
+            };
+            let value = self.with_lowering_site(site, |this| {
+                this.lower_varnode(
+                    block.ops[op_idx].inputs.last().expect("store rhs"),
+                    &mut HashSet::default(),
+                )
+            })?;
+            out.push(self.normalize_recovered_call_arg(value));
+        }
+
+        if out.is_empty() {
+            // cdecl tail-call restage: Stores to [ebp+8+4*i] before BranchInd/CallInd
+            // (gcc-m32 -O2 apply_binop) rewrite the frame's param slots in place.
+            out = self.recover_x86_32_frame_restaged_args_from_block(block, call_idx)?;
+        }
+        if let Some(stores) = declared.filter(|stores| stores.len() > out.len()) {
+            let lowered = self.lower_x86_32_stack_arg_stores(block, &stores, call_idx)?;
+            if lowered.len() > out.len() {
+                out = lowered;
+            }
+        }
+        self.cap_x86_32_stack_args_at_callee_reach(block, call_idx, &mut out);
+
+        self.debug_call_recovery(&format!("x86_32_stack_args={}", out.len()));
+        Ok(out)
+    }
+
+    /// The pushes [`Self::recover_x86_32_stack_args_from_block`] reads as the
+    /// call's stack arguments, in argument order: the run of pushes the call
+    /// follows, walked back from it. Pushes only extend the run; any other op
+    /// ends it, and any other move of `esp`.
+    fn x86_32_push_arg_stores(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Vec<usize> {
+        const MAX_STACK_ARGS: usize = 32;
         let scan_end = call_idx.min(block.ops.len());
         let call_address = block.ops.get(call_idx).map(|op| op.address);
-        out = Vec::new();
+        let mut out = Vec::new();
         let mut current_push_address = None;
         for prev_idx in (0..scan_end).rev() {
             if out.len() >= MAX_STACK_ARGS {
@@ -1249,12 +1311,6 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             if prev.opcode.is_control_flow() {
-                if prev.opcode == PcodeOpcode::CallOther
-                    && prev.output.is_none()
-                    && Some(prev.address) == call_address
-                {
-                    continue;
-                }
                 if self.call_is_terminal_branchind_artifact(block, prev_idx) {
                     continue;
                 }
@@ -1283,35 +1339,10 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 continue;
             }
-            let site = LoweringSite {
-                block_idx: block.index as usize,
-                op_idx: prev_idx,
-            };
-            let value = self.with_lowering_site(site, |this| {
-                this.lower_varnode(
-                    prev.inputs.last().expect("store rhs"),
-                    &mut HashSet::default(),
-                )
-            })?;
-            out.push(self.normalize_recovered_call_arg(value));
+            out.push(prev_idx);
             current_push_address = Some(prev.address);
         }
-
-        if out.is_empty() {
-            // cdecl tail-call restage: Stores to [ebp+8+4*i] before BranchInd/CallInd
-            // (gcc-m32 -O2 apply_binop) rewrite the frame's param slots in place.
-            out = self.recover_x86_32_frame_restaged_args_from_block(block, call_idx)?;
-        }
-        if let Some(stores) = declared.filter(|stores| stores.len() > out.len()) {
-            let lowered = self.lower_x86_32_stack_arg_stores(block, &stores, call_idx)?;
-            if lowered.len() > out.len() {
-                out = lowered;
-            }
-        }
-        self.cap_x86_32_stack_args_at_callee_reach(block, call_idx, &mut out);
-
-        self.debug_call_recovery(&format!("x86_32_stack_args={}", out.len()));
-        Ok(out)
+        out
     }
 
     /// Drop trailing alignment pads: arguments the callee's body proves it
@@ -2169,17 +2200,56 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         call_idx: usize,
     ) -> Result<Vec<PreHirExpr>, MlilPreviewError> {
+        let stores = self.x86_32_esp_staged_arg_stores(block, call_idx);
+        // Lowered latest first, the order the scan meets them in.
+        let mut lowered = std::collections::BTreeMap::new();
+        let mut by_position = stores.iter().copied().enumerate().collect::<Vec<_>>();
+        by_position.sort_by_key(|&(_, op_idx)| std::cmp::Reverse(op_idx));
+        for (slot, op_idx) in by_position {
+            let rhs = block.ops[op_idx].inputs.last().expect("store rhs");
+            let site = LoweringSite {
+                block_idx: block.index as usize,
+                op_idx,
+            };
+            let value =
+                self.with_lowering_site(site, |this| this.lower_x86_32_staged_store_value(rhs))?;
+            lowered.insert(slot, self.normalize_recovered_call_arg(value));
+        }
+        let out = lowered.into_values().collect::<Vec<_>>();
+        self.debug_call_recovery(&format!("x86_32_esp_staged_args={}", out.len()));
+        Ok(out)
+    }
+
+    /// The stores [`Self::recover_x86_32_esp_staged_args_from_block`] reads
+    /// as the call's stack arguments, in argument order: `mov [esp+k], v`
+    /// staging that fills the slots from the first up, each slot counted
+    /// from the stack pointer the call starts with
+    /// ([`Self::call_stack_pointer_coordinate`]).
+    ///
+    /// A store's offset counts from the post-prologue depth, and a block
+    /// that pushed before the call stands below it: `sub esp, 8; push
+    /// 0x55434b4d; push esi; mov [esp+0x10], ecx; call f` spills `ecx` to
+    /// the offset the call's first slot would have at that depth, and read
+    /// as one it passed `f(ecx)` in place of `f(esi, 0x55434b4d)`. A slot a
+    /// push wrote is the push scan's, and ends the staging here.
+    fn x86_32_esp_staged_arg_stores(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Vec<usize> {
         const MAX_STACK_ARGS: usize = 32;
         let ptr_size = i64::from(self.options.pointer_size);
         if ptr_size <= 0 {
-            return Ok(Vec::new());
+            return Vec::new();
         }
         let scan_end = call_idx.min(block.ops.len());
         let call_address = block.ops.get(call_idx).map(|op| op.address);
-        let mut recovered = std::collections::BTreeMap::<usize, PreHirExpr>::new();
+        let call_coordinate = self.call_stack_pointer_coordinate(block, call_idx);
+        // Slot -> the latest store into it, or `None` for a push.
+        let mut slots = std::collections::BTreeMap::<usize, Option<usize>>::new();
 
         for prev_idx in (0..scan_end).rev() {
-            if recovered.len() >= MAX_STACK_ARGS {
+            if slots.len() >= MAX_STACK_ARGS {
                 break;
             }
             let prev = &block.ops[prev_idx];
@@ -2188,12 +2258,6 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             if prev.opcode.is_control_flow() {
-                if prev.opcode == PcodeOpcode::CallOther
-                    && prev.output.is_none()
-                    && Some(prev.address) == call_address
-                {
-                    continue;
-                }
                 if self.call_is_terminal_branchind_artifact(block, prev_idx) {
                     continue;
                 }
@@ -2206,45 +2270,31 @@ impl<'a> PreviewBuilder<'a> {
             // slot a staged `mov [esp], v` names: read as one, every push of
             // `push 2; push 1; call f` was argument 0 and `f(1)` lost the 2.
             // The push scan places pushes.
-            if self.x86_32_store_is_push(block, prev_idx) {
-                continue;
-            }
-            let site = LoweringSite {
-                block_idx: block.index as usize,
-                op_idx: prev_idx,
-            };
-            let stack_address = self.with_lowering_site(site, |this| {
-                this.resolve_call_store_stack_address(block, prev_idx)
-            });
-            let Some((StackBase::Rsp, offset)) = stack_address else {
+            let is_push = self.x86_32_store_is_push(block, prev_idx);
+            let Some((StackBase::Rsp, offset)) =
+                self.resolve_call_store_stack_address(block, prev_idx)
+            else {
                 continue;
             };
             // Staged args sit at [esp+0], [esp+4], … before the retaddr push.
-            if offset < 0 || offset % ptr_size != 0 {
+            let Some(relative) = offset
+                .checked_sub(call_coordinate)
+                .filter(|relative| *relative >= 0 && relative % ptr_size == 0)
+            else {
                 continue;
-            }
-            let rhs = prev.inputs.last().expect("store rhs");
-            let stack_index = (offset / ptr_size) as usize;
-            if recovered.contains_key(&stack_index) {
+            };
+            let Ok(stack_index) = usize::try_from(relative / ptr_size) else {
                 continue;
-            }
-            let value =
-                self.with_lowering_site(site, |this| this.lower_x86_32_staged_store_value(rhs))?;
-            recovered.insert(stack_index, self.normalize_recovered_call_arg(value));
+            };
+            slots
+                .entry(stack_index)
+                .or_insert((!is_push).then_some(prev_idx));
         }
 
-        let mut out = Vec::new();
-        for idx in 0.. {
-            let Some(expr) = recovered.remove(&idx) else {
-                break;
-            };
-            out.push(expr);
-            if out.len() >= MAX_STACK_ARGS {
-                break;
-            }
-        }
-        self.debug_call_recovery(&format!("x86_32_esp_staged_args={}", out.len()));
-        Ok(out)
+        (0..)
+            .map_while(|slot| slots.get(&slot).copied().flatten())
+            .take(MAX_STACK_ARGS)
+            .collect()
     }
 
     /// Recover stack args from frame-pointer-relative Stores into the incoming
@@ -2372,8 +2422,17 @@ impl<'a> PreviewBuilder<'a> {
     /// call, which the call's own arguments stand for: x86-32 pushes and
     /// `[esp+k]` staging, and on x86-64 a push below the frame
     /// ([`Self::x86_64_store_is_pushed_call_argument`]).
+    ///
+    /// On x86-32, in a function without a frame pointer, a store goes
+    /// unprinted only where the next call's argument recovery reads it
+    /// ([`Self::x86_32_call_reads_store`]): a push the
+    /// recovery stops short of stays a store, so its value is not lost from
+    /// both places. `push eax; push 0x2c; mov ebp, [esp+0xc]; push ebp; call
+    /// f` passes `f(ebp)`, the push scan ending at the load, and the pushes
+    /// of 44 and `eax`, which only call setup separates from the call, were
+    /// dropped as arguments all the same.
     pub(in crate::midend::builder) fn store_is_recovered_call_arg(
-        &self,
+        &mut self,
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
     ) -> bool {
@@ -2383,26 +2442,119 @@ impl<'a> PreviewBuilder<'a> {
         if !self.x86_32_stack_call_args_enabled() {
             return self.x86_64_store_is_pushed_call_argument(block, op_idx);
         }
-        // cdecl CallInd staging first: Stores to [esp+k] (k ≥ 0). Checked
-        // before push-style scan so intermediate Copy/ZExt to the CallInd
-        // target does not reject a legitimate staged arg store.
-        if op.opcode == PcodeOpcode::Store
-            && self.x86_32_store_is_esp_staged_call_arg(block, op_idx)
-        {
-            return true;
-        }
-        // ESP push stores before Call/CallInd (offset < 0 or bare ESP push).
-        if self.x86_32_stack_push_store(op) && self.x86_32_push_reaches_call(block, op_idx) {
-            return true;
+        if op.opcode != PcodeOpcode::Store {
+            return false;
         }
         // cdecl tail-call restage: Stores into [ebp+8+4*i] before BranchInd/CallInd
         // must not materialize as param reassignments (they only set up callee args).
-        if op.opcode == PcodeOpcode::Store
-            && self.x86_32_store_is_frame_param_restage(block, op_idx)
-        {
+        if self.x86_32_store_is_frame_param_restage(block, op_idx) {
             return true;
         }
-        op.opcode == PcodeOpcode::Store && self.x86_32_store_feeds_call_argument_area(block, op_idx)
+        // Everything below stages a slot of the stack pointer's.
+        if !self.x86_32_stack_push_store(op)
+            && !matches!(
+                self.resolve_call_store_stack_address(block, op_idx),
+                Some((StackBase::Rsp, _))
+            )
+        {
+            return false;
+        }
+        // cdecl CallInd staging first: Stores to [esp+k] (k ≥ 0). Checked
+        // before push-style scan so intermediate Copy/ZExt to the CallInd
+        // target does not reject a legitimate staged arg store.
+        if self.x86_32_store_is_esp_staged_call_arg(block, op_idx) {
+            return true;
+        }
+        let Some(call_idx) = Self::x86_32_next_call_after(block, op_idx) else {
+            return false;
+        };
+        // ESP push stores before Call/CallInd (offset < 0 or bare ESP push).
+        let staged_by_push = self.x86_32_stack_push_store(op)
+            && self.x86_32_push_reaches_call(block, op_idx)
+            || self.x86_32_store_feeds_call_argument_area(block, op_idx);
+        if !staged_by_push {
+            return false;
+        }
+        // Kept, a push below the frame binds a local by its stack-pointer
+        // offset, and in a function whose prologue sets `ebp` that offset is
+        // also the key of the `[ebp-k]` local with the same number, which
+        // is other memory: `push 3; push 2; mov eax, [ebp-4]; push eax; call
+        // [wide]` read `local_4` back as the 3 and printed `wide(3)`. Until
+        // those two keys are kept apart, such a function drops every push
+        // that reaches the call, as before; without a frame pointer only
+        // the pushes the call takes go.
+        if self.entry_frame_pointer_established && self.frame_pointer_holds_frame {
+            return true;
+        }
+        self.x86_32_call_reads_store(block, call_idx, op_idx)
+    }
+
+    /// The call (or indirect tail jump) the stores before it in the block
+    /// stage arguments for: the first one after `op_idx` that is not the
+    /// store's own instruction.
+    fn x86_32_next_call_after(
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+    ) -> Option<usize> {
+        let address = block.ops.get(op_idx)?.address;
+        block
+            .ops
+            .iter()
+            .enumerate()
+            .skip(op_idx + 1)
+            .find(|(_, candidate)| {
+                matches!(
+                    candidate.opcode,
+                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::BranchInd
+                )
+            })
+            .filter(|(_, call)| call.address != address)
+            .map(|(call_idx, _)| call_idx)
+    }
+
+    /// Whether the stack-argument recovery of the call at `call_idx`
+    /// ([`Self::recover_x86_32_stack_args_from_block`]) reads the store at
+    /// `store_idx` as one of its arguments. Staged `[esp+k]` stores where
+    /// it finds any, else the run of pushes before the call; either way
+    /// widened to the declared argument area
+    /// ([`Self::x86_32_declared_stack_arg_stores`]) where every store up to
+    /// this one lowers to a value the call still reads -- the conditions
+    /// under which the recovery prefers that area. Where a register read
+    /// by one of those values is rewritten before the call, the recovery
+    /// may keep it or stop there; read as stopping, the store is printed,
+    /// and at worst stands next to the argument that also carries it.
+    fn x86_32_call_reads_store(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+        store_idx: usize,
+    ) -> bool {
+        let staged = self.x86_32_esp_staged_arg_stores(block, call_idx);
+        if staged.contains(&store_idx) {
+            return true;
+        }
+        let found = if staged.is_empty() {
+            let pushes = self.x86_32_push_arg_stores(block, call_idx);
+            if pushes.contains(&store_idx) {
+                return true;
+            }
+            pushes.len()
+        } else {
+            staged.len()
+        };
+        let Some(declared) = self.x86_32_declared_stack_arg_stores(block, call_idx) else {
+            return false;
+        };
+        let Some(position) = declared.iter().position(|&index| index == store_idx) else {
+            return false;
+        };
+        position >= found
+            && declared[..=position].iter().all(|&index| {
+                !self.x86_32_value_reads_esp_moved_before(block, index, call_idx)
+                    && self
+                        .x86_32_store_registers_rewritten_before(block, index, call_idx)
+                        .is_empty()
+            })
     }
 
     /// Whether only pushes and call setup lie between the push at `op_idx`
@@ -2774,8 +2926,11 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
+    /// Whether the store at `op_idx` is one of the `[esp+k]` stores the
+    /// next call's staged-argument scan reads
+    /// ([`Self::x86_32_esp_staged_arg_stores`]).
     pub(in crate::midend::builder) fn x86_32_store_is_esp_staged_call_arg(
-        &self,
+        &mut self,
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
     ) -> bool {
@@ -2785,41 +2940,11 @@ impl<'a> PreviewBuilder<'a> {
         if op.opcode != PcodeOpcode::Store || op.inputs.len() < 3 {
             return false;
         }
-        let Some((StackBase::Rsp, offset)) =
-            self.resolve_stack_address_from_memory_op(op).or_else(|| {
-                let ptr = op.inputs.get(1)?;
-                let store_addr = op.address;
-                for prev_idx in (0..op_idx).rev() {
-                    let prev = &block.ops[prev_idx];
-                    if prev.address != store_addr {
-                        break;
-                    }
-                    if prev.output.as_ref() != Some(ptr) {
-                        continue;
-                    }
-                    if matches!(prev.opcode, PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd) {
-                        return resolve_add_op_stack_address(self, prev);
-                    }
-                }
-                self.resolve_stack_address(ptr)
-            })
-        else {
+        let Some(call_idx) = Self::x86_32_next_call_after(block, op_idx) else {
             return false;
         };
-        let ptr_size = i64::from(self.options.pointer_size);
-        if ptr_size <= 0 || offset < 0 || offset % ptr_size != 0 {
-            return false;
-        }
-        for candidate in block.ops.iter().skip(op_idx + 1) {
-            if matches!(
-                candidate.opcode,
-                PcodeOpcode::CallInd | PcodeOpcode::Call | PcodeOpcode::BranchInd
-            ) {
-                // Skip only the call instruction's own return-address push.
-                return candidate.address != op.address;
-            }
-        }
-        false
+        self.x86_32_esp_staged_arg_stores(block, call_idx)
+            .contains(&op_idx)
     }
 
     fn x86_32_store_is_frame_param_restage(

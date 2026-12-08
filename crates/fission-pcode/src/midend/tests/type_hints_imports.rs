@@ -3892,3 +3892,228 @@ fn x86_32_load_through_ebp_used_as_an_ordinary_register_is_no_frame_slot() {
             .any(|line| line.trim_start().starts_with("ebp = ") && line.contains("ecx"));
     assert!(through_ecx || through_ebp, "{read}:\n{rendered}");
 }
+
+/// The line of `rendered` that calls `callee`.
+fn call_line<'r>(rendered: &'r str, callee: &str) -> &'r str {
+    rendered
+        .lines()
+        .find(|line| line.contains(&format!("{callee}(")) && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call to {callee} in:\n{rendered}"))
+}
+
+/// `sub esp, 8; push 0x55434b4d; push esi; mov [esp+0x10], ecx; call f;
+/// add esp, 0x10; mov edx, [esp]` past the entry block: `f` takes the two
+/// pushes, and the `mov` spills `ecx` to the local the load reads back
+/// after the call. That local is at the offset the call's first slot would
+/// have if the block still stood at its starting depth; read by that
+/// offset, the spill was a staged argument, the call printed `f(ecx)`, and
+/// the push scan never ran.
+#[test]
+fn x86_32_spill_above_pushed_arguments_is_no_staged_argument() {
+    let esp = reg(0x10, 4);
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let esi = reg(0x18, 4);
+    let func = x86_32_import_caller(vec![
+        x86_32_ops(
+            0x401000,
+            vec![(PcodeOpcode::IntSub, Some(esp.clone()), vec![esp, cst(8, 4)])],
+        ),
+        x86_32_push(0x401003, cst(0x5543_4b4d, 4), 0x88900),
+        x86_32_push(0x401008, esi, 0x41600),
+        x86_32_store_esp_via_temp(0x401009, 0x10, ecx),
+        x86_32_call(0x40100d, 5, Some(0x401100), None),
+        x86_32_release_stack(0x401012, 0x10),
+        x86_32_load_esp(0x401015, edx.clone(), 0),
+        x86_32_store_global(0x401019, 0x404000, edx),
+    ]);
+
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let call = call_line(&rendered, "sub_401100");
+    assert!(call.contains(", 1430473549)"), "{rendered}");
+    assert!(!call.contains("ecx"), "{rendered}");
+    let read = stored_to_global(&rendered, 0x404000);
+    assert!(
+        read == "ecx" || rendered.contains(&format!("{read} = ecx;")),
+        "{rendered}"
+    );
+}
+
+/// `sub esp, 4; lea eax, [esp+0x10]; push eax; push 0x2c; mov edi,
+/// [esp+0xc]; push edi; call f; add esp, 0x10` in a function with no frame
+/// pointer: GCC loads the last argument between its pushes. The push scan
+/// ends at the load and passes `f(edi)`; the pushes of 44 and of the
+/// address before it are not arguments the output shows, so their stores
+/// are printed. Before, every push that only call setup separated from a
+/// call went unprinted as one of its arguments, whether or not the call
+/// took it, and 44 was in the output nowhere.
+#[test]
+fn x86_32_push_the_call_does_not_take_keeps_its_store() {
+    let esp = reg(0x10, 4);
+    let eax = reg(0x0, 4);
+    let edi = reg(0x1c, 4);
+    let ops = [
+        x86_32_ops(
+            0x401000,
+            vec![(PcodeOpcode::IntSub, Some(esp.clone()), vec![esp, cst(4, 4)])],
+        ),
+        x86_32_lea_esp_via_temp(0x401003, eax.clone(), 0x10),
+        x86_32_push(0x401007, eax, 0x41600),
+        x86_32_push(0x401008, cst(0x2c, 4), 0x88900),
+        x86_32_load_esp(0x40100a, edi.clone(), 0xc),
+        x86_32_push(0x40100e, edi, 0x41700),
+        x86_32_call(0x40100f, 5, Some(0x401100), None),
+        x86_32_release_stack(0x401014, 0x10),
+        x86_32_ops(0x401017, vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    // No prologue sets `ebp`: GCC's `-O1` and up use it as a register.
+    let func = x86_32_blocks(vec![(0x401000, ops, vec![])]);
+
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let call = call_line(&rendered, "sub_401100");
+    let stores = rendered
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("local_") && line.contains(" = "))
+        .collect::<Vec<_>>();
+    let passed_44 = call.contains(", 44)");
+    let stored_44 = stores.iter().any(|line| line.ends_with(" = 44;"));
+    assert!(passed_44 || stored_44, "44 is lost:\n{rendered}");
+    // The address push: an argument the call shows, or a store.
+    let call_args = call.matches(", ").count() + 1;
+    assert!(
+        call_args >= 3 || stores.len() >= 3 - call_args,
+        "a push is lost:\n{rendered}"
+    );
+}
+
+/// `mov edx, [ebp]` (read twice), then `mov ebp, [ecx+4]` before a loop
+/// that advances `ebp`, and a load through `ebp` after it. `ebp` is used as
+/// a load address and the value written to it is loaded, so the rule that
+/// keeps a loaded value off a name used as an address would give the write
+/// a fresh name. The write reaches the merge after the loop with no binding
+/// of its own, and the merged read prints the register's name, so the write
+/// keeps it. This pins that choice (the write is printed as `ebp`); in this
+/// shape the renamed output reads consistently too (`ptr = *(ecx + 4)`, the
+/// loop advancing `ptr`), while in the i686 `-O2` functions that motivated
+/// the guard the loop went on reading the caller's `ebp`.
+#[test]
+fn x86_32_write_that_reaches_a_merge_keeps_its_name_past_the_load_address_rule() {
+    let ebp = reg(0x14, 4);
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let eax = reg(0x0, 4);
+    let al = reg(0x0, 1);
+    let flag = reg(0x206, 1);
+    let mut entry = x86_32_ops(
+        0x401000,
+        vec![
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x17300, 4)),
+                vec![cst(3, 4), ebp.clone()],
+            ),
+            (PcodeOpcode::Copy, Some(edx.clone()), vec![uniq(0x17300, 4)]),
+        ],
+    );
+    entry.extend(x86_32_store_global(0x401002, 0x404004, edx.clone()));
+    entry.extend(x86_32_store_global(0x401008, 0x404008, edx));
+    entry.extend(x86_32_ops(
+        0x40100e,
+        vec![
+            (
+                PcodeOpcode::IntAdd,
+                Some(uniq(0x6600, 4)),
+                vec![ecx, cst(4, 4)],
+            ),
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x17400, 4)),
+                vec![cst(3, 4), uniq(0x6600, 4)],
+            ),
+            (PcodeOpcode::Copy, Some(ebp.clone()), vec![uniq(0x17400, 4)]),
+        ],
+    ));
+    entry.extend(x86_32_ops(
+        0x401011,
+        vec![
+            (
+                PcodeOpcode::IntEqual,
+                Some(flag.clone()),
+                vec![ebp.clone(), cst(0, 4)],
+            ),
+            (
+                PcodeOpcode::CBranch,
+                None,
+                vec![cst(0x401030, 4), flag.clone()],
+            ),
+        ],
+    ));
+    let mut body = x86_32_ops(
+        0x401020,
+        vec![(
+            PcodeOpcode::Load,
+            Some(al.clone()),
+            vec![cst(3, 4), ebp.clone()],
+        )],
+    );
+    body.extend(x86_32_ops(
+        0x401022,
+        vec![(
+            PcodeOpcode::IntAdd,
+            Some(ebp.clone()),
+            vec![ebp.clone(), cst(8, 4)],
+        )],
+    ));
+    body.extend(x86_32_ops(
+        0x401025,
+        vec![
+            (
+                PcodeOpcode::IntNotEqual,
+                Some(flag.clone()),
+                vec![al, cst(0, 1)],
+            ),
+            (PcodeOpcode::CBranch, None, vec![cst(0x401020, 4), flag]),
+        ],
+    ));
+    let mut exit = x86_32_ops(
+        0x401030,
+        vec![
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x17500, 4)),
+                vec![cst(3, 4), ebp],
+            ),
+            (PcodeOpcode::Copy, Some(eax.clone()), vec![uniq(0x17500, 4)]),
+        ],
+    );
+    exit.extend(x86_32_store_global(0x401033, 0x404000, eax));
+    exit.extend(x86_32_ops(
+        0x401039,
+        vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])],
+    ));
+    let func = x86_32_blocks(vec![
+        (0x401000, entry, vec![2, 1]),
+        (0x401020, body, vec![1, 2]),
+        (0x401030, exit, vec![]),
+    ]);
+    let options = preview_options_for(CallingConvention::X86_32);
+    let rendered = render_mlil_preview_with_context(
+        &func,
+        "walker",
+        0x401000,
+        &options,
+        Some(&PreviewTypeContext::default()),
+    )
+    .expect("preview render should succeed");
+
+    assert!(
+        rendered
+            .lines()
+            .any(|line| line.trim_start().starts_with("ebp = ") && line.contains("ecx + 4")),
+        "{rendered}"
+    );
+}
