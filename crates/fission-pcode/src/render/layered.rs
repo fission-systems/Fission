@@ -1683,6 +1683,10 @@ struct AggregateShapes {
     flows: Vec<(ShapeNode, ShapeNode)>,
     return_type: Option<NirType>,
     call_arguments: HashMap<(String, usize), NirType>,
+    /// Pairs of variables one value is copied between, through casts: the
+    /// carrier may be an integer (`p = (long)q; r = (T *)p`), which has no
+    /// shape of its own but still hands the pointer on.
+    var_links: Vec<(String, String)>,
 }
 
 type ShapeNode = (u32, AggregateShapeKey);
@@ -1737,6 +1741,21 @@ impl AggregateShapes {
         }
     }
 
+    /// Record that `lhs` is assigned the value of variable `rhs`, however many
+    /// casts it passes through.
+    fn link(&mut self, lhs: &HirLValue, rhs: &HirExpr) {
+        let HirLValue::Var(target) = lhs else {
+            return;
+        };
+        let mut value = rhs;
+        while let HirExpr::Cast { expr, .. } = value {
+            value = expr;
+        }
+        if let HirExpr::Var(source) = value {
+            self.var_links.push((target.clone(), source.clone()));
+        }
+    }
+
     fn flow_argument(&mut self, target: &str, index: usize, ty: &NirType) {
         match self
             .call_arguments
@@ -1765,6 +1784,46 @@ impl AggregateShapes {
         entry
     }
 
+    /// Variables copied between one another are one value: the pointer shapes
+    /// among a class of linked variables are one layout, whatever carried them.
+    fn join_linked_variables(&mut self) {
+        let mut parent: BTreeMap<String, String> = BTreeMap::new();
+        fn root(parent: &BTreeMap<String, String>, name: &str) -> String {
+            let mut current = name.to_string();
+            while let Some(next) = parent.get(&current) {
+                current = next.clone();
+            }
+            current
+        }
+        for (a, b) in &self.var_links {
+            let (ra, rb) = (root(&parent, a), root(&parent, b));
+            if ra != rb {
+                let (low, high) = if ra < rb { (ra, rb) } else { (rb, ra) };
+                parent.insert(high, low);
+            }
+        }
+        let mut classes: BTreeMap<String, Vec<ShapeNode>> = BTreeMap::new();
+        for name in self.var_links.iter().flat_map(|(a, b)| [a, b]) {
+            let mut ty = self.var_types.get(name);
+            while let Some(NirType::Ptr(inner)) = ty {
+                ty = Some(inner);
+            }
+            if let Some(NirType::Aggregate { size, fields }) = ty {
+                classes
+                    .entry(root(&parent, name))
+                    .or_default()
+                    .push((*size, aggregate_shape_key(fields)));
+            }
+        }
+        for nodes in classes.into_values() {
+            for node in &nodes[1..] {
+                if node.0 == nodes[0].0 {
+                    self.flows.push((nodes[0].clone(), node.clone()));
+                }
+            }
+        }
+    }
+
     /// Cluster the shapes of each size into layouts.
     ///
     /// Shapes the function treats as one value (see `flows`) are one
@@ -1773,7 +1832,8 @@ impl AggregateShapes {
     /// layout they agree with. The result is a function of the shape set and
     /// the flows alone, and the plain `struct sN` is the layout that says the
     /// most.
-    fn resolve(self) -> AggregateLayouts {
+    fn resolve(mut self) -> AggregateLayouts {
+        self.join_linked_variables();
         fn find(parent: &BTreeMap<ShapeNode, ShapeNode>, node: &ShapeNode) -> ShapeNode {
             let mut current = node.clone();
             while let Some(next) = parent.get(&current) {
@@ -2305,6 +2365,7 @@ fn collect_referenced_aggregate_typedefs<'a>(
         let (local, initializer) = initializer;
         let value = aggs.flow_type(initializer);
         aggs.flow(&value, &local.ty);
+        aggs.link(&HirLValue::Var(local.name.clone()), initializer);
         collect_aggregate_typedefs_from_expr(initializer, &mut aggs);
     }
     aggs.resolve()
@@ -2336,6 +2397,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateShap
         HirStmt::Assign { lhs, rhs, .. } => {
             let (target, value) = (aggs.lvalue_type(lhs), aggs.flow_type(rhs));
             aggs.flow(&value, &target);
+            aggs.link(lhs, rhs);
             collect_aggregate_typedefs_from_lvalue(lhs, aggs);
             collect_aggregate_typedefs_from_expr(rhs, aggs);
         }
@@ -2437,9 +2499,15 @@ fn collect_aggregate_typedefs_from_expr(expr: &HirExpr, aggs: &mut AggregateShap
         | HirExpr::AddressOfGlobal(_)
         | HirExpr::AddressOfLocal(_)
         | HirExpr::Const(_, _) => {}
-        HirExpr::Cast { ty, expr }
-        | HirExpr::Unary { ty, expr, .. }
-        | HirExpr::Load { ty, ptr: expr } => {
+        HirExpr::Cast { ty, expr } => {
+            // A pointer cast hands on the same value: the layouts at its two
+            // ends are one layout.
+            let inner = aggs.flow_type(expr);
+            aggs.flow(&inner, ty);
+            collect_aggregate_typedefs_from_type(ty, aggs);
+            collect_aggregate_typedefs_from_expr(expr, aggs);
+        }
+        HirExpr::Unary { ty, expr, .. } | HirExpr::Load { ty, ptr: expr } => {
             collect_aggregate_typedefs_from_type(ty, aggs);
             collect_aggregate_typedefs_from_expr(expr, aggs);
         }
@@ -5717,6 +5785,51 @@ mod global_decl_tests {
             "{joined}"
         );
         assert!(joined.contains("uchar field_0;"), "{joined}");
+    }
+
+    /// A pointer cast hands on the same value, so the layouts at its two ends
+    /// are one layout: `((struct cap *)a)->extra` reads `a`.
+    #[test]
+    fn a_pointer_cast_does_not_split_the_layout_of_its_operand() {
+        let read_through_cast = HirStmt::Expr(
+            HirExpr::FieldAccess {
+                base: Box::new(HirExpr::Cast {
+                    ty: NirType::Ptr(Box::new(cap_layout())),
+                    expr: Box::new(HirExpr::Var("a".to_string())),
+                }),
+                field_name: "extra".to_string(),
+                offset: 16,
+                ty: uint_ty(64),
+            },
+            Default::default(),
+        );
+        let rendered = render_function(vec![("a", len_layout())], vec![], vec![read_through_cast]);
+        assert!(!rendered.contains("_variant_"), "{rendered}");
+    }
+
+    /// A value carried through a variable of another type (`i = (T)a;
+    /// b = (U)i;`) is still one value: the layouts at its ends are one layout.
+    #[test]
+    fn a_carrier_variable_does_not_split_the_layouts_it_links() {
+        let cast = |name: &str, ty: NirType| HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var(name.to_string()),
+            rhs: HirExpr::Cast {
+                ty,
+                expr: Box::new(HirExpr::Var(
+                    if name == "i" { "a" } else { "i" }.to_string(),
+                )),
+            },
+        };
+        let rendered = render_function(
+            vec![("a", len_layout()), ("b", cap_layout())],
+            vec![("i", uint_ty(64))],
+            vec![
+                cast("i", uint_ty(64)),
+                cast("b", NirType::Ptr(Box::new(cap_layout()))),
+            ],
+        );
+        assert!(!rendered.contains("_variant_"), "{rendered}");
     }
 
     /// A placeholder read through a nested member (`a->inner.field_0`) is a
