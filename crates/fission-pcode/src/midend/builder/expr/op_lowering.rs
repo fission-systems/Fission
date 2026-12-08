@@ -4,7 +4,11 @@ impl<'a> PreviewBuilder<'a> {
     /// Load element type: float when same-block non-copy consumers are
     /// float-class only. Unique temps reuse offsets across the function, so
     /// this deliberately does not scan later blocks.
-    fn memory_load_type_for_output(&self, _op: &PcodeOp, output: &Varnode) -> NirType {
+    pub(in crate::midend::builder) fn memory_load_type_for_output(
+        &self,
+        _op: &PcodeOp,
+        output: &Varnode,
+    ) -> NirType {
         let Some(site) = self.current_lowering_site else {
             return type_from_size(output.size, false);
         };
