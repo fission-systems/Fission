@@ -27,18 +27,19 @@ pub(super) fn callee_stack_frame_of_call(
 /// `stack_address_sight` and by the stack-pointer coordinate walk in
 /// `entry_analysis`.
 ///
-/// A callee whose body is analyzed answers for itself, `None` when its
+/// Proven only for a callee whose body is analyzed, and `None` when its
 /// returns disagree. Any other callee (an import, an indirect target, a body
-/// not decoded) is taken to follow the default prototype the cspec names,
-/// whose `extrapop` is the return address alone for `x86gcc.cspec`'s
-/// `__cdecl` and unknown for `x86win.cspec`'s `__stdcall`.
+/// not decoded) is `None`: the cspec's default prototype is a default, not
+/// a fact about the callee. Under `x86gcc.cspec` its `extrapop` is the
+/// return address alone, yet an i386 SysV callee returning an aggregate in
+/// memory pops the hidden pointer (`div` through the PLT ends in `ret 4`),
+/// and read as proof that put every `esp`-relative slot past such a call
+/// four bytes off, and split a join it reached against an edge that skipped
+/// it. The coordinate walk reads such a pop off the caller's own code
+/// instead, as an assumption.
 pub(super) fn callee_return_stack_delta(
     type_context: Option<&PreviewTypeContext>,
-    options: &MlilPreviewOptions,
     op: &PcodeOp,
 ) -> Option<i64> {
-    match callee_stack_frame_of_call(type_context, op) {
-        Some(frame) => frame.return_stack_delta,
-        None => options.cspec_extrapop,
-    }
+    callee_stack_frame_of_call(type_context, op)?.return_stack_delta
 }
