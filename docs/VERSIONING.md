@@ -34,12 +34,20 @@ fix its label or title and re-run; do not pick a smaller version by hand.
 
 A pre-release follows the rule on its base version: `v1.1.0-rc.1` needs what
 `v1.1.0` needs, and after `v1.1.0-rc.1` the same changes allow `v1.1.0-rc.2`
-and `v1.1.0`. To see the minimum before dispatching:
+and `v1.1.0`. To see the minimum before dispatching, from a checkout with
+main and the tags fetched (`git fetch origin main --tags`):
 
 ```bash
-python3 scripts/release/draft_notes.py bump                    # since the nearest older tag
-python3 scripts/release/draft_notes.py bump --version v1.0.1   # exit 1 if too small
+python3 scripts/release/draft_notes.py bump --target origin/main
+python3 scripts/release/draft_notes.py bump --target origin/main --version v1.0.1   # exit 1 if too small
 ```
+
+`--target` is the candidate commit (default `HEAD`, the local checkout, which
+need not be main). The previous tag is the nearest `v*` tag reachable from
+that commit (`git describe`), not counting pre-release tags unless
+`--version` is itself a pre-release; `--prev` overrides it. The PRs counted
+are those whose merge commits are in `previous..target`, read with `gh api`,
+the same range Prepare Release PR drafts the notes from.
 
 ## Cadence
 

@@ -6,6 +6,7 @@ import tempfile
 import re
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import draft_notes
 
@@ -319,6 +320,32 @@ class BumpTests(unittest.TestCase):
                 draft_notes.main(["bump", "--data", str(scratch), "--version", "v1.0.1"]), 1
             )
         self.assertIn("#213 feat: x", err.getvalue())
+
+    def test_draft_refuses_a_too_small_version_before_writing_anything(self):
+        # prepare-release.yml runs `draft`; collect() is the only network step.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        outputs = {
+            "--out": out / "notes.md",
+            "--data-out": out / "prs.json",
+            "--pr-body-out": out / "pr-body.md",
+            "--candidate-out": out / "release-candidate.json",
+        }
+        argv = ["draft", "--prev", "v1.0.0", "--target", "0" * 40]
+        for flag, path in outputs.items():
+            argv += [flag, str(path)]
+        data = since("v1.0.0", self.FIX, pr(214, "feat(cli): add --since"))
+        with mock.patch.object(draft_notes, "collect", return_value=data):
+            with self.assertRaises(SystemExit) as caught:
+                draft_notes.main([*argv, "--version", "v1.0.1"])
+            message = str(caught.exception)
+            self.assertIn("refusing v1.0.1", message)
+            self.assertIn("#214 feat(cli): add --since (New Capabilities)", message)
+            self.assertEqual([p.name for p in outputs.values() if p.exists()], [])
+            # Positive control: the allowed version writes all four.
+            self.assertEqual(draft_notes.main([*argv, "--version", "v1.1.0"]), 0)
+            self.assertEqual([p.name for p in outputs.values() if not p.exists()], [])
 
 
 class ReleaseYmlTests(unittest.TestCase):

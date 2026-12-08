@@ -789,11 +789,11 @@ def main(argv: list[str] | None = None) -> int:
 
     prev = args.prev or previous_tag(git_dir, args.target, args.version)
     data = collect(args.repo, prev, args.target, git_dir)
-    if args.data_out:
-        write(args.data_out, dump(data))
     # Before anything is written: a version smaller than the merged PRs allow
     # (docs/VERSIONING.md, "Bump rule") is refused, naming the PRs.
     check_version(data, args.version)
+    if args.data_out:
+        write(args.data_out, dump(data))
     notes = render(data, args.version, read_optional(args.previous_notes))
     write(args.out, notes)
     if args.pr_body_out:
