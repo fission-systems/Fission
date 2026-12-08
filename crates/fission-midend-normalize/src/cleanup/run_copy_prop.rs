@@ -209,8 +209,10 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         // reader -- `xVar18 = f();`, kept because the call is not this pass's
         // to delete -- still needs its declaration.
         let uses = crate::analysis::defuse::DefUseMap::build(&func.body);
+        let init_reads = crate::analysis::defuse::names_read_by_initializers(func);
         func.locals.retain(|b| {
             !scratch.contains(&b.name)
+                || init_reads.contains(&b.name)
                 || addr_taken.contains(&b.name)
                 || uses.use_count.contains_key(&b.name)
                 || uses.def_count.contains_key(&b.name)

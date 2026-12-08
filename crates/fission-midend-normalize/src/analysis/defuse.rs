@@ -773,6 +773,23 @@ pub fn collect_assigned_names<'a>(stmts: &'a [PreHirStmt], assigned: &mut HashSe
     }
 }
 
+/// Every name read by a binding initializer (params and locals).
+///
+/// `DefUseMap` walks `func.body` only. A binding's `initializer` is the one
+/// other expression-bearing field of a function, so a pass that deletes a
+/// declaration on a body-only count must also consult this set, or the
+/// initializer that still names the variable is left reading an undeclared
+/// one (subvariable flow's `x_sub32 = (uint)x` is the shape that does it).
+pub fn names_read_by_initializers(func: &PreHirFunction) -> HashSet<String> {
+    let mut out = HashSet::default();
+    for binding in func.params.iter().chain(func.locals.iter()) {
+        if let Some(init) = &binding.initializer {
+            collect_expr_vars(init, &mut out);
+        }
+    }
+    out
+}
+
 pub fn collect_expr_vars(expr: &PreHirExpr, out: &mut HashSet<String>) {
     match expr {
         PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {

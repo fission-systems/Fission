@@ -92,7 +92,14 @@ pub fn prune_unobservable_scratch(func: &mut PreHirFunction) -> bool {
         }
     }
 
-    let dead: HashSet<String> = scratch.difference(&live).cloned().collect();
+    // A binding's initializer is read too (`x_sub32 = (uint)x`); `ctx.body`
+    // walked the body only, so a scratch name read there is not dead.
+    let init_reads = crate::analysis::defuse::names_read_by_initializers(func);
+    let dead: HashSet<String> = scratch
+        .difference(&live)
+        .filter(|name| !init_reads.contains(*name))
+        .cloned()
+        .collect();
     if dead.is_empty() {
         return false;
     }
