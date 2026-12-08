@@ -1185,7 +1185,11 @@ mod tests {
         assert!(hir == original, "{:#?}", hir.body);
         let printed =
             crate::render::render_pseudocode_with_provenance(&hir, &options, &Default::default()).0;
-        let globals = super::super::layered::printed_globals(&hir, &options);
+        let globals = super::super::layered::printed_globals(
+            &hir,
+            &options,
+            &super::super::printer::AggregateVariantScope::enter(Default::default()),
+        );
         assert_eq!(
             globals
                 .iter()
