@@ -397,7 +397,7 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
             return Err((options, err));
         }
 
-        let type_context_cloned = decomp_ctx.type_context().clone();
+        let type_context = decomp_ctx.take_type_context();
         match catch_unwind(AssertUnwindSafe(|| {
             render_nir_with_binary_and_context_output(
                 pcode,
@@ -405,11 +405,12 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
                 address,
                 &options,
                 Some(binary),
-                Some(&type_context_cloned),
+                Some(&type_context),
                 Some(&mut decomp_ctx as &mut dyn fission_pcode::midend::DecompFacts),
             )
         })) {
             Ok(Ok(output)) => {
+                decomp_ctx.restore_type_context_if_unchanged(type_context);
                 if let Err(err) = check_render_cancellation(
                     address,
                     render_start,

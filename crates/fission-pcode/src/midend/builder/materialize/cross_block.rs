@@ -173,6 +173,21 @@ impl<'a> PreviewBuilder<'a> {
         if target_idx >= n {
             return Vec::new();
         }
+        let mut distances = vec![usize::MAX; n];
+        distances[target_idx] = 0;
+        let mut queue = std::collections::VecDeque::from([target_idx]);
+        if self.predecessors.len() >= n {
+            while let Some(idx) = queue.pop_front() {
+                let next = distances[idx] + 1;
+                for &pred in &self.predecessors[idx] {
+                    if pred < n && distances[pred] == usize::MAX {
+                        distances[pred] = next;
+                        queue.push_back(pred);
+                    }
+                }
+            }
+            return distances;
+        }
         let mut reversed = vec![Vec::new(); n];
         for (from, succs) in self.successors.iter().enumerate() {
             for &to in succs {
@@ -181,9 +196,6 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
         }
-        let mut distances = vec![usize::MAX; n];
-        distances[target_idx] = 0;
-        let mut queue = std::collections::VecDeque::from([target_idx]);
         while let Some(idx) = queue.pop_front() {
             let next = distances[idx] + 1;
             for &pred in &reversed[idx] {
@@ -200,18 +212,24 @@ impl<'a> PreviewBuilder<'a> {
         if start_idx == target_idx {
             return Some(0);
         }
+        let n = self.pcode.blocks.len().max(self.successors.len());
+        if start_idx >= n || target_idx >= n {
+            return None;
+        }
         let mut queue = std::collections::VecDeque::from([(start_idx, 0usize)]);
-        let mut visited = [start_idx].into_iter().collect::<HashSet<_>>();
+        let mut visited = vec![false; n];
+        visited[start_idx] = true;
         while let Some((idx, distance)) = queue.pop_front() {
             if let Some(succs) = self.successors.get(idx) {
-                for succ in succs {
-                    if !visited.insert(*succ) {
+                for &succ in succs {
+                    if succ >= n || visited[succ] {
                         continue;
                     }
-                    if *succ == target_idx {
+                    visited[succ] = true;
+                    if succ == target_idx {
                         return Some(distance + 1);
                     }
-                    queue.push_back((*succ, distance + 1));
+                    queue.push_back((succ, distance + 1));
                 }
             }
         }
@@ -219,16 +237,22 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     fn nearest_forward_join_block(&self, start_idx: usize) -> Option<(usize, usize)> {
+        let n = self.pcode.blocks.len().max(self.successors.len());
+        if start_idx >= n {
+            return None;
+        }
         let mut queue = std::collections::VecDeque::from([(start_idx, 0usize)]);
-        let mut visited = [start_idx].into_iter().collect::<HashSet<_>>();
+        let mut visited = vec![false; n];
+        visited[start_idx] = true;
         while let Some((idx, distance)) = queue.pop_front() {
             if distance > 0 && self.predecessors.get(idx).map_or(0, Vec::len) > 1 {
                 return Some((idx, distance));
             }
             if let Some(succs) = self.successors.get(idx) {
-                for succ in succs {
-                    if visited.insert(*succ) {
-                        queue.push_back((*succ, distance + 1));
+                for &succ in succs {
+                    if succ < n && !visited[succ] {
+                        visited[succ] = true;
+                        queue.push_back((succ, distance + 1));
                     }
                 }
             }
@@ -253,20 +277,27 @@ impl<'a> PreviewBuilder<'a> {
         if start_idx == target_idx {
             return Some(vec![start_idx]);
         }
+        let n = self.pcode.blocks.len().max(self.successors.len());
+        if start_idx >= n || target_idx >= n {
+            return None;
+        }
         let mut queue = std::collections::VecDeque::from([start_idx]);
-        let mut parents: HashMap<usize, usize> = HashMap::default();
-        let mut visited = [start_idx].into_iter().collect::<HashSet<_>>();
+        let mut parents = vec![usize::MAX; n];
+        let mut visited = vec![false; n];
+        visited[start_idx] = true;
         while let Some(idx) = queue.pop_front() {
             if let Some(succs) = self.successors.get(idx) {
-                for succ in succs {
-                    if !visited.insert(*succ) {
+                for &succ in succs {
+                    if succ >= n || visited[succ] {
                         continue;
                     }
-                    parents.insert(*succ, idx);
-                    if *succ == target_idx {
+                    visited[succ] = true;
+                    parents[succ] = idx;
+                    if succ == target_idx {
                         let mut path = vec![target_idx];
                         let mut cursor = target_idx;
-                        while let Some(parent) = parents.get(&cursor).copied() {
+                        while parents[cursor] != usize::MAX {
+                            let parent = parents[cursor];
                             path.push(parent);
                             if parent == start_idx {
                                 break;
@@ -276,7 +307,7 @@ impl<'a> PreviewBuilder<'a> {
                         path.reverse();
                         return Some(path);
                     }
-                    queue.push_back(*succ);
+                    queue.push_back(succ);
                 }
             }
         }
@@ -4093,5 +4124,26 @@ mod tests {
         assert!(!builder.path_slice_has_output_redefinition(0, None, 4, &target));
         assert!(!builder.path_slice_crosses_call_or_store(0, None, 2));
         assert!(builder.path_slice_crosses_call_or_store(0, None, 4));
+    }
+
+    #[test]
+    fn dense_forward_distance_and_path_match_expected_cfg_topology() {
+        let mut b0 = block_at(0x1000, 0, vec![op(0, PcodeOpcode::Copy, None, vec![])]);
+        b0.successors = vec![1, 3];
+        let mut b1 = block_at(0x1010, 1, vec![op(1, PcodeOpcode::Copy, None, vec![])]);
+        b1.successors = vec![2];
+        let mut b2 = block_at(0x1020, 2, vec![op(2, PcodeOpcode::Copy, None, vec![])]);
+        b2.successors = vec![4];
+        let mut b3 = block_at(0x1030, 3, vec![op(3, PcodeOpcode::Copy, None, vec![])]);
+        b3.successors = vec![4];
+        let b4 = block_at(0x1040, 4, vec![op(4, PcodeOpcode::Return, None, vec![])]);
+        let pcode = pcode_function(vec![b0, b1, b2, b3, b4]);
+        let options = test_options();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+
+        assert_eq!(builder.forward_distances_to(4), vec![2, 2, 1, 1, 0]);
+        assert_eq!(builder.shortest_forward_distance(0, 4), Some(2));
+        assert_eq!(builder.shortest_forward_path(0, 4), Some(vec![0, 3, 4]));
+        assert_eq!(builder.nearest_forward_join_block(0), Some((4, 2)));
     }
 }

@@ -401,6 +401,15 @@ impl OperandBinding {
             requires_fixed: false,
         }
     }
+
+    fn fixed_only(fixed: RuntimeFixedHandle) -> Self {
+        Self {
+            debug_value: None,
+            subtable_state: None,
+            fixed: Some(fixed),
+            requires_fixed: true,
+        }
+    }
 }
 
 fn instruction_terminal_pattern_len(selection: &RuntimeSelection<'_>) -> Result<usize> {
@@ -929,9 +938,12 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             return Ok(None);
         };
         let fixed = self.fixed_handle_from_handle_tpl(export_tpl, handles)?;
-        let value = self
-            .display_operand_from_exported_display_template(handles)
-            .transpose()?;
+        let value = if self.bind_mode == BindMode::Full {
+            self.display_operand_from_exported_display_template(handles)
+                .transpose()?
+        } else {
+            None
+        };
         let spec = constructor.export_handle_spec.get_or_init(|| {
             CompiledOperandSpec::SubtableEvaluation {
                 table_name: constructor.source.clone(),
@@ -1453,13 +1465,17 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                 let encoded_size =
                     checked_sla_field_encoded_size(*byte_start, *byte_end, "token field")?;
                 self.advance_cursor_past_sla_field(token_base, encoded_size)?;
+                let fixed = fixed_handle_for_const_value(value, encoded_size);
+                if self.bind_mode == BindMode::Fast {
+                    return Ok(OperandBinding::fixed_only(fixed));
+                }
                 Ok(OperandBinding::with_fixed(
                     BoundOperand::Immediate {
                         value,
                         encoded_size,
                         signed: *sign_bit,
                     },
-                    fixed_handle_for_const_value(value, encoded_size),
+                    fixed,
                 ))
             }
             CompiledOperandSpec::SlaVarnodeList {
@@ -1498,13 +1514,17 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     &self.compiled.entry_id,
                     &self.ctx,
                 )?;
+                let fixed = fixed_handle_from_resolved_varnode(entry);
+                if self.bind_mode == BindMode::Fast {
+                    return Ok(OperandBinding::fixed_only(fixed));
+                }
                 Ok(OperandBinding::with_fixed(
                     BoundOperand::NamedVarnode {
                         name: entry.name.clone(),
                         display_index: Some(display_index),
                         size: entry.size,
                     },
-                    fixed_handle_from_resolved_varnode(entry),
+                    fixed,
                 ))
             }
             CompiledOperandSpec::SlaVarnodeListExpression {
@@ -1527,13 +1547,17 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     &self.compiled.entry_id,
                     &self.ctx,
                 )?;
+                let fixed = fixed_handle_from_resolved_varnode(entry);
+                if self.bind_mode == BindMode::Fast {
+                    return Ok(OperandBinding::fixed_only(fixed));
+                }
                 Ok(OperandBinding::with_fixed(
                     BoundOperand::NamedVarnode {
                         name: entry.name.clone(),
                         display_index: Some(display_index),
                         size: entry.size,
                     },
-                    fixed_handle_from_resolved_varnode(entry),
+                    fixed,
                 ))
             }
             CompiledOperandSpec::SlaValueMap {
@@ -1572,13 +1596,17 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     checked_sla_field_encoded_size(*byte_start, *byte_end, "value map")?;
                 self.advance_cursor_past_sla_field(token_base, encoded_size)?;
                 let value_bits = i64_to_u64_bits(value);
+                let fixed = fixed_handle_for_const_value(value_bits, encoded_size);
+                if self.bind_mode == BindMode::Fast {
+                    return Ok(OperandBinding::fixed_only(fixed));
+                }
                 Ok(OperandBinding::with_fixed(
                     BoundOperand::Immediate {
                         value: value_bits,
                         encoded_size,
                         signed: *sign_bit || value < 0,
                     },
-                    fixed_handle_for_const_value(value_bits, encoded_size),
+                    fixed,
                 ))
             }
             CompiledOperandSpec::SlaValueMapExpression {
@@ -1601,23 +1629,33 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     )
                 })?;
                 let value_bits = i64_to_u64_bits(value);
+                let fixed = fixed_handle_for_const_value(value_bits, encoded_size);
+                if self.bind_mode == BindMode::Fast {
+                    return Ok(OperandBinding::fixed_only(fixed));
+                }
                 Ok(OperandBinding::with_fixed(
                     BoundOperand::Immediate {
                         value: value_bits,
                         encoded_size,
                         signed: value < 0,
                     },
-                    fixed_handle_for_const_value(value_bits, encoded_size),
+                    fixed,
                 ))
             }
-            CompiledOperandSpec::SlaFixedVarnode { varnode } => Ok(OperandBinding::with_fixed(
-                BoundOperand::NamedVarnode {
-                    name: varnode.name.clone(),
-                    display_index: None,
-                    size: varnode.size,
-                },
-                fixed_handle_from_resolved_varnode(varnode),
-            )),
+            CompiledOperandSpec::SlaFixedVarnode { varnode } => {
+                let fixed = fixed_handle_from_resolved_varnode(varnode);
+                if self.bind_mode == BindMode::Fast {
+                    return Ok(OperandBinding::fixed_only(fixed));
+                }
+                Ok(OperandBinding::with_fixed(
+                    BoundOperand::NamedVarnode {
+                        name: varnode.name.clone(),
+                        display_index: None,
+                        size: varnode.size,
+                    },
+                    fixed,
+                ))
+            }
             CompiledOperandSpec::SlaPatternExpression {
                 expr,
                 reloffset: _,
@@ -1629,13 +1667,17 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     "pattern token",
                 )?;
                 let value_bits = i64_to_u64_bits(value);
+                let fixed = fixed_handle_for_const_value(value_bits, encoded_size);
+                if self.bind_mode == BindMode::Fast {
+                    return Ok(OperandBinding::fixed_only(fixed));
+                }
                 Ok(OperandBinding::with_fixed(
                     BoundOperand::Immediate {
                         value: value_bits,
                         encoded_size,
                         signed: value < 0,
                     },
-                    fixed_handle_for_const_value(value_bits, encoded_size),
+                    fixed,
                 ))
             }
             CompiledOperandSpec::ContextFieldExtraction {
@@ -1654,13 +1696,17 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     val
                 };
                 let encoded_size = (*bit_width / 8).max(1);
+                let fixed = fixed_handle_for_const_value(value, encoded_size);
+                if self.bind_mode == BindMode::Fast {
+                    return Ok(OperandBinding::fixed_only(fixed));
+                }
                 Ok(OperandBinding::with_fixed(
                     BoundOperand::Immediate {
                         value,
                         encoded_size,
                         signed: *sign_extend,
                     },
-                    fixed_handle_for_const_value(value, encoded_size),
+                    fixed,
                 ))
             }
             CompiledOperandSpec::SubtableEvaluation {
@@ -3155,5 +3201,44 @@ mod parser_path_tests {
             "{debug}"
         );
         assert_eq!(debug.matches("sleigh parser path:").count(), 1);
+    }
+
+    #[test]
+    fn bind_instruction_fast_matches_full_fixed_handles_without_debug_values() {
+        let compiled = crate::compiler::compile_x86_64_frontend().expect("compile x86-64");
+        let bytes = [0x48, 0x89, 0x5c, 0x24, 0x08];
+        let mut ctx = CompiledInstructionContext::parse(&bytes, 0x1000).expect("parse ctx");
+        ctx.context_register = compiled.default_context;
+        ctx.context_known_mask = compiled.default_context_known_mask;
+        let selection = select_constructor(&compiled, "instruction", &ctx)
+            .expect("select")
+            .expect("constructor");
+        let full = bind_instruction(
+            &compiled,
+            RuntimeDecodeStrategy::for_table(),
+            &ctx,
+            selection.clone(),
+        )
+        .expect("full bind");
+        let fast = bind_instruction_fast(
+            &compiled,
+            RuntimeDecodeStrategy::for_table(),
+            &ctx,
+            selection,
+        )
+        .expect("fast bind");
+
+        assert_eq!(fast.length, full.length);
+        assert_eq!(fast.relative_length, full.relative_length);
+        assert!(fast.operands.is_empty());
+        assert_eq!(fast.handles.len(), full.handles.len());
+        for (fast_h, full_h) in fast.handles.iter().zip(full.handles.iter()) {
+            assert_eq!(fast_h.fixed, full_h.fixed);
+            assert!(fast_h.debug_value.is_none());
+        }
+        assert_eq!(
+            fast.exported_handle.as_ref().map(|h| &h.fixed),
+            full.exported_handle.as_ref().map(|h| &h.fixed)
+        );
     }
 }

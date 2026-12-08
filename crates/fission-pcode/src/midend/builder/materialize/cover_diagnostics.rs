@@ -45,7 +45,25 @@ fn build_addr_seq_index_with_duplicates(
 }
 
 fn build_addr_seq_index(pcode: &PcodeFunction) -> HashMap<(u64, u32), LoweringSite> {
-    build_addr_seq_index_with_duplicates(pcode).0
+    let total_ops: usize = pcode.blocks.iter().map(|block| block.ops.len()).sum();
+    let mut index = HashMap::with_capacity_and_hasher(total_ops, Default::default());
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        for (op_idx, op) in block.ops.iter().enumerate() {
+            index.insert((op.address, op.seq_num), LoweringSite { block_idx, op_idx });
+        }
+    }
+    index
+}
+
+fn find_last_addr_seq_site(pcode: &PcodeFunction, addr: u64, seq: u32) -> Option<LoweringSite> {
+    for (block_idx, block) in pcode.blocks.iter().enumerate().rev() {
+        for (op_idx, op) in block.ops.iter().enumerate().rev() {
+            if op.address == addr && op.seq_num == seq {
+                return Some(LoweringSite { block_idx, op_idx });
+            }
+        }
+    }
+    None
 }
 
 /// Resolve the `SsaHighVariableId` for the value an op defines at `site`,
@@ -111,13 +129,25 @@ fn high_variables_interfere(
     let Some(high_b) = scalar_ssa.high_variables.get(b.0 as usize) else {
         return false;
     };
-    high_a.cover.iter().any(|left| {
-        high_b.cover.iter().any(|right| {
-            left.block == right.block
-                && left.start < right.end_exclusive
-                && right.start < left.end_exclusive
-        })
-    })
+    let (mut i, mut j) = (0usize, 0usize);
+    let cover_a = &high_a.cover;
+    let cover_b = &high_b.cover;
+    while i < cover_a.len() && j < cover_b.len() {
+        let left = &cover_a[i];
+        let right = &cover_b[j];
+        if left.block < right.block {
+            i += 1;
+        } else if right.block < left.block {
+            j += 1;
+        } else if left.end_exclusive <= right.start {
+            i += 1;
+        } else if right.end_exclusive <= left.start {
+            j += 1;
+        } else {
+            return true;
+        }
+    }
+    false
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -214,24 +244,48 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return false;
         };
-        let mut addr_seq_index: Option<HashMap<(u64, u32), LoweringSite>> = None;
+        let mut candidate_keys: Vec<&MaterializedVarnodeKey> = Vec::new();
         for (key, name) in &self.materialized_vns {
-            if name != candidate {
-                continue;
+            if name == candidate {
+                candidate_keys.push(key);
             }
-            let index = addr_seq_index.get_or_insert_with(|| build_addr_seq_index(self.pcode));
-            let Some(&other_site) = index.get(&(key.def_addr, key.def_seq)) else {
-                continue;
-            };
-            if other_site == site {
-                continue;
+        }
+        if candidate_keys.len() >= 3 {
+            let index = build_addr_seq_index(self.pcode);
+            for key in candidate_keys {
+                let Some(&other_site) = index.get(&(key.def_addr, key.def_seq)) else {
+                    continue;
+                };
+                if other_site == site {
+                    continue;
+                }
+                let Some(high_b) =
+                    high_variable_at_output(&self.scalar_ssa, other_site, &key.varnode)
+                else {
+                    continue;
+                };
+                if high_a != high_b && high_variables_interfere(&self.scalar_ssa, high_a, high_b) {
+                    return true;
+                }
             }
-            let Some(high_b) = high_variable_at_output(&self.scalar_ssa, other_site, &key.varnode)
-            else {
-                continue;
-            };
-            if high_a != high_b && high_variables_interfere(&self.scalar_ssa, high_a, high_b) {
-                return true;
+        } else {
+            for key in candidate_keys {
+                let Some(other_site) =
+                    find_last_addr_seq_site(self.pcode, key.def_addr, key.def_seq)
+                else {
+                    continue;
+                };
+                if other_site == site {
+                    continue;
+                }
+                let Some(high_b) =
+                    high_variable_at_output(&self.scalar_ssa, other_site, &key.varnode)
+                else {
+                    continue;
+                };
+                if high_a != high_b && high_variables_interfere(&self.scalar_ssa, high_a, high_b) {
+                    return true;
+                }
             }
         }
         for ((other_block_idx, key), name) in &self.explicit_merge_bindings {
@@ -1079,5 +1133,38 @@ mod tests {
 
         assert!(!builder.cover_proves_existing_name_claim_interferes(0, 1, &vn, "unclaimed"));
         assert!(builder.cover_proves_existing_name_claim_interferes(0, 1, &vn, "claimed_name"));
+
+        let index = build_addr_seq_index(&pcode);
+        for (&(addr, seq), &site) in &index {
+            assert_eq!(find_last_addr_seq_site(&pcode, addr, seq), Some(site));
+        }
+        assert_eq!(find_last_addr_seq_site(&pcode, 0xdead, 0), None);
+    }
+
+    #[test]
+    fn sorted_cover_intersection_detects_overlap_and_disjoint_blocks() {
+        let mut ssa = sample_ssa_with_two_high_variables(true);
+        assert!(high_variables_interfere(
+            &ssa,
+            SsaHighVariableId(0),
+            SsaHighVariableId(1)
+        ));
+        ssa.high_variables[1].cover = vec![
+            fission_midend_core::ir::SsaCoverBlock {
+                block: 0,
+                start: 10,
+                end_exclusive: 12,
+            },
+            fission_midend_core::ir::SsaCoverBlock {
+                block: 1,
+                start: 0,
+                end_exclusive: 5,
+            },
+        ];
+        assert!(!high_variables_interfere(
+            &ssa,
+            SsaHighVariableId(0),
+            SsaHighVariableId(1)
+        ));
     }
 }

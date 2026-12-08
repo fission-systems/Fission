@@ -1181,10 +1181,14 @@ pub(crate) fn materialize_concession(
 fn pick_conceded_edge(graph: &CollapseGraph) -> Option<(NodeId, NodeId)> {
     let head = live_node_owning_entry(graph)?;
     let live: Vec<NodeId> = graph.live_nodes().collect();
+    let mut seen = vec![false; graph.node_capacity()];
+    let mut stack = Vec::new();
     let mut best: Option<(NodeId, NodeId)> = None;
     for &u in &live {
         for &v in graph.successors(u) {
-            if graph.successors(u).len() > 2 || !survives_without(graph, head, &live, u, v) {
+            if graph.successors(u).len() > 2
+                || !survives_without_with_scratch(graph, head, &live, u, v, &mut seen, &mut stack)
+            {
                 continue;
             }
             // A back edge is preferred; anything else is a fallback.
@@ -1207,11 +1211,26 @@ pub(crate) fn survives_without(
     to: NodeId,
 ) -> bool {
     let mut seen = vec![false; graph.node_capacity()];
-    let mut stack = vec![head];
+    let mut stack = Vec::new();
+    survives_without_with_scratch(graph, head, live, from, to, &mut seen, &mut stack)
+}
+
+fn survives_without_with_scratch(
+    graph: &CollapseGraph,
+    head: NodeId,
+    live: &[NodeId],
+    from: NodeId,
+    to: NodeId,
+    seen: &mut [bool],
+    stack: &mut Vec<NodeId>,
+) -> bool {
     if head >= seen.len() {
         return false;
     }
+    seen.fill(false);
+    stack.clear();
     seen[head] = true;
+    stack.push(head);
     while let Some(n) = stack.pop() {
         for &s in graph.successors(n) {
             if (n, s) == (from, to) || s >= seen.len() || seen[s] {
@@ -1297,6 +1316,10 @@ fn find_acyclic_region_filtered(
     let order = topological_order(&compact.successors)?;
     let postdom = ImmPostDomTree::compute(&compact.successors, &compact.predecessors);
     let mut best: Option<AcyclicRegion> = None;
+    let mut best_key: Option<(usize, usize, NodeId)> = None;
+    let mut seen = vec![false; compact.successors.len()];
+    let mut members_dense = Vec::new();
+    let mut stack = Vec::new();
 
     // Reverse topological order approximates angr's deterministic DFS
     // postorder and exposes the innermost region before its parents.
@@ -1309,53 +1332,62 @@ fn find_acyclic_region_filtered(
         while let Some(target) = frontier {
             let stop = match target {
                 CommonPostdominator::Block(block) => Some(block),
-                CommonPostdominator::VirtualExit => None,
+                CommonPostdominator::VirtualExit => {
+                    if block_frontier_only {
+                        break;
+                    }
+                    None
+                }
             };
-            let members_dense = reachable_without_dense(&compact.successors, head_dense, stop);
-            if members_dense.len() >= 2 {
-                let member_dense_set: crate::HashSet<usize> =
-                    members_dense.iter().copied().collect();
-                let members = members_dense
-                    .iter()
-                    .map(|&dense| compact.nodes[dense])
-                    .collect::<Vec<_>>();
+            let exceeded = collect_reachable_without_dense_bounded(
+                &compact.successors,
+                head_dense,
+                stop,
+                &mut seen,
+                &mut members_dense,
+                &mut stack,
+                best_key.map(|best_k| (best_k, (head_dense, head))),
+            );
+            if !exceeded && members_dense.len() >= 2 {
                 let closed = members_dense.iter().all(|&node| {
                     compact.successors[node]
                         .iter()
-                        .all(|succ| member_dense_set.contains(succ) || Some(*succ) == stop)
+                        .all(|&succ| seen[succ] || Some(succ) == stop)
+                        && (node == head_dense
+                            || compact.predecessors[node].iter().all(|&pred| seen[pred]))
                 });
-                if closed && graph.check_single_entry(&members, head).is_ok() {
-                    let frontier = match target {
-                        CommonPostdominator::Block(block) => {
-                            AcyclicRegionFrontier::Block(compact.nodes[block])
-                        }
-                        CommonPostdominator::VirtualExit => AcyclicRegionFrontier::VirtualExit,
-                    };
-                    // Not foldable here, and the postdominator chain ends at
-                    // the virtual exit -- move to the next head rather than
-                    // abandoning the whole search.
-                    if block_frontier_only && frontier == AcyclicRegionFrontier::VirtualExit {
-                        break;
-                    }
-                    let candidate = AcyclicRegion {
-                        head,
-                        frontier,
-                        members,
-                    };
-                    let key = (candidate.members.len(), head_dense, head);
-                    let better = best.as_ref().is_none_or(|current| {
-                        let current_dense = compact
-                            .nodes
+                if closed {
+                    let candidate_key = (members_dense.len(), head_dense, head);
+                    if best_key.is_none_or(|current| candidate_key < current) {
+                        let members = members_dense
                             .iter()
-                            .position(|node| *node == current.head)
-                            .unwrap_or(usize::MAX);
-                        key < (current.members.len(), current_dense, current.head)
-                    });
-                    if better {
-                        best = Some(candidate);
+                            .map(|&dense| compact.nodes[dense])
+                            .collect::<Vec<_>>();
+                        debug_assert!(graph.check_single_entry(&members, head).is_ok());
+                        let frontier_kind = match target {
+                            CommonPostdominator::Block(block) => {
+                                AcyclicRegionFrontier::Block(compact.nodes[block])
+                            }
+                            CommonPostdominator::VirtualExit => AcyclicRegionFrontier::VirtualExit,
+                        };
+                        best_key = Some(candidate_key);
+                        best = Some(AcyclicRegion {
+                            head,
+                            frontier: frontier_kind,
+                            members,
+                        });
+                    }
+                    for &m in &members_dense {
+                        seen[m] = false;
                     }
                     break;
                 }
+            }
+            for &m in &members_dense {
+                seen[m] = false;
+            }
+            if exceeded {
+                break;
             }
             frontier = match target {
                 CommonPostdominator::Block(block) => postdom.immediate_postdominator_target(block),
@@ -1366,23 +1398,32 @@ fn find_acyclic_region_filtered(
     best
 }
 
-fn reachable_without_dense(
+fn collect_reachable_without_dense_bounded(
     successors: &[Vec<usize>],
     start: usize,
     stop: Option<usize>,
-) -> Vec<usize> {
-    let mut seen = vec![false; successors.len()];
-    let mut members = Vec::new();
-    let mut stack = vec![start];
+    seen: &mut [bool],
+    members: &mut Vec<usize>,
+    stack: &mut Vec<usize>,
+    best_vs_head: Option<((usize, usize, NodeId), (usize, NodeId))>,
+) -> bool {
+    members.clear();
+    stack.clear();
+    stack.push(start);
     while let Some(n) = stack.pop() {
         if Some(n) == stop || n >= seen.len() || seen[n] {
             continue;
         }
         seen[n] = true;
         members.push(n);
+        if let Some(((best_len, best_head_dense, best_head), (head_dense, head))) = best_vs_head
+            && (members.len(), head_dense, head) >= (best_len, best_head_dense, best_head)
+        {
+            return true;
+        }
         stack.extend(successors[n].iter().copied());
     }
-    members
+    false
 }
 
 /// Abstract closed acyclic regions until no further proof succeeds.
@@ -1820,5 +1861,36 @@ mod tests {
             (1, vec![PreHirStmt::Label("L".to_string()), expr("x")]),
         ]);
         assert!(returning_nodes(&[0, 1], &bodies).is_empty());
+    }
+
+    #[test]
+    fn find_acyclic_region_filtered_picks_innermost_diamond_and_respects_frontier_filter() {
+        // Outer diamond 0 -> {1, 2}, inner diamond 1 -> {3, 4} -> 5 -> 6, and 2 -> 6.
+        // Node 6 -> 7 and 6 -> 8 (virtual exit if multi-terminal without block frontier).
+        let cfg = vec![
+            vec![1, 2],
+            vec![3, 4],
+            vec![6],
+            vec![5],
+            vec![5],
+            vec![6],
+            vec![],
+        ];
+        let graph = CollapseGraph::from_cfg(&cfg);
+        let region = find_acyclic_region_filtered(&graph, true).expect("innermost diamond");
+        assert_eq!(region.head, 1);
+        assert_eq!(region.frontier, AcyclicRegionFrontier::Block(5));
+        let mut members = region.members;
+        members.sort_unstable();
+        assert_eq!(members, vec![1, 3, 4]);
+
+        // Graph with only a virtual-exit region (0 -> {1, 2}, terminals 1 and 2).
+        let vexit_cfg = vec![vec![1, 2], vec![], vec![]];
+        let vexit_graph = CollapseGraph::from_cfg(&vexit_cfg);
+        assert!(find_acyclic_region_filtered(&vexit_graph, true).is_none());
+        let vexit_region =
+            find_acyclic_region_filtered(&vexit_graph, false).expect("virtual exit allowed");
+        assert_eq!(vexit_region.head, 0);
+        assert_eq!(vexit_region.frontier, AcyclicRegionFrontier::VirtualExit);
     }
 }

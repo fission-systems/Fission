@@ -39,34 +39,34 @@ impl TypeFact {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TypeFlowEdge {
     Copy {
-        lhs: String,
-        rhs: String,
+        lhs: usize,
+        rhs: usize,
     },
     /// A typed operation immediately defines the input of this COPY. Unlike
     /// a binding-wide COPY, this fact belongs to that value of a reused name.
     CopyValue {
-        output: String,
+        output: usize,
         ty: NirType,
     },
     Load {
-        pointer: String,
+        pointer: usize,
         offset: i64,
-        value: String,
+        value: usize,
         access_ty: NirType,
     },
     Store {
-        pointer: String,
+        pointer: usize,
         offset: i64,
-        value: String,
+        value: usize,
         access_ty: NirType,
     },
     PointerAccess {
-        pointer: String,
+        pointer: usize,
         offset: i64,
         access_ty: NirType,
     },
     Cast {
-        output: String,
+        output: usize,
         ty: NirType,
     },
     /// `output = lhs <op> rhs` (`op` one of Add/Sub). Ghidra's
@@ -78,40 +78,69 @@ enum TypeFlowEdge {
     /// later-discovered pointer fact retroactively fix the arithmetic
     /// result's type, same as any other edge here.
     Arithmetic {
-        output: String,
-        lhs: Option<String>,
-        rhs: Option<String>,
+        output: usize,
+        lhs: Option<usize>,
+        rhs: Option<usize>,
         op: PreHirBinaryOp,
     },
 }
 
 impl TypeFlowEdge {
-    fn endpoints(&self) -> [Option<&str>; 3] {
+    fn endpoints(&self) -> [Option<usize>; 3] {
         match self {
-            Self::Copy { lhs, rhs } => [Some(lhs.as_str()), Some(rhs.as_str()), None],
+            Self::Copy { lhs, rhs } => [Some(*lhs), Some(*rhs), None],
             Self::Load { pointer, value, .. } | Self::Store { pointer, value, .. } => {
-                [Some(pointer.as_str()), Some(value.as_str()), None]
+                [Some(*pointer), Some(*value), None]
             }
-            Self::PointerAccess { pointer, .. } => [Some(pointer.as_str()), None, None],
+            Self::PointerAccess { pointer, .. } => [Some(*pointer), None, None],
             Self::Cast { output, .. } | Self::CopyValue { output, .. } => {
-                [Some(output.as_str()), None, None]
+                [Some(*output), None, None]
             }
             Self::Arithmetic {
                 output, lhs, rhs, ..
-            } => [Some(output.as_str()), lhs.as_deref(), rhs.as_deref()],
+            } => [Some(*output), *lhs, *rhs],
         }
     }
 }
 
+struct NodeTable {
+    node_ids: HashMap<String, usize>,
+    node_names: Vec<String>,
+}
+
+impl NodeTable {
+    fn new() -> Self {
+        Self {
+            node_ids: HashMap::default(),
+            node_names: Vec::new(),
+        }
+    }
+
+    fn intern(&mut self, name: &str) -> usize {
+        if let Some(&id) = self.node_ids.get(name) {
+            return id;
+        }
+        let id = self.node_names.len();
+        let owned = name.to_owned();
+        self.node_ids.insert(owned.clone(), id);
+        self.node_names.push(owned);
+        id
+    }
+}
+
 pub(super) struct TypeFlowGraph {
+    node_ids: HashMap<String, usize>,
+    node_names: Vec<String>,
     edges: Vec<TypeFlowEdge>,
-    incident: HashMap<String, Vec<usize>>,
-    address_nodes: HashSet<String>,
+    incident: Vec<Vec<usize>>,
+    is_address_node: Vec<bool>,
+    safe_for_backward: Vec<bool>,
+    is_stable_local: Vec<bool>,
     definition_counts: HashMap<String, usize>,
     self_referential: HashSet<String>,
     address_taken: HashSet<String>,
-    stable_locals: HashSet<String>,
     has_copy_value: bool,
+    has_stable_locals: bool,
 }
 
 fn collect_addr_taken_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
@@ -156,6 +185,7 @@ fn collect_addr_taken_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
 
 fn collect_graph_facts(
     stmts: &[PreHirStmt],
+    nodes: &mut NodeTable,
     edges: &mut Vec<TypeFlowEdge>,
     definition_counts: &mut HashMap<String, usize>,
     self_referential: &mut HashSet<String>,
@@ -176,8 +206,9 @@ fn collect_graph_facts(
         ) = (&pair[0], &pair[1])
         {
             if carrier == source && matches!(ty, NirType::Ptr(_)) {
+                let output_id = nodes.intern(output);
                 edges.push(TypeFlowEdge::CopyValue {
-                    output: output.clone(),
+                    output: output_id,
                     ty: ty.clone(),
                 });
             }
@@ -186,7 +217,7 @@ fn collect_graph_facts(
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { lhs, rhs, .. } => {
-                collect_assignment_edges(lhs, rhs, edges);
+                collect_assignment_edges(lhs, rhs, nodes, edges);
                 match lhs {
                     PreHirLValue::Var(name) => {
                         if let Some(count) = definition_counts.get_mut(name) {
@@ -216,6 +247,7 @@ fn collect_graph_facts(
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. } => collect_graph_facts(
                 body,
+                nodes,
                 edges,
                 definition_counts,
                 self_referential,
@@ -230,6 +262,7 @@ fn collect_graph_facts(
                 collect_addr_taken_expr(cond, address_taken);
                 collect_graph_facts(
                     then_body,
+                    nodes,
                     edges,
                     definition_counts,
                     self_referential,
@@ -237,6 +270,7 @@ fn collect_graph_facts(
                 );
                 collect_graph_facts(
                     else_body,
+                    nodes,
                     edges,
                     definition_counts,
                     self_referential,
@@ -253,6 +287,7 @@ fn collect_graph_facts(
                 if let Some(init) = init {
                     collect_graph_facts(
                         std::slice::from_ref(init.as_ref()),
+                        nodes,
                         edges,
                         definition_counts,
                         self_referential,
@@ -265,6 +300,7 @@ fn collect_graph_facts(
                 if let Some(update) = update {
                     collect_graph_facts(
                         std::slice::from_ref(update.as_ref()),
+                        nodes,
                         edges,
                         definition_counts,
                         self_referential,
@@ -273,6 +309,7 @@ fn collect_graph_facts(
                 }
                 collect_graph_facts(
                     body,
+                    nodes,
                     edges,
                     definition_counts,
                     self_referential,
@@ -289,6 +326,7 @@ fn collect_graph_facts(
                 for case in cases {
                     collect_graph_facts(
                         &case.body,
+                        nodes,
                         edges,
                         definition_counts,
                         self_referential,
@@ -297,6 +335,7 @@ fn collect_graph_facts(
                 }
                 collect_graph_facts(
                     default,
+                    nodes,
                     edges,
                     definition_counts,
                     self_referential,
@@ -310,66 +349,79 @@ fn collect_graph_facts(
 
 impl TypeFlowGraph {
     pub(super) fn build(func: &PreHirFunction) -> Self {
+        let mut nodes = NodeTable::new();
+        for binding in func.params.iter().chain(func.locals.iter()) {
+            nodes.intern(&binding.name);
+        }
         let mut edges = Vec::new();
         let mut definition_counts = HashMap::default();
         let mut self_referential = HashSet::default();
         let mut address_taken = HashSet::default();
         collect_graph_facts(
             &func.body,
+            &mut nodes,
             &mut edges,
             &mut definition_counts,
             &mut self_referential,
             &mut address_taken,
         );
+        let node_count = nodes.node_names.len();
+        let mut is_stable_local = vec![false; node_count];
+        let mut has_stable_locals = false;
         let param_names: HashSet<&str> = func.params.iter().map(|p| p.name.as_str()).collect();
-        let stable_locals = func
-            .locals
+        for binding in &func.locals {
+            if binding.initializer.is_none()
+                && !address_taken.contains(&binding.name)
+                && !param_names.contains(binding.name.as_str())
+                && definition_counts.get(&binding.name).copied() == Some(1)
+                && binding_is_safe_for_backward_refine(
+                    &binding.name,
+                    &definition_counts,
+                    &self_referential,
+                )
+                && let Some(&id) = nodes.node_ids.get(&binding.name)
+            {
+                is_stable_local[id] = true;
+                has_stable_locals = true;
+            }
+        }
+        let safe_for_backward: Vec<bool> = nodes
+            .node_names
             .iter()
-            .filter(|binding| {
-                binding.initializer.is_none()
-                    && !address_taken.contains(&binding.name)
-                    && !param_names.contains(binding.name.as_str())
-                    && definition_counts.get(&binding.name).copied() == Some(1)
-                    && binding_is_safe_for_backward_refine(
-                        &binding.name,
-                        &definition_counts,
-                        &self_referential,
-                    )
+            .map(|name| {
+                binding_is_safe_for_backward_refine(name, &definition_counts, &self_referential)
             })
-            .map(|binding| binding.name.clone())
             .collect();
-        let mut address_nodes = HashSet::default();
-        let mut incident: HashMap<String, Vec<usize>> = HashMap::default();
+        let mut is_address_node = vec![false; node_count];
+        let mut incident = vec![Vec::new(); node_count];
         let mut has_copy_value = false;
         for (edge_index, edge) in edges.iter().enumerate() {
             match edge {
                 TypeFlowEdge::Load { pointer, .. }
                 | TypeFlowEdge::Store { pointer, .. }
                 | TypeFlowEdge::PointerAccess { pointer, .. } => {
-                    if !address_nodes.contains(pointer) {
-                        address_nodes.insert(pointer.clone());
-                    }
+                    is_address_node[*pointer] = true;
                 }
                 TypeFlowEdge::CopyValue { .. } => has_copy_value = true,
                 _ => {}
             }
             for endpoint in edge.endpoints().into_iter().flatten() {
-                if let Some(list) = incident.get_mut(endpoint) {
-                    list.push(edge_index);
-                } else {
-                    incident.insert(endpoint.to_owned(), vec![edge_index]);
-                }
+                incident[endpoint].push(edge_index);
             }
         }
         Self {
+            node_ids: nodes.node_ids,
+            node_names: nodes.node_names,
             edges,
             incident,
-            address_nodes,
+            is_address_node,
+            safe_for_backward,
+            is_stable_local,
             definition_counts,
             self_referential,
             address_taken,
-            stable_locals,
             has_copy_value,
+            has_stable_locals,
         }
     }
 }
@@ -382,31 +434,38 @@ static UNKNOWN_TYPE_FACT: TypeFact = TypeFact {
 
 struct TypeFlowState {
     pointer_bits: u32,
-    facts: HashMap<String, TypeFact>,
-    queue: VecDeque<String>,
-    queued: HashSet<String>,
+    facts: Vec<TypeFact>,
+    queue: VecDeque<usize>,
+    queued: Vec<bool>,
 }
 
 impl TypeFlowState {
-    fn safe_for_backward_refine(graph: &TypeFlowGraph, name: &str) -> bool {
-        binding_is_safe_for_backward_refine(name, &graph.definition_counts, &graph.self_referential)
+    fn safe_for_backward_refine(graph: &TypeFlowGraph, node: usize) -> bool {
+        graph.safe_for_backward.get(node).copied().unwrap_or(true)
     }
 
     fn from_function_and_graph(
         func: &PreHirFunction,
         graph: &TypeFlowGraph,
-    ) -> (Self, Vec<TypeFlowEdge>, HashMap<String, Vec<usize>>) {
-        let mut state = Self {
-            pointer_bits: if func.is_64bit { 64 } else { 32 },
-            facts: HashMap::default(),
-            queue: VecDeque::new(),
-            queued: HashSet::default(),
-        };
+    ) -> (
+        Self,
+        Vec<TypeFlowEdge>,
+        Vec<Vec<usize>>,
+        HashMap<String, usize>,
+    ) {
+        let base_len = graph.node_names.len();
+        let mut facts = vec![TypeFact::unknown(); base_len];
         let mut extra_edges = Vec::new();
-        let mut extra_incident: HashMap<String, Vec<usize>> = HashMap::default();
+        let mut extra_node_ids = HashMap::default();
+        let mut extra_incident: Vec<Vec<usize>> = Vec::new();
+        let mut seed_queue = Vec::with_capacity(func.params.len() + func.locals.len());
+
         OPERAND_METATYPE_NAMES.with(|slot| {
             let metatype_seeded = slot.borrow();
             for binding in func.params.iter().chain(func.locals.iter()) {
+                let Some(&id) = graph.node_ids.get(&binding.name) else {
+                    continue;
+                };
                 let locked = binding.surface_type_name.is_some();
                 let strength = if locked {
                     EvidenceStrength::Locked
@@ -415,14 +474,12 @@ impl TypeFlowState {
                 } else {
                     EvidenceStrength::Binding
                 };
-                state.facts.insert(
-                    binding.name.clone(),
-                    TypeFact {
-                        ty: binding.ty.clone(),
-                        strength,
-                        locked,
-                    },
-                );
+                facts[id] = TypeFact {
+                    ty: binding.ty.clone(),
+                    strength,
+                    locked,
+                };
+                seed_queue.push(id);
             }
             for (input, ty) in entry_value_types::pointer_input_uses_with_escaped(
                 func,
@@ -430,77 +487,178 @@ impl TypeFlowState {
                 &metatype_seeded,
                 &graph.address_taken,
             ) {
-                let idx = extra_edges.len();
-                if let Some(list) = extra_incident.get_mut(&input) {
-                    list.push(idx);
+                let id = if let Some(&id) = graph.node_ids.get(&input) {
+                    id
+                } else if let Some(&id) = extra_node_ids.get(&input) {
+                    id
                 } else {
-                    extra_incident.insert(input.clone(), vec![idx]);
+                    let id = facts.len();
+                    extra_node_ids.insert(input, id);
+                    facts.push(TypeFact::unknown());
+                    id
+                };
+                let idx = extra_edges.len();
+                if extra_incident.len() <= id {
+                    extra_incident.resize_with(id + 1, Vec::new);
                 }
-                extra_edges.push(TypeFlowEdge::Cast { output: input, ty });
+                extra_incident[id].push(idx);
+                extra_edges.push(TypeFlowEdge::Cast { output: id, ty });
             }
         });
-        state.queue.reserve(state.facts.len());
-        state.queued.reserve(state.facts.len());
-        for node in state.facts.keys() {
-            if state.queued.insert(node.clone()) {
-                state.queue.push_back(node.clone());
+
+        let mut queued = vec![false; facts.len()];
+        let mut queue = VecDeque::with_capacity(seed_queue.len());
+        for id in seed_queue {
+            if !queued[id] {
+                queued[id] = true;
+                queue.push_back(id);
             }
         }
-        (state, extra_edges, extra_incident)
+        (
+            Self {
+                pointer_bits: if func.is_64bit { 64 } else { 32 },
+                facts,
+                queue,
+                queued,
+            },
+            extra_edges,
+            extra_incident,
+            extra_node_ids,
+        )
     }
 
-    fn enqueue(&mut self, name: &str) {
-        if !self.queued.contains(name) {
-            let owned = name.to_owned();
-            self.queued.insert(owned.clone());
-            self.queue.push_back(owned);
+    fn enqueue(&mut self, node: usize) {
+        if !self.queued[node] {
+            self.queued[node] = true;
+            self.queue.push_back(node);
         }
     }
 
-    fn fact(&self, name: &str) -> &TypeFact {
-        self.facts.get(name).unwrap_or(&UNKNOWN_TYPE_FACT)
+    fn fact(&self, node: usize) -> &TypeFact {
+        self.facts.get(node).unwrap_or(&UNKNOWN_TYPE_FACT)
     }
 
-    fn refine(&mut self, graph: &TypeFlowGraph, name: &str, candidate: TypeFact) -> bool {
-        let current = self.fact(name);
-        if graph.address_nodes.contains(name)
-            && matches!(current.ty, NirType::Ptr(_))
-            && !matches!(candidate.ty, NirType::Ptr(_))
-        {
+    fn can_refine(
+        current: &TypeFact,
+        is_address_node: bool,
+        candidate_ty: &NirType,
+        candidate_strength: EvidenceStrength,
+        candidate_is_ptr: bool,
+        pointer_bits: u32,
+    ) -> bool {
+        if current.locked || *candidate_ty == NirType::Unknown {
             return false;
         }
-        let Some(refined) = refine_fact(current, &candidate, self.pointer_bits) else {
+        if is_address_node && matches!(current.ty, NirType::Ptr(_)) && !candidate_is_ptr {
             return false;
-        };
-        if let Some(slot) = self.facts.get_mut(name) {
-            *slot = refined;
+        }
+        if ptr_nesting_depth(candidate_ty) > MAX_PTR_NESTING_DEPTH {
+            return false;
+        }
+        if current.ty == *candidate_ty {
+            return candidate_strength > current.strength;
+        }
+        if current.ty == NirType::Unknown {
+            return true;
+        }
+        if !compatible_width(&current.ty, candidate_ty, pointer_bits) {
+            return false;
+        }
+        let stronger_evidence = candidate_strength > current.strength;
+        let more_specific = candidate_strength == current.strength
+            && type_specificity(candidate_ty) > type_specificity(&current.ty);
+        stronger_evidence || more_specific
+    }
+
+    fn refine(
+        &mut self,
+        graph: &TypeFlowGraph,
+        node: usize,
+        candidate_ty: &NirType,
+        candidate_strength: EvidenceStrength,
+    ) -> bool {
+        let is_address_node = graph.is_address_node.get(node).copied().unwrap_or(false);
+        let current = &self.facts[node];
+        if !Self::can_refine(
+            current,
+            is_address_node,
+            candidate_ty,
+            candidate_strength,
+            matches!(candidate_ty, NirType::Ptr(_)),
+            self.pointer_bits,
+        ) {
+            return false;
+        }
+        let ty = if current.ty == *candidate_ty {
+            current.ty.clone()
         } else {
-            self.facts.insert(name.to_owned(), refined);
+            candidate_ty.clone()
+        };
+        self.facts[node] = TypeFact {
+            ty,
+            strength: candidate_strength,
+            locked: current.ty == *candidate_ty && current.locked,
+        };
+        self.enqueue(node);
+        true
+    }
+
+    fn refine_ptr_to(
+        &mut self,
+        graph: &TypeFlowGraph,
+        node: usize,
+        pointee_ty: &NirType,
+        candidate_strength: EvidenceStrength,
+    ) -> bool {
+        let current = &self.facts[node];
+        if current.locked || ptr_nesting_depth(pointee_ty) + 1 > MAX_PTR_NESTING_DEPTH {
+            return false;
         }
-        self.enqueue(name);
+        if let NirType::Ptr(current_pointee) = &current.ty
+            && current_pointee.as_ref() == pointee_ty
+        {
+            if candidate_strength > current.strength {
+                self.facts[node].strength = candidate_strength;
+                self.enqueue(node);
+                return true;
+            }
+            return false;
+        }
+        let update = if current.ty == NirType::Unknown {
+            true
+        } else if type_bits(&current.ty, self.pointer_bits)
+            .is_some_and(|bits| bits != self.pointer_bits)
+        {
+            false
+        } else {
+            let stronger_evidence = candidate_strength > current.strength;
+            let cand_spec = type_specificity(pointee_ty).saturating_add(4);
+            let more_specific =
+                candidate_strength == current.strength && cand_spec > type_specificity(&current.ty);
+            stronger_evidence || more_specific
+        };
+        if !update {
+            return false;
+        }
+        self.facts[node] = TypeFact {
+            ty: NirType::Ptr(Box::new(pointee_ty.clone())),
+            strength: candidate_strength,
+            locked: false,
+        };
+        self.enqueue(node);
         true
     }
 
     fn seed_storage_relation(
         &mut self,
         graph: &TypeFlowGraph,
-        pointer: &str,
-        value: &str,
+        pointer: usize,
+        value: usize,
         access_ty: &NirType,
     ) {
-        let storage_value = TypeFact {
-            ty: access_ty.clone(),
-            strength: EvidenceStrength::StorageWidth,
-            locked: false,
-        };
-        let storage_pointer = TypeFact {
-            ty: NirType::Ptr(Box::new(access_ty.clone())),
-            strength: EvidenceStrength::StorageWidth,
-            locked: false,
-        };
-        self.refine(graph, value, storage_value);
+        self.refine(graph, value, access_ty, EvidenceStrength::StorageWidth);
         if Self::safe_for_backward_refine(graph, pointer) {
-            self.refine(graph, pointer, storage_pointer);
+            self.refine_ptr_to(graph, pointer, access_ty, EvidenceStrength::StorageWidth);
         }
     }
 
@@ -511,27 +669,19 @@ impl TypeFlowState {
                 // both sides. A later pointer definition of a reused source
                 // must not refine an earlier scalar copy destination, just as
                 // a later destination value must not refine the source.
-                if Self::safe_for_backward_refine(graph, lhs)
-                    && Self::safe_for_backward_refine(graph, rhs)
+                if Self::safe_for_backward_refine(graph, *lhs)
+                    && Self::safe_for_backward_refine(graph, *rhs)
                 {
-                    let rhs_fact = self.fact(rhs).clone();
-                    self.refine(
-                        graph,
-                        lhs,
-                        TypeFact {
-                            locked: false,
-                            ..rhs_fact
-                        },
-                    );
-                    let lhs_fact = self.fact(lhs).clone();
-                    self.refine(
-                        graph,
-                        rhs,
-                        TypeFact {
-                            locked: false,
-                            ..lhs_fact
-                        },
-                    );
+                    let (rhs_ty, rhs_strength) = {
+                        let f = self.fact(*rhs);
+                        (f.ty.clone(), f.strength)
+                    };
+                    self.refine(graph, *lhs, &rhs_ty, rhs_strength);
+                    let (lhs_ty, lhs_strength) = {
+                        let f = self.fact(*lhs);
+                        (f.ty.clone(), f.strength)
+                    };
+                    self.refine(graph, *rhs, &lhs_ty, lhs_strength);
                 }
             }
             TypeFlowEdge::Load {
@@ -547,25 +697,17 @@ impl TypeFlowState {
                 access_ty,
             } => {
                 if *offset == 0 {
-                    self.seed_storage_relation(graph, pointer, value, access_ty);
+                    self.seed_storage_relation(graph, *pointer, *value, access_ty);
                 }
-                let pointer_fact = self.fact(pointer).clone();
-                let value_fact = self.fact(value).clone();
+                let pointer_fact = self.fact(*pointer).clone();
+                let value_fact = self.fact(*value).clone();
                 if *offset == 0 {
                     if let NirType::Ptr(ref pointee) = pointer_fact.ty {
                         self.refine(
                             graph,
-                            value,
-                            TypeFact {
-                                ty: pointee.as_ref().clone(),
-                                // A pointer declaration constrains the access
-                                // width, but a conflicting semantic value needs a
-                                // cast rather than having its own type overwritten.
-                                // Lock strength protects the pointer node only and
-                                // must not leak across the operation edge.
-                                strength: pointer_fact.strength.min(EvidenceStrength::Binding),
-                                locked: false,
-                            },
+                            *value,
+                            pointee.as_ref(),
+                            pointer_fact.strength.min(EvidenceStrength::Binding),
                         );
                     }
                 } else if let NirType::Ptr(pointee) = &pointer_fact.ty {
@@ -573,12 +715,9 @@ impl TypeFlowState {
                         if let Some(f) = fields.iter().find(|f| f.offset as i64 == *offset) {
                             self.refine(
                                 graph,
-                                value,
-                                TypeFact {
-                                    ty: f.ty.clone(),
-                                    strength: pointer_fact.strength.min(EvidenceStrength::Binding),
-                                    locked: false,
-                                },
+                                *value,
+                                &f.ty,
+                                pointer_fact.strength.min(EvidenceStrength::Binding),
                             );
                         }
                     }
@@ -593,7 +732,7 @@ impl TypeFlowState {
                 // one more `Ptr(...)` layer around the same node forever.
                 if *offset == 0
                     && pointer != value
-                    && Self::safe_for_backward_refine(graph, pointer)
+                    && Self::safe_for_backward_refine(graph, *pointer)
                     && value_fact.ty != NirType::Unknown
                     && type_bits(&value_fact.ty, self.pointer_bits)
                         == type_bits(access_ty, self.pointer_bits)
@@ -603,14 +742,11 @@ impl TypeFlowState {
                         pointer_fact.ty,
                         NirType::Ptr(ref p) if matches!(**p, NirType::Aggregate { .. })
                     ) {
-                        self.refine(
+                        self.refine_ptr_to(
                             graph,
-                            pointer,
-                            TypeFact {
-                                ty: NirType::Ptr(Box::new(value_fact.ty)),
-                                strength: value_fact.strength.max(EvidenceStrength::Semantic),
-                                locked: false,
-                            },
+                            *pointer,
+                            &value_fact.ty,
+                            value_fact.strength.max(EvidenceStrength::Semantic),
                         );
                     }
                 }
@@ -620,47 +756,28 @@ impl TypeFlowState {
                 offset,
                 access_ty,
             } => {
-                if *offset == 0 && Self::safe_for_backward_refine(graph, pointer) {
-                    let pointer_fact = self.fact(pointer);
+                if *offset == 0 && Self::safe_for_backward_refine(graph, *pointer) {
+                    let pointer_fact = self.fact(*pointer);
                     if !matches!(
                         pointer_fact.ty,
                         NirType::Ptr(ref p) if matches!(**p, NirType::Aggregate { .. })
                     ) {
-                        self.refine(
+                        self.refine_ptr_to(
                             graph,
-                            pointer,
-                            TypeFact {
-                                ty: NirType::Ptr(Box::new(access_ty.clone())),
-                                strength: EvidenceStrength::StorageWidth,
-                                locked: false,
-                            },
+                            *pointer,
+                            access_ty,
+                            EvidenceStrength::StorageWidth,
                         );
                     }
                 }
             }
             TypeFlowEdge::CopyValue { output, ty } => {
-                if graph.stable_locals.contains(output) {
-                    self.refine(
-                        graph,
-                        output,
-                        TypeFact {
-                            ty: ty.clone(),
-                            strength: EvidenceStrength::Semantic,
-                            locked: false,
-                        },
-                    );
+                if graph.is_stable_local.get(*output).copied().unwrap_or(false) {
+                    self.refine(graph, *output, ty, EvidenceStrength::Semantic);
                 }
             }
             TypeFlowEdge::Cast { output, ty } => {
-                self.refine(
-                    graph,
-                    output,
-                    TypeFact {
-                        ty: ty.clone(),
-                        strength: EvidenceStrength::Semantic,
-                        locked: false,
-                    },
-                );
+                self.refine(graph, *output, ty, EvidenceStrength::Semantic);
             }
             TypeFlowEdge::Arithmetic {
                 output,
@@ -668,8 +785,8 @@ impl TypeFlowState {
                 rhs,
                 op,
             } => {
-                let lhs_fact = lhs.as_deref().map(|n| self.fact(n));
-                let rhs_fact = rhs.as_deref().map(|n| self.fact(n));
+                let lhs_fact = lhs.map(|n| self.fact(n));
+                let rhs_fact = rhs.map(|n| self.fact(n));
                 let lhs_ptr = lhs_fact
                     .as_ref()
                     .filter(|f| matches!(f.ty, NirType::Ptr(_)));
@@ -689,15 +806,7 @@ impl TypeFlowState {
                 if let Some(source) = source {
                     let source_ty = source.ty.clone();
                     let source_strength = source.strength.max(EvidenceStrength::Semantic);
-                    self.refine(
-                        graph,
-                        output,
-                        TypeFact {
-                            ty: source_ty,
-                            strength: source_strength,
-                            locked: false,
-                        },
-                    );
+                    self.refine(graph, *output, &source_ty, source_strength);
                 }
             }
         }
@@ -707,18 +816,16 @@ impl TypeFlowState {
         mut self,
         graph: &TypeFlowGraph,
         extra_edges: &[TypeFlowEdge],
-        extra_incident: &HashMap<String, Vec<usize>>,
-    ) -> HashMap<String, TypeFact> {
+        extra_incident: &[Vec<usize>],
+    ) -> Vec<TypeFact> {
         while let Some(node) = self.queue.pop_front() {
-            self.queued.remove(&node);
-            if let Some(indices) = graph.incident.get(&node) {
+            self.queued[node] = false;
+            if let Some(indices) = graph.incident.get(node) {
                 for &edge_index in indices {
                     self.propagate_edge(graph, &graph.edges[edge_index]);
                 }
             }
-            if !extra_incident.is_empty()
-                && let Some(indices) = extra_incident.get(&node)
-            {
+            if let Some(indices) = extra_incident.get(node) {
                 for &edge_index in indices {
                     self.propagate_edge(graph, &extra_edges[edge_index]);
                 }
@@ -841,19 +948,24 @@ fn direct_pointer_var_and_offset(expr: &PreHirExpr) -> Option<(&str, i64)> {
     }
 }
 
-fn collect_assignment_edges(lhs: &PreHirLValue, rhs: &PreHirExpr, edges: &mut Vec<TypeFlowEdge>) {
+fn collect_assignment_edges(
+    lhs: &PreHirLValue,
+    rhs: &PreHirExpr,
+    nodes: &mut NodeTable,
+    edges: &mut Vec<TypeFlowEdge>,
+) {
     match lhs {
         PreHirLValue::Var(lhs_name) => match rhs {
             PreHirExpr::Var(rhs_name) => edges.push(TypeFlowEdge::Copy {
-                lhs: lhs_name.clone(),
-                rhs: rhs_name.clone(),
+                lhs: nodes.intern(lhs_name),
+                rhs: nodes.intern(rhs_name),
             }),
             PreHirExpr::Load { ptr, ty } => {
                 if let Some((pointer, offset)) = direct_pointer_var_and_offset(ptr) {
                     edges.push(TypeFlowEdge::Load {
-                        pointer: pointer.to_owned(),
+                        pointer: nodes.intern(pointer),
                         offset,
-                        value: lhs_name.clone(),
+                        value: nodes.intern(lhs_name),
                         access_ty: ty.clone(),
                     });
                 }
@@ -861,15 +973,15 @@ fn collect_assignment_edges(lhs: &PreHirLValue, rhs: &PreHirExpr, edges: &mut Ve
             PreHirExpr::Index { base, elem_ty, .. } => {
                 if let Some((pointer, offset)) = direct_pointer_var_and_offset(base) {
                     edges.push(TypeFlowEdge::Load {
-                        pointer: pointer.to_owned(),
+                        pointer: nodes.intern(pointer),
                         offset,
-                        value: lhs_name.clone(),
+                        value: nodes.intern(lhs_name),
                         access_ty: elem_ty.clone(),
                     });
                 }
             }
             PreHirExpr::Cast { ty, .. } => edges.push(TypeFlowEdge::Cast {
-                output: lhs_name.clone(),
+                output: nodes.intern(lhs_name),
                 ty: ty.clone(),
             }),
             PreHirExpr::Binary {
@@ -878,10 +990,13 @@ fn collect_assignment_edges(lhs: &PreHirLValue, rhs: &PreHirExpr, edges: &mut Ve
                 rhs: bin_rhs,
                 ..
             } => {
+                let output = nodes.intern(lhs_name);
+                let lhs_id = direct_var(bin_lhs).map(|name| nodes.intern(name));
+                let rhs_id = direct_var(bin_rhs).map(|name| nodes.intern(name));
                 edges.push(TypeFlowEdge::Arithmetic {
-                    output: lhs_name.clone(),
-                    lhs: direct_var(bin_lhs).map(str::to_owned),
-                    rhs: direct_var(bin_rhs).map(str::to_owned),
+                    output,
+                    lhs: lhs_id,
+                    rhs: rhs_id,
                     op: *op,
                 });
                 // Keep the generic width/signedness hint too, for the plain
@@ -891,17 +1006,14 @@ fn collect_assignment_edges(lhs: &PreHirLValue, rhs: &PreHirExpr, edges: &mut Ve
                 // hints so the two edges don't fight when both fire.
                 let ty = expr_type(rhs);
                 if ty != NirType::Unknown {
-                    edges.push(TypeFlowEdge::Cast {
-                        output: lhs_name.clone(),
-                        ty,
-                    });
+                    edges.push(TypeFlowEdge::Cast { output, ty });
                 }
             }
             _ => {
                 let ty = expr_type(rhs);
                 if ty != NirType::Unknown {
                     edges.push(TypeFlowEdge::Cast {
-                        output: lhs_name.clone(),
+                        output: nodes.intern(lhs_name),
                         ty,
                     });
                 }
@@ -911,14 +1023,14 @@ fn collect_assignment_edges(lhs: &PreHirLValue, rhs: &PreHirExpr, edges: &mut Ve
             if let Some((pointer, offset)) = direct_pointer_var_and_offset(ptr) {
                 if let Some(value) = direct_var(rhs) {
                     edges.push(TypeFlowEdge::Store {
-                        pointer: pointer.to_owned(),
+                        pointer: nodes.intern(pointer),
                         offset,
-                        value: value.to_owned(),
+                        value: nodes.intern(value),
                         access_ty: ty.clone(),
                     });
                 } else {
                     edges.push(TypeFlowEdge::PointerAccess {
-                        pointer: pointer.to_owned(),
+                        pointer: nodes.intern(pointer),
                         offset,
                         access_ty: ty.clone(),
                     });
@@ -929,14 +1041,14 @@ fn collect_assignment_edges(lhs: &PreHirLValue, rhs: &PreHirExpr, edges: &mut Ve
             if let Some((pointer, offset)) = direct_pointer_var_and_offset(base) {
                 if let Some(value) = direct_var(rhs) {
                     edges.push(TypeFlowEdge::Store {
-                        pointer: pointer.to_owned(),
+                        pointer: nodes.intern(pointer),
                         offset,
-                        value: value.to_owned(),
+                        value: nodes.intern(value),
                         access_ty: elem_ty.clone(),
                     });
                 } else {
                     edges.push(TypeFlowEdge::PointerAccess {
-                        pointer: pointer.to_owned(),
+                        pointer: nodes.intern(pointer),
                         offset,
                         access_ty: elem_ty.clone(),
                     });
@@ -947,7 +1059,8 @@ fn collect_assignment_edges(lhs: &PreHirLValue, rhs: &PreHirExpr, edges: &mut Ve
     }
 }
 
-fn collect_edges(stmts: &[PreHirStmt], edges: &mut Vec<TypeFlowEdge>) {
+#[cfg(test)]
+fn collect_edges(stmts: &[PreHirStmt], nodes: &mut NodeTable, edges: &mut Vec<TypeFlowEdge>) {
     for pair in stmts.windows(2) {
         if let (
             PreHirStmt::Assign {
@@ -964,7 +1077,7 @@ fn collect_edges(stmts: &[PreHirStmt], edges: &mut Vec<TypeFlowEdge>) {
         {
             if carrier == source && matches!(ty, NirType::Ptr(_)) {
                 edges.push(TypeFlowEdge::CopyValue {
-                    output: output.clone(),
+                    output: nodes.intern(output),
                     ty: ty.clone(),
                 });
             }
@@ -972,34 +1085,36 @@ fn collect_edges(stmts: &[PreHirStmt], edges: &mut Vec<TypeFlowEdge>) {
     }
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs, .. } => collect_assignment_edges(lhs, rhs, edges),
+            PreHirStmt::Assign { lhs, rhs, .. } => {
+                collect_assignment_edges(lhs, rhs, nodes, edges);
+            }
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
-            | PreHirStmt::DoWhile { body, .. } => collect_edges(body, edges),
+            | PreHirStmt::DoWhile { body, .. } => collect_edges(body, nodes, edges),
             PreHirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init) = init {
-                    collect_edges(std::slice::from_ref(init.as_ref()), edges);
+                    collect_edges(std::slice::from_ref(init.as_ref()), nodes, edges);
                 }
                 if let Some(update) = update {
-                    collect_edges(std::slice::from_ref(update.as_ref()), edges);
+                    collect_edges(std::slice::from_ref(update.as_ref()), nodes, edges);
                 }
-                collect_edges(body, edges);
+                collect_edges(body, nodes, edges);
             }
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                collect_edges(then_body, edges);
-                collect_edges(else_body, edges);
+                collect_edges(then_body, nodes, edges);
+                collect_edges(else_body, nodes, edges);
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    collect_edges(&case.body, edges);
+                    collect_edges(&case.body, nodes, edges);
                 }
-                collect_edges(default, edges);
+                collect_edges(default, nodes, edges);
             }
             _ => {}
         }
@@ -1180,11 +1295,15 @@ pub(super) fn apply_type_flow_pass_with_graph(
     func: &mut PreHirFunction,
     graph: &TypeFlowGraph,
 ) -> bool {
-    let (state, extra_edges, extra_incident) = TypeFlowState::from_function_and_graph(func, graph);
+    let (state, extra_edges, extra_incident, _extra_node_ids) =
+        TypeFlowState::from_function_and_graph(func, graph);
     let solved = state.solve(graph, &extra_edges, &extra_incident);
     let mut changed = false;
     for binding in func.params.iter_mut().chain(func.locals.iter_mut()) {
-        let Some(fact) = solved.get(&binding.name) else {
+        let Some(&id) = graph.node_ids.get(&binding.name) else {
+            continue;
+        };
+        let Some(fact) = solved.get(id) else {
             continue;
         };
         if binding.surface_type_name.is_none()
@@ -1209,17 +1328,17 @@ pub(super) fn pointer_copy_value_definitions_with_graph(
     func: &PreHirFunction,
     graph: &TypeFlowGraph,
 ) -> HashSet<String> {
-    if !graph.has_copy_value || graph.stable_locals.is_empty() {
+    if !graph.has_copy_value || !graph.has_stable_locals {
         return HashSet::default();
     }
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
-    let mut initial_facts: HashMap<&str, (&NirType, bool)> = HashMap::default();
+    let mut initial_facts: Vec<(&NirType, bool)> =
+        vec![(&NirType::Unknown, false); graph.node_names.len()];
     for binding in func.params.iter().chain(func.locals.iter()) {
-        if graph.stable_locals.contains(&binding.name) {
-            initial_facts.insert(
-                binding.name.as_str(),
-                (&binding.ty, binding.surface_type_name.is_some()),
-            );
+        if let Some(&id) = graph.node_ids.get(&binding.name)
+            && graph.is_stable_local.get(id).copied().unwrap_or(false)
+        {
+            initial_facts[id] = (&binding.ty, binding.surface_type_name.is_some());
         }
     }
     graph
@@ -1229,14 +1348,15 @@ pub(super) fn pointer_copy_value_definitions_with_graph(
             let TypeFlowEdge::CopyValue { output, ty } = edge else {
                 return None;
             };
-            if !graph.stable_locals.contains(output) {
+            if !graph.is_stable_local.get(*output).copied().unwrap_or(false) {
                 return None;
             }
             let (fact_ty, locked) = initial_facts
-                .get(output.as_str())
+                .get(*output)
                 .copied()
                 .unwrap_or((&NirType::Unknown, false));
-            (!locked && compatible_width(fact_ty, ty, pointer_bits)).then(|| output.clone())
+            (!locked && compatible_width(fact_ty, ty, pointer_bits))
+                .then(|| graph.node_names[*output].clone())
         })
         .collect()
 }
@@ -2120,5 +2240,75 @@ mod tests {
             func.locals[0].ty, u32_ty,
             "loaded value should inherit field type at offset 16"
         );
+    }
+
+    #[test]
+    fn dense_node_graph_handles_pointer_access_copy_value_and_extra_input_edges() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let u32_ptr = NirType::Ptr(Box::new(u32_ty.clone()));
+        let mut func = function(
+            vec![binding(
+                "p",
+                u64_ty.clone(),
+                NirBindingOrigin::ParamIndex(0),
+            )],
+            vec![
+                binding("carrier", u64_ty.clone(), NirBindingOrigin::Temp),
+                binding("saved", NirType::Unknown, NirBindingOrigin::Temp),
+                binding("copied", NirType::Unknown, NirBindingOrigin::Temp),
+            ],
+            vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("carrier".into()),
+                    rhs: PreHirExpr::Call {
+                        target: "alloc".into(),
+                        args: vec![],
+                        ty: u32_ptr.clone(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("saved".into()),
+                    rhs: PreHirExpr::Var("carrier".into()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("copied".into()),
+                    rhs: PreHirExpr::Var("saved".into()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Deref {
+                        ptr: Box::new(PreHirExpr::Var("p".into())),
+                        ty: u32_ty.clone(),
+                    },
+                    rhs: PreHirExpr::Const(1, u32_ty.clone()),
+                },
+            ],
+        );
+
+        let mut nodes = NodeTable::new();
+        let mut edges = Vec::new();
+        collect_edges(&func.body, &mut nodes, &mut edges);
+        assert!(
+            edges
+                .iter()
+                .any(|e| matches!(e, TypeFlowEdge::CopyValue { .. }))
+        );
+
+        let graph = TypeFlowGraph::build(&func);
+        assert!(pointer_copy_value_definitions_with_graph(&func, &graph).contains("saved"));
+        assert!(apply_type_flow_pass_with_graph(&mut func, &graph));
+        assert_eq!(func.params[0].ty, u32_ptr);
+        assert_eq!(func.locals[1].ty, u32_ptr);
+        assert_eq!(func.locals[2].ty, u32_ptr);
     }
 }

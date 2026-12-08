@@ -29,6 +29,14 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let block_idx = self.block_position(block)?;
+        if self.loop_bodies.is_empty()
+            || !self
+                .loop_bodies
+                .iter()
+                .any(|loop_body| loop_body.body.contains(&block_idx))
+        {
+            return None;
+        }
         // Only a value that some real op reads through a phi needs a shared name.
         if !self.output_is_read_by_phi(Some(block_idx), op_idx) {
             return None;
@@ -37,27 +45,35 @@ impl<'a> PreviewBuilder<'a> {
             block: block_idx as u32,
             op: op_idx as u32,
         };
-        let pieces = self.scalar_ssa.operation_outputs.get(&site)?.clone();
+        let scalar_ssa = std::rc::Rc::clone(&self.scalar_ssa);
+        let pieces = scalar_ssa.operation_outputs.get(&site)?;
         let mut chosen: Option<String> = None;
-        let loop_bodies = self
-            .loop_bodies
-            .iter()
-            .filter(|loop_body| loop_body.body.contains(&block_idx))
-            .cloned()
-            .collect::<Vec<_>>();
-        for loop_body in loop_bodies {
-            let Some(phis) = self.scalar_ssa.phis.get(&(loop_body.head as u32)).cloned() else {
+        for loop_idx in 0..self.loop_bodies.len() {
+            if !self.loop_bodies[loop_idx].body.contains(&block_idx) {
+                continue;
+            }
+            let head = self.loop_bodies[loop_idx].head;
+            let Some(phis) = scalar_ssa.phis.get(&(head as u32)) else {
                 continue;
             };
             for phi in phis {
-                let (latch, entry): (Vec<&fission_midend_core::ir::SsaPhiOperand>, Vec<_>) = phi
-                    .operands
-                    .iter()
-                    .partition(|operand| loop_body.body.contains(&(operand.predecessor as usize)));
-                let carried_by_this_definition = latch
-                    .iter()
-                    .any(|operand| pieces.iter().any(|piece| piece.value == operand.value));
-                if entry.is_empty() || !carried_by_this_definition {
+                let mut carried_by_this_definition = false;
+                let mut entry_values = Vec::new();
+                for operand in &phi.operands {
+                    if self.loop_bodies[loop_idx]
+                        .body
+                        .contains(&(operand.predecessor as usize))
+                    {
+                        if !carried_by_this_definition
+                            && pieces.iter().any(|piece| piece.value == operand.value)
+                        {
+                            carried_by_this_definition = true;
+                        }
+                    } else {
+                        entry_values.push(operand.value);
+                    }
+                }
+                if entry_values.is_empty() || !carried_by_this_definition {
                     continue;
                 }
                 // Thread only when the head genuinely *consumes* the carried
@@ -76,12 +92,15 @@ impl<'a> PreviewBuilder<'a> {
                     constant_val: 0,
                 };
                 let head_key = VarnodeKey::from(&storage_varnode);
-                if !self.loop_phi_output_read_before_redefinition(&loop_body, &head_key) {
+                if !self.loop_phi_output_read_before_redefinition(
+                    &self.loop_bodies[loop_idx],
+                    &head_key,
+                ) {
                     continue;
                 }
-                let mut names = BTreeSet::new();
-                for operand in entry {
-                    let value = self.scalar_ssa.value(operand.value)?;
+                let mut unique_name: Option<String> = None;
+                for value_id in entry_values {
+                    let value = scalar_ssa.value(value_id)?;
                     let fission_midend_core::ir::SsaValueDefinition::Operation(definition) =
                         value.definition
                     else {
@@ -100,10 +119,15 @@ impl<'a> PreviewBuilder<'a> {
                         &definition_op,
                         &definition_output,
                     )?;
-                    names.insert(name.clone());
+                    if let Some(prev) = &unique_name {
+                        if *prev != name {
+                            return None;
+                        }
+                    } else {
+                        unique_name = Some(name);
+                    }
                 }
-                let mut names = names.into_iter();
-                let (Some(name), None) = (names.next(), names.next()) else {
+                let Some(name) = unique_name else {
                     return None;
                 };
                 // The head read resolves to the entry name by dominance, so
@@ -140,6 +164,15 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
     ) -> Option<String> {
         if output.is_constant || output.size >= self.options.pointer_size {
+            return None;
+        }
+        let block_idx = self.block_position(block)?;
+        if self.loop_bodies.is_empty()
+            || !self
+                .loop_bodies
+                .iter()
+                .any(|loop_body| loop_body.body.contains(&block_idx))
+        {
             return None;
         }
         let candidates = block
@@ -342,11 +375,15 @@ impl<'a> PreviewBuilder<'a> {
         key: &VarnodeKey,
     ) -> bool {
         let mut queue = std::collections::VecDeque::from([loop_body.head]);
-        let mut visited = HashSet::default();
+        let mut visited = vec![false; self.pcode.blocks.len()];
         while let Some(block_idx) = queue.pop_front() {
-            if !loop_body.body.contains(&block_idx) || !visited.insert(block_idx) {
+            if block_idx >= visited.len()
+                || !loop_body.body.contains(&block_idx)
+                || visited[block_idx]
+            {
                 continue;
             }
+            visited[block_idx] = true;
             let Some(block) = self.pcode.blocks.get(block_idx) else {
                 continue;
             };
@@ -384,5 +421,50 @@ impl<'a> PreviewBuilder<'a> {
             .iter()
             .any(|prefix| name.starts_with(prefix))
             && name[4..].bytes().all(|byte| byte.is_ascii_digit())
+    }
+}
+
+#[cfg(test)]
+mod phi_latch_tests {
+    use super::*;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp};
+
+    #[test]
+    fn no_containing_loop_returns_none_before_phi_scan() {
+        let eax = Varnode {
+            space_id: 1,
+            offset: 0,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op0 = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::Copy,
+            address: 0x1000,
+            output: Some(eax.clone()),
+            inputs: vec![Varnode::constant(1, 4)],
+            asm_mnemonic: None,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![op0],
+            }],
+        };
+        let options = crate::midend::MlilPreviewOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        assert!(
+            builder
+                .loop_head_phi_latch_binding_name(&pcode.blocks[0], 0, &eax)
+                .is_none()
+        );
+        assert!(
+            builder
+                .loop_head_phi_latch_binding_name_for_widened_alias(&pcode.blocks[0], 0, &eax)
+                .is_none()
+        );
     }
 }

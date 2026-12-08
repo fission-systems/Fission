@@ -10,46 +10,62 @@ fn commit_isolated_semantic_identities<'a>(
     isolated: PreviewBuilder<'a>,
 ) {
     target.absorb_join_web_fork(&isolated);
-    for (index, binding) in isolated.params {
-        target.params.entry(index).or_insert(binding);
+    if !isolated.params.is_empty() {
+        for (index, binding) in isolated.params {
+            target.params.entry(index).or_insert(binding);
+        }
     }
-    for (offset, slot) in isolated.locals {
-        target.locals.entry(offset).or_insert(slot);
+    if isolated.locals.len() > target.locals.len() {
+        for (offset, slot) in isolated.locals {
+            target.locals.entry(offset).or_insert(slot);
+        }
     }
     target.locals_next_id = target.locals_next_id.max(isolated.locals_next_id);
-    for (offset, owners) in isolated.stack_slot_memory_owners {
-        target
-            .stack_slot_memory_owners
-            .entry(offset)
-            .or_insert(owners);
+    if isolated.stack_slot_memory_owners.len() > target.stack_slot_memory_owners.len() {
+        for (offset, owners) in isolated.stack_slot_memory_owners {
+            target
+                .stack_slot_memory_owners
+                .entry(offset)
+                .or_insert(owners);
+        }
     }
-    for (name, binding) in isolated.temps {
-        target.temps.entry(name).or_insert(binding);
+    if !isolated.temps.is_empty() {
+        for (name, binding) in isolated.temps {
+            target.temps.entry(name).or_insert(binding);
+        }
     }
     target.temp_next_id = target.temp_next_id.max(isolated.temp_next_id);
-    target
-        .used_param_local_names
-        .extend(isolated.used_param_local_names);
-    for (key, name) in isolated.materialized_vns {
-        target.materialized_vns.entry(key).or_insert(name);
+    if !isolated.used_param_local_names.is_empty() {
+        target
+            .used_param_local_names
+            .extend(isolated.used_param_local_names);
     }
-    target
-        .load_address_bindings
-        .extend(isolated.load_address_bindings);
-    target
-        .load_value_bindings
-        .extend(isolated.load_value_bindings);
-    for (key, name) in isolated.explicit_merge_bindings {
-        target.explicit_merge_bindings.entry(key).or_insert(name);
+    if isolated.materialized_vns.len() > target.materialized_vns.len() {
+        for (key, name) in isolated.materialized_vns {
+            target.materialized_vns.entry(key).or_insert(name);
+        }
     }
-    for (site, name) in isolated.call_result_bindings {
-        target.call_result_bindings.entry(site).or_insert(name);
+    target.load_address_bindings = isolated.load_address_bindings;
+    target.load_value_bindings = isolated.load_value_bindings;
+    if !isolated.explicit_merge_bindings.is_empty() {
+        for (key, name) in isolated.explicit_merge_bindings {
+            target.explicit_merge_bindings.entry(key).or_insert(name);
+        }
     }
-    for (site, ty) in isolated.call_result_types {
-        target.call_result_types.entry(site).or_insert(ty);
+    if isolated.call_result_bindings.len() > target.call_result_bindings.len() {
+        for (site, name) in isolated.call_result_bindings {
+            target.call_result_bindings.entry(site).or_insert(name);
+        }
     }
-    for (offset, index) in isolated.register_param_aliases {
-        target.register_param_aliases.entry(offset).or_insert(index);
+    if isolated.call_result_types.len() > target.call_result_types.len() {
+        for (site, ty) in isolated.call_result_types {
+            target.call_result_types.entry(site).or_insert(ty);
+        }
+    }
+    if !isolated.register_param_aliases.is_empty() {
+        for (offset, index) in isolated.register_param_aliases {
+            target.register_param_aliases.entry(offset).or_insert(index);
+        }
     }
     target.sese_region_proof_calls.set(
         target
@@ -1149,6 +1165,47 @@ mod isolated_host_tests {
         isolated.set(99);
         assert_eq!(parent.get(), 17);
         assert_eq!(isolated.get(), 99);
+    }
+
+    #[test]
+    fn commit_isolated_semantic_identities_preserves_target_and_commits_new_identities() {
+        let pcode = crate::pcode::PcodeFunction { blocks: Vec::new() };
+        let options = crate::midend::MlilPreviewOptions::default();
+        let site0 = crate::midend::builder::LoweringSite {
+            block_idx: 0,
+            op_idx: 0,
+        };
+        let site1 = crate::midend::builder::LoweringSite {
+            block_idx: 1,
+            op_idx: 1,
+        };
+        let mut target = super::PreviewBuilder::new(&pcode, &options, None);
+        target.load_address_bindings.insert("addr0".to_string());
+        target
+            .call_result_bindings
+            .insert(site0, "call0".to_string());
+        let mut isolated = target.clone();
+        isolated.load_address_bindings.insert("addr1".to_string());
+        isolated.load_value_bindings.insert("val1".to_string());
+        isolated
+            .call_result_bindings
+            .insert(site0, "overwritten".to_string());
+        isolated
+            .call_result_bindings
+            .insert(site1, "call1".to_string());
+
+        super::commit_isolated_semantic_identities(&mut target, isolated);
+        assert!(target.load_address_bindings.contains("addr0"));
+        assert!(target.load_address_bindings.contains("addr1"));
+        assert!(target.load_value_bindings.contains("val1"));
+        assert_eq!(
+            target.call_result_bindings.get(&site0).map(String::as_str),
+            Some("call0")
+        );
+        assert_eq!(
+            target.call_result_bindings.get(&site1).map(String::as_str),
+            Some("call1")
+        );
     }
 }
 

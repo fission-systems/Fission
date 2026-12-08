@@ -137,6 +137,19 @@ impl<'bin> DecompContext<'bin> {
         self.hints_changed
     }
 
+    /// Move out the derived type context before a render round so an unchanged
+    /// round does not pay a full deep clone.
+    pub(crate) fn take_type_context(&mut self) -> NirTypeContext {
+        std::mem::take(&mut self.type_context)
+    }
+
+    /// Put `type_context` back when the render round published no feedback.
+    pub(crate) fn restore_type_context_if_unchanged(&mut self, type_context: NirTypeContext) {
+        if !self.hints_changed {
+            self.type_context = type_context;
+        }
+    }
+
     fn rebuild_type_context(&mut self, address: u64) {
         self.type_context = build_nir_type_context(self.binary, &self.facts, address);
     }
@@ -236,5 +249,34 @@ mod tests {
         let ctx_ok = DecompContext::try_from_program(&bin_a, snap_a, 0x401000)
             .expect("matching snapshot succeeds");
         assert_eq!(ctx_ok.facts().resolved_name(0x401000), Some("alpha_fn"));
+    }
+
+    #[test]
+    fn take_and_restore_type_context_only_restores_when_hints_unchanged() {
+        let binary = LoadedBinaryBuilder::new("sample.bin".to_string(), DataBuffer::Heap(vec![]))
+            .format("ELF")
+            .is_64bit(true)
+            .build()
+            .expect("build test binary");
+        let mut context = DecompContext::from_facts(&binary, FactStore::default(), 0x401000);
+        let original = context.take_type_context();
+        context.restore_type_context_if_unchanged(original);
+        assert!(!context.hints_changed());
+
+        let mut taken = context.take_type_context();
+        taken
+            .function_names
+            .insert(0x1234, "stale_name".to_string());
+        DecompFacts::record_discovered_hints(
+            &mut context,
+            0x401000,
+            NirFunctionHints {
+                param_names: vec!["arg0".to_string()],
+                ..Default::default()
+            },
+        );
+        context.restore_type_context_if_unchanged(taken);
+        assert!(context.hints_changed());
+        assert!(!context.type_context().function_names.contains_key(&0x1234));
     }
 }

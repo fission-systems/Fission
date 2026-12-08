@@ -368,6 +368,7 @@ impl NirScalarSsa {
     }
 
     pub fn validate_shape(&self) -> Result<(), ScalarSsaShapeError> {
+        let mut last_guard: Option<(u64, &SsaAddressSpaceGuard)> = None;
         for (index, value) in self.values.iter().enumerate() {
             if value.id.0 as usize != index {
                 return Err(ScalarSsaShapeError::NonDenseValue {
@@ -375,18 +376,16 @@ impl NirScalarSsa {
                     value: value.id,
                 });
             }
-            self.validate_storage_guard(value.storage)?;
+            self.validate_storage_guard_cached(value.storage, &mut last_guard)?;
         }
 
-        let require_value = |id| {
+        let require_value = |id: SsaValueId| {
             self.value(id)
-                .map(|_| ())
                 .ok_or(ScalarSsaShapeError::UnknownValueReference(id))
         };
 
         for (storage, value_id) in &self.inputs {
-            require_value(*value_id)?;
-            let value = self.value(*value_id).expect("validated value");
+            let value = require_value(*value_id)?;
             if value.storage != *storage || value.definition != SsaValueDefinition::Input {
                 return Err(ScalarSsaShapeError::InputDefinitionMismatch {
                     storage: *storage,
@@ -400,10 +399,8 @@ impl NirScalarSsa {
                 return Err(ScalarSsaShapeError::MalformedOperationOutputPieces { site: *site });
             }
             for piece in pieces {
-                require_value(piece.value)?;
-                if self.value(piece.value).expect("validated value").definition
-                    != SsaValueDefinition::Operation(*site)
-                {
+                let value = require_value(piece.value)?;
+                if value.definition != SsaValueDefinition::Operation(*site) {
                     return Err(ScalarSsaShapeError::OperationDefinitionMismatch {
                         site: *site,
                         value: piece.value,
@@ -429,16 +426,14 @@ impl NirScalarSsa {
                 return Err(ScalarSsaShapeError::UnsortedPhiStorage { block: *block });
             }
             for phi in phis {
-                require_value(phi.output)?;
-                if self.value(phi.output).expect("validated value").definition
-                    != (SsaValueDefinition::Phi { block: *block })
-                {
+                let output = require_value(phi.output)?;
+                if output.definition != (SsaValueDefinition::Phi { block: *block }) {
                     return Err(ScalarSsaShapeError::PhiDefinitionMismatch {
                         block: *block,
                         value: phi.output,
                     });
                 }
-                let output_storage = self.value(phi.output).expect("validated value").storage;
+                let output_storage = output.storage;
                 if output_storage != phi.storage {
                     return Err(ScalarSsaShapeError::PhiOutputStorageMismatch {
                         block: *block,
@@ -543,30 +538,32 @@ impl NirScalarSsa {
                 return Err(ScalarSsaShapeError::MalformedMemorySsa);
             }
         }
-        let mut seen_memory_values = vec![false; self.memory_values.len()];
-        for (index, high) in self.memory_high_variables.iter().enumerate() {
-            let expected_id = SsaMemoryHighVariableId(index as u32);
-            if high.id != expected_id
-                || high.members.is_empty()
-                || !high.members.windows(2).all(|pair| pair[0] < pair[1])
-                || !high.cover.windows(2).all(|pair| pair[0] < pair[1])
-                || high.cover.iter().any(|c| c.start >= c.end_exclusive)
-            {
-                return Err(ScalarSsaShapeError::MalformedMemorySsa);
-            }
-            for member in &high.members {
-                require_memory_value(*member)?;
-                let member_index = member.0 as usize;
-                if seen_memory_values[member_index]
-                    || self.value_memory_high_variables[member_index] != high.id
+        if !self.memory_values.is_empty() || !self.memory_high_variables.is_empty() {
+            let mut seen_memory_values = vec![false; self.memory_values.len()];
+            for (index, high) in self.memory_high_variables.iter().enumerate() {
+                let expected_id = SsaMemoryHighVariableId(index as u32);
+                if high.id != expected_id
+                    || high.members.is_empty()
+                    || !high.members.windows(2).all(|pair| pair[0] < pair[1])
+                    || !high.cover.windows(2).all(|pair| pair[0] < pair[1])
+                    || high.cover.iter().any(|c| c.start >= c.end_exclusive)
                 {
                     return Err(ScalarSsaShapeError::MalformedMemorySsa);
                 }
-                seen_memory_values[member_index] = true;
+                for member in &high.members {
+                    require_memory_value(*member)?;
+                    let member_index = member.0 as usize;
+                    if seen_memory_values[member_index]
+                        || self.value_memory_high_variables[member_index] != high.id
+                    {
+                        return Err(ScalarSsaShapeError::MalformedMemorySsa);
+                    }
+                    seen_memory_values[member_index] = true;
+                }
             }
-        }
-        if seen_memory_values.iter().any(|seen| !*seen) {
-            return Err(ScalarSsaShapeError::MalformedMemorySsa);
+            if seen_memory_values.iter().any(|seen| !*seen) {
+                return Err(ScalarSsaShapeError::MalformedMemorySsa);
+            }
         }
         for (block, phis) in &self.memory_phis {
             if !phis
@@ -602,15 +599,9 @@ impl NirScalarSsa {
             return Err(ScalarSsaShapeError::UnsortedOutOfSsaCopies);
         }
         for copy in &self.out_of_ssa_copies {
-            require_value(copy.source)?;
-            require_value(copy.destination)?;
-            if self.value(copy.source).expect("validated value").storage != copy.storage
-                || self
-                    .value(copy.destination)
-                    .expect("validated value")
-                    .storage
-                    != copy.storage
-            {
+            let source = require_value(copy.source)?;
+            let destination = require_value(copy.destination)?;
+            if source.storage != copy.storage || destination.storage != copy.storage {
                 return Err(ScalarSsaShapeError::InvalidOutOfSsaCopy { copy: *copy });
             }
         }
@@ -622,6 +613,8 @@ impl NirScalarSsa {
             });
         }
         let mut seen_values = vec![false; self.values.len()];
+        let mut actual_storage_family = Vec::new();
+        let mut guard_sites: Option<Vec<SsaOpSite>> = None;
         for (index, high) in self.high_variables.iter().enumerate() {
             let expected_id = SsaHighVariableId(index as u32);
             if high.id != expected_id {
@@ -642,22 +635,46 @@ impl NirScalarSsa {
                     .cover
                     .iter()
                     .any(|cover| cover.start >= cover.end_exclusive)
-                || high
-                    .crossing_guards
-                    .iter()
-                    .any(|site| !self.dynamic_guards.contains_key(site))
             {
                 return Err(ScalarSsaShapeError::MalformedHighVariable { high: high.id });
             }
-            let mut actual_storage_family = Vec::new();
-            for member in &high.members {
-                require_value(*member)?;
+            if !high.crossing_guards.is_empty() {
+                let sites = guard_sites
+                    .get_or_insert_with(|| self.dynamic_guards.keys().copied().collect());
+                if !sorted_sites_subset(&high.crossing_guards, sites) {
+                    return Err(ScalarSsaShapeError::MalformedHighVariable { high: high.id });
+                }
+            }
+            if high.members.len() == 1 {
+                let member = high.members[0];
+                let member_val = require_value(member)?;
                 let member_index = member.0 as usize;
                 if seen_values[member_index] {
                     return Err(ScalarSsaShapeError::MalformedHighVariable { high: high.id });
                 }
                 seen_values[member_index] = true;
-                actual_storage_family.push(self.value(*member).expect("validated value").storage);
+                let actual = self.value_high_variables[member_index];
+                if actual != high.id {
+                    return Err(ScalarSsaShapeError::HighVariableMembershipMismatch {
+                        value: member,
+                        expected: high.id,
+                        actual,
+                    });
+                }
+                if high.storage_family.as_slice() != [member_val.storage] {
+                    return Err(ScalarSsaShapeError::MalformedHighVariable { high: high.id });
+                }
+                continue;
+            }
+            actual_storage_family.clear();
+            for member in &high.members {
+                let member_val = require_value(*member)?;
+                let member_index = member.0 as usize;
+                if seen_values[member_index] {
+                    return Err(ScalarSsaShapeError::MalformedHighVariable { high: high.id });
+                }
+                seen_values[member_index] = true;
+                actual_storage_family.push(member_val.storage);
                 let actual = self.value_high_variables[member_index];
                 if actual != high.id {
                     return Err(ScalarSsaShapeError::HighVariableMembershipMismatch {
@@ -682,9 +699,20 @@ impl NirScalarSsa {
         Ok(())
     }
 
-    fn validate_storage_guard(&self, storage: SsaStorageKey) -> Result<(), ScalarSsaShapeError> {
-        let Some(guard) = self.address_spaces.get(&storage.space_id) else {
-            return Err(ScalarSsaShapeError::MissingAddressSpaceGuard { storage });
+    fn validate_storage_guard_cached<'a>(
+        &'a self,
+        storage: SsaStorageKey,
+        last_guard: &mut Option<(u64, &'a SsaAddressSpaceGuard)>,
+    ) -> Result<(), ScalarSsaShapeError> {
+        let guard = match *last_guard {
+            Some((id, guard)) if id == storage.space_id => guard,
+            _ => {
+                let Some(guard) = self.address_spaces.get(&storage.space_id) else {
+                    return Err(ScalarSsaShapeError::MissingAddressSpaceGuard { storage });
+                };
+                *last_guard = Some((storage.space_id, guard));
+                guard
+            }
         };
         let Some(end) = storage.offset.checked_add(u64::from(storage.size)) else {
             return Err(ScalarSsaShapeError::StorageOutsideGuard { storage });
@@ -773,6 +801,20 @@ impl NirScalarSsa {
             left.storage < right.storage
         })
     }
+}
+
+fn sorted_sites_subset(needles: &[SsaOpSite], haystack: &[SsaOpSite]) -> bool {
+    let mut hi = 0usize;
+    for needle in needles {
+        while hi < haystack.len() && haystack[hi] < *needle {
+            hi += 1;
+        }
+        if hi >= haystack.len() || haystack[hi] != *needle {
+            return false;
+        }
+        hi += 1;
+    }
+    true
 }
 
 impl SsaDynamicGuard {
@@ -937,6 +979,119 @@ mod tests {
         assert_eq!(
             missing_member.validate_shape(),
             Err(ScalarSsaShapeError::MalformedMemorySsa)
+        );
+    }
+
+    #[test]
+    fn validate_shape_checks_single_and_multi_member_high_variables_and_crossing_guards() {
+        let storage_a = SsaStorageKey {
+            space_id: 1,
+            offset: 0,
+            size: 8,
+        };
+        let storage_b = SsaStorageKey {
+            space_id: 1,
+            offset: 8,
+            size: 8,
+        };
+        let site0 = SsaOpSite { block: 0, op: 0 };
+        let site1 = SsaOpSite { block: 0, op: 1 };
+        let mut ssa = NirScalarSsa::default();
+        ssa.address_spaces.insert(
+            1,
+            SsaAddressSpaceGuard {
+                kind: SsaAddressSpaceKind::Register,
+                observed_start: 0,
+                observed_end_exclusive: 16,
+            },
+        );
+        ssa.dynamic_guards.insert(
+            site0,
+            SsaDynamicGuard {
+                site: site0,
+                kind: SsaDynamicGuardKind::Call,
+                effect: SsaMemoryEffect::ReadWrite,
+                region: None,
+                space_id: None,
+                minimum_offset: 0,
+                maximum_offset_exclusive: None,
+                step: 0,
+                precision: SsaGuardRangePrecision::Unknown,
+                call_target: None,
+                call_effect_source: None,
+            },
+        );
+        ssa.values = vec![
+            SsaValue {
+                id: SsaValueId(0),
+                storage: storage_a,
+                definition: SsaValueDefinition::Input,
+            },
+            SsaValue {
+                id: SsaValueId(1),
+                storage: storage_b,
+                definition: SsaValueDefinition::Operation(site0),
+            },
+            SsaValue {
+                id: SsaValueId(2),
+                storage: storage_a,
+                definition: SsaValueDefinition::Operation(site1),
+            },
+        ];
+        ssa.inputs.insert(storage_a, SsaValueId(0));
+        ssa.operation_outputs.insert(
+            site0,
+            vec![SsaAccessPiece {
+                byte_offset: 0,
+                value: SsaValueId(1),
+            }],
+        );
+        ssa.operation_outputs.insert(
+            site1,
+            vec![SsaAccessPiece {
+                byte_offset: 0,
+                value: SsaValueId(2),
+            }],
+        );
+        ssa.high_variables = vec![
+            SsaHighVariable {
+                id: SsaHighVariableId(0),
+                members: vec![SsaValueId(0)],
+                storage_family: vec![storage_a],
+                crossing_guards: vec![site0],
+                cover: vec![],
+            },
+            SsaHighVariable {
+                id: SsaHighVariableId(1),
+                members: vec![SsaValueId(1), SsaValueId(2)],
+                storage_family: vec![storage_a, storage_b],
+                crossing_guards: vec![],
+                cover: vec![],
+            },
+        ];
+        ssa.value_high_variables = vec![
+            SsaHighVariableId(0),
+            SsaHighVariableId(1),
+            SsaHighVariableId(1),
+        ];
+        assert_eq!(ssa.validate_shape(), Ok(()));
+
+        let mut bad_guard = ssa.clone();
+        bad_guard.high_variables[0].crossing_guards = vec![site1];
+        assert_eq!(
+            bad_guard.validate_shape(),
+            Err(ScalarSsaShapeError::MalformedHighVariable {
+                high: SsaHighVariableId(0),
+            })
+        );
+
+        let mut bad_family = ssa;
+        bad_family.high_variables[0].storage_family = vec![storage_b];
+        assert_eq!(
+            bad_family.validate_shape(),
+            Err(ScalarSsaShapeError::MalformedHighVariable {
+                high: SsaHighVariableId(0),
+            })
         );
     }
 }
