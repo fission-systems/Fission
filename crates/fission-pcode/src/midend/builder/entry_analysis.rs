@@ -1136,8 +1136,9 @@ impl<'a> BlockStackWalker<'a> {
                 // entered with: its return address already pushed.
                 at_op.push(state);
                 let before = state;
-                state =
-                    state.and_then(|delta| self.transfer(op, delta, frame_pointer, &known_consts));
+                state = state.and_then(|delta| {
+                    self.transfer(op, delta, frame_pointer, &known_consts, &stack_addresses)
+                });
                 if let Some(output) = op.output.as_ref() {
                     let set_to = before
                         .and_then(|delta| self.stack_address_set_by(op, delta, &stack_addresses));
@@ -1217,9 +1218,16 @@ impl<'a> BlockStackWalker<'a> {
         };
         match (op.opcode, op.inputs.as_slice()) {
             (PcodeOpcode::Copy, [input]) => address_of(input),
-            (PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd, [base, amount]) => {
+            (PcodeOpcode::PtrAdd, [base, amount]) => {
                 address_of(base)?.checked_add(const_offset(amount)?)
             }
+            // SLEIGH's x86 effective address puts the displacement first:
+            // `lea esp, [esp-0x5c]` and `[esp+0x4c]` lift as `tmp = 0x..a4 +
+            // ESP`. Addition commutes; `PtrAdd`'s operands do not.
+            (PcodeOpcode::IntAdd, [left, right]) => address_of(left)
+                .zip(const_offset(right))
+                .or_else(|| address_of(right).zip(const_offset(left)))
+                .and_then(|(address, amount)| address.checked_add(amount)),
             (PcodeOpcode::IntSub | PcodeOpcode::PtrSub, [base, amount]) => {
                 address_of(base)?.checked_sub(const_offset(amount)?)
             }
@@ -1235,6 +1243,7 @@ impl<'a> BlockStackWalker<'a> {
         delta: i64,
         frame_pointer: Option<i64>,
         known_consts: &HashMap<VarnodeKey, i64>,
+        stack_addresses: &HashMap<VarnodeKey, i64>,
     ) -> Option<i64> {
         let pointer_size = self.options.pointer_size;
         let is_stack_pointer = |vn: &Varnode| {
@@ -1266,6 +1275,13 @@ impl<'a> BlockStackWalker<'a> {
             // `mov esp, ebp` (`leave`): back to where the prologue set the
             // frame pointer.
             (PcodeOpcode::Copy, [input]) if is_frame_pointer(input) => frame_pointer,
+            // `lea esp, [esp-0x5c]`: the stack pointer set from a temporary
+            // this instruction computed from it (GCC's frame allocation at
+            // `-O1` and up). Unread, every later site of the function was
+            // unproven.
+            (PcodeOpcode::Copy, [input]) if !is_register_varnode(input) => {
+                stack_addresses.get(&VarnodeKey::from(input)).copied()
+            }
             (PcodeOpcode::IntAdd, [left, right]) if is_stack_pointer(left) => {
                 delta.checked_add(constant(right)?)
             }

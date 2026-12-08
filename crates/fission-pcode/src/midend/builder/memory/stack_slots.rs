@@ -1438,6 +1438,16 @@ impl<'a> PreviewBuilder<'a> {
             if site.block_idx != 0 && self.block_writes_rsp_register(site.block_idx) {
                 return None;
             }
+            // Where the walk models the call (x86), it proves every site it
+            // can. A site it could not prove has no coordinate: taking the
+            // block's start for it gave every push after an unread `lea esp,
+            // [esp-0x5c]` the same slot, and two pushes printed as one
+            // `local_0`.
+            if self.options.calling_convention.call_pushes_return_address()
+                && !self.stack_pointer_coordinate_proven(site)
+            {
+                return None;
+            }
         }
         Some(self.block_stack_pointer_delta_at(site))
     }

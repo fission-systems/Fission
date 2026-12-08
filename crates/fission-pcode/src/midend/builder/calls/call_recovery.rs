@@ -1290,8 +1290,17 @@ impl<'a> PreviewBuilder<'a> {
 
     /// The pushes [`Self::recover_x86_32_stack_args_from_block`] reads as the
     /// call's stack arguments, in argument order: the run of pushes the call
-    /// follows, walked back from it. Pushes only extend the run; any other op
-    /// ends it, and any other move of `esp`.
+    /// follows, walked back from it. Any other move of `esp` ends the run.
+    ///
+    /// Compilers compute an argument between the pushes (`push 0x2c; push
+    /// 0; lea edx, [esp+0x20]; push edx; call memset`, `push edi; mov ebp,
+    /// [esp+0x14]; push ebp; call f`). A setup op -- one that writes no
+    /// memory and no `esp` ([`Self::x86_32_push_run_setup_op`]) -- does not
+    /// end the run while the call is not known to take fewer slots than it
+    /// has ([`Self::x86_32_call_area_slots`]). A push past one is taken only
+    /// while its value still means at the call what it meant at the push
+    /// ([`Self::x86_32_pushed_value_holds_at_call`]); the first that does
+    /// not ends the run.
     fn x86_32_push_arg_stores(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1300,8 +1309,10 @@ impl<'a> PreviewBuilder<'a> {
         const MAX_STACK_ARGS: usize = 32;
         let scan_end = call_idx.min(block.ops.len());
         let call_address = block.ops.get(call_idx).map(|op| op.address);
+        let area = self.x86_32_call_area_slots(block, call_idx);
         let mut out = Vec::new();
         let mut current_push_address = None;
+        let mut past_setup = false;
         for prev_idx in (0..scan_end).rev() {
             if out.len() >= MAX_STACK_ARGS {
                 break;
@@ -1334,15 +1345,135 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             if !self.x86_32_stack_push_store(prev) {
-                if !out.is_empty() {
-                    break;
+                if out.is_empty() {
+                    continue;
                 }
-                continue;
+                let room = area.is_none_or(|slots| out.len() < slots);
+                if room && Self::x86_32_push_run_setup_op(prev) {
+                    past_setup = true;
+                    continue;
+                }
+                break;
+            }
+            if past_setup
+                && (area.is_some_and(|slots| out.len() >= slots)
+                    || !self.x86_32_pushed_value_holds_at_call(block, prev_idx, call_idx))
+            {
+                break;
             }
             out.push(prev_idx);
             current_push_address = Some(prev.address);
         }
         out
+    }
+
+    /// An op that may sit between two argument pushes without ending the
+    /// run: it writes a register or temporary only (`mov`, `lea`, a load, an
+    /// arithmetic op). A store, a `CALLOTHER` and control flow can write
+    /// memory or leave the block, and a write of `esp` moves the slots.
+    fn x86_32_push_run_setup_op(op: &PcodeOp) -> bool {
+        op.output.is_some()
+            && !op.opcode.is_control_flow()
+            && !matches!(op.opcode, PcodeOpcode::Store | PcodeOpcode::CallOther)
+    }
+
+    /// How many stack slots the call at `call_idx` is known to read, where
+    /// anything says: its exact prototype, the slots its callee's body can
+    /// reach, and the area the caller releases in the very next instruction.
+    /// The smallest of those. `None` where nothing says.
+    ///
+    /// A prototype with a parameter wider than a slot says `0`: its slots
+    /// are not one per parameter, so the run stays the pushes the call
+    /// follows. The release counts only right after the call: GCC defers and
+    /// merges releases (`call memset` taking three slots, then `add esp, 4`
+    /// a dozen instructions on).
+    fn x86_32_call_area_slots(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<usize> {
+        let call = block.ops.get(call_idx)?;
+        let ptr_size = i64::from(self.options.pointer_size);
+        if ptr_size <= 0 {
+            return None;
+        }
+        let summary = self.exact_call_prototype_summary(call);
+        if summary.is_some_and(|summary| summary.param_exceeds_stack_slot.contains(&true)) {
+            return Some(0);
+        }
+        let declared = summary.and_then(|summary| summary.locked_exact_arity);
+        let reach = self.x86_32_callee_stack_slot_bound(call);
+        let released = self
+            .x86_32_release_right_after_call(block, call_idx)
+            .and_then(|bytes| usize::try_from(bytes / ptr_size).ok());
+        [declared, reach, released].into_iter().flatten().min()
+    }
+
+    /// `k` when the instruction right after the call at `call_idx` is `add
+    /// esp, k` (`k > 0`, not a `pop`).
+    fn x86_32_release_right_after_call(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+    ) -> Option<i64> {
+        let call_address = block.ops.get(call_idx)?.address;
+        let next_address = block
+            .ops
+            .iter()
+            .skip(call_idx + 1)
+            .find(|op| op.address != call_address)?
+            .address;
+        let released = self.x86_32_caller_cleanup_after(block, call_idx)?;
+        let release_address = block
+            .ops
+            .iter()
+            .skip(call_idx + 1)
+            .find(|op| {
+                op.address != call_address
+                    && op
+                        .output
+                        .as_ref()
+                        .is_some_and(|output| self.is_x86_32_esp(output))
+            })?
+            .address;
+        (release_address == next_address).then_some(released)
+    }
+
+    /// Whether the value the push at `push_idx` stores still means at the
+    /// call what it meant at the push, so the call can be printed reading
+    /// it: no register it is named by is written in between
+    /// ([`Self::x86_32_store_registers_rewritten_before`]), it is not an
+    /// address computed from an `esp` that moves in between
+    /// ([`Self::x86_32_value_reads_esp_moved_before`]), and it is not the
+    /// caller's own value of a callee-saved register the function never
+    /// writes -- a save, not an argument.
+    fn x86_32_pushed_value_holds_at_call(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+        push_idx: usize,
+        call_idx: usize,
+    ) -> bool {
+        if !self
+            .x86_32_store_registers_rewritten_before(block, push_idx, call_idx)
+            .is_empty()
+            || self.x86_32_value_reads_esp_moved_before(block, push_idx, call_idx)
+        {
+            return false;
+        }
+        let Some(value) = block.ops.get(push_idx).and_then(|op| op.inputs.last()) else {
+            return false;
+        };
+        let site = LoweringSite {
+            block_idx: block.index as usize,
+            op_idx: push_idx,
+        };
+        let saved = self.with_lowering_site(site, |this| {
+            this.entry_register_origin(value).is_some_and(|origin| {
+                this.is_callee_saved_register_varnode(&origin)
+                    && !this.register_written_in_function(&origin)
+            })
+        });
+        !saved
     }
 
     /// Drop trailing alignment pads: arguments the callee's body proves it
@@ -2042,10 +2173,18 @@ impl<'a> PreviewBuilder<'a> {
 
     /// `esp = esp ± c`: the signed change to the stack pointer, if `op` is one.
     fn x86_32_esp_constant_adjustment(&self, op: &PcodeOp) -> Option<i64> {
-        if op.inputs.len() < 2 || !self.is_x86_32_esp(&op.inputs[0]) {
+        if op.inputs.len() != 2 {
             return None;
         }
-        let constant = &op.inputs[1];
+        // SLEIGH's x86 effective address puts the displacement first
+        // (`[esp+0x4c]` lifts as `tmp = 0x4c + ESP`); addition commutes.
+        let constant = if self.is_x86_32_esp(&op.inputs[0]) {
+            &op.inputs[1]
+        } else if op.opcode == PcodeOpcode::IntAdd && self.is_x86_32_esp(&op.inputs[1]) {
+            &op.inputs[0]
+        } else {
+            return None;
+        };
         if !constant.is_constant {
             return None;
         }
