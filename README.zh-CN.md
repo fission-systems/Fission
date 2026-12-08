@@ -5,9 +5,9 @@
   <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
 </picture>
 
-**为智能体和脚本打造的反编译器 CLI。**
+**为智能体和脚本打造的二进制分析工具包。**
 
-ELF、PE、Mach-O 到 C · 带版本的 JSON 契约与 MCP 服务器 · 输出经运行检查
+ELF、PE、Mach-O · 反汇编、反编译、模拟执行、模糊测试、验证 · 带版本的 JSON 契约与 MCP 服务器
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
@@ -27,9 +27,11 @@ ELF、PE、Mach-O 到 C · 带版本的 JSON 契约与 MCP 服务器 · 输出�
 
 ---
 
-Fission 将 ELF、PE 和 Mach-O 二进制反编译为 C:机器码通过 Ghidra 的 Sleigh
-处理器规范进行 lift,之后的一切(IR、类型恢复、控制流结构化、C 输出)都由
-Fission 自己的 Rust 代码完成。它的主要界面是 `fission_cli` 命令行,并为智能体和
+Fission 分析 ELF、PE 和 Mach-O 二进制:机器码通过 Ghidra 的 Sleigh
+处理器规范进行 lift,之后的一切都由 Fission 自己的 Rust 代码完成,包括反汇编、
+交叉引用与调用图、函数识别与类型恢复、C 反编译器、在沙箱中运行单个函数或整个
+程序的模拟器、覆盖率引导的模糊测试,以及将反编译出的 C 与机器码对照检查的
+`verify`。它的主要界面是 `fission_cli` 命令行,并为智能体和
 脚本提供带版本的 JSON 契约。刻意不提供原生桌面 GUI;
 [Fission Studio](https://studio.fission-systems.dev) 把同一引擎编译为 WebAssembly,
 在浏览器中运行。
@@ -54,8 +56,8 @@ Fission 自己的 Rust 代码完成。它的主要界面是 `fission_cli` 命令
   ([原理](https://fission-systems.dev/blog/checking-a-decompiler-by-running-it.html))。
 - **自有的 Rust 流水线。** Sleigh 处理器规范作为数据读取;lift 之后全部是
   Fission 自己的代码。它从不运行 Ghidra。
-- **不止是反编译器。** 反汇编、交叉引用、调用图、补丁、脚本、模拟器沙箱、
-  调试器,以及支持撤销与重做的分析项目(名称、签名、笔记)。
+- **完整的分析流程。** 反汇编、交叉引用、调用图、补丁、脚本、模拟器沙箱、
+  模糊测试器、调试器,以及支持撤销与重做的分析项目(名称、签名、笔记)。
 - **随处可用。** Linux、macOS、Windows、Android(Termux)以及浏览器。可通过
   Homebrew、deb/rpm、Nix、Cargo 或安装脚本安装。
 - **公开评测。** 输出质量在 [FreshBench](https://bench.fission-systems.dev) 上评分,
