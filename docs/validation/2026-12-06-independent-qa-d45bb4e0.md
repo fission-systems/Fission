@@ -538,6 +538,24 @@ Results so far:
 
 The earlier PR rows in this report did not run this check.
 
+Re-check of the open PRs I had already checked. Each is merged onto `main` a3c27a91 and compared with `main`; rows with a quota refusal or timeout on either side are excluded, which is about 7,090 of 14,144. Each distinct changed body is verified on both sides, 64 runs.
+
+| PR | distinct changes | worse (verdict moves to diverged) | better (diverged → equivalent) | diverged → inconclusive/unsupported (not counted as better) |
+|---|---|---|---|---|
+| #2095 e9a91886 | 391 | 0 | 2 (`sub_10064e9`, `sub_1004d90` in static x64 binaries) | 0 |
+| #2096 48de7cd5 | 3 | 0 | 0 | 0 |
+| #2113 4a65eb7f | 0 | 0 | 0 | 0 |
+| #2099 f26cd2ac | 29 | 0 | 1 (mingw `_FindPESectionExec`) | 0 |
+| #2097 b3ec2351 | 846 | 0 | 0 | 2 |
+| #2084 e30f2220 | 0 | 0 | 0 | 0 |
+| #2059 5df1a47f | 1,194 | **12 distinct**: in-repo **`clamp` in `x86_mingw_control_flow.exe`**, equivalent → diverged (it compares `param_3` with itself); 16 × `__floateitf` (read of an undeclared variable); one Go `type:.eq` | 2 distinct (`__fixxfsi` ×5, `sub_102d6e8`) | 14 ([comment](https://github.com/fission-systems/Fission/pull/2059#issuecomment-7501586308)) |
+| #2068 ee326c6b | 52 | 0 | 0 | 2 |
+| #2088 d683a637 | 12 | 0 | 0 | 0 |
+| #2067 | 4 | 0 | 0 | 0 |
+| #2070 | 0 | 0 | 0 | 0 |
+
+Only #2059 has new divergences in the test binaries, and the `clamp` row matches the x86-32 gcc -O0 `clamp` regression already reported from the corpus. The other PRs' earlier verdicts stand. The about 7,090 excluded rows are not covered until #2117 lands.
+
 ## Verify counts after #1916
 
 The same binaries report 214 fewer `equivalent` and 218 more `inconclusive` on `main` than on v0.8.0. No decompiler output changed. Release notes and any dashboards that compare `equivalent` counts across this boundary should say so. Otherwise the drop reads as a regression.
