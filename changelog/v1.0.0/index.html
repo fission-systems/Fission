@@ -1,0 +1,2479 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A decompiler CLI for agents and scripts. ELF, PE and Mach-O to C, with a JSON contract and emulator-checked output.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/changelog/v1.0.0/">
+      
+      
+        <link rel="prev" href="../../DISTRIBUTION/">
+      
+      
+        <link rel="next" href="../v0.8.0/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Fission 1.0.0 - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#fission-v100" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Fission 1.0.0
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="./" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#installing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Installing
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#correctness-fixes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Correctness Fixes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#performance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Performance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#new-capabilities" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New Capabilities
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#testing-infrastructure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Testing &amp; Infrastructure
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#documentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Documentation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#other" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#measured-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measured evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quality-full-freshbench-sweep" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quality (full FreshBench sweep)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#known-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Known limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#installing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Installing
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#correctness-fixes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Correctness Fixes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#performance" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Performance
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#new-capabilities" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        New Capabilities
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#testing-infrastructure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Testing &amp; Infrastructure
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#documentation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Documentation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#other" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Other
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#measured-evidence" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Measured evidence
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#quality-full-freshbench-sweep" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Quality (full FreshBench sweep)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#known-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Known limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="fission-v100">Fission v1.0.0<a class="headerlink" href="#fission-v100" title="Permanent link">&para;</a></h1>
+<!-- release-candidate: c7011d0ab73891ed5bf242c5f98679d08cd84450 previous: v0.8.0 generated-by: scripts/release/draft_notes.py -->
+
+<!-- maintainer:summary -->
+<p>Fission is a binary analysis toolkit for agents and scripts. It loads ELF, PE and Mach-O files and lifts their machine code to p-code with its own SLEIGH compiler. On top of that it provides disassembly, cross-references, call graphs, function identification, type recovery and a decompiler to C. It also includes a p-code emulator that runs one function or a whole program in a sandbox, coverage-guided fuzzing, <code>verify</code>, which checks decompiled output against the machine code, and a live debugger for Windows programs. Everything is available through one command line and an MCP server.</p>
+<p>Fission 1.0 freezes the command line as a contract. Each contract command has a typed <code>--contract v1</code> data schema (#1893). The flat syntax and the flags that were accepted and ignored are gone (#1891). From this release on, removing or changing a flag, a JSON field, an exit code or an error code needs a major version and a deprecation period of at least two minor releases and six months (<a href="https://github.com/fission-systems/Fission/blob/main/docs/VERSIONING.md">Versioning</a>).</p>
+<p><code>fission_cli mcp</code> now serves 27 tools instead of 5 (#2113). Besides decompile, verify and xrefs, agents get disassembly, bytes, strings, search, call graphs, source-to-sink leads, identification, similarity, types, p-code and evidence. They can also call a function, run a whole program in the sandbox, or fuzz one. All three run the binary only inside Fission's emulator. Under MCP the emulator cannot reach the host's files, and the server strips the dynamic-loader environment variables from its children. <code>patch</code> writes only a new file and never overwrites one.</p>
+<p>Also in the default build: coverage-guided <code>fuzz</code> (#1828) and live Win32 debugging of PE x64 and x86 (#1897). The emulator computes guest floating point in software, never on the host FPU (#1977). Input binaries are read, not memory-mapped, and 26 of the 34 workspace crates forbid <code>unsafe</code> code (#1992). 22 SLEIGH entries imported from Unlace were promoted after run-oracle checks (#1925, #1941, #1954). <code>serde_json</code> is updated to 1.0.157 for RUSTSEC-2026-0649 and RUSTSEC-2026-0650.</p>
+<p>1.0 is a promise about the interface, not a claim that every output is correct. The open semantic defects are listed under <em>Known limitations</em> below. Each is a confirmed case where the decompiled C computes something other than the machine code. <code>fission_cli verify</code> checks a function's output against its machine code, and fixes ship in patch releases. <a href="https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md">Break Fission</a> if you find another.</p>
+<!-- /maintainer:summary -->
+
+<p>87 pull requests merged since v0.8.0.</p>
+<h2 id="installing">Installing<a class="headerlink" href="#installing" title="Permanent link">&para;</a></h2>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># Homebrew (macOS, Linux)</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>brew<span class="w"> </span>install<span class="w"> </span>fission-systems/tap/fission-cli
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="c1"># Install script (macOS, Linux): installs into ~/.local and checks the SHA-256</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span>https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh<span class="w"> </span><span class="p">|</span><span class="w"> </span>sh
+</span></code></pre></div>
+<p><strong>Linux packages</strong> install under <code>/usr</code> (glibc 2.35 or newer: Debian 12,
+Ubuntu 22.04, Fedora 36, openSUSE Tumbleweed and later):</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="c1"># Debian, Ubuntu (arm64: fission-cli_arm64.deb)</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>curl<span class="w"> </span>-fsSLO<span class="w"> </span>https://github.com/fission-systems/Fission/releases/download/v1.0.0/fission-cli_amd64.deb
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>./fission-cli_amd64.deb
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="c1"># Fedora (arm64: fission-cli.aarch64.rpm; openSUSE: zypper install &lt;url&gt;)</span>
+</span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>sudo<span class="w"> </span>dnf<span class="w"> </span>install<span class="w"> </span>https://github.com/fission-systems/Fission/releases/download/v1.0.0/fission-cli.x86_64.rpm
+</span></code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Distribution</th>
+<th>Package</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Debian, Ubuntu (x86-64)</td>
+<td><code>fission-cli_amd64.deb</code></td>
+</tr>
+<tr>
+<td>Debian, Ubuntu (arm64)</td>
+<td><code>fission-cli_arm64.deb</code></td>
+</tr>
+<tr>
+<td>Fedora, openSUSE Tumbleweed (x86-64)</td>
+<td><code>fission-cli.x86_64.rpm</code></td>
+</tr>
+<tr>
+<td>Fedora, openSUSE Tumbleweed (arm64)</td>
+<td><code>fission-cli.aarch64.rpm</code></td>
+</tr>
+<tr>
+<td>Arch Linux (AUR <code>fission-cli-bin</code>)</td>
+<td><code>fission-cli-bin.PKGBUILD</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Cargo</strong> builds from source; the binary carries its resources:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>cargo<span class="w"> </span>install<span class="w"> </span>--locked<span class="w"> </span>--git<span class="w"> </span>https://github.com/fission-systems/Fission<span class="w"> </span>--tag<span class="w"> </span>v1.0.0<span class="w"> </span>fission-cli
+</span></code></pre></div>
+<p><strong>Archives</strong> are attached to the release for six targets:</p>
+<table>
+<thead>
+<tr>
+<th>Platform</th>
+<th>Archive</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linux x86-64</td>
+<td><code>fission-x86_64-unknown-linux-gnu.tar.gz</code></td>
+</tr>
+<tr>
+<td>Linux arm64</td>
+<td><code>fission-aarch64-unknown-linux-gnu.tar.gz</code></td>
+</tr>
+<tr>
+<td>Android arm64 (Termux)</td>
+<td><code>fission-aarch64-linux-android.tar.gz</code></td>
+</tr>
+<tr>
+<td>macOS Apple silicon</td>
+<td><code>fission-aarch64-apple-darwin.tar.gz</code></td>
+</tr>
+<tr>
+<td>macOS Intel</td>
+<td><code>fission-x86_64-apple-darwin.tar.gz</code></td>
+</tr>
+<tr>
+<td>Windows x64</td>
+<td><code>fission-x86_64-pc-windows-msvc.zip</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>bin/fission_cli</code> runs on its own: copy it anywhere. <code>fission_cli resources
+notices</code> prints the third-party notices of the data compiled into it.
+<code>SHA256SUMS</code> covers every asset.</p>
+<h2 id="correctness-fixes">Correctness Fixes<a class="headerlink" href="#correctness-fixes" title="Permanent link">&para;</a></h2>
+<ul>
+<li>fix(structuring): harden try_lower_for and try_fold_cond_prefix soundness (#904) (#1594)</li>
+<li>fix(pcode): preserve direct RAM writes across optimizer passes (#1614)</li>
+<li>fix(debugger): restore the resume PC from raw register snapshots (#1615)</li>
+<li>fix(emulator): preserve Windows last error across thread switches (#1616)</li>
+<li>fix(loader): bound and disambiguate string boundary lookup (#1617)</li>
+<li>fix(pcode-ir): keep optimizer writes that code outside the function reads (#1622)</li>
+<li>fix(pcode): retain observable work in return joins (#1623) (#1625)</li>
+<li>fix(sleigh): apply MXCSR rounding and integer indefinite to VEX VCVT* and MMX CVT*PI (#1396) (#1631)</li>
+<li>fix(pcode,normalize): print float-typed constants as floating literals (#1394) (#1635)</li>
+<li>fix(normalize): preserve declarations across chained variable merges (#1592) (#1636)</li>
+<li>fix(pcode): invalidate stale nonzero masks across calls (#1639) (#1640)</li>
+<li>fix(normalize): make field evidence order-independent and fail incompatible aggregate field unification (#1508) (#1642)</li>
+<li>fix(jump-tables): resolve hoisted-base and narrow scaled jump tables (#1883)</li>
+<li>fix(structuring): keep a forwarded block's work in a linear body (#1549) (#1890)</li>
+<li>fix(mcp): drop rmcp; bound main's hand-written stdio loop (#1902)</li>
+<li>fix(render): keep a pre-loop load out of a test the loop re-evaluates (#1905)</li>
+<li>fix(pcode): preserve segment loads outside the Windows TEB (#1913)</li>
+<li>fix(verify): observe guest traps and ABI argument slots (#1914)</li>
+<li>fix(verify): share decompilation inputs with verification (#1915)</li>
+<li>fix(verify): report partial sampled agreement as inconclusive (#1916)</li>
+<li>fix(contract): report the release commit in the envelope's tool.commit (#1940)</li>
+<li>fix(pcode-ir): collision-free block target keys (#1500) (#1955)</li>
+<li>fix(verify): ground truth reads the whole return register pair (#1951) (#1958)</li>
+<li>fix(util): TempDir::keep, so the SLEIGH spec unpack stops leaking its path (Fuzz red, #1898) (#1963)</li>
+<li>fix(builder): deterministic callee-summary seeding; keep every address of a symbol (#1880) (#1983)</li>
+<li>fix(cli): a consumer failure ends the batch, it is not a cancellation (flaky ledger test, #1949) (#1984)</li>
+<li>fix(verify): #1549 families A and E (stack pointer after a call; frame model; void returns) (#1990)</li>
+<li>fix(verify): #1549 families B and D semantic divergences (0x1370, 0x1470/0x1440, a64 csel) (#1997)</li>
+<li>fix(dynamic/macos): step-off races with a signal stop (#2000) (#2033)</li>
+<li>fix(dynamic/macos): exact kinfo_proc size check for p_sigcatch; name the blocked-signal gap (#2042)</li>
+<li>fix(decompiler): a defined function takes no API prototype from its name alone (part of #1962) (#2044)</li>
+<li>fix(normalize): keep a zero-extending alias zero-extended under a cast (#1985) (#2045)</li>
+<li>fix(normalize): signed return narrowing must not retype non-returned assignments (#1970) (#2046)</li>
+<li>fix(builder,normalize): signed widening multiply keeps its sign-extended constant (#1982 shape a) (#2048)</li>
+<li>fix(pcode): SSA admission for implicit return phis and return-target CallOther (part of #1624) (#2053)</li>
+<li>fix(builder): a read that lowering folds to 0 is not an observable use of the SSA plan (part of #1986) (#2058)</li>
+<li>fix(builder): bit-field update of a register through temps reuses its name (movw/movt) (#2060) (#2066)</li>
+<li>fix(midend-normalize): subvar flow must not rename a global write into a narrow local (#1979) (#2071)</li>
+<li>fix(dir): ground truth does not read a return's width off the tree under test (part of #2073) (#2075)</li>
+</ul>
+<h2 id="performance">Performance<a class="headerlink" href="#performance" title="Permanent link">&para;</a></h2>
+<ul>
+<li>perf(analysis-db,static): eliminate snapshot HashMap churn and nested callgraph/xref cloning (#1725)</li>
+<li>perf(sleigh): add fast bind mode, inline match probes, and static space refs (#1730)</li>
+<li>perf(emulator): software TLB for RAM page flags (interp speed-up 1/4) (#1770)</li>
+</ul>
+<h2 id="new-capabilities">New Capabilities<a class="headerlink" href="#new-capabilities" title="Permanent link">&para;</a></h2>
+<ul>
+<li>feat(normalize): one variable per value web of a register-named local (#1888)</li>
+<li>feat(sleigh,arch,emu): import Unlace SLEIGH specs, promote 8 oracle-run entries, and wire ELF/decompiler/emulator support (#1925)</li>
+<li>feat(sleigh,loader,emu): SLEIGH runtime fixes, WasmLoader, promote 5 imported entries (#1941)</li>
+<li>feat(sleigh,core,emu): promote 9 Wave 3 imported entries with run-oracles (#1954)</li>
+</ul>
+<h2 id="testing-infrastructure">Testing &amp; Infrastructure<a class="headerlink" href="#testing-infrastructure" title="Permanent link">&para;</a></h2>
+<ul>
+<li>cli!: remove the flat syntax and dead decomp/inventory flags; deprecation policy (1.0 B2-B4) (#1891)</li>
+<li>contract: a typed v1 data schema for every contract command (B1) (#1893)</li>
+<li>fix(xtask): isolate remote workflow dispatches by per-invocation request_id (#1750) (#1895)</li>
+<li>feat(cli): ship the Win32 debugger in the default build (1.0 B5) (#1897)</li>
+<li>ci(speed): run the baseline CLI against its own commit's resources (#2001)</li>
+<li>ci(bisect): install the measured commit's FID packs in every probe (#2011)</li>
+<li>mcp: expose the remaining production CLI commands as tools (incl. fuzz) (#2113)</li>
+<li>Windows manifests: declare the VC++ runtime fission_cli.exe imports (#2114)</li>
+</ul>
+<h2 id="documentation">Documentation<a class="headerlink" href="#documentation" title="Permanent link">&para;</a></h2>
+<ul>
+<li>docs(fission-cspec): fix rustdoc warnings and add public item docs (#1522, #1523, #1524) (#1634)</li>
+<li>docs(readme): Claude Desktop install from the .mcpb bundle (#1906)</li>
+<li>docs(roadmap): tick B5 (Windows live debugging) (#1907)</li>
+<li>docs(verify): report paired mutation detection for partial verdicts (#1917)</li>
+<li>docs(1.0): tick B2-B4 now that #1891 has landed (#1918)</li>
+<li>docs(verify): document Family B semantic divergence owners (#1920)</li>
+<li>docs(readme): link the Glama listing of the MCP server (#1928)</li>
+<li>docs(proposals): propose a verifier machine-exception contract (x86 divide fault first) (#1939)</li>
+<li>docs(verify): propose contracts for remaining Family A gaps (#1942)</li>
+<li>docs(verify): propose shared caller contract for Family D (#1946)</li>
+<li>docs(verify): propose dense dispatch contract for Family E (#1947)</li>
+<li>docs(contributing): point newcomers at labeled issues; fix stale build notes (#1959)</li>
+<li>docs(agents): sample set is the default per-PR check; whole M1 for claims and releases (#2118)</li>
+</ul>
+<h2 id="other">Other<a class="headerlink" href="#other" title="Permanent link">&para;</a></h2>
+<ul>
+<li>fission-cli: build fuzz by default (#1828)</li>
+<li>render: name unsymbolized global accesses DAT_<addr>, print address constants in hex (#1885)</li>
+<li>midend: a jump to an unnamed function entry is a tail call (#1892)</li>
+<li>[TTD] Report incomplete seeks instead of false success (#1923)</li>
+<li>Add backend-neutral TTD capability reporting (#1926)</li>
+<li>midend tests: cover the ambiguity guard of unnamed-entry tail calls (#1953)</li>
+<li>verify/call/sandbox load the program as decomp does (#1933, #1938) (#1960)</li>
+<li>emulator: guest floats run on a pure-integer softfloat, never the host FPU (#1930) (#1977)</li>
+<li>unsafe hardening: read input binaries instead of mapping them; forbid(unsafe_code) (#1961) (#1992)</li>
+<li>emulator: replace im with an in-house persistent map; drop stale advisory ignores (#1957 items 1-2) (#1993)</li>
+<li>ground truth: a run that reaches an unanswered userop is Unknown (follow-up to #1960) (#1995)</li>
+<li>emulator: FLOAT_TRUNC out-of-range per guest arch; softfloat test gaps (#1977 follow-up) (#1996)</li>
+<li>structuring: a one-armed if resumes at its join when the other arm only runs into it (#2043)</li>
+<li>TTD: guest runtime state restored on seek (refused when not exact), byte-bounded snapshots, stdout cursor, RR GDB/MI false-success fixes (#2055)</li>
+<li>builder: measure join webs whose last writes reach readers under another name (#2060 stage 0) (#2083)</li>
+<li>builder: name join webs with one fresh name, validated rebuild (Refs #2060) (#2087)</li>
+</ul>
+<p>Needs a label (no managed label and no conventional title prefix): #1828, #1885, #1892, #1923, #1926, #1953, #1960, #1977, #1992, #1993, #1995, #1996, #2043, #2055, #2083, #2087.</p>
+<h2 id="measured-evidence">Measured evidence<a class="headerlink" href="#measured-evidence" title="Permanent link">&para;</a></h2>
+<p>Quoted verbatim from each PR's Benchmark, Measurement or Correctness Evidence section. Each number was measured by that PR, under its own load; nothing here is added up or compared across PRs. Benchmark scores measure similarity to the source, not correctness (ADR 0019).</p>
+<p>From #1594 (Measured effect: decompile diff over checked-in fixtures (main 3342ab53f vs this head)):</p>
+<p><div class="language-text highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>`fission_cli decomp --all --json` over every checked-in ELF/PE/Mach-O fixture: 118 non-`fission-causal` files plus two of the 23 near-identical static `fission-causal` binaries (`a64_and3.elf`, `x64_and3.elf`). That is 5,384 functions; `elf_fuzz_crash_ad595e24.bin` fails identically on both. quick-release macOS builds, scratch `HOME`, `FISSION_BENCHMARK_NO_CACHE=1`.
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>**37 of 5,384 functions change.** Every one was classified with the diag reasons. None is a rename-only change.
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>| cause | functions | effect |
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>|---|---:|---|
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>| walk finds a read after the loop (`stmt_read`/`terminator_read`), main dropped a live definition | 11 | `while (1) { def; if (!c) break; ... }` keeps the def |
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>| exit path ends in an unsupported external jump that is not a recovered tail call (`ExternalTarget`, no-arg surface) | 13 (10 are two upx functions ×5 packers) | `for` → `x = init; while (c) { ...; x = upd; }` |
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>| 64-block walk budget | 7 | `while (c)` → `while (1) { ... break; }` |
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>| prefix holds a real (non-intrinsic) call | 6 | not folded |
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>11 + 13 + 7 + 6 = 37 (the previous body said 14 for the upx row; it is 10 upx entries plus 3 others). The two later commits (temporary-chain bail, merged probe fork) change none of these 5,384 outputs: the head's output is byte-identical to 188a34754's.
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>Ground truth (`fission_cli verify --tier ground-truth --runs 64`, every changed function, main 3342ab53f and this head; checked runs of 64 in parentheses):
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>| function | main | head |
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>|---|---|---|
+</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>| `runtime.rand` 0x467480 | Diverged (3) | **Equivalent (24)** |
+</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>| `gcWriteBarrier` 0x46a080 | Diverged (3) | **Equivalent (27)** |
+</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a>| `runtime.bootstrapRand` 0x449e60 | Diverged (6) | Suspect (59) |
+</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a>| `runtime.findRunnable` 0x43f2c0 | Equivalent (48) | Equivalent (48) |
+</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>| 17 others (11 Go runtime, `printf_core`, SEH, aarch64/x64 static ×3, one upx64) | Diverged (3–13) | Diverged (same counts) |
+</span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a>| 6 (`stopTheWorldWithSema`, `forEachPInternal`, upx64 ×4 packers) | Inconclusive (0) | Inconclusive (0) |
+</span></code></pre></div>
+(9 more lines in #1594)</p>
+<p>From #1622 (Correctness Evidence):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>  | bytes | input | rax (native) | `*rsi` | base optimizer |
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>  |---|---|---|---|---|
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>  | `b8 05 00 00 00 c3` | – | `0x5` | – | rax write deleted |
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>  | `48 8d 47 01 48 a9 ff 00 00 00 0f 94 c1 88 0e c3` | `0x1234` | `0x1235` | 0 | `0x35` |
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>  | same | `0x7fff…ff` | `0x8000…00` | 1 | `0x00` |
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>- **Real -O2 function.** gcc -O2 `int f(void){ return sink(5); }` is `mov edi, 5; jmp sink`. The base optimizer drops `RDI = 5`; head keeps it.
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a>- **Raw before/after hunk** (`lea rax, [rdi+1]` as lifted, optimizer output):
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>
+</span><span id="__span-4-9"><a id="__codelineno-4-9" name="__codelineno-4-9" href="#__codelineno-4-9"></a>  base: SubPiece  u:1 &lt;- RDI, 0        head: IntAdd u:8 &lt;- RDI, 1
+</span><span id="__span-4-10"><a id="__codelineno-4-10" name="__codelineno-4-10" href="#__codelineno-4-10"></a>        IntAdd    u:1 &lt;- u:1, 1              Copy   RAX   &lt;- u:8
+</span><span id="__span-4-11"><a id="__codelineno-4-11" name="__codelineno-4-11" href="#__codelineno-4-11"></a>        IntZExt   u:8 &lt;- u:1
+</span><span id="__span-4-12"><a id="__codelineno-4-12" name="__codelineno-4-12" href="#__codelineno-4-12"></a>        Copy      RAX &lt;- u:8
+</span></code></pre></div>
+<p>From #1622 (Benchmark Impact):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>- As a direct measurement on 19 binaries, **739/739 functions render identical code** base vs head. The set covers gcc and clang at O0, O1, O2, O3 and Os, stripped `/usr/bin/{sed,grep,ls}`, PE32/PE64 fixtures, ARMv7-M Thumb, RISC-V 64, Mach-O x86-64 and a C++ -O2 ELF. stderr shows 0 optimizer invocations in either build.
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>- The full M1 run was not run. The CLI under test is unchanged, and the corpus host (`huggingface.co`) is blocked by this environment's network policy. Precedent for a worker-only change: `docs/changelog/v0.6.0.md` ("n/a for default `fission_cli` … FreshBench was not run for that reason").
+</span></code></pre></div>
+<p>From #1890 (Correctness Evidence):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>`fission_cli verify --tier ground-truth`: Fission's emulator runs the AArch64 machine code, and nothing executes natively.
+</span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>
+</span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>| function | base | head |
+</span><span id="__span-6-4"><a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a>|---|---|---|
+</span><span id="__span-6-5"><a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a>| `u32_branch_mix` 0x21025c | diverged (3 of 17 runs checked; the rest agreed) | equivalent, 256/256 |
+</span><span id="__span-6-6"><a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a>| `diag_narrow_param_mix` 0x2103e4 | diverged (3 of 17) | equivalent, 256/256 |
+</span><span id="__span-6-7"><a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a>Raw hunk, base. The odd-parity arm is missing, so `local_4` is never assigned when `(a ^ b) &amp; 1`:
+</span><span id="__span-6-8"><a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a>
+</span><span id="__span-6-9"><a id="__codelineno-6-9" name="__codelineno-6-9" href="#__codelineno-6-9"></a>    if ((((uint)(unsigned long long)(uint)param_1 ^ param_2) &amp; 1) == 0 == 1) {
+</span><span id="__span-6-10"><a id="__codelineno-6-10" name="__codelineno-6-10" href="#__codelineno-6-10"></a>        local_4 = (uint)(local_10 + (uint)param_1 % 512) ^ 60;
+</span><span id="__span-6-11"><a id="__codelineno-6-11" name="__codelineno-6-11" href="#__codelineno-6-11"></a>    }
+</span><span id="__span-6-12"><a id="__codelineno-6-12" name="__codelineno-6-12" href="#__codelineno-6-12"></a>    return local_4;
+</span><span id="__span-6-13"><a id="__codelineno-6-13" name="__codelineno-6-13" href="#__codelineno-6-13"></a>Head. Both arms are present and match the source (`((base &amp; 0x7fff) &lt;&lt; 2) + (b ^ 0x55)` and `(base + (a &amp; 0x1ff)) ^ 0x3c`):
+</span><span id="__span-6-14"><a id="__codelineno-6-14" name="__codelineno-6-14" href="#__codelineno-6-14"></a>
+</span><span id="__span-6-15"><a id="__codelineno-6-15" name="__codelineno-6-15" href="#__codelineno-6-15"></a>    return (((uint)(unsigned long long)(uint)param_1 ^ param_2) &amp; 1) == 0 != 1 ? (uint)((param_2 ^ 85) + ((uint)local_10 % 32768 &lt;&lt; 2)) : (uint)(local_10 + (uint)param_1 % 512) ^ 60;
+</span><span id="__span-6-16"><a id="__codelineno-6-16" name="__codelineno-6-16" href="#__codelineno-6-16"></a>The machine code is `tbz w8, #0, even; b .+4; &lt;odd arm&gt;; b join; even: ...; b join; join: ldr w0, [sp, #0xc]`. The `b .+4` block is the empty forwarding block.
+</span></code></pre></div>
+<p>From #1890 (Benchmark Impact):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>Not measured (see Validation). The printed output changed only in `metamorphic_aarch64_o0.elf` among the gate fixtures. A forwarding block in front of real work now yields both arms where it used to drop one, so GED may move either way; any such move is a correctness fix, not a tuning target.
+</span></code></pre></div>
+<p>From #1913 (Measured evidence):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>| Build | Commit | CLI SHA-256 |
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>| --- | --- | --- |
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>| Base | `1622f3170dcfdf90a6fe1b916ff036b4352a2af9` | `e8a118203c86b6dda573fe89c9db4b62a2a18fa463fef800295488180c5cfcc4` |
+</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a>| Head | `623a206fff87010de904cafdfeec3703f1b45a1e` | `5114a43b7682591653afd1e8c0011d3978fd07a806ab567229cb7dbce22f02fc` |
+</span><span id="__span-8-5"><a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a>Both rows changed from Diverged at 3/256 checked to Equivalent at 256/256 checked with the synthetic initial-state model. Raw p-code JSON was byte-identical on both before/after pairs. The ELF controls retain FS and GS loads. The PE x64 controls recognize GS and retain an ordinary FS load.
+</span><span id="__span-8-6"><a id="__codelineno-8-6" name="__codelineno-8-6" href="#__codelineno-8-6"></a>The gate ran on 198 functions in 21 fixtures. No new divergence appeared. All 26 remaining baseline rows reproduce. The two TLS rows are the only changed verdicts or sample counts.
+</span><span id="__span-8-7"><a id="__codelineno-8-7" name="__codelineno-8-7" href="#__codelineno-8-7"></a>
+</span><span id="__span-8-8"><a id="__codelineno-8-8" name="__codelineno-8-8" href="#__codelineno-8-8"></a>| Tier | Equivalent base → head | Diverged base → head | Inconclusive base → head |
+</span><span id="__span-8-9"><a id="__codelineno-8-9" name="__codelineno-8-9" href="#__codelineno-8-9"></a>| --- | ---: | ---: | ---: |
+</span><span id="__span-8-10"><a id="__codelineno-8-10" name="__codelineno-8-10" href="#__codelineno-8-10"></a>| Concrete | 55 → 55 | 3 → 3 | 0 → 0 |
+</span><span id="__span-8-11"><a id="__codelineno-8-11" name="__codelineno-8-11" href="#__codelineno-8-11"></a>| Ground truth | 122 → 124 | 23 → 21 | 14 → 14 |
+</span><span id="__span-8-12"><a id="__codelineno-8-12" name="__codelineno-8-12" href="#__codelineno-8-12"></a>| Symbolic | 14 → 14 | 2 → 2 | 6 → 6 |
+</span><span id="__span-8-13"><a id="__codelineno-8-13" name="__codelineno-8-13" href="#__codelineno-8-13"></a>The fixed 13-fixture mutation cohort used `--tier all --mutate --mutate-sites 2 --runs 64`. Ground truth went from 147/211 to 149/213 killed among decided mutants, with 8 inconclusive each. Concrete stayed at 46/117. Symbolic stayed at 2/2 decided, with 2 inconclusive each. The 798 shared function/tier/operator cells were unchanged. Both newly eligible mutants were killed.
+</span></code></pre></div>
+<p>From #1914 (Measured gate):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>| Build | Commit | CLI SHA-256 |
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a>| --- | --- | --- |
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a>| Base | `1622f3170dcfdf90a6fe1b916ff036b4352a2af9` | `e8a118203c86b6dda573fe89c9db4b62a2a18fa463fef800295488180c5cfcc4` |
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a>| Head | `0a8a7e5d4ac28bb46eb5e5b933711b1c9e2a1d08` | `9fa4a336ffcf6372e1a9426caab368f6aa5e63c90340c0aa4fbc4403176d164c` |
+</span><span id="__span-9-5"><a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a>`verify_gate.py run --jobs 4`, `check` and `delta` reproduced all 28 baseline divergences across 198 functions in 21 fixtures. All 576 tier rows retained their verdicts and checked counts.
+</span><span id="__span-9-6"><a id="__codelineno-9-6" name="__codelineno-9-6" href="#__codelineno-9-6"></a>
+</span><span id="__span-9-7"><a id="__codelineno-9-7" name="__codelineno-9-7" href="#__codelineno-9-7"></a>| Tier | Equivalent | Diverged | Inconclusive | Other |
+</span><span id="__span-9-8"><a id="__codelineno-9-8" name="__codelineno-9-8" href="#__codelineno-9-8"></a>| --- | --- | --- | --- | --- |
+</span><span id="__span-9-9"><a id="__codelineno-9-9" name="__codelineno-9-9" href="#__codelineno-9-9"></a>| Concrete | 55 rows, 1,486/2,839 checked | 3, 392/399 | 0 | 131 unsupported, 0/8,162 |
+</span><span id="__span-9-10"><a id="__codelineno-9-10" name="__codelineno-9-10" href="#__codelineno-9-10"></a>| Ground truth | 122, 29,543/31,232 | 23, 666/5,888 | 14, 0/3,584 | 7 suspect, 1,784/1,792. 19 unsupported, 0/4,864. 13 harness, 0/2,560 with 3 rows reporting no counts. |
+</span><span id="__span-9-11"><a id="__codelineno-9-11" name="__codelineno-9-11" href="#__codelineno-9-11"></a>| Symbolic | 14 | 2 | 6 | 167 unsupported. This tier has no sampled-run denominator. |
+</span><span id="__span-9-12"><a id="__codelineno-9-12" name="__codelineno-9-12" href="#__codelineno-9-12"></a>On the original 13 x86-64 fixtures, `verify --tier all --mutate --mutate-sites 2 --runs 64` matched all 798 fixture, address, tier and operator cells. Killed / decided was 46/117 concrete, 147/211 ground truth, and 2/2 symbolic on both builds. Ground truth and symbolic also retained 8 and 2 inconclusive mutants respectively.
+</span><span id="__span-9-13"><a id="__codelineno-9-13" name="__codelineno-9-13" href="#__codelineno-9-13"></a>`cargo fmt --all --check`, strict Clippy on the touched crates, and `cargo check -p fission-pcode -p fission-decompiler` passed. Focused crate nextest passed 831 tests with 17 skipped.
+</span></code></pre></div>
+<p>From #1915 (Measured gate):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>| Build | Commit | CLI SHA-256 |
+</span><span id="__span-10-2"><a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a>| --- | --- | --- |
+</span><span id="__span-10-3"><a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>| Base | `1622f3170dcfdf90a6fe1b916ff036b4352a2af9` | `e8a118203c86b6dda573fe89c9db4b62a2a18fa463fef800295488180c5cfcc4` |
+</span><span id="__span-10-4"><a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>| Head | `1b35ed22f181d7744d3fd82c9bd0cb77ff7abad3` | `e688f100a39f50ad51c13f920b4e66d4143abd08d0318303dc8b0cf5c920e5b1` |
+</span><span id="__span-10-5"><a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a>The head's test-only amendment produced the same CLI SHA-256 as the executable used for `verify_gate.py run --jobs 4`, `check`, `delta` and the mutation run. All 576 tier results held their verdicts and checked counts. All 28 baseline divergences reproduced.
+</span><span id="__span-10-6"><a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a>
+</span><span id="__span-10-7"><a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a>| Tier | Equivalent | Diverged | Inconclusive | Other |
+</span><span id="__span-10-8"><a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a>| --- | --- | --- | --- | --- |
+</span><span id="__span-10-9"><a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a>| Concrete | 55 rows, 1,486/2,839 checked | 3, 392/399 | 0 | 131 unsupported, 0/8,162 |
+</span><span id="__span-10-10"><a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a>| Ground truth | 122, 29,543/31,232 | 23, 666/5,888 | 14, 0/3,584 | 7 suspect, 1,784/1,792. 19 unsupported, 0/4,864. 13 harness, 0/2,560 with 3 rows reporting no counts. |
+</span><span id="__span-10-11"><a id="__codelineno-10-11" name="__codelineno-10-11" href="#__codelineno-10-11"></a>| Symbolic | 14 | 2 | 6 | 167 unsupported. This tier has no sampled-run denominator. |
+</span><span id="__span-10-12"><a id="__codelineno-10-12" name="__codelineno-10-12" href="#__codelineno-10-12"></a>`verify --tier all --mutate --mutate-sites 2 --runs 64` matched all 798 fixture, address, tier and operator cells on the original 13 fixtures. Killed / decided stayed 46/117 concrete, 147/211 ground truth and 2/2 symbolic, with 8 ground-truth and 2 symbolic mutants inconclusive.
+</span><span id="__span-10-13"><a id="__codelineno-10-13" name="__codelineno-10-13" href="#__codelineno-10-13"></a>CLI nextest passed 511/511 with the repository-pinned FID bundle and `TMPDIR=/tmp` on this Mac. The earlier missing-resource and wrapped-message failures reproduced on base. Formatting, strict Clippy, and `cargo check -p fission-pcode -p fission-decompiler` passed.
+</span></code></pre></div>
+<p>From #1916 (Measured gate):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>| Build | Commit | CLI SHA-256 |
+</span><span id="__span-11-2"><a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>| --- | --- | --- |
+</span><span id="__span-11-3"><a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>| Base | `1622f3170dcfdf90a6fe1b916ff036b4352a2af9` | `e8a118203c86b6dda573fe89c9db4b62a2a18fa463fef800295488180c5cfcc4` |
+</span><span id="__span-11-4"><a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a>| Head | `7da8cee280da61570616569d242cd4bb95deeec7` | `777d6b6414b960000745e30cad595483437652a4c68f1ba8f403dbaa797b73c0` |
+</span><span id="__span-11-5"><a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a>Separate quick-release builds passed `verify_gate.py run --jobs 4`, `check` and `delta`. Each of the 57 changed verdicts changed from equivalent to inconclusive with its checked and planned counts preserved. Eighteen concrete rows had 579/1,932 aggregate checks, and 39 ground-truth rows had 8,295/9,984. Symbolic did not change. No new divergence was observed.
+</span><span id="__span-11-6"><a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a>
+</span><span id="__span-11-7"><a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a>| Tier | Equivalent, base → head | Diverged, unchanged | Inconclusive, base → head |
+</span><span id="__span-11-8"><a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a>| --- | --- | --- | --- |
+</span><span id="__span-11-9"><a id="__codelineno-11-9" name="__codelineno-11-9" href="#__codelineno-11-9"></a>| Concrete | 55 rows, 1,486/2,839 checked → 37, 907/907 | 3, 392/399 | 0 → 18, 579/1,932 |
+</span><span id="__span-11-10"><a id="__codelineno-11-10" name="__codelineno-11-10" href="#__codelineno-11-10"></a>| Ground truth | 122, 29,543/31,232 → 83, 21,248/21,248 | 23, 666/5,888 | 14, 0/3,584 → 53, 8,295/13,568 |
+</span><span id="__span-11-11"><a id="__codelineno-11-11" name="__codelineno-11-11" href="#__codelineno-11-11"></a>| Symbolic | 14 | 2 | 6. This tier has no sampled-run denominator. |
+</span></code></pre></div>
+<p>From #2066 (Measurement (base2 = main at 0bac7176f built with the gate returning false; head = 782f111ff quick-release; <code>decomp --all</code>; a benchmark/Ghidra is not an oracle)):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>- Fixtures: 109 files (the smaller checked-in fixtures under crates/*/testdata in size order, plus `a64_*` and `aarch64_control_flow.elf`): 1 function differs, `armv8m_reloc_arches.o` `dispatch` (call-result temp `int` -&gt; `uint`, stored to a `uint`; no value change). AArch64 W-write fixtures byte-identical to base2. NOT compared: ~23 statically linked x86-64 glibc fixtures in crates/fission-causal/testdata (4-5 min each per binary on this loaded machine), the Go binary, `/usr/bin/mg` Mach-O; the last x86-64 static one attempted did not finish.
+</span><span id="__span-12-2"><a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>- verify gate (head CLI, merged main): `No new divergence; all 12 baseline entries reproduce` (202 functions / 23 fixtures).
+</span><span id="__span-12-3"><a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>- mg armv7-gcc-O2 (783 functions): 280 differ after renumbering; `% 65536` 106 -&gt; 106; `DAT_` 1330 -&gt; 1319; small-constant register assigns 319 -&gt; 219.
+</span><span id="__span-12-4"><a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a>- Reviewer's movw/movt pair scan, rerun on head vs base2 over every pair in changed mg functions (base state -&gt; head state): none-&gt;none 428, half-&gt;full 94, none-&gt;full 39, half-&gt;none 16, full-&gt;full 5, half-&gt;half 2, **full-&gt;none 0** (head 99f0820 had 3 including `sub_1982c`). The 16 half-&gt;none are the movw half that base printed as a stray small constant and head folds into a string literal (e.g. `0x3a808` -&gt; string); not value losses.
+</span><span id="__span-12-5"><a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a>- Signature changes on mg (13, unchanged since round 3): return `sub_18324`, `sub_203b4`, `sub_28088` int-&gt;uint; `sub_1f6a8` int*-&gt;uint*; `sub_27fe4` void*-&gt;int (r4 is a malloc'd pointer returned as `(int)(unsigned long long)`: the value is the same on 32-bit ARM, but the pointer type is lost, a type-quality regression not fixed here). Parameters: `sub_26604` int-&gt;int* (body keeps explicit `(uint)` casts), `sub_15490`, `sub_1ff1c`, `sub_20b94`, `sub_24288`, `sub_325b8`, `sub_15ebc`, `sub_33768`.
+</span><span id="__span-12-6"><a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>- Not judged one by one against the disassembly: the ~280 changed mg functions; judged ones: 0x14d34, 0x16628, 0x185f4, 0x26604, 0x27fe4, 0x1982c, 0x286a8.
+</span></code></pre></div>
+<p>From #2071 (Measured output impact (<code>decomp --all</code>, base vs head, all 131 checked-in <code>crates/*/testdata</code> fixtures from the reviewer's list; base = same tree with the guard disabled)):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>130 fixtures completed on both sides (the 131st, `elf_fuzz_crash_ad595e24.bin`, exits 1 on both). 19 functions changed, nothing added or removed (corrected by review round 2: 3 good + 16 `exp2`):
+</span><span id="__span-13-2"><a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a>- 3 good: `grant` x2 now prints `grants = (uint)(grants + 1);`; `log_byte` now prints the `log_pos` increment (`log_pos = (uint)(x9_low + 1)`) that base dropped.
+</span><span id="__span-13-3"><a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>- 16 neutral/slightly better: `exp2`, one in each of the 16 statically linked glibc/libm x64 fixtures (13 read 0x10009b0; the other 3 read 0x10009a0, 0x1000a00 and 0x10009c0). Base referenced `tmp_X` without a file-scope declaration; head adds the declaration. Base printed `uint tmp_10009b0_sub32 = (uint)tmp_10009b0; ... return tmp_10009b0_sub32;`; head prints `return (uint)tmp_10009b0;`. Disassembly (x64_and3.elf 0x101e3df) is one `movsd XMM1, [0x10009b0]` of a read-only constant: both read the same address, no store involved; head drops a snapshot local. A pre-existing return-type oddity is the same on both sides.
+</span><span id="__span-13-4"><a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a>- The 11 Go runtime stubs and `sub_40f870` flagged on the first version are identical to base.
+</span></code></pre></div>
+<p>From #1725 (Benchmark Evidence (vs frozen <code>75cb2f1f4</code> <code>--profile profiling</code>, 3 interleaved rounds)):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>| Phase | Baseline (`75cb2f1f4`) | Candidate (Wave 14) | Delta |
+</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a>|---|---:|---:|---:|
+</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>| `publish` | 2.103 ms CPU / 1.65 MiB alloc (25 calls) / +0.90 MiB peak | 2.094 ms CPU / 0.60 MiB alloc (7 calls) / +0.60 MiB peak | `-0.4%` CPU / **`-63.6%` alloc** / **`-33.3%` peak** |
+</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a>| `integrity_report` | 0.231 ms CPU / 1.65 MiB alloc (22 calls) / +0.89 MiB peak | 0.188 ms CPU / 0.60 MiB alloc (4 calls) / +0.60 MiB peak | **`-18.6%` CPU** / **`-63.6%` alloc** / **`-32.6%` peak** |
+</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a>| `apply_deltas(1 op)` | 4.371 ms CPU / 18.47 MiB alloc (80109 calls) / +11.68 MiB peak | 2.887 ms CPU / 8.01 MiB alloc (80079 calls) / +8.01 MiB peak | **`-34.0%` CPU** / **`-56.6%` alloc** / **`-31.4%` peak** |
+</span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a>
+</span><span id="__span-14-7"><a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a>| Workload | Wall | CPU | Instructions | Max RSS | Parity |
+</span><span id="__span-14-8"><a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a>|---|---:|---:|---:|---:|---|
+</span><span id="__span-14-9"><a id="__codelineno-14-9" name="__codelineno-14-9" href="#__codelineno-14-9"></a>| `xrefs_go_1mb` | 0.430s -&gt; 0.440s (`+2.3%`) | 2.550s -&gt; 2.430s (`-4.7%`) | 10.31G -&gt; 10.31G (`-0.0%`) | 327.6M -&gt; 324.2M (`-1.0%`) | `OK` |
+</span><span id="__span-14-10"><a id="__codelineno-14-10" name="__codelineno-14-10" href="#__codelineno-14-10"></a>| `callgraph_go_1mb` | 0.380s -&gt; 0.380s (`+0.0%`) | 2.540s -&gt; 2.570s (`+1.2%`) | 9.91G -&gt; 9.90G (`-0.1%`) | 243.2M -&gt; 246.8M (`+1.5%`) | `OK` |
+</span><span id="__span-14-11"><a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a>*Note: Full FreshBench M1 corpus run was not executed locally.*
+</span></code></pre></div>
+<p>From #1730 (Benchmark (<code>--profile profiling</code>, median of 3 rounds vs <code>origin/main</code> <code>157061e90</code>)):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>| Workload | Wall Time | CPU Time | Instructions | Max RSS | Parity |
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a>|---|---:|---:|---:|---:|---|
+</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>| `info_large_macho` | 6.510s -&gt; 3.260s (**-49.9%**) | 45.670s -&gt; 20.450s (**-55.2%**) | 189.37G -&gt; 168.93G (-10.8%) | 469.8M -&gt; 476.8M (+1.5%) | `OK` |
+</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a>| `xrefs_go_1mb` | 0.700s -&gt; 0.520s (**-25.7%**) | 2.340s -&gt; 1.300s (**-44.4%**) | 10.36G -&gt; 9.41G (-9.2%) | 321.5M -&gt; 318.2M (-1.0%) | `OK` |
+</span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>| `info_go_1mb` | 0.300s -&gt; 0.270s (**-10.0%**) | 0.900s -&gt; 0.500s (**-44.4%**) | 4.53G -&gt; 4.00G (-11.8%) | 151.7M -&gt; 153.1M (+1.0%) | `OK` |
+</span><span id="__span-15-6"><a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a>| `sleigh_bind_x64` | 0.840s -&gt; 0.820s (-2.4%) | 0.810s -&gt; 0.790s (-2.5%) | 12.01G -&gt; 10.39G (**-13.5%**) | 125.0M -&gt; 124.4M (-0.5%) | `OK` |
+</span><span id="__span-15-7"><a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a>| `sleigh_bind_a64` | 0.400s -&gt; 0.390s (-2.5%) | 0.380s -&gt; 0.360s (-5.3%) | 5.37G -&gt; 4.76G (**-11.3%**) | 188.9M -&gt; 188.7M (-0.1%) | `OK` |
+</span><span id="__span-15-8"><a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a>| `decomp_go_300_1t` | 13.710s -&gt; 13.740s (+0.2%) | 14.400s -&gt; 13.550s (**-5.9%**) | 141.50G -&gt; 140.25G (-0.9%) | 412.5M -&gt; 403.7M (-2.1%) | `OK` |
+</span><span id="__span-15-9"><a id="__codelineno-15-9" name="__codelineno-15-9" href="#__codelineno-15-9"></a>| `decomp_a64_cf_1t` | 19.400s -&gt; 19.830s (+2.2%) | 18.610s -&gt; 18.340s (-1.5%) | 199.14G -&gt; 198.50G (-0.3%) | 487.0M -&gt; 550.9M (+13.1%) | `OK` |
+</span></code></pre></div>
+<p>From #1770 (Measurements):</p>
+<p><div class="language-text highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>Measured on the tree as it is after merging main (`7e596d19`), so main's per-op `observe.cmp` check is in every build. #1771 (block chaining) is closed, so this stack has two steps.
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>
+</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>| build | commit | `fission_cli` sha256 |
+</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a>|---|---|---|
+</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>| main | `7e596d19` | `0b5b234865d15e5c1d52441d056890ce037929a23fd0a416d569550168e72cb9` |
+</span><span id="__span-16-6"><a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>| step 1 (this PR) | `7dccf18a` | `63136908a527472ef562a1c68c1c25c1d696770bcafc91c4bdb73b2010b037f9` |
+</span><span id="__span-16-7"><a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a>| step 4 (#1783 head) | `0b1d4c0e` | `9a8862f3595f406fef5d1c94a6c75dee61a18e4ca1fe56921389f3c1cd932901` |
+</span><span id="__span-16-8"><a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a>Each build is `cargo build --profile quick-release -p fission-cli --locked` in its own `CARGO_TARGET_DIR`. `40cd5538` (#1770) and its merge `efc9168d` (#1783) came after these builds; they change only the guests' README. Every guest ran with `fission_cli sandbox &lt;guest&gt; --json --max-inst 2000000000`. Every guest gives the same exit code and instruction count on all three builds, and these match the README; the README's `trivial` row was corrected to 8 / 6 instructions and exit 42 in `40cd5538`.
+</span><span id="__span-16-9"><a id="__codelineno-16-9" name="__codelineno-16-9" href="#__codelineno-16-9"></a>
+</span><span id="__span-16-10"><a id="__codelineno-16-10" name="__codelineno-16-10" href="#__codelineno-16-10"></a>| guest | main | step 1 | step 4 | main → 1 | 1 → 4 | main → 4 | host insns / guest insn |
+</span><span id="__span-16-11"><a id="__codelineno-16-11" name="__codelineno-16-11" href="#__codelineno-16-11"></a>|---|---:|---:|---:|---:|---:|---:|---:|
+</span><span id="__span-16-12"><a id="__codelineno-16-12" name="__codelineno-16-12" href="#__codelineno-16-12"></a>| hash.x64 | 68.15 G | 65.61 G | 52.88 G | −3.7% | −19.4% | −22.4% | 2078 → 2000 → 1612 |
+</span><span id="__span-16-13"><a id="__codelineno-16-13" name="__codelineno-16-13" href="#__codelineno-16-13"></a>| hash.a64 | 34.93 G | 32.41 G | 27.38 G | −7.2% | −15.5% | −21.6% | 1183 → 1097 → 927 |
+</span><span id="__span-16-14"><a id="__codelineno-16-14" name="__codelineno-16-14" href="#__codelineno-16-14"></a>| collatz.x64 | 84.02 G | 81.78 G | 60.31 G | −2.7% | −26.2% | −28.2% | 1289 → 1254 → 925 |
+</span><span id="__span-16-15"><a id="__codelineno-16-15" name="__codelineno-16-15" href="#__codelineno-16-15"></a>| collatz.a64 | 58.24 G | 56.52 G | 47.11 G | −3.0% | −16.6% | −19.1% | 1100 → 1067 → 890 |
+</span><span id="__span-16-16"><a id="__codelineno-16-16" name="__codelineno-16-16" href="#__codelineno-16-16"></a>| memtab.x64 | 45.82 G | 40.39 G | 31.50 G | −11.9% | −22.0% | −31.3% | 2288 → 2017 → 1573 |
+</span><span id="__span-16-17"><a id="__codelineno-16-17" name="__codelineno-16-17" href="#__codelineno-16-17"></a>| memtab.a64 | 36.19 G | 32.51 G | 28.32 G | −10.1% | −12.9% | −21.7% | 1403 → 1261 → 1098 |
+</span><span id="__span-16-18"><a id="__codelineno-16-18" name="__codelineno-16-18" href="#__codelineno-16-18"></a>
+</span><span id="__span-16-19"><a id="__codelineno-16-19" name="__codelineno-16-19" href="#__codelineno-16-19"></a>| guest | main wall s (med / min) | main MIPS | step 1 wall s | step 1 MIPS | step 4 wall s | step 4 MIPS |
+</span><span id="__span-16-20"><a id="__codelineno-16-20" name="__codelineno-16-20" href="#__codelineno-16-20"></a>|---|---:|---:|---:|---:|---:|---:|
+</span></code></pre></div>
+(23 more lines in #1770)</p>
+<p>From #1770 (Correctness Evidence):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a>n/a: no output changes. The 576 verify tier results are identical.
+</span></code></pre></div>
+<p>From #1888 (Measurement: classification (before)):</p>
+<p><div class="language-text highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a>Sample: 27 local FreshBench sample binaries + 76 repipe challenge binaries = 103 programs, 13,727 functions, `decomp --all --no-db --json`, quick-release build of `7a1f450cb`. "Register-named line" = a body line that uses a declared local whose name is a hardware register.
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>
+</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>| ISA | opt | funcs | before | after |
+</span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a>|---|---|---:|---:|---:|
+</span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>| aarch64 | O0 | 70 | 8.7% | 1.5% |
+</span><span id="__span-18-6"><a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a>| aarch64 | O1 | 1,116 | 25.2% | 8.9% |
+</span><span id="__span-18-7"><a id="__codelineno-18-7" name="__codelineno-18-7" href="#__codelineno-18-7"></a>| aarch64 | O2 | 42 | 25.7% | 1.9% |
+</span><span id="__span-18-8"><a id="__codelineno-18-8" name="__codelineno-18-8" href="#__codelineno-18-8"></a>| aarch64 | O3 | 764 | 24.4% | 7.8% |
+</span><span id="__span-18-9"><a id="__codelineno-18-9" name="__codelineno-18-9" href="#__codelineno-18-9"></a>| aarch64 | Os | 44 | 37.8% | 2.4% |
+</span><span id="__span-18-10"><a id="__codelineno-18-10" name="__codelineno-18-10" href="#__codelineno-18-10"></a>| armv7 | O2 | 1,564 | 20.7% | 11.7% |
+</span><span id="__span-18-11"><a id="__codelineno-18-11" name="__codelineno-18-11" href="#__codelineno-18-11"></a>| armv7 | O3 | 1,046 | 7.5% | 5.3% |
+</span><span id="__span-18-12"><a id="__codelineno-18-12" name="__codelineno-18-12" href="#__codelineno-18-12"></a>| i686 | O1 | 910 | 19.3% | 7.9% |
+</span><span id="__span-18-13"><a id="__codelineno-18-13" name="__codelineno-18-13" href="#__codelineno-18-13"></a>| i686 | O2 | 5,067 | 25.2% | 9.0% |
+</span><span id="__span-18-14"><a id="__codelineno-18-14" name="__codelineno-18-14" href="#__codelineno-18-14"></a>| x86-64 | O0 | 2,552 | 17.9% | 0.3% |
+</span><span id="__span-18-15"><a id="__codelineno-18-15" name="__codelineno-18-15" href="#__codelineno-18-15"></a>| x86-64 | O2 | 456 | 29.0% | 8.3% |
+</span><span id="__span-18-16"><a id="__codelineno-18-16" name="__codelineno-18-16" href="#__codelineno-18-16"></a>| x86-64 | Os | 96 | 22.8% | 7.2% |
+</span><span id="__span-18-17"><a id="__codelineno-18-17" name="__codelineno-18-17" href="#__codelineno-18-17"></a>| **all** | | **13,727** | **19.2%** (217,872 lines) | **6.7%** (74,721) |
+</span><span id="__span-18-18"><a id="__codelineno-18-18" name="__codelineno-18-18" href="#__codelineno-18-18"></a>
+</span><span id="__span-18-19"><a id="__codelineno-18-19" name="__codelineno-18-19" href="#__codelineno-18-19"></a>| class | before | after |
+</span><span id="__span-18-20"><a id="__codelineno-18-20" name="__codelineno-18-20" href="#__codelineno-18-20"></a>|---|---|---|
+</span></code></pre></div>
+(8 more lines in #1888)</p>
+<p>From #1917 (Measurement):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a>Record the paired replay for the original 13 x86-64 fixtures against the V2 candidate in #1916. The audit matched all 340 tier-specific mutants by execution structure, input identity and site. The 29,775 sampled input observations and their comparison classifications matched across both builds.
+</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>- Concrete had 46 kills, 71 survivors and no inconclusive mutants on both builds.
+</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>- Ground truth had 123 kills, 64 survivors and 32 inconclusive mutants on both builds. Twenty-four legacy kills were `suspect` on originally agreed inputs.
+</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a>- Symbolic had 2 kills and 2 inconclusive mutants on both builds.
+</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a>Of the 77 kills that dropped out of the default V2 matrix, 69 remain detected on previously agreed inputs, and 8 retain their `suspect` result on both builds.
+</span></code></pre></div>
+<p>From #1885 (Measurement (step 1): 103 binaries, <code>decomp --all --no-db</code>):</p>
+<p><div class="language-text highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>These are the 27 binaries in `~/freshbench-sample/m1/stripped` plus the 76 repipe round-3 `challenge.elf`. Constants are classified by ELF section (`SHF_ALLOC`; code / rodata / data / bss) and by a text classifier of the use. My regex skips comment lines, so the totals differ from the 35,865 in the brief.
+</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>
+</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>| | main | this PR (`37052a8b7`) |
+</span><span id="__span-20-4"><a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a>|---|---:|---:|
+</span><span id="__span-20-5"><a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a>| decimal literals `&gt;= 0x10000` | 32,591 | **28,541** (−4,050) |
+</span><span id="__span-20-6"><a id="__codelineno-20-6" name="__codelineno-20-6" href="#__codelineno-20-6"></a>| …of which outside every mapped section (plain numbers, never touched) | 20,271 | 20,288 |
+</span><span id="__span-20-7"><a id="__codelineno-20-7" name="__codelineno-20-7" href="#__codelineno-20-7"></a>| …of which inside a mapped section | 12,320 | **8,253** |
+</span><span id="__span-20-8"><a id="__codelineno-20-8" name="__codelineno-20-8" href="#__codelineno-20-8"></a>| mapped decimal used as the whole load/store pointer `*(T *)(N)` | 1,931 | **0** |
+</span><span id="__span-20-9"><a id="__codelineno-20-9" name="__codelineno-20-9" href="#__codelineno-20-9"></a>| `DAT_` uses | 0 | 2,316 |
+</span><span id="__span-20-10"><a id="__codelineno-20-10" name="__codelineno-20-10" href="#__codelineno-20-10"></a>| mapped hex literals `&gt;= 0x10000` | 101 | 2,928 |
+</span><span id="__span-20-11"><a id="__codelineno-20-11" name="__codelineno-20-11" href="#__codelineno-20-11"></a>The +17 unmapped decimals come from reads presentation now keeps (below). They are not renames.
+</span><span id="__span-20-12"><a id="__codelineno-20-12" name="__codelineno-20-12" href="#__codelineno-20-12"></a>**Ambiguous cases:** 8,253 mapped constants stay decimal because nothing in their function uses them as an address. By use: assigned to an integer variable 2,659; added 2,490; returned as an integer 1,181; passed to a call 912; masked, shifted or divided 590; compared 86; other 335. Many of them are plain numbers: images mapped at `0x10000` (armv7, aarch64) put `65536`, `131072` and `262144` "in range". In addition, 28% of the would-be `DAT_` names are also spelled as numbers in the same function (329 of 1,161 per-function names, measured before that rule). They stay numbers, in hex.
+</span><span id="__span-20-13"><a id="__codelineno-20-13" name="__codelineno-20-13" href="#__codelineno-20-13"></a>
+</span><span id="__span-20-14"><a id="__codelineno-20-14" name="__codelineno-20-14" href="#__codelineno-20-14"></a>| ISA | opt | mapped dec | ld/st dec | DAT_ | hex |
+</span><span id="__span-20-15"><a id="__codelineno-20-15" name="__codelineno-20-15" href="#__codelineno-20-15"></a>|---|---|---:|---:|---:|---:|
+</span><span id="__span-20-16"><a id="__codelineno-20-16" name="__codelineno-20-16" href="#__codelineno-20-16"></a>| aarch64 | O0 | 40 → 30 | 1 → 0 | 0 | 0 → 10 |
+</span><span id="__span-20-17"><a id="__codelineno-20-17" name="__codelineno-20-17" href="#__codelineno-20-17"></a>| aarch64 | O1 | 627 → 204 | 370 → 0 | 502 | 0 → 137 |
+</span><span id="__span-20-18"><a id="__codelineno-20-18" name="__codelineno-20-18" href="#__codelineno-20-18"></a>| aarch64 | O2 | 49 → 31 | 3 → 0 | 0 | 0 → 18 |
+</span><span id="__span-20-19"><a id="__codelineno-20-19" name="__codelineno-20-19" href="#__codelineno-20-19"></a>| aarch64 | O3 | 798 → 562 | 178 → 0 | 199 | 77 → 146 |
+</span><span id="__span-20-20"><a id="__codelineno-20-20" name="__codelineno-20-20" href="#__codelineno-20-20"></a>| aarch64 | Os | 47 → 39 | 2 → 0 | 0 | 0 → 8 |
+</span></code></pre></div>
+(8 more lines in #1885)</p>
+<p>From #1892 (Correctness Evidence):</p>
+<p><div class="language-text highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>`fission_cli verify --tier ground-truth`, x86-64 only. The emulator's ground-truth tier reports `unsupported binary format` for these i686 ELF32 PIEs. On i686 the concrete and symbolic tiers are unchanged: all `unsupported` before and after, apart from 6 concrete `equivalent` in mkclean that stay `equivalent`. The functions checked are the ones that printed the shape before (256 runs per function):
+</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>
+</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>| set | category before | category after | checked runs |
+</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a>|---|---|---|---|
+</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a>| libsrt `table` x64-O2 (142 fns) | equiv 21, diverged 18, suspect 0, unsupported 102, harness 1 | equiv **107**, diverged 23, suspect 10, unsupported 1, harness 1 | **1,878 → 30,560** |
+</span><span id="__span-21-6"><a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a>| Matroska `mkclean` x64-O2 (94 fns) | equiv 34, diverged 18, suspect 1, unsupported 39, inconclusive 2 | equiv **55**, diverged 32, suspect 5, unsupported 2 | **3,156 → 15,457** |
+</span><span id="__span-21-7"><a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a>Before, 31,783 + 16,737 runs were skipped because the pseudo-call has no machine counterpart. So most "equivalent" verdicts rested on the few runs that never reached the tail jump (4 to 6 runs for several functions).
+</span><span id="__span-21-8"><a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a>- 33 functions got a worse verdict. In 16 of them the *only* changed lines are the tail-call statements and their declarations.
+</span><span id="__span-21-9"><a id="__codelineno-21-9" name="__codelineno-21-9" href="#__codelineno-21-9"></a>- In the rest, the other changes are variable renumbering, parameter-type refinement from the new call's prototype, or (the `ss_crc32r` family) a re-layout around the newly live arguments.
+</span><span id="__span-21-10"><a id="__codelineno-21-10" name="__codelineno-21-10" href="#__codelineno-21-10"></a>1. **`shr $2,%al` after `movzbl` mis-lowered.** It is applied twice in some functions: `ss_cpy_cn`, `ss_cat_cn_raw`, before and after, print `(uchar)v / 4; (uint)((uchar)v / 4) % 4`. It is dropped in others: `ss_find_cn`, `ss_crc32r` print `(uint)field_0 % 4`, and the before output already had the same wrong expression in a dead `rcx = …` assignment. This is semantic corruption and the cause of most of the new `diverged`/`suspect` verdicts.
+</span><span id="__span-21-11"><a id="__codelineno-21-11" name="__codelineno-21-11" href="#__codelineno-21-11"></a>2. **A null check before a tail jump is lost.** In `MATROSKA_MetaSeekID`, `test rax,rax; je ret0` in front of `jmp EBML_BufferToID` is missing in both versions.
+</span><span id="__span-21-12"><a id="__codelineno-21-12" name="__codelineno-21-12" href="#__codelineno-21-12"></a>3. **Tail-call arguments stop early.** `recover_tail_call_args` stops at the first pass-through slot (`rsi` untouched → arity 1 for a 4-argument callee). It also skips arguments staged in a predecessor that has two successors. Verify reports these as `suspect` ("an argument differs at a call with a recovered prototype"), not `diverged`. Before, the same sites passed zero arguments.
+</span><span id="__span-21-13"><a id="__codelineno-21-13" name="__codelineno-21-13" href="#__codelineno-21-13"></a>Functions that changed without having had the shape (18, through cross-function prototype inference) keep identical verdicts on all three tiers.
+</span><span id="__span-21-14"><a id="__codelineno-21-14" name="__codelineno-21-14" href="#__codelineno-21-14"></a>
+</span><span id="__span-21-15"><a id="__codelineno-21-15" name="__codelineno-21-15" href="#__codelineno-21-15"></a>// libsrt table x64-O2, ss_cat_cn_raw (`pop %rbx … jmp ss_check`, rdi = saved rbx), 7 sites:
+</span><span id="__span-21-16"><a id="__codelineno-21-16" name="__codelineno-21-16" href="#__codelineno-21-16"></a>-        return ((unsigned long long (*)())(sub_47a0))();
+</span><span id="__span-21-17"><a id="__codelineno-21-17" name="__codelineno-21-17" href="#__codelineno-21-17"></a>+        return sub_47a0(rbx);
+</span><span id="__span-21-18"><a id="__codelineno-21-18" name="__codelineno-21-18" href="#__codelineno-21-18"></a>// libsrt table x64-O2, ss_cpy_printf_va (`jmp ss_cat_printf_va`, 4 staged args):
+</span><span id="__span-21-19"><a id="__codelineno-21-19" name="__codelineno-21-19" href="#__codelineno-21-19"></a>-            return ((unsigned long long (*)())(sub_9f40))();
+</span><span id="__span-21-20"><a id="__codelineno-21-20" name="__codelineno-21-20" href="#__codelineno-21-20"></a>+            return sub_9f40(rbx, rbp, r12, r13);
+</span></code></pre></div>
+(3 more lines in #1892)</p>
+<p>From #1892 (Benchmark Impact):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>No FreshBench run: the data host is unreachable from this environment (see Validation). Shape counts on the 19 locally built binaries (14,672 functions, the same set before and after):
+</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>
+</span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a>cast call through a sub_ name    before -&gt; after
+</span><span id="__span-22-4"><a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a>  sites                           2,217 -&gt; 101
+</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a>  functions                       1,707 -&gt; 61
+</span><span id="__span-22-6"><a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a>  `T sub_X;` data declarations    2,003 -&gt; 341
+</span><span id="__span-22-7"><a id="__codelineno-22-7" name="__codelineno-22-7" href="#__codelineno-22-7"></a>
+</span><span id="__span-22-8"><a id="__codelineno-22-8" name="__codelineno-22-8" href="#__codelineno-22-8"></a>per build (sites):  i686-O1 0 -&gt; 0 (gcc emits no sibcalls at O1)
+</span><span id="__span-22-9"><a id="__codelineno-22-9" name="__codelineno-22-9" href="#__codelineno-22-9"></a>                    i686-O2 652 -&gt; 29   i686-O3 435 -&gt; 31   i686-Os 124 -&gt; 0
+</span><span id="__span-22-10"><a id="__codelineno-22-10" name="__codelineno-22-10" href="#__codelineno-22-10"></a>                    x64-O2 1,006 -&gt; 41
+</span><span id="__span-22-11"><a id="__codelineno-22-11" name="__codelineno-22-11" href="#__codelineno-22-11"></a>programs: Matroska mkclean/mkvalidator 536 -&gt; 0; libsrt stest/imgc/table 1,681 -&gt; 101
+</span><span id="__span-22-12"><a id="__codelineno-22-12" name="__codelineno-22-12" href="#__codelineno-22-12"></a>
+</span><span id="__span-22-13"><a id="__codelineno-22-13" name="__codelineno-22-13" href="#__codelineno-22-13"></a>output diff: 13,008 functions identical, 1,646 changed that had the shape,
+</span><span id="__span-22-14"><a id="__codelineno-22-14" name="__codelineno-22-14" href="#__codelineno-22-14"></a>             18 changed without it (prototype inference; verdicts identical)
+</span><span id="__span-22-15"><a id="__codelineno-22-15" name="__codelineno-22-15" href="#__codelineno-22-15"></a>Converted targets checked against the unstripped symbol tables: 701 real functions, 2 `.plt.got` import stubs, and 12 gcc `.cold` fragments. The fragments are listed as function entries because each has its own `.eh_frame` FDE. They printed as a call before too (through a cast) and print as a direct call now. Neither form is right, because a cold part is a continuation of its parent. The fix for that belongs in function discovery (a cold fragment's FDE starts with a non-entry CFA), not here. The 101 remaining sites are jumps into `.cold` parts that discovery does not list, so this change leaves them alone.
+</span></code></pre></div>
+<p>From #2055 (Measurement: retained runtime bytes, guest writing N MB of stdout, snapshot after every 64 KiB write):</p>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a>Simulated through the VFS (no stdout-heavy fixture exists); `cargo test -p fission-emulator measure_runtime_retention -- --ignored --nocapture`. "Before" = count bound only (budget disabled). Distinct buffers, including the ~76 KiB seeded image.
+</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a>
+</span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a>| stdout | before | after (256 MiB budget) |
+</span><span id="__span-23-4"><a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a>|---|---|---|
+</span><span id="__span-23-5"><a id="__codelineno-23-5" name="__codelineno-23-5" href="#__codelineno-23-5"></a>| 1 MB | 17 snapshots, 8.7 MiB | same |
+</span><span id="__span-23-6"><a id="__codelineno-23-6" name="__codelineno-23-6" href="#__codelineno-23-6"></a>| 4 MB | 65 snapshots, 130.4 MiB | same |
+</span><span id="__span-23-7"><a id="__codelineno-23-7" name="__codelineno-23-7" href="#__codelineno-23-7"></a>| 10 MB | 161 snapshots, 805.8 MiB | 27 snapshots, 248.3 MiB |
+</span></code></pre></div>
+<h2 id="quality-full-freshbench-sweep">Quality (full FreshBench sweep)<a class="headerlink" href="#quality-full-freshbench-sweep" title="Permanent link">&para;</a></h2>
+<!-- maintainer:quality -->
+<p>Not measured for this release. No full FreshBench M1 sweep was run on this candidate or on v0.8.0. The last sweep was dispatched on 2026-12-04, pinned Fission to a commit older than v0.5.0, and was cancelled before it finished. The per-PR numbers above are each PR's own measurement and are not added together.</p>
+<p>GED (structure) measures how close the output's control flow is to the source's. It does not measure correctness (ADR 0019).</p>
+<!-- /maintainer:quality -->
+
+<h2 id="known-limitations">Known limitations<a class="headerlink" href="#known-limitations" title="Permanent link">&para;</a></h2>
+<!-- maintainer:limitations -->
+<p>Open issues labelled <code>release:blocker</code>, or <code>bug</code> and <code>status:confirmed</code>, when these notes were drafted:</p>
+<ul>
+<li>decompiler (ARM/Thumb): a <code>movw</code>/<code>movt</code> register pair can print the <code>movw</code> half only, or leave the register unassigned. #2087 fixed the cases that rebuild cleanly; the rest decline and print as before (#2060)</li>
+<li>AArch64 lift: FMADD/FMSUB/FNMADD/FNMSUB/FMLA/FMLS round twice instead of once (not fused) (#1072)</li>
+<li>AArch64 lift: ADDG/SUBG/LDG keep the MTE allocation tag; the CPU recomputes or clears it (#1474)</li>
+<li>render: size-only fission_aggN identities conflate unrelated aggregate types within a function and leak synthetic names into C (#1502)</li>
+<li>type-constraint: same-offset field evidence is overwritten by traversal order and incompatible aggregate constraints silently unify (#1508)</li>
+<li>decompiler: a function defined in the binary takes a library prototype by name alone (local encrypt() printed as void ... { return; }) (#1962)</li>
+<li>verify: the HIR/PreHIR interpreter truncates 128-bit integers to 64 bits and reports correct __int128 code as diverged (#1964)</li>
+<li>decompiler: a register's default value before cmp/cmovCC is dropped; the variable is read uninitialized (clang clamp/min/max) (#1968)</li>
+<li>decompiler: sete AL read whole after a later cmp is rebuilt from the later flag (gcc a == 0 &amp;&amp; b != c returns the wrong value) (#1969)</li>
+<li>normalize: magic-number unsigned division after a zero-extending 32-bit dec prints a 32-bit int multiply and &gt;&gt; 33 (#1970)</li>
+<li>decompiler: gcc -O2 counted loop (unroll-by-2 shape) is dropped entirely; the function falls off the end without a return (#1972)</li>
+<li>decompiler: two loop-carried registers with equal initial values are merged into one variable (gcc -Os s += i; i++ returns i) (#1973)</li>
+<li>decompiler: while (n-- &gt; 0) at -O0 tests the decremented value (off-by-one; v0.8.0 printed a non-terminating loop) (#1976)</li>
+<li>verify/call: the emulator refuses every 32-bit ELF ("ELF32"), so ground truth is unavailable on x86-32 and ARM32 despite docs listing them as tested (#1978)</li>
+<li>AArch64: a 4-byte str into a global byte array prints as a 16-byte __int128 assignment, overwriting bytes 4..15 (#1980)</li>
+<li>verify: ground truth reports equivalent for an over-wide store into zero-initialized (.bss) memory (#1981)</li>
+<li>smull (AArch64) / imul r32 (x86-32): signed 32x32-&gt;64 multiply by a constant with bit 31 set prints the constant unsigned; umull prints a 32-bit int multiply (#1982)</li>
+<li>render: sar of a zero-extended 16-bit value prints as (int)(short)x &gt;&gt; n, sign-extending what the machine zero-extended (PreHIR correct, HIR wrong) (#1985)</li>
+<li>decompiler: clang unroll-by-8 remainder loop loses its counter and a loop-carried assignment (fib_iter -O2 reads uninitialized iVar6) (#1986)</li>
+<li>decompiler: Win64 clang -O0 push rax/pop rax stack alignment is read as a return value; void functions return an uninitialized rax (#1987)</li>
+<li>AArch64: an argument register reused as a loop accumulator/index keeps the argument's value; the zeroing before the loop is lost (popc returns x) (#1988)</li>
+<li>AArch64: char+short arithmetic diverges -- ldrsh of a spilled short prints as a zero-extension (-O0); add ...uxtb evaluates at 8 bits while the text promotes to int (-O2) (#1989)</li>
+<li>decompiler (x86-32 -O2): an address-taken local built in the outgoing-argument area loses its initialization; f(&amp;v) prints as f(&amp;local, a) or f(a) (#1998)</li>
+<li>decompiler: <code>xor dl, dl</code> partial-register clear is lost (unroll-by-8 shape diverges: iVar77 = param_3 + iVar83) (#2062)</li>
+<li>presentation: inline_single_use_pure_assigns counts uses only in the current statement list; a loop definition read after the loop is inlined away and the polish is dropped (#2065)</li>
+</ul>
+<!-- /maintainer:limitations -->
+
+<p><a href="https://github.com/fission-systems/Fission/compare/v0.8.0...v1.0.0">Compare with v0.8.0</a></p>
+<!-- excluded: #1901 (bot author), #1911 (bot author), #1919 (bot author), #1922 (bot author) -->
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
