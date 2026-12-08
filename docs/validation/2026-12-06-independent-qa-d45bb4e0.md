@@ -349,6 +349,10 @@ I also added comments with new evidence to #1835 (pointer-arithmetic evaluator, 
 - `sign` (one build): PreHIR diverges, but HIR agrees with the machine. The printed output is right.
 - Pointer-indexed loop verdicts: see #1835 above.
 - Divergences whose only counterexamples are synthetic wild-pointer runs (for example PE x86 `count_char`, `brk_loop`) were not filed on the verdict alone. `brk_loop` on AArch64 is filed in #1988 because its printed text is visibly wrong.
+- AArch64 gcc -O2 `qa2` lists a zero-size `sub_c1c` at the alignment `nop` between `tail_call` (ends `b ext`) and `fptr_call`.
+  - Its decomp fails with "failed to decode any instruction at 0xc1c". The `nop` does decode; it lifts to zero p-code ops, and its fall-through is outside the 0-byte window. So the message is misleading, and the function is a discovery artefact.
+  - With `--contract v1` this exits 1 (`all_items_failed`); without it, it exits 0 (#2137).
+  - It is the only occurrence: 1 of the 3,169 sweep functions, and 0 in the 113 repository test binaries' `--all` output. It is not filed: one build, no wrong code, and the failure is reported, not silent.
 
 ## Re-verification of later changes (same machine, same corpus)
 
