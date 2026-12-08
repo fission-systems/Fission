@@ -5096,6 +5096,382 @@ fn x86_32_release_at_a_join_below_the_frame_lifts_past_the_blocks_start() {
     );
 }
 
+/// Renders `func` as an i386 ELF function under `x86gcc.cspec`, whose
+/// default prototype's `extrapop` is the return address alone.
+fn render_x86_32_elf_caller(func: &PcodeFunction, context: &PreviewTypeContext) -> String {
+    let mut options = preview_options_for(CallingConvention::X86_32);
+    options.cspec_extrapop = Some(4);
+    render_mlil_preview_with_context(func, "caller", 0x401000, &options, Some(context))
+        .expect("preview render should succeed")
+}
+
+/// `sub esp, k`.
+fn x86_32_reserve_stack(address: u64, bytes: i64) -> Vec<PcodeOp> {
+    let esp = reg(0x10, 4);
+    x86_32_ops(
+        address,
+        vec![(
+            PcodeOpcode::IntSub,
+            Some(esp.clone()),
+            vec![esp, cst(bytes, 4)],
+        )],
+    )
+}
+
+/// `mov dword [esp], value`, as lifted: the stack pointer is the address.
+fn x86_32_store_esp_top(address: u64, value: Varnode) -> Vec<PcodeOp> {
+    x86_32_ops(
+        address,
+        vec![(
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 4), reg(0x10, 4), value],
+        )],
+    )
+}
+
+/// GCC `-O0` on i386 ELF, `if (c) r = div(x, y); return g(9, 7);`: one arm
+/// stages `div`'s arguments with `mov [esp+k]`, then `call div; sub esp,
+/// 4`. `div` returns its struct in memory and pops the hidden pointer
+/// (`ret 4`), and the `sub` puts the stack pointer back. The join stages
+/// `g`'s arguments the same way. Read as proof that `div` pops only its
+/// return address (the `x86gcc.cspec` default), the arm left four bytes
+/// below the edge that skips it, the join had no one coordinate, and `g`
+/// (a body not decoded, so nothing declares its arguments) lost them.
+#[test]
+fn x86_32_default_pop_on_one_arm_does_not_split_the_join() {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let flag = reg(0x206, 1);
+    let mut entry = x86_32_reserve_stack(0x401000, 0x18);
+    entry.extend(x86_32_ops(
+        0x401003,
+        vec![(PcodeOpcode::CBranch, None, vec![cst(0x401030, 4), flag])],
+    ));
+    let arm = [
+        x86_32_store_esp_as_lifted(0x401005, 8, ecx),
+        x86_32_store_esp_as_lifted(0x401009, 4, edx),
+        x86_32_store_esp_top(0x40100d, eax),
+        x86_32_call(0x401010, 5, Some(0x401300), None),
+        x86_32_reserve_stack(0x401015, 4),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let join = [
+        x86_32_store_esp_as_lifted(0x401030, 4, cst(7, 4)),
+        x86_32_store_esp_top(0x401038, cst(9, 4)),
+        x86_32_call(0x40103f, 5, Some(0x401400), None),
+        x86_32_release_stack(0x401044, 0x18),
+        x86_32_ret(0x401047),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![
+        (0x401000, entry, vec![2, 1]),
+        (0x401005, arm, vec![2]),
+        (0x401030, join, vec![]),
+    ]);
+    let rendered = render_x86_32_elf_caller(&func, &PreviewTypeContext::default());
+    assert!(
+        printed_call(&rendered, "sub_401400").contains("sub_401400(9, 7)"),
+        "the join lost g's arguments:\n{rendered}"
+    );
+}
+
+/// GCC `-O2` push style on i386 ELF: `sub esp, 0x10` as the prologue, then
+/// `mov [esp+8], edx; sub esp, 4; push 2; push 1; push eax; call div; add
+/// esp, 0xc; ...ops; mov eax, [esp+8]; mov [g], eax; add esp, 0x10; ret`.
+/// `div` pops the hidden pointer, so the `add` brings the stack pointer
+/// back to the post-prologue depth and `[esp+8]` is the slot `edx` was
+/// written to.
+fn x86_32_elf_call_popping_its_hidden_pointer(ops: Vec<Vec<PcodeOp>>) -> String {
+    let eax = reg(0x0, 4);
+    let edx = reg(0x8, 4);
+    let prologue = x86_32_reserve_stack(0x401000, 0x10);
+    let mut body: Vec<PcodeOp> = [
+        x86_32_store_esp_as_lifted(0x401003, 8, edx),
+        x86_32_reserve_stack(0x401007, 4),
+        x86_32_push(0x40100a, cst(2, 4), 0x41500),
+        x86_32_push(0x40100c, cst(1, 4), 0x41600),
+        x86_32_push(0x40100e, eax.clone(), 0x41700),
+        x86_32_call(0x40100f, 5, Some(0x401300), None),
+        x86_32_release_stack(0x401014, 0xc),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    body.extend(ops.into_iter().flatten());
+    body.extend(
+        [
+            x86_32_load_esp_as_lifted(0x401040, eax.clone(), 8),
+            x86_32_store_global(0x401044, 0x404000, eax),
+            x86_32_release_stack(0x40104a, 0x10),
+            x86_32_ret(0x40104d),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    let func = x86_32_blocks(vec![
+        (0x401000, prologue, vec![1]),
+        (0x401003, body, vec![]),
+    ]);
+    render_x86_32_elf_caller(&func, &PreviewTypeContext::default())
+}
+
+/// [`x86_32_elf_call_popping_its_hidden_pointer`] with nothing between the
+/// release and the read. Read as proof that `div` pops only its return
+/// address, the stack pointer stood four bytes low past the call and
+/// `[esp+8]` named slot 4. Assumed instead, the `ret` settles the pop.
+#[test]
+fn x86_32_default_pop_is_settled_by_the_ret() {
+    let rendered = x86_32_elf_call_popping_its_hidden_pointer(vec![]);
+    assert!(
+        global_reads_back(&rendered, 0x404000, "edx"),
+        "the slot read after the call is another:\n{rendered}"
+    );
+}
+
+/// GCC `-O1` on i386 ELF folds the release after one call and the pad
+/// before the next into one `add` (psd `0x806da2f`'s `memcpy` pair):
+/// `sub esp, 4; push edx; push edi; mov eax, [esp+0x28]; push eax; call f;
+/// add esp, 0xc; mov ecx, [esp+0x18]; push ecx; mov edx, [esp+0x20]; push
+/// edx; mov eax, [esp+0x28]; push eax; call g; add esp, 0x10; jmp
+/// epilogue`, `f` and `g` imports (no body says what they pop). The `add
+/// esp, 0xc` releases less than the call reserved, but the pushes right
+/// after it reuse the four bytes it keeps: the caller's code agrees with
+/// the default that `f` pops only its return address. Read as a
+/// contradiction, `f`'s pop was unresolved and the calls lost arguments.
+#[test]
+fn x86_32_release_folded_into_the_next_pad_keeps_the_default_pop() {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let edi = reg(0x1c, 4);
+    let prologue = x86_32_reserve_stack(0x401000, 0x10);
+    let body = [
+        x86_32_load_esp_as_lifted(0x401003, edx.clone(), 0x14),
+        x86_32_load_esp_as_lifted(0x401007, edi.clone(), 0x18),
+        x86_32_reserve_stack(0x40100b, 4),
+        x86_32_push(0x40100e, edx.clone(), 0x41500),
+        x86_32_push(0x40100f, edi, 0x41510),
+        x86_32_load_esp_as_lifted(0x401010, eax.clone(), 0x28),
+        x86_32_push(0x401014, eax.clone(), 0x41520),
+        x86_32_call(0x401015, 5, Some(0x401300), None),
+        x86_32_release_stack(0x40101a, 0xc),
+        x86_32_load_esp_as_lifted(0x40101d, ecx.clone(), 0x18),
+        x86_32_push(0x401021, ecx, 0x41530),
+        x86_32_load_esp_as_lifted(0x401022, edx.clone(), 0x20),
+        x86_32_push(0x401026, edx, 0x41540),
+        x86_32_load_esp_as_lifted(0x401027, eax.clone(), 0x28),
+        x86_32_push(0x40102b, eax, 0x41550),
+        x86_32_call(0x40102c, 5, Some(0x401400), None),
+        x86_32_release_stack(0x401031, 0x10),
+        x86_32_ops(
+            0x401034,
+            vec![(PcodeOpcode::Branch, None, vec![cst(0x401040, 4)])],
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let epilogue = [x86_32_release_stack(0x401040, 0x10), x86_32_ret(0x401043)]
+        .into_iter()
+        .flatten()
+        .collect();
+    let func = x86_32_blocks(vec![
+        (0x401000, prologue, vec![1]),
+        (0x401003, body, vec![2]),
+        (0x401040, epilogue, vec![]),
+    ]);
+    let rendered = render_x86_32_elf_caller(&func, &PreviewTypeContext::default());
+    for callee in ["sub_401300", "sub_401400"] {
+        assert!(
+            printed_call(&rendered, callee)
+                .contains(&format!("{callee}(param_3, param_2, param_1)")),
+            "{callee} lost the parameters its pushes read:\n{rendered}"
+        );
+    }
+}
+
+/// GCC `-O2` on i386 ELF (mkv `0x8068e60`): `sub esp, 0x2c` as the
+/// prologue, then `mov [esp+8], edx; call f; sub esp, 4; push edi; mov eax,
+/// [esp+0x10]; mov [g], eax; push eax; push ebx; call h; add esp, 0x10; jmp
+/// epilogue`, `f` an import that takes its arguments in registers. The
+/// `sub esp, 4` is `h`'s pad, the push run right after it says so, and
+/// `[esp+0x10]` is the slot `edx` was written to. Read as a contradiction
+/// of the default pop for `f`, the pad was lost in the hold and the read
+/// named the slot four bytes above it.
+#[test]
+fn x86_32_pad_before_the_next_push_run_keeps_the_default_pop() {
+    let eax = reg(0x0, 4);
+    let edx = reg(0x8, 4);
+    let ebx = reg(0xc, 4);
+    let edi = reg(0x1c, 4);
+    let prologue = x86_32_reserve_stack(0x401000, 0x2c);
+    let body = [
+        x86_32_store_esp_as_lifted(0x401003, 8, edx),
+        x86_32_call(0x401007, 5, Some(0x401300), None),
+        x86_32_reserve_stack(0x40100c, 4),
+        x86_32_push(0x40100f, edi, 0x41500),
+        x86_32_load_esp_as_lifted(0x401010, eax.clone(), 0x10),
+        x86_32_store_global(0x401014, 0x404000, eax.clone()),
+        x86_32_push(0x40101a, eax, 0x41510),
+        x86_32_push(0x40101b, ebx, 0x41520),
+        x86_32_call(0x40101c, 5, Some(0x401400), None),
+        x86_32_release_stack(0x401021, 0x10),
+        x86_32_ops(
+            0x401024,
+            vec![(PcodeOpcode::Branch, None, vec![cst(0x401030, 4)])],
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let epilogue = [x86_32_release_stack(0x401030, 0x2c), x86_32_ret(0x401033)]
+        .into_iter()
+        .flatten()
+        .collect();
+    let func = x86_32_blocks(vec![
+        (0x401000, prologue, vec![1]),
+        (0x401003, body, vec![2]),
+        (0x401030, epilogue, vec![]),
+    ]);
+    let rendered = render_x86_32_elf_caller(&func, &PreviewTypeContext::default());
+    assert!(
+        global_reads_back(&rendered, 0x404000, "edx"),
+        "the slot read past the pad is another:\n{rendered}"
+    );
+}
+
+/// `mov [esp+8], edx; push 1; call f; push 2; call [api]; mov eax,
+/// [esp+0xc]; mov [g], eax; push eax; call [puts]; add esp, 8`, `f`'s body
+/// proving it pops only its return address. `f`'s argument is still on the
+/// stack when `api` is called, so the `add esp, 8` matching `api`'s push
+/// and `puts`'s says nothing about `api`: a `stdcall` API pops its own, and
+/// the `add` releases `f`'s and `puts`'s. Read as `api`'s deferred cleanup,
+/// `[esp+0xc]` past `api` named slot 4.
+#[test]
+fn x86_32_deferred_cleanup_is_not_read_past_bytes_pushed_before_it() {
+    let eax = reg(0x0, 4);
+    let edx = reg(0x8, 4);
+    let prologue = x86_32_reserve_stack(0x401000, 0x10);
+    let body = [
+        x86_32_store_esp_as_lifted(0x401003, 8, edx),
+        x86_32_push(0x401007, cst(1, 4), 0x41500),
+        x86_32_call(0x401009, 5, Some(0x401300), None),
+        x86_32_push(0x40100e, cst(2, 4), 0x41600),
+        x86_32_call(0x401010, 6, None, Some(0x404100)),
+        x86_32_load_esp_as_lifted(0x401016, eax.clone(), 0xc),
+        x86_32_store_global(0x40101a, 0x404000, eax.clone()),
+        x86_32_push(0x401020, eax, 0x41700),
+        x86_32_call(0x401021, 6, None, Some(0x404104)),
+        x86_32_release_stack(0x401027, 8),
+        x86_32_release_stack(0x40102a, 0x10),
+        x86_32_ret(0x40102d),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![
+        (0x401000, prologue, vec![1]),
+        (0x401003, body, vec![]),
+    ]);
+    let context = with_callee_stack_frame(PreviewTypeContext::default(), 0x401300, 4, 8);
+    let rendered = render_x86_32_import_caller(&func, &context);
+    assert!(
+        global_reads_back(&rendered, 0x404000, "edx"),
+        "the slot read past api is another:\n{rendered}"
+    );
+}
+
+/// `g(api(3), c ? 1 : 2)`: each arm pushes the conditional argument, then
+/// the join `push 3; call [api]; mov ecx, [esp+0xc]; mov [g], ecx; push
+/// eax; call [g]; add esp, 8`. The join begins four bytes below the
+/// post-prologue depth, pushed in its predecessors, so the `add esp, 8`
+/// matching `api`'s push and `g`'s does not make `api` caller-clean: it
+/// releases `g`'s two arguments when `api` pops its own.
+#[test]
+fn x86_32_deferred_cleanup_is_not_read_past_bytes_pushed_in_a_predecessor() {
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let eax = reg(0x0, 4);
+    let flag = reg(0x206, 1);
+    let mut entry = x86_32_reserve_stack(0x401000, 0x10);
+    entry.extend(x86_32_store_esp_as_lifted(0x401003, 8, edx));
+    entry.extend(x86_32_ops(
+        0x401007,
+        vec![(PcodeOpcode::CBranch, None, vec![cst(0x401010, 4), flag])],
+    ));
+    let mut left = x86_32_push(0x401009, cst(1, 4), 0x41500);
+    left.extend(x86_32_ops(
+        0x40100b,
+        vec![(PcodeOpcode::Branch, None, vec![cst(0x401020, 4)])],
+    ));
+    let right = x86_32_push(0x401010, cst(2, 4), 0x41500);
+    let join = [
+        x86_32_push(0x401020, cst(3, 4), 0x41600),
+        x86_32_call(0x401022, 6, None, Some(0x404100)),
+        x86_32_load_esp_as_lifted(0x401028, ecx.clone(), 0xc),
+        x86_32_store_global(0x40102c, 0x404000, ecx),
+        x86_32_push(0x401032, eax, 0x41700),
+        x86_32_call(0x401033, 6, None, Some(0x404104)),
+        x86_32_release_stack(0x401039, 8),
+        x86_32_release_stack(0x40103c, 0x10),
+        x86_32_ret(0x40103f),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![
+        (0x401000, entry, vec![2, 1]),
+        (0x401009, left, vec![3]),
+        (0x401010, right, vec![3]),
+        (0x401020, join, vec![]),
+    ]);
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    assert!(
+        global_reads_back(&rendered, 0x404000, "edx"),
+        "the slot read past api is another:\n{rendered}"
+    );
+}
+
+/// `mov [esp+8], edx; push 1; call [api]; mov eax, [esp+8]; mov [g], eax;
+/// rdtsc; push eax; call [puts]; add esp, 8`. A user-defined p-code op
+/// (`CallOther`) is no call whose return address comes back: what it does
+/// to the stack is unknown, so the deferred reading ends at it and the
+/// block holds past `api`, as for any other op it cannot read through.
+#[test]
+fn x86_32_deferred_cleanup_ends_at_a_user_defined_op() {
+    let eax = reg(0x0, 4);
+    let rendered = x86_32_deferred_cleanup_caller(
+        false,
+        vec![
+            x86_32_push(0x401007, cst(1, 4), 0x41500),
+            x86_32_call(0x401009, 6, None, Some(0x404100)),
+            x86_32_load_esp_as_lifted(0x40100f, eax.clone(), 8),
+            x86_32_store_global(0x401013, 0x404000, eax.clone()),
+            x86_32_ops(
+                0x401019,
+                vec![(
+                    PcodeOpcode::CallOther,
+                    Some(uniq(0x9000, 8)),
+                    vec![cst(0x2c, 4)],
+                )],
+            ),
+            x86_32_push(0x40101b, eax, 0x41600),
+            x86_32_call(0x40101c, 6, None, Some(0x404104)),
+            x86_32_release_stack(0x401022, 8),
+        ],
+    );
+    assert!(
+        global_reads_back(&rendered, 0x404000, "edx"),
+        "the deferred reading went past the user-defined op:\n{rendered}"
+    );
+}
+
 /// `push 1; push dword [g]; mov dword [g], ecx; call f`: the write of `g`
 /// lies after the last push, between the run and the call. The push read
 /// the old `g`; the call printed reading `g` would pass the new one.
