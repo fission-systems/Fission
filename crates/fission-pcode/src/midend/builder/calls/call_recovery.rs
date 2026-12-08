@@ -2423,13 +2423,13 @@ impl<'a> PreviewBuilder<'a> {
     /// `[esp+k]` staging, and on x86-64 a push below the frame
     /// ([`Self::x86_64_store_is_pushed_call_argument`]).
     ///
-    /// On x86-32, in a function without a frame pointer, a store goes
-    /// unprinted only where the next call's argument recovery reads it
-    /// ([`Self::x86_32_call_reads_store`]): a push the
-    /// recovery stops short of stays a store, so its value is not lost from
-    /// both places. `push eax; push 0x2c; mov ebp, [esp+0xc]; push ebp; call
-    /// f` passes `f(ebp)`, the push scan ending at the load, and the pushes
-    /// of 44 and `eax`, which only call setup separates from the call, were
+    /// On x86-32 a store goes unprinted where the next call's argument
+    /// recovery reads it ([`Self::x86_32_call_reads_store`]), and, in a
+    /// function without a frame pointer, only there: a push the recovery
+    /// stops short of stays a store, so its value is not lost from both
+    /// places. `push eax; push 0x2c; mov ebp, [esp+0xc]; push ebp; call f`
+    /// passes `f(ebp)`, the push scan ending at the load, and the pushes of
+    /// 44 and `eax`, which only call setup separates from the call, were
     /// dropped as arguments all the same.
     pub(in crate::midend::builder) fn store_is_recovered_call_arg(
         &mut self,
@@ -2459,34 +2459,107 @@ impl<'a> PreviewBuilder<'a> {
         {
             return false;
         }
-        // cdecl CallInd staging first: Stores to [esp+k] (k ≥ 0). Checked
-        // before push-style scan so intermediate Copy/ZExt to the CallInd
-        // target does not reject a legitimate staged arg store.
-        if self.x86_32_store_is_esp_staged_call_arg(block, op_idx) {
-            return true;
-        }
         let Some(call_idx) = Self::x86_32_next_call_after(block, op_idx) else {
             return false;
         };
-        // ESP push stores before Call/CallInd (offset < 0 or bare ESP push).
-        let staged_by_push = self.x86_32_stack_push_store(op)
-            && self.x86_32_push_reaches_call(block, op_idx)
-            || self.x86_32_store_feeds_call_argument_area(block, op_idx);
-        if !staged_by_push {
-            return false;
+        if self.x86_32_call_reads_store(block, call_idx, op_idx) {
+            // Read as an argument, the store is still the initialization of
+            // memory something else reaches before the call: a load of the
+            // slot, or a callee handed its address, which can read or
+            // rewrite it.
+            return !self.x86_32_store_slot_reached_before_call(block, op_idx, call_idx);
+        }
+        // A push of a callee-saved register the function never writes is
+        // the caller's own value, which no C argument can name: the pad a
+        // compiler pushes to align the outgoing area, which the recovery
+        // trims from the arguments as such.
+        if self.x86_32_store_is_push(block, op_idx) && self.x86_32_push_reaches_call(block, op_idx)
+        {
+            let site = LoweringSite {
+                block_idx: block.index as usize,
+                op_idx,
+            };
+            let pad = self.with_lowering_site(site, |this| {
+                op.inputs
+                    .last()
+                    .and_then(|saved| this.entry_register_origin(saved))
+                    .is_some_and(|origin| {
+                        this.is_callee_saved_register_varnode(&origin)
+                            && !this.register_written_in_function(&origin)
+                    })
+            });
+            if pad {
+                return true;
+            }
         }
         // Kept, a push below the frame binds a local by its stack-pointer
         // offset, and in a function whose prologue sets `ebp` that offset is
         // also the key of the `[ebp-k]` local with the same number, which
         // is other memory: `push 3; push 2; mov eax, [ebp-4]; push eax; call
         // [wide]` read `local_4` back as the 3 and printed `wide(3)`. Until
-        // those two keys are kept apart, such a function drops every push
-        // that reaches the call, as before; without a frame pointer only
-        // the pushes the call takes go.
-        if self.entry_frame_pointer_established && self.frame_pointer_holds_frame {
-            return true;
+        // those two keys are kept apart, such a function still drops the
+        // pushes that reach the call, as before.
+        self.entry_frame_pointer_established
+            && self.frame_pointer_holds_frame
+            && (self.x86_32_stack_push_store(op) && self.x86_32_push_reaches_call(block, op_idx)
+                || self.x86_32_store_feeds_call_argument_area(block, op_idx))
+    }
+
+    /// Whether, where the stack pointer's coordinate is proven, the slot the
+    /// store at `store_idx` writes is read back by a load before the call at
+    /// `call_idx`, or the call may be handed its address
+    /// ([`Self::x86_32_call_seen_handed_slots`]). `false` where neither the
+    /// coordinates nor the call's sight are known: the store then goes as
+    /// the argument it is, as before.
+    fn x86_32_store_slot_reached_before_call(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+        call_idx: usize,
+    ) -> bool {
+        let Some(store) = block.ops.get(store_idx) else {
+            return false;
+        };
+        let block_idx = self.lowering_block_index(block);
+        let coordinate_at = |index: usize| {
+            self.proven_stack_pointer_coordinate(LoweringSite {
+                block_idx,
+                op_idx: index,
+            })
+        };
+        let Some(start) = self
+            .x86_32_esp_relative_store_displacement(block, store_idx)
+            .zip(coordinate_at(store_idx))
+            .map(|(displacement, coordinate)| coordinate + displacement)
+        else {
+            return false;
+        };
+        let end = start + i64::from(store.inputs.last().map_or(0, |value| value.size));
+        for (index, candidate) in block
+            .ops
+            .iter()
+            .enumerate()
+            .take(call_idx)
+            .skip(store_idx + 1)
+        {
+            if candidate.opcode == PcodeOpcode::Load
+                && let Some(displacement) =
+                    self.x86_32_esp_relative_store_displacement(block, index)
+                && let Some(coordinate) = coordinate_at(index)
+            {
+                let read = coordinate + displacement;
+                let width = candidate.output.as_ref().map_or(0, |out| out.size);
+                if read < end && start < read + i64::from(width) {
+                    return true;
+                }
+            }
         }
-        self.x86_32_call_reads_store(block, call_idx, op_idx)
+        // The sight is measured from the call op's own stack pointer, the
+        // callee's entry one, below the return address the call pushed.
+        let Some(area) = coordinate_at(call_idx).and_then(|entry| end.checked_sub(entry)) else {
+            return false;
+        };
+        area > 0 && self.x86_32_call_seen_handed_slots(block, call_idx, 0, area)
     }
 
     /// The call (or indirect tail jump) the stores before it in the block
