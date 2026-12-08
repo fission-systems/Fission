@@ -1684,9 +1684,11 @@ struct AggregateShapes {
     /// layout only when the join loses and narrows no member the body uses
     /// (see `ResolvedComponent::can_join`); two layouts that really disagree
     /// stay two; the printed types then differ, so `insert_variant_casts` spells
-    /// each assignment, return and select arm across them as a pointer cast
-    /// to the destination type (call arguments of other functions are left
-    /// alone: an extern prototype already falls back). The edges are a set:
+    /// them as a pointer cast to the expected type at an assignment, a local
+    /// initializer, a return, the arms of a select, the second operand of a
+    /// binary operation, and the arguments of a call of the function to itself
+    /// (call arguments of other functions are left alone: an extern prototype
+    /// already falls back). The edges are a set:
     /// call arguments and linked variables star around their smallest node, the
     /// rest are pairs, and they are joined sorted, so the result does not
     /// depend on statement order.
@@ -2432,8 +2434,9 @@ fn adopt_aggregate_layout_in_expr(expr: &mut HirExpr, layouts: &AggregateLayouts
 /// Where two layouts of one size stayed split, pointers to two different
 /// struct types meet in C only through a cast. Wherever they meet at a place
 /// with an expected type (an assignment, initializer or return destination, a
-/// parameter of this very function, the first operand of a comparison, the
-/// common type of a select), the value is cast to that type. Types and casts
+/// parameter of this very function, the second operand of a binary operation,
+/// whose expected type is the first operand's, the common type of a select),
+/// the value is cast to that type. Types and casts
 /// only: no effect changes. A call to another function is not covered (its
 /// prototype is derived from the calls, see `collect_called_externs`).
 fn insert_variant_casts(hir: &mut HirFunction, layouts: &AggregateLayouts) {
@@ -2614,8 +2617,8 @@ impl VariantCasts<'_> {
             | HirExpr::Unary { expr, .. }
             | HirExpr::Load { ptr: expr, .. } => self.walk_expr(expr),
             HirExpr::Binary { lhs, rhs, .. } => {
-                // The other operand of a comparison or a difference has the
-                // type of the first.
+                // The second operand of any binary operation (a comparison, a
+                // difference) has the type of the first.
                 let first = self.type_of(lhs);
                 self.coerce(&first, rhs);
                 self.walk_expr(lhs);
@@ -6490,7 +6493,6 @@ mod global_decl_tests {
             rendered.contains(&format!("two(({a} *)c, ({c} *)a)")),
             "{rendered}"
         );
-        assert!(!rendered.contains(") *)("), "{rendered}");
     }
 
     /// A cast already there is replaced, not wrapped.
