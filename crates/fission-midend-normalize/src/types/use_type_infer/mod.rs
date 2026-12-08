@@ -53,9 +53,8 @@ use collect_constraints::collect_constraints;
 use constraints::{UseConstraint, merge_constraint};
 use expression_types::collect_known_binding_types;
 use use_promotions::{
-    narrow_integer_params_from_truncating_reads, narrow_integer_params_from_wrapping_return_uses,
-    promote_return_signedness_from_returns, promote_store_value_only_aggregate_bindings,
-    promote_store_value_only_unsigned_params, promote_unknown_call_return_type,
+    apply_body_use_promotions, promote_return_signedness_from_returns,
+    promote_unknown_call_return_type,
 };
 
 struct TypeStateHasher(u64, u64);
@@ -159,6 +158,15 @@ fn propagate_address_use_to_offset_bases(
 /// Iterates to convergence (typically 1–2 rounds).  Returns `true` if any
 /// binding type changed.
 pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
+    if func.body.is_empty() {
+        return false;
+    }
+    if func.params.is_empty() && func.locals.is_empty() {
+        let mut changed = false;
+        changed |= promote_unknown_call_return_type(func);
+        changed |= promote_return_signedness_from_returns(func);
+        return changed;
+    }
     let before_fp = type_state_fingerprint(func);
     let dependencies = DefinitionDependencyMap::build(&func.body);
     // `func.body`'s shape (as opposed to binding types) never changes across
@@ -253,10 +261,7 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
         }
         round_changed |= promote_unknown_call_return_type(func);
         round_changed |= promote_return_signedness_from_returns(func);
-        round_changed |= narrow_integer_params_from_wrapping_return_uses(func);
-        round_changed |= narrow_integer_params_from_truncating_reads(func);
-        round_changed |= promote_store_value_only_unsigned_params(func);
-        round_changed |= promote_store_value_only_aggregate_bindings(func, &constraints, &roles);
+        round_changed |= apply_body_use_promotions(func, &constraints, &roles);
         round_changed |= restore_scalar_only_pointer_locals(
             func,
             &constraints,
@@ -335,5 +340,41 @@ mod use_type_infer_perf_tests {
             super::super::type_flow::apply_type_flow_pass_with_graph(&mut f_graph, &graph),
         );
         assert_eq!(f_standalone, f_graph);
+    }
+
+    #[test]
+    fn empty_body_and_empty_bindings_fast_paths_preserve_promotions() {
+        let mut empty = PreHirFunction {
+            name: "empty".to_string(),
+            return_type: NirType::Unknown,
+            body: Vec::new(),
+            ..Default::default()
+        };
+        assert!(!apply_use_driven_type_infer_pass(&mut empty));
+
+        let mut no_bindings = PreHirFunction {
+            name: "no_bindings".to_string(),
+            is_64bit: true,
+            return_type: NirType::Unknown,
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Call {
+                    origin: None,
+                    target: "callee".to_string(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                }),
+                StmtOrigin::NONE,
+            )],
+            ..Default::default()
+        };
+        assert!(apply_use_driven_type_infer_pass(&mut no_bindings));
+        assert_eq!(
+            no_bindings.return_type,
+            NirType::Int {
+                bits: 64,
+                signed: false
+            }
+        );
+        assert!(!apply_use_driven_type_infer_pass(&mut no_bindings));
     }
 }

@@ -68,6 +68,28 @@ pub(super) fn no_return_scan_max_bytes(
     next.saturating_sub(entry_address).max(1) as usize
 }
 
+pub(super) fn no_return_scan_max_bytes_indexed(
+    binary: &LoadedBinary,
+    sorted_func_addrs: &[u64],
+    entry_address: u64,
+    fallback: usize,
+) -> usize {
+    let inner = binary.inner();
+    if let Some(&idx) = inner.function_addr_index.get(&entry_address)
+        && let Some(info) = inner.functions.get(idx)
+        && info.size > 0
+    {
+        return info.size as usize;
+    }
+    let fallback_end = entry_address.saturating_add(fallback as u64);
+    let pos = sorted_func_addrs.partition_point(|&addr| addr <= entry_address);
+    let next = sorted_func_addrs
+        .get(pos)
+        .copied()
+        .map_or(fallback_end, |addr| addr.min(fallback_end));
+    next.saturating_sub(entry_address).max(1) as usize
+}
+
 /// Generous per-function instruction budget for the structural CFG check --
 /// same rationale as `decomp::facts::FID_INSTRUCTION_LIMIT`, not a tuning knob.
 const NORETURN_INSTRUCTION_LIMIT: usize = 4000;
@@ -99,7 +121,7 @@ fn noreturn_cache() -> &'static Mutex<LruCache<NoReturnCacheKey, CachedNoReturn>
 fn noreturn_cache_key(binary: &LoadedBinary) -> NoReturnCacheKey {
     use std::hash::{Hash, Hasher};
 
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let mut hasher = rustc_hash::FxHasher::default();
     binary.functions.len().hash(&mut hasher);
     for func in &binary.functions {
         func.address.hash(&mut hasher);
@@ -205,6 +227,9 @@ fn compute_no_return_functions(
     // Records only from a frontend that decodes as the sweep's does.
     reuse = reuse.filter(|reuse| reuse.serves(&frontend));
     let record = reuse.is_some();
+    let mut sorted_func_addrs: Vec<u64> = binary.functions.iter().map(|f| f.address).collect();
+    sorted_func_addrs.sort_unstable();
+    sorted_func_addrs.dedup();
     let entries = crate::analysis::distinct_code_entries(binary);
     let decode = |slot: usize| {
         let f = &binary.functions[entries[slot]];
@@ -216,7 +241,8 @@ fn compute_no_return_functions(
             f.address,
             address_state.context_override,
         );
-        let max_bytes = no_return_scan_max_bytes(binary, decode_address, 4096);
+        let max_bytes =
+            no_return_scan_max_bytes_indexed(binary, &sorted_func_addrs, decode_address, 4096);
         let bytes = binary.view_bytes(decode_address, max_bytes)?;
         let memory_context = DecodeMemoryContext::default();
         let contract = DecodeContract::decomp_function(NORETURN_INSTRUCTION_LIMIT);
@@ -256,12 +282,28 @@ fn compute_no_return_functions(
     } else {
         (0..entries.len()).filter_map(decode).collect()
     };
-    let mut decoded = StdHashMap::<u64, NoReturnFlow>::new();
-    // Rows arrive in input order, one per address. Fixed-point iteration
-    // remains unchanged.
+    let mut decoded: Vec<(u64, NoReturnFlow)> = Vec::with_capacity(rows.len());
+    let mut callers_of: rustc_hash::FxHashMap<u64, Vec<usize>> = rustc_hash::FxHashMap::default();
     let mut lifted = Vec::with_capacity(if record { rows.len() } else { 0 });
+    let mut row_targets: Vec<u64> = Vec::new();
     for (address, flow, seed, records) in rows {
-        decoded.insert(address, flow);
+        let row_idx = decoded.len();
+        row_targets.clear();
+        for block in &flow.blocks {
+            for event in &block.events {
+                if let NoReturnEvent::Target(target) = *event {
+                    row_targets.push(target);
+                }
+            }
+        }
+        if row_targets.len() > 1 {
+            row_targets.sort_unstable();
+            row_targets.dedup();
+        }
+        for &target in &row_targets {
+            callers_of.entry(target).or_default().push(row_idx);
+        }
+        decoded.push((address, flow));
         if let (Some(seeds), Some(seed)) = (seeds.as_deref_mut(), seed) {
             seeds.insert(address, seed);
         }
@@ -273,23 +315,64 @@ fn compute_no_return_functions(
         reuse.absorb(lifted);
     }
 
-    loop {
-        let mut changed = false;
-        for (&addr, pcode) in &decoded {
-            if no_return.contains(&addr) {
-                continue;
-            }
-            if pcode.is_no_return(&no_return) {
-                no_return.insert(addr);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    propagate_no_return_worklist(&decoded, &callers_of, &mut no_return);
 
     no_return
+}
+
+#[derive(Default)]
+struct NoReturnScratch {
+    visited_epoch: Vec<u32>,
+    epoch: u32,
+    stack: Vec<u32>,
+}
+
+impl NoReturnScratch {
+    #[inline]
+    fn begin(&mut self, block_count: usize) -> u32 {
+        if self.visited_epoch.len() < block_count {
+            self.visited_epoch.resize(block_count, 0);
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.visited_epoch.fill(0);
+            self.epoch = 1;
+        }
+        self.stack.clear();
+        self.stack.push(0);
+        self.epoch
+    }
+}
+
+fn propagate_no_return_worklist(
+    decoded: &[(u64, NoReturnFlow)],
+    callers_of: &rustc_hash::FxHashMap<u64, Vec<usize>>,
+    no_return: &mut BTreeSet<u64>,
+) {
+    let mut scratch = NoReturnScratch::default();
+    let mut worklist: Vec<u64> = Vec::new();
+    for (addr, flow) in decoded {
+        if no_return.contains(addr) {
+            continue;
+        }
+        if flow.is_no_return_with_scratch(no_return, &mut scratch) {
+            no_return.insert(*addr);
+            worklist.push(*addr);
+        }
+    }
+    while let Some(newly_noreturn) = worklist.pop() {
+        let Some(caller_indices) = callers_of.get(&newly_noreturn) else {
+            continue;
+        };
+        for &idx in caller_indices {
+            let (addr, flow) = &decoded[idx];
+            if !no_return.contains(addr) && flow.is_no_return_with_scratch(no_return, &mut scratch)
+            {
+                no_return.insert(*addr);
+                worklist.push(*addr);
+            }
+        }
+    }
 }
 
 /// Whether every reachable path through `pcode`'s own CFG (from its entry
@@ -396,20 +479,29 @@ impl NoReturnFlow {
                 .collect(),
         }
     }
+    #[cfg(test)]
     fn is_no_return(&self, no_return: &BTreeSet<u64>) -> bool {
+        let mut scratch = NoReturnScratch::default();
+        self.is_no_return_with_scratch(no_return, &mut scratch)
+    }
+
+    fn is_no_return_with_scratch(
+        &self,
+        no_return: &BTreeSet<u64>,
+        scratch: &mut NoReturnScratch,
+    ) -> bool {
         if self.blocks.is_empty() {
             return false;
         }
-        let mut visited = vec![false; self.blocks.len()];
-        let mut stack = vec![0u32];
-        while let Some(idx) = stack.pop() {
+        let epoch = scratch.begin(self.blocks.len());
+        while let Some(idx) = scratch.stack.pop() {
             let Some(block) = self.blocks.get(idx as usize) else {
                 continue;
             };
-            if visited[idx as usize] {
+            if scratch.visited_epoch[idx as usize] == epoch {
                 continue;
             }
-            visited[idx as usize] = true;
+            scratch.visited_epoch[idx as usize] = epoch;
             let mut terminated = false;
             for event in &block.events {
                 match event {
@@ -427,7 +519,7 @@ impl NoReturnFlow {
             if block.successors.is_empty() {
                 return false;
             }
-            stack.extend(block.successors.iter().copied());
+            scratch.stack.extend(block.successors.iter().copied());
         }
         true
     }
@@ -972,5 +1064,142 @@ mod tests {
         let bin_patched = make_binary(&[0xeb, 0xfe], post_discovery_funcs);
         let detected_patched = no_return_functions_for(&bin_patched);
         assert!(detected_patched.contains(&0x1000));
+    }
+
+    #[test]
+    fn indexed_scan_bounds_and_worklist_fixpoint_match_reference() {
+        use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+        let funcs = vec![
+            FunctionInfo {
+                name: "sized".to_string(),
+                address: 0x1000,
+                size: 24,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "unsized_a".to_string(),
+                address: 0x1040,
+                size: 0,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "unsized_b".to_string(),
+                address: 0x1090,
+                size: 0,
+                ..Default::default()
+            },
+        ];
+        let mut bin = LoadedBinaryBuilder::new(
+            "scan_bounds.elf".to_string(),
+            DataBuffer::Heap(vec![0; 256]),
+        )
+        .format("ELF")
+        .arch_spec("x86:LE:64:default")
+        .is_64bit(true)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x1000,
+            virtual_size: 0x100,
+            file_offset: 0,
+            file_size: 0x100,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_functions(funcs.clone())
+        .build()
+        .expect("build");
+        bin.hash = "scan-bounds-test".to_string();
+        let mut sorted: Vec<u64> = funcs.iter().map(|f| f.address).collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        for addr in [0x1000u64, 0x1040, 0x1090, 0x1050] {
+            assert_eq!(
+                no_return_scan_max_bytes_indexed(&bin, &sorted, addr, 4096),
+                no_return_scan_max_bytes(&bin, addr, 4096)
+            );
+        }
+
+        // 4-hop chain (0x400 -> 0x300 -> 0x200 -> 0x100 -> abort 0x900),
+        // mutual recursion cycle (0x500 <-> 0x600), and returning fn (0x700).
+        let decoded = vec![
+            (
+                0x400u64,
+                NoReturnFlow::from_function(&PcodeFunction {
+                    blocks: vec![block(0, 0x400, vec![], vec![call_op(0, 0x300)])],
+                }),
+            ),
+            (
+                0x300,
+                NoReturnFlow::from_function(&PcodeFunction {
+                    blocks: vec![block(0, 0x300, vec![], vec![call_op(0, 0x200)])],
+                }),
+            ),
+            (
+                0x200,
+                NoReturnFlow::from_function(&PcodeFunction {
+                    blocks: vec![block(0, 0x200, vec![], vec![call_op(0, 0x100)])],
+                }),
+            ),
+            (
+                0x100,
+                NoReturnFlow::from_function(&PcodeFunction {
+                    blocks: vec![block(0, 0x100, vec![], vec![call_op(0, 0x900)])],
+                }),
+            ),
+            (
+                0x500,
+                NoReturnFlow::from_function(&PcodeFunction {
+                    blocks: vec![block(0, 0x500, vec![], vec![call_op(0, 0x600)])],
+                }),
+            ),
+            (
+                0x600,
+                NoReturnFlow::from_function(&PcodeFunction {
+                    blocks: vec![block(0, 0x600, vec![], vec![call_op(0, 0x500)])],
+                }),
+            ),
+            (
+                0x700,
+                NoReturnFlow::from_function(&PcodeFunction {
+                    blocks: vec![
+                        block(0, 0x700, vec![1, 2], vec![op(0, PcodeOpcode::CBranch)]),
+                        block(1, 0x710, vec![], vec![call_op(1, 0x400)]),
+                        block(2, 0x720, vec![], vec![op(2, PcodeOpcode::Return)]),
+                    ],
+                }),
+            ),
+        ];
+        let mut callers_of: rustc_hash::FxHashMap<u64, Vec<usize>> =
+            rustc_hash::FxHashMap::default();
+        for (idx, (_, flow)) in decoded.iter().enumerate() {
+            for b in &flow.blocks {
+                for ev in &b.events {
+                    if let NoReturnEvent::Target(t) = *ev {
+                        callers_of.entry(t).or_default().push(idx);
+                    }
+                }
+            }
+        }
+        let mut worklist_set = BTreeSet::from([0x900u64]);
+        propagate_no_return_worklist(&decoded, &callers_of, &mut worklist_set);
+
+        let mut naive_set = BTreeSet::from([0x900u64]);
+        loop {
+            let mut changed = false;
+            for (addr, flow) in &decoded {
+                if !naive_set.contains(addr) && flow.is_no_return(&naive_set) {
+                    naive_set.insert(*addr);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        assert_eq!(worklist_set, naive_set);
+        assert!(worklist_set.contains(&0x400));
+        assert!(!worklist_set.contains(&0x500));
+        assert!(!worklist_set.contains(&0x700));
     }
 }

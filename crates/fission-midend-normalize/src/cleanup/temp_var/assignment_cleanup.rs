@@ -10,7 +10,7 @@ pub fn eliminate_dead_temp_assigns(
     stmts: &mut Vec<PreHirStmt>,
     _preserved_temps: &HashSet<&str>,
 ) -> bool {
-    let use_counts = DefUseMap::build(stmts).use_count;
+    let use_counts = DefUseMap::build_uses(stmts);
     eliminate_dead_temp_assigns_recursive(stmts, &use_counts)
 }
 
@@ -19,7 +19,7 @@ fn eliminate_dead_temp_assigns_recursive(
     use_counts: &HashMap<String, usize>,
 ) -> bool {
     let mut changed = false;
-    let mut to_remove = vec![false; stmts.len()];
+    let mut to_remove: Vec<bool> = Vec::new();
 
     for (idx, stmt) in stmts.iter().enumerate() {
         let (name, rhs) = match stmt {
@@ -34,6 +34,9 @@ fn eliminate_dead_temp_assigns_recursive(
         let uses = use_counts.get(name.as_str()).copied().unwrap_or(0);
         let side_effects = expr_has_side_effects(rhs);
         if uses == 0 && !side_effects {
+            if to_remove.is_empty() {
+                to_remove.resize(stmts.len(), false);
+            }
             to_remove[idx] = true;
             changed = true;
         }
@@ -119,7 +122,7 @@ pub fn eliminate_redundant_var_assigns(stmts: &mut Vec<PreHirStmt>) -> bool {
 /// single outer Block, so a top-level-only scan never sees the noise.
 fn eliminate_redundant_var_assigns_recursive(stmts: &mut Vec<PreHirStmt>) -> bool {
     let mut changed = false;
-    let mut to_remove = vec![false; stmts.len()];
+    let mut to_remove: Vec<bool> = Vec::new();
 
     for idx in 0..stmts.len() {
         let PreHirStmt::Assign {
@@ -132,13 +135,16 @@ fn eliminate_redundant_var_assigns_recursive(stmts: &mut Vec<PreHirStmt>) -> boo
         };
 
         if matches!(rhs, PreHirExpr::Var(rhs_name) if rhs_name == name) {
+            if to_remove.is_empty() {
+                to_remove.resize(stmts.len(), false);
+            }
             to_remove[idx] = true;
             changed = true;
             continue;
         }
 
         if idx == 0
-            || to_remove[idx - 1]
+            || to_remove.get(idx - 1).copied().unwrap_or(false)
             || expr_has_side_effects(rhs)
             || expr_mentions_var(rhs, name)
         {
@@ -155,6 +161,9 @@ fn eliminate_redundant_var_assigns_recursive(stmts: &mut Vec<PreHirStmt>) -> boo
         };
 
         if prev_name == name && redundant_assign_rhs_equal(prev_rhs, rhs) {
+            if to_remove.is_empty() {
+                to_remove.resize(stmts.len(), false);
+            }
             to_remove[idx - 1] = true;
             changed = true;
         }
@@ -335,7 +344,7 @@ fn eliminate_dead_local_clobber_assigns_in_stmts(
     }
 
     let mut changed = false;
-    let mut to_remove = vec![false; stmts.len()];
+    let mut to_remove: Vec<bool> = Vec::new();
     for (idx, stmt) in stmts.iter().enumerate() {
         let (name, rhs) = match stmt {
             PreHirStmt::Assign {
@@ -369,6 +378,9 @@ fn eliminate_dead_local_clobber_assigns_in_stmts(
         // branches that read this name are correctly counted.
         let uses = use_map.use_count.get(name).copied().unwrap_or(0);
         if uses == 0 {
+            if to_remove.is_empty() {
+                to_remove.resize(stmts.len(), false);
+            }
             to_remove[idx] = true;
             changed = true;
         }

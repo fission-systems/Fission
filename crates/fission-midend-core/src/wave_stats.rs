@@ -438,14 +438,29 @@ pub fn add_pass_metric(
 ) {
     WAVE.with(|w| {
         let mut stats = w.borrow_mut();
-        let agg = stats.pass_metrics.entry(name.to_string()).or_default();
-        agg.total_time_ms += elapsed_ms;
-        agg.total_invocations += 1;
-        if changed {
-            agg.changed_count += 1;
+        let stmts_delta = (before_stmts as isize) - (after_stmts as isize);
+        let locals_delta = (before_locals as isize) - (after_locals as isize);
+        if let Some(agg) = stats.pass_metrics.get_mut(name) {
+            agg.total_time_ms += elapsed_ms;
+            agg.total_invocations += 1;
+            if changed {
+                agg.changed_count += 1;
+            }
+            agg.stmts_reduced += stmts_delta;
+            agg.locals_reduced += locals_delta;
+        } else {
+            let agg = Default::default();
+            stats.pass_metrics.insert(name.to_string(), agg);
+            if let Some(agg) = stats.pass_metrics.get_mut(name) {
+                agg.total_time_ms += elapsed_ms;
+                agg.total_invocations += 1;
+                if changed {
+                    agg.changed_count += 1;
+                }
+                agg.stmts_reduced += stmts_delta;
+                agg.locals_reduced += locals_delta;
+            }
         }
-        agg.stmts_reduced += (before_stmts as isize) - (after_stmts as isize);
-        agg.locals_reduced += (before_locals as isize) - (after_locals as isize);
     });
 }
 

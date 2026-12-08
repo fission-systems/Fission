@@ -192,20 +192,20 @@ fn is_unknown_call_result(expr: &PreHirExpr) -> bool {
 }
 
 #[inline]
-fn bump_count(out: &mut HashMap<String, usize>, name: &str) {
+fn bump_count<'a>(out: &mut HashMap<&'a str, usize>, name: &'a str) {
     if let Some(count) = out.get_mut(name) {
         *count += 1;
     } else {
-        out.insert(name.to_owned(), 1);
+        out.insert(name, 1);
     }
 }
 
-fn count_var_uses_expr(expr: &PreHirExpr, out: &mut HashMap<String, usize>) {
+fn count_var_uses_expr<'a>(expr: &'a PreHirExpr, out: &mut HashMap<&'a str, usize>) {
     match expr {
         PreHirExpr::Var(name)
         | PreHirExpr::AddressOfGlobal(name)
         | PreHirExpr::AddressOfLocal(name) => {
-            bump_count(out, name);
+            bump_count(out, name.as_str());
         }
         PreHirExpr::Const(_, _) => {}
         PreHirExpr::Cast { expr, .. }
@@ -240,7 +240,7 @@ fn count_var_uses_expr(expr: &PreHirExpr, out: &mut HashMap<String, usize>) {
     }
 }
 
-fn count_var_uses_lvalue(lhs: &PreHirLValue, out: &mut HashMap<String, usize>) {
+fn count_var_uses_lvalue<'a>(lhs: &'a PreHirLValue, out: &mut HashMap<&'a str, usize>) {
     match lhs {
         PreHirLValue::Var(_) => {}
         PreHirLValue::Deref { ptr, .. } => count_var_uses_expr(ptr, out),
@@ -254,7 +254,7 @@ fn count_var_uses_lvalue(lhs: &PreHirLValue, out: &mut HashMap<String, usize>) {
     }
 }
 
-fn count_var_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usize>) {
+fn count_var_uses_stmt<'a>(stmt: &'a PreHirStmt, out: &mut HashMap<&'a str, usize>) {
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
             count_var_uses_lvalue(lhs, out);
@@ -315,7 +315,7 @@ fn count_var_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usize>) {
     }
 }
 
-fn count_var_uses_stmts(stmts: &[PreHirStmt], out: &mut HashMap<String, usize>) {
+fn count_var_uses_stmts<'a>(stmts: &'a [PreHirStmt], out: &mut HashMap<&'a str, usize>) {
     for stmt in stmts {
         count_var_uses_stmt(stmt, out);
     }
@@ -329,7 +329,7 @@ fn store_value_var_name(expr: &PreHirExpr) -> Option<&str> {
     }
 }
 
-fn count_store_value_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usize>) {
+fn count_store_value_uses_stmt<'a>(stmt: &'a PreHirStmt, out: &mut HashMap<&'a str, usize>) {
     match stmt {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Deref { .. } | PreHirLValue::Index { .. },
@@ -379,20 +379,113 @@ fn count_store_value_uses_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usiz
     }
 }
 
-fn count_store_value_uses_stmts(stmts: &[PreHirStmt], out: &mut HashMap<String, usize>) {
+fn count_store_value_uses_stmts<'a>(stmts: &'a [PreHirStmt], out: &mut HashMap<&'a str, usize>) {
     for stmt in stmts {
         count_store_value_uses_stmt(stmt, out);
     }
 }
 
+fn ensure_var_uses<'a, 'b>(
+    body: &'a [PreHirStmt],
+    cache: &'b mut Option<HashMap<&'a str, usize>>,
+) -> &'b HashMap<&'a str, usize> {
+    cache.get_or_insert_with(|| {
+        let mut out = HashMap::default();
+        count_var_uses_stmts(body, &mut out);
+        out
+    })
+}
+
+fn ensure_store_value_uses<'a, 'b>(
+    body: &'a [PreHirStmt],
+    cache: &'b mut Option<HashMap<&'a str, usize>>,
+) -> &'b HashMap<&'a str, usize> {
+    cache.get_or_insert_with(|| {
+        let mut out = HashMap::default();
+        count_store_value_uses_stmts(body, &mut out);
+        out
+    })
+}
+
+pub(super) fn apply_body_use_promotions(
+    func: &mut PreHirFunction,
+    constraints: &HashMap<String, Vec<UseConstraint>>,
+    roles: &HashMap<String, BindingUseRole>,
+) -> bool {
+    let mut changed = false;
+
+    {
+        let mut cached_all_uses: Option<HashMap<&str, usize>> = None;
+        changed |= narrow_integer_params_from_wrapping_return_uses_parts(
+            &func.body,
+            &func.return_type,
+            &mut func.params,
+            &mut cached_all_uses,
+        );
+    }
+    changed |= narrow_integer_params_from_truncating_reads(func);
+    {
+        let mut cached_all_uses: Option<HashMap<&str, usize>> = None;
+        let mut cached_store_uses: Option<HashMap<&str, usize>> = None;
+        let body: &[PreHirStmt] = &func.body;
+        let params = &mut func.params;
+        let locals = &mut func.locals;
+        changed |= promote_store_value_only_unsigned_params_parts(
+            body,
+            params,
+            &mut cached_all_uses,
+            &mut cached_store_uses,
+        );
+        changed |= promote_store_value_only_aggregate_bindings_parts(
+            body,
+            params,
+            locals,
+            constraints,
+            roles,
+            &mut cached_all_uses,
+            &mut cached_store_uses,
+        );
+    }
+    changed
+}
+
+#[cfg(test)]
 pub(super) fn promote_store_value_only_unsigned_params(func: &mut PreHirFunction) -> bool {
-    let mut all_uses = HashMap::default();
-    count_var_uses_stmts(&func.body, &mut all_uses);
-    let mut store_value_uses = HashMap::default();
-    count_store_value_uses_stmts(&func.body, &mut store_value_uses);
+    let mut cached_all_uses = None;
+    let mut cached_store_uses = None;
+    promote_store_value_only_unsigned_params_parts(
+        &func.body,
+        &mut func.params,
+        &mut cached_all_uses,
+        &mut cached_store_uses,
+    )
+}
+
+fn promote_store_value_only_unsigned_params_parts<'a>(
+    body: &'a [PreHirStmt],
+    params: &mut [PreHirBinding],
+    cached_all_uses: &mut Option<HashMap<&'a str, usize>>,
+    cached_store_uses: &mut Option<HashMap<&'a str, usize>>,
+) -> bool {
+    let has_candidate = params.iter().any(|binding| {
+        binding.surface_type_name.is_none()
+            && matches!(binding.origin, Some(NirBindingOrigin::ParamIndex(_)))
+            && matches!(
+                binding.ty,
+                NirType::Int {
+                    bits: 32,
+                    signed: false
+                }
+            )
+    });
+    if !has_candidate {
+        return false;
+    }
+    let all_uses = ensure_var_uses(body, cached_all_uses);
+    let store_value_uses = ensure_store_value_uses(body, cached_store_uses);
 
     let mut changed = false;
-    for binding in &mut func.params {
+    for binding in params {
         if binding.surface_type_name.is_some()
             || !matches!(binding.origin, Some(NirBindingOrigin::ParamIndex(_)))
         {
@@ -405,8 +498,11 @@ pub(super) fn promote_store_value_only_unsigned_params(func: &mut PreHirFunction
         else {
             continue;
         };
-        let all = all_uses.get(&binding.name).copied().unwrap_or(0);
-        let stores = store_value_uses.get(&binding.name).copied().unwrap_or(0);
+        let all = all_uses.get(binding.name.as_str()).copied().unwrap_or(0);
+        let stores = store_value_uses
+            .get(binding.name.as_str())
+            .copied()
+            .unwrap_or(0);
         if all > 0 && all == stores {
             binding.ty = NirType::Int {
                 bits: 32,
@@ -418,23 +514,62 @@ pub(super) fn promote_store_value_only_unsigned_params(func: &mut PreHirFunction
     changed
 }
 
+#[cfg(test)]
 pub(super) fn promote_store_value_only_aggregate_bindings(
     func: &mut PreHirFunction,
     constraints: &HashMap<String, Vec<UseConstraint>>,
     roles: &HashMap<String, BindingUseRole>,
 ) -> bool {
-    let mut all_uses = HashMap::default();
-    count_var_uses_stmts(&func.body, &mut all_uses);
-    let mut store_value_uses = HashMap::default();
-    count_store_value_uses_stmts(&func.body, &mut store_value_uses);
+    let mut cached_all_uses = None;
+    let mut cached_store_uses = None;
+    promote_store_value_only_aggregate_bindings_parts(
+        &func.body,
+        &mut func.params,
+        &mut func.locals,
+        constraints,
+        roles,
+        &mut cached_all_uses,
+        &mut cached_store_uses,
+    )
+}
+
+fn promote_store_value_only_aggregate_bindings_parts<'a>(
+    body: &'a [PreHirStmt],
+    params: &mut [PreHirBinding],
+    locals: &mut [PreHirBinding],
+    constraints: &HashMap<String, Vec<UseConstraint>>,
+    roles: &HashMap<String, BindingUseRole>,
+    cached_all_uses: &mut Option<HashMap<&'a str, usize>>,
+    cached_store_uses: &mut Option<HashMap<&'a str, usize>>,
+) -> bool {
+    let has_candidate = params.iter().chain(locals.iter()).any(|binding| {
+        binding.surface_type_name.is_none()
+            && constraints.get(&binding.name).is_some_and(|items| {
+                items.iter().any(|item| {
+                    matches!(
+                        item,
+                        UseConstraint::Exact(NirType::Aggregate { fields, .. })
+                            if fields.is_empty()
+                    )
+                })
+            })
+    });
+    if !has_candidate {
+        return false;
+    }
+    let all_uses = ensure_var_uses(body, cached_all_uses);
+    let store_value_uses = ensure_store_value_uses(body, cached_store_uses);
 
     let mut changed = false;
-    for binding in func.params.iter_mut().chain(func.locals.iter_mut()) {
+    for binding in params.iter_mut().chain(locals.iter_mut()) {
         if binding.surface_type_name.is_some() {
             continue;
         }
-        let all = all_uses.get(&binding.name).copied().unwrap_or(0);
-        let stores = store_value_uses.get(&binding.name).copied().unwrap_or(0);
+        let all = all_uses.get(binding.name.as_str()).copied().unwrap_or(0);
+        let stores = store_value_uses
+            .get(binding.name.as_str())
+            .copied()
+            .unwrap_or(0);
         let has_conflicting_role = roles
             .get(&binding.name)
             .is_some_and(|role| role.scalar_use || role.address_use);
@@ -483,7 +618,7 @@ fn wrapping_narrow_op(op: PreHirBinaryOp) -> bool {
 /// definition that some other path overwrites.
 fn collect_single_var_defs<'a>(
     stmts: &'a [PreHirStmt],
-    defs: &mut HashMap<String, Option<&'a PreHirExpr>>,
+    defs: &mut HashMap<&'a str, Option<&'a PreHirExpr>>,
 ) {
     for stmt in stmts {
         match stmt {
@@ -491,7 +626,7 @@ fn collect_single_var_defs<'a>(
                 lhs: PreHirLValue::Var(name),
                 rhs,
                 ..
-            } => match defs.entry(name.clone()) {
+            } => match defs.entry(name.as_str()) {
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
                     slot.insert(None);
                 }
@@ -525,37 +660,28 @@ fn collect_single_var_defs<'a>(
 /// What [`collect_wrapping_narrow_return_vars`] needs to see through a
 /// returned temporary: the single definition of each name, and how many times
 /// the whole body uses it.
-struct WrappingNarrowCtx<'a> {
-    single_defs: &'a HashMap<String, Option<&'a PreHirExpr>>,
-    all_uses: &'a HashMap<String, usize>,
+struct WrappingNarrowCtx<'a, 'b> {
+    single_defs: &'b HashMap<&'a str, Option<&'a PreHirExpr>>,
+    all_uses: &'b HashMap<&'a str, usize>,
 }
 
-fn collect_wrapping_narrow_return_vars(
-    expr: &PreHirExpr,
+fn collect_wrapping_narrow_return_vars<'a>(
+    expr: &'a PreHirExpr,
     context_bits: u32,
-    out: &mut HashMap<String, usize>,
-    ctx: Option<&WrappingNarrowCtx<'_>>,
-    seen: &mut Vec<String>,
+    out: &mut HashMap<&'a str, usize>,
+    ctx: Option<&WrappingNarrowCtx<'a, '_>>,
+    seen: &mut Vec<&'a str>,
 ) {
     match expr {
         PreHirExpr::Var(name)
         | PreHirExpr::AddressOfGlobal(name)
         | PreHirExpr::AddressOfLocal(name) => {
-            // `return rax` after `rax = (int)(param_1 + param_2)` constrains the
-            // params exactly as `return (int)(param_1 + param_2)` does, but the
-            // params are not in the return expression, so without following the
-            // definition they look unconstrained and stay 64-bit.
-            //
-            // Only a name the body uses ONCE may be followed. A second use is a
-            // second consumer that this walk does not see, and it could observe
-            // the operands at full width -- the truncation guarding this one
-            // read is no evidence about that one.
             if let Some(ctx) = ctx {
-                if ctx.all_uses.get(name).copied().unwrap_or(0) == 1
-                    && !seen.iter().any(|s| s == name)
+                if ctx.all_uses.get(name.as_str()).copied().unwrap_or(0) == 1
+                    && !seen.iter().any(|&s| s == name.as_str())
                 {
-                    if let Some(Some(def)) = ctx.single_defs.get(name) {
-                        seen.push(name.clone());
+                    if let Some(Some(def)) = ctx.single_defs.get(name.as_str()) {
+                        seen.push(name.as_str());
                         collect_wrapping_narrow_return_vars(
                             def,
                             context_bits,
@@ -568,7 +694,7 @@ fn collect_wrapping_narrow_return_vars(
                     }
                 }
             }
-            bump_count(out, name);
+            bump_count(out, name.as_str());
         }
         PreHirExpr::Cast { ty, expr } => {
             let bits = nir_type_bits(ty).unwrap_or(context_bits).min(context_bits);
@@ -596,11 +722,11 @@ fn collect_wrapping_narrow_return_vars(
     }
 }
 
-fn collect_wrapping_narrow_return_vars_stmt(
-    stmt: &PreHirStmt,
+fn collect_wrapping_narrow_return_vars_stmt<'a>(
+    stmt: &'a PreHirStmt,
     return_bits: u32,
-    out: &mut HashMap<String, usize>,
-    ctx: Option<&WrappingNarrowCtx<'_>>,
+    out: &mut HashMap<&'a str, usize>,
+    ctx: Option<&WrappingNarrowCtx<'a, '_>>,
 ) {
     match stmt {
         PreHirStmt::Return(Some(expr), _) => {
@@ -630,22 +756,38 @@ fn collect_wrapping_narrow_return_vars_stmt(
     }
 }
 
-fn collect_wrapping_narrow_return_vars_stmts(
-    stmts: &[PreHirStmt],
+fn collect_wrapping_narrow_return_vars_stmts<'a>(
+    stmts: &'a [PreHirStmt],
     return_bits: u32,
-    out: &mut HashMap<String, usize>,
-    ctx: Option<&WrappingNarrowCtx<'_>>,
+    out: &mut HashMap<&'a str, usize>,
+    ctx: Option<&WrappingNarrowCtx<'a, '_>>,
 ) {
     for stmt in stmts {
         collect_wrapping_narrow_return_vars_stmt(stmt, return_bits, out, ctx);
     }
 }
 
+#[cfg(test)]
 pub(super) fn narrow_integer_params_from_wrapping_return_uses(func: &mut PreHirFunction) -> bool {
+    let mut cached_all_uses = None;
+    narrow_integer_params_from_wrapping_return_uses_parts(
+        &func.body,
+        &func.return_type,
+        &mut func.params,
+        &mut cached_all_uses,
+    )
+}
+
+fn narrow_integer_params_from_wrapping_return_uses_parts<'a>(
+    body: &'a [PreHirStmt],
+    return_type: &NirType,
+    params: &mut [PreHirBinding],
+    cached_all_uses: &mut Option<HashMap<&'a str, usize>>,
+) -> bool {
     let NirType::Int {
         bits: return_bits,
         signed: return_signed,
-    } = &func.return_type
+    } = return_type
     else {
         return false;
     };
@@ -654,28 +796,27 @@ pub(super) fn narrow_integer_params_from_wrapping_return_uses(func: &mut PreHirF
     if return_bits >= 64 {
         return false;
     }
-
-    let mut all_uses = HashMap::default();
-    count_var_uses_stmts(&func.body, &mut all_uses);
-    let mut constrained_uses = HashMap::default();
-    {
-        // Borrows of the body end before `func.params` is written below.
-        let mut single_defs = HashMap::default();
-        collect_single_var_defs(&func.body, &mut single_defs);
-        let ctx = WrappingNarrowCtx {
-            single_defs: &single_defs,
-            all_uses: &all_uses,
-        };
-        collect_wrapping_narrow_return_vars_stmts(
-            &func.body,
-            return_bits,
-            &mut constrained_uses,
-            Some(&ctx),
-        );
+    let has_candidate = params.iter().any(|binding| {
+        binding.surface_type_name.is_none()
+            && matches!(binding.origin, Some(NirBindingOrigin::ParamIndex(_)))
+            && matches!(binding.ty, NirType::Int { bits, .. } if bits > return_bits)
+    });
+    if !has_candidate {
+        return false;
     }
 
+    let all_uses = ensure_var_uses(body, cached_all_uses);
+    let mut constrained_uses = HashMap::default();
+    let mut single_defs = HashMap::default();
+    collect_single_var_defs(body, &mut single_defs);
+    let ctx = WrappingNarrowCtx {
+        single_defs: &single_defs,
+        all_uses,
+    };
+    collect_wrapping_narrow_return_vars_stmts(body, return_bits, &mut constrained_uses, Some(&ctx));
+
     let mut changed = false;
-    for binding in &mut func.params {
+    for binding in params {
         if binding.surface_type_name.is_some() {
             continue;
         }
@@ -688,8 +829,11 @@ pub(super) fn narrow_integer_params_from_wrapping_return_uses(func: &mut PreHirF
         if bits <= return_bits {
             continue;
         }
-        let all = all_uses.get(&binding.name).copied().unwrap_or(0);
-        let constrained = constrained_uses.get(&binding.name).copied().unwrap_or(0);
+        let all = all_uses.get(binding.name.as_str()).copied().unwrap_or(0);
+        let constrained = constrained_uses
+            .get(binding.name.as_str())
+            .copied()
+            .unwrap_or(0);
         if all > 0 && all == constrained {
             binding.ty = NirType::Int {
                 bits: return_bits,
@@ -1280,6 +1424,23 @@ fn formal_home_slot_names(
 /// cannot overflow, but an `int` is not, and the machine's wider operation
 /// wrapped.
 pub(super) fn narrow_integer_params_from_truncating_reads(func: &mut PreHirFunction) -> bool {
+    let has_param_candidate = func.params.iter().any(|binding| {
+        binding.surface_type_name.is_none()
+            && matches!(binding.origin, Some(NirBindingOrigin::ParamIndex(_)))
+            && matches!(binding.ty, NirType::Int { bits, .. } if bits > 8)
+    });
+    if !has_param_candidate {
+        return false;
+    }
+    let has_home_slot_candidate = func.locals.iter().any(|binding| {
+        matches!(
+            binding.origin,
+            Some(NirBindingOrigin::StackOffset(_) | NirBindingOrigin::HomeSlot(_))
+        ) && matches!(binding.ty, NirType::Int { .. })
+    });
+    if !has_home_slot_candidate {
+        return false;
+    }
     let home_slots: HashMap<String, (u32, bool)> = func
         .locals
         .iter()

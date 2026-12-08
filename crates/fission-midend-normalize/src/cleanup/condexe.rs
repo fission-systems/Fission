@@ -1122,19 +1122,19 @@ fn find_safe_single_phi_use(
             } => {
                 then_body
                     .iter()
-                    .all(|s| count_var_uses_in_stmt(s, lhs_var) == 0)
+                    .all(|s| !stmt_mentions_var_in_condexe(s, lhs_var))
                     && else_body
                         .iter()
-                        .all(|s| count_var_uses_in_stmt(s, lhs_var) == 0)
+                        .all(|s| !stmt_mentions_var_in_condexe(s, lhs_var))
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 cases.iter().all(|c| {
                     c.body
                         .iter()
-                        .all(|s| count_var_uses_in_stmt(s, lhs_var) == 0)
+                        .all(|s| !stmt_mentions_var_in_condexe(s, lhs_var))
                 }) && default
                     .iter()
-                    .all(|s| count_var_uses_in_stmt(s, lhs_var) == 0)
+                    .all(|s| !stmt_mentions_var_in_condexe(s, lhs_var))
             }
             _ => false,
         };
@@ -1201,6 +1201,128 @@ fn extract_simple_assign(stmt: &PreHirStmt) -> Option<(String, &PreHirExpr)> {
         return None;
     };
     Some((name.clone(), rhs))
+}
+
+fn stmt_mentions_var_in_condexe(stmt: &PreHirStmt, var_name: &str) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            lvalue_mentions_var_in_condexe(lhs, var_name)
+                || expr_mentions_var_in_condexe(rhs, var_name)
+        }
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
+            expr_mentions_var_in_condexe(va_list, var_name)
+        }
+        PreHirStmt::Return(Some(expr), _) => expr_mentions_var_in_condexe(expr, var_name),
+        PreHirStmt::Return(None, _) => false,
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_mentions_var_in_condexe(cond, var_name)
+                || then_body
+                    .iter()
+                    .any(|s| stmt_mentions_var_in_condexe(s, var_name))
+                || else_body
+                    .iter()
+                    .any(|s| stmt_mentions_var_in_condexe(s, var_name))
+        }
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
+            expr_mentions_var_in_condexe(cond, var_name)
+                || body
+                    .iter()
+                    .any(|s| stmt_mentions_var_in_condexe(s, var_name))
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            init.as_ref()
+                .is_some_and(|s| stmt_mentions_var_in_condexe(s, var_name))
+                || cond
+                    .as_ref()
+                    .is_some_and(|e| expr_mentions_var_in_condexe(e, var_name))
+                || update
+                    .as_ref()
+                    .is_some_and(|s| stmt_mentions_var_in_condexe(s, var_name))
+                || body
+                    .iter()
+                    .any(|s| stmt_mentions_var_in_condexe(s, var_name))
+        }
+        PreHirStmt::Block(body) => body
+            .iter()
+            .any(|s| stmt_mentions_var_in_condexe(s, var_name)),
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            expr_mentions_var_in_condexe(expr, var_name)
+                || cases.iter().any(|c| {
+                    c.body
+                        .iter()
+                        .any(|s| stmt_mentions_var_in_condexe(s, var_name))
+                })
+                || default
+                    .iter()
+                    .any(|s| stmt_mentions_var_in_condexe(s, var_name))
+        }
+        _ => false,
+    }
+}
+
+fn lvalue_mentions_var_in_condexe(lhs: &PreHirLValue, var_name: &str) -> bool {
+    match lhs {
+        PreHirLValue::Var(_) => false,
+        PreHirLValue::Deref { ptr, .. } => expr_mentions_var_in_condexe(ptr, var_name),
+        PreHirLValue::Index { base, index, .. } => {
+            expr_mentions_var_in_condexe(base, var_name)
+                || expr_mentions_var_in_condexe(index, var_name)
+        }
+        PreHirLValue::FieldAccess { base, .. } => expr_mentions_var_in_condexe(base, var_name),
+    }
+}
+
+fn expr_mentions_var_in_condexe(expr: &PreHirExpr, var_name: &str) -> bool {
+    match expr {
+        PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => name == var_name,
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => {
+            expr_mentions_var_in_condexe(expr, var_name)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. }
+        | PreHirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            expr_mentions_var_in_condexe(lhs, var_name)
+                || expr_mentions_var_in_condexe(rhs, var_name)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_mentions_var_in_condexe(cond, var_name)
+                || expr_mentions_var_in_condexe(then_expr, var_name)
+                || expr_mentions_var_in_condexe(else_expr, var_name)
+        }
+        PreHirExpr::Call { args, .. } => args
+            .iter()
+            .any(|a| expr_mentions_var_in_condexe(a, var_name)),
+        _ => false,
+    }
 }
 
 /// Counts expression reads of `var_name` inside `stmt`.

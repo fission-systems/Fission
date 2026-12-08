@@ -12,7 +12,7 @@ use crate::prelude::*;
 ///
 /// Measured on power exit tests after folding `t == 0 || t < 0` → `t <= 0`.
 pub fn collapse_adjacent_pure_copy_into_if(stmts: &mut Vec<PreHirStmt>) -> bool {
-    let use_counts = DefUseMap::build(stmts).use_count;
+    let use_counts = DefUseMap::build_uses(stmts);
     collapse_adjacent_pure_copy_into_if_with_counts(stmts, &use_counts)
 }
 
