@@ -982,22 +982,22 @@ pub(super) struct BlockStackPointerTable {
 /// unproven coordinate and keeps the old reading.
 ///
 /// A call's return-address push comes back at the callee's return. What the
-/// callee releases beyond it is, in order: the stack delta its own body
-/// proves (the fact `stack_address_sight` reads, through
-/// `callee_stack_frame_of_call`); the cspec's default prototype
-/// (`extrapop`, which for `x86gcc.cspec` is the return address alone); and
-/// otherwise, assumed, what the caller's own code says: nothing beyond the
-/// return address where the caller releases the arguments itself, right
-/// after the call or in one release with later calls' that matches what
-/// was pushed ([`x86_caller_cleanup_after`]), or the bytes a `ret` settles
-/// for a block's one such call. Where neither says, the block holds one
-/// coordinate past that call, the one before its pushes, as the stack
-/// pointer was read before it was tracked: a slot written before the pushes
-/// and read after the call keeps one name. The hold is never below the
-/// reading that has each unknown callee pop nothing, the lowest the stack
-/// pointer can be. The sites past an
-/// assumed pop are named from it but are not proven
-/// ([`BlockStackPointerTable::assumed`]).
+/// callee releases beyond it is proven only by its own body (the stack
+/// delta `stack_address_sight` reads too, through
+/// `callee_return_stack_delta`). Otherwise, the cspec's default prototype
+/// included, it is assumed from what the caller's own code says: nothing
+/// beyond the return address where the caller releases the arguments
+/// itself, right after the call or in one release with later calls' that
+/// matches what was pushed ([`x86_caller_cleanup_after`]), or the bytes a
+/// `ret` settles for a block's one such call. Where neither says, the block
+/// holds one coordinate past that call, the one before its pushes, as the
+/// stack pointer was read before it was tracked: a slot written before the pushes and read after the call keeps
+/// one name. The hold is never below the reading that has each unknown
+/// callee pop nothing, the lowest the stack pointer can be. The sites past
+/// an assumed pop are named from it but are not proven
+/// ([`BlockStackPointerTable::assumed`]), and a join one of whose
+/// predecessors ends at an assumed coordinate is unproven, never a
+/// conflict.
 ///
 /// The joins whose predecessors disagree, and the blocks past them, are
 /// returned beside the coordinates
@@ -1326,7 +1326,7 @@ impl<'a> BlockStackWalker<'a> {
             .iter()
             .find(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))?;
         // The delta counts the popped return address too.
-        callee_return_stack_delta(self.type_context, self.options, call)?
+        callee_return_stack_delta(self.type_context, call)?
             .checked_sub(i64::from(self.options.pointer_size))
             .filter(|&bytes| bytes >= 0)
     }
@@ -1355,7 +1355,8 @@ impl<'a> BlockStackWalker<'a> {
         // The coordinate before the pushes since the previous call or other
         // stack-pointer move: the bytes pushed for a call are counted from
         // here. Never above the post-prologue depth, where the caller's own
-        // frame and saved registers are.
+        // frame and saved registers are; below it, bytes pushed before it
+        // are still on the stack.
         let mut pushed_from = start.min(0);
         // The first call whose pop nothing pins: from which op on the block
         // holds one coordinate, and which.
@@ -1483,9 +1484,12 @@ impl<'a> BlockStackWalker<'a> {
                                         .then_some(0)
                                 });
                             if released.is_none() {
+                                // Read only where nothing pushed before the
+                                // call's own pushes is still on the stack.
                                 let pending = pushed_from
                                     .checked_sub(coordinate)
-                                    .map(|bytes| bytes.max(0));
+                                    .map(|bytes| bytes.max(0))
+                                    .filter(|_| pushed_from >= 0);
                                 if let Some((_, release)) =
                                     x86_caller_cleanup_after(block, call_idx, pending, |vn| {
                                         self.is_stack_pointer(vn)
@@ -1914,7 +1918,12 @@ pub(super) fn stack_pointer_constant_adjustment(
 /// between, each callee in between popped nothing beyond its return
 /// address, this one too: `pending` is released, by that `add`. Where `k`
 /// is any other amount it says nothing about this call (a `stdcall` callee
-/// popped its own arguments, and the `add` releases a later call's).
+/// popped its own arguments, and the `add` releases a later call's). The
+/// sum is read only where nothing the caller pushed before `pending` is
+/// still on the stack: otherwise `k` may release those bytes instead, and
+/// the caller passes no `pending`. A user-defined op (`CallOther`) ends the
+/// scan: it is no call whose return address comes back, and what it does to
+/// the stack is not known.
 pub(super) fn x86_caller_cleanup_after(
     block: &crate::pcode::PcodeBasicBlock,
     call_idx: usize,
@@ -1943,6 +1952,12 @@ pub(super) fn x86_caller_cleanup_after(
                 .count();
         let instruction = &block.ops[first..end];
         first = end;
+        if instruction
+            .iter()
+            .any(|op| op.opcode == PcodeOpcode::CallOther)
+        {
+            return None;
+        }
         if instruction.iter().any(|op| op.opcode.is_call()) {
             // Its return address is pushed and popped within: only the
             // deferred reading goes past it.
@@ -3046,6 +3061,48 @@ mod tests {
         assert_eq!(site(5, 0), Some(0xc));
     }
 
+    /// GCC `-O2` push style on i386 ELF: `sub esp, 4; push; push; push;
+    /// call div; add esp, 0xc; sub esp, 0xc; push; call puts; add esp, 0x10`.
+    /// `div` returns its struct in memory and pops the hidden pointer (`ret
+    /// 4`), so the stack pointer is back at the block's start past the
+    /// second release; read with `x86gcc.cspec`'s default prototype, which
+    /// pops only the return address, it is four bytes below. No `ret` in
+    /// the block settles the pop, so the coordinate past it is never a
+    /// proven one.
+    #[test]
+    fn a_default_pop_is_no_proven_coordinate() {
+        let successors = vec![vec![1], vec![]];
+        let mut body = esp_move(0x1100, true, 4);
+        body.extend(push_eax(0x1103));
+        body.extend(push_eax(0x1104));
+        body.extend(push_eax(0x1105));
+        body.extend(call_to(0x1106, 0x2000));
+        body.extend(esp_move(0x110b, false, 0xc));
+        body.extend(esp_move(0x110e, true, 0xc));
+        body.extend(push_eax(0x1111));
+        body.extend(call_to(0x1112, 0x2010));
+        body.extend(esp_move(0x1117, false, 0x10));
+        let probe_idx = body.len();
+        body.extend(probe(0x111a));
+        let func = function(vec![esp_move(0x1000, true, 0x10), body], &successors);
+        let mut cdecl = x86_32_options();
+        cdecl.cspec_extrapop = Some(4);
+        let table = infer_block_stack_pointer_table(&func, &cdecl, None, &successors, 0x10, None);
+        let site = LoweringSite {
+            block_idx: 1,
+            op_idx: probe_idx,
+        };
+        let proven = table
+            .deltas
+            .get(&site)
+            .copied()
+            .filter(|_| !table.assumed.contains(&site));
+        assert_eq!(
+            proven, None,
+            "the default prototype is no proof of what `div` pops"
+        );
+    }
+
     /// `push eax; call g; add esp, 0x10; ret` in a function without a frame
     /// pointer whose prologue reserved 0x10 bytes, `g`'s pop unknown. Read
     /// from the `add` alone, `g` is caller-clean and the `ret` finds the
@@ -3137,8 +3194,8 @@ mod tests {
         cdecl.cspec_extrapop = Some(4);
         assert_eq!(
             coordinate(&table_for(&cdecl, None), 1, probe_idx),
-            Some(-8),
-            "the default prototype pops only the return address"
+            None,
+            "the default prototype is no proof of what the callee pops"
         );
         assert_eq!(
             coordinate(&table_for(&cdecl, Some((12, 12))), 1, probe_idx),
