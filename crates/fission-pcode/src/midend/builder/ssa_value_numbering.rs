@@ -73,7 +73,8 @@
 //! every published equality on generated functions, with negative controls and
 //! a comparison against the existing block-local p-code CSE.
 
-use std::collections::{BTreeMap, HashMap};
+use crate::midend::HashMap;
+use std::collections::BTreeMap;
 
 use fission_midend_core::ir::{
     NirScalarSsa, SSA_ENTRY_PREDECESSOR, SsaAccessPiece, SsaOpSite, SsaStorageKey, SsaUseSite,
@@ -1018,8 +1019,8 @@ pub(in crate::midend) fn number_ssa_values(
     let mut redundancies = Vec::new();
     let mut operation_redundancies = Vec::new();
     // Numbered operations by the class of their whole output, in visit order.
-    let mut whole_outputs: HashMap<ValueClassId, Vec<SsaOpSite>> = HashMap::new();
-    let mut versions: HashMap<u32, ValueClassId> = HashMap::new();
+    let mut whole_outputs: HashMap<ValueClassId, Vec<SsaOpSite>> = HashMap::default();
+    let mut versions: HashMap<u32, ValueClassId> = HashMap::default();
 
     let assign = |class_of: &mut Vec<Option<ValueClassId>>,
                   members: &mut Vec<Vec<SsaValueId>>,

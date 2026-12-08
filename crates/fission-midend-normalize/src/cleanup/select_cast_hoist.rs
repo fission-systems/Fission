@@ -17,13 +17,13 @@
 //! are two different conversions and there is no single outer cast that
 //! means the same thing.
 
-use std::collections::HashMap;
+use crate::HashMap;
 use std::rc::Rc;
 
 use crate::prelude::*;
 
 pub fn hoist_shared_select_casts(func: &mut PreHirFunction) -> bool {
-    let mut local_types = HashMap::new();
+    let mut local_types = HashMap::default();
     for param in &func.params {
         local_types.insert(param.name.clone(), param.ty.clone());
     }

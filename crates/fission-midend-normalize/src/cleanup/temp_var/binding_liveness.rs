@@ -1,21 +1,24 @@
 use super::super::utils::{
     expr_has_side_effects, is_dead_local_clobber_name, is_trivial_temp_name,
 };
-use crate::HashSet;
-use crate::analysis::defuse::DefUseMap;
+use crate::analysis::defuse::DefUseRefMap;
 use crate::analysis::preservation::should_keep_unused_temp_binding;
 use crate::prelude::*;
+use crate::{HashMap, HashSet};
 
 pub fn prune_unused_temp_bindings(func: &mut PreHirFunction) -> bool {
+    if func.locals.is_empty() {
+        return false;
+    }
     // Built once for the whole function: this used to call
     // `count_uses_in_stmt_list` (a fresh full-body walk) per local binding,
     // making this O(locals * body size) on every one of the ~30 pipeline
     // stages that call this pass. A single whole-body use-count map makes
     // each binding's check O(1) instead.
-    let use_map = DefUseMap::build(&func.body);
+    let use_map = DefUseRefMap::build(&func.body);
     // Same reason, one predicate lower: `stmt_list_assigns_var_from_side_
     // effecting_expr` walked the whole body again for every binding.
-    let mut side_effect_assigned = std::collections::HashSet::new();
+    let mut side_effect_assigned = HashSet::default();
     collect_names_assigned_from_side_effecting_exprs(&func.body, &mut side_effect_assigned);
     let mut changed = false;
     func.locals.retain(|binding| {
@@ -95,7 +98,7 @@ fn is_prunable_unused_temp_binding(binding: &PreHirBinding) -> bool {
 /// was simply left behind one predicate lower.
 fn collect_names_assigned_from_side_effecting_exprs<'a>(
     stmts: &'a [PreHirStmt],
-    out: &mut std::collections::HashSet<&'a str>,
+    out: &mut HashSet<&'a str>,
 ) {
     for stmt in stmts {
         match stmt {
@@ -210,6 +213,13 @@ fn stmt_assigns_var_from_side_effecting_expr(stmt: &PreHirStmt, name: &str) -> b
 }
 
 pub fn prune_unused_dead_local_bindings(func: &mut PreHirFunction) -> bool {
+    if !func
+        .locals
+        .iter()
+        .any(|binding| is_dead_local_clobber_name(&binding.name))
+    {
+        return false;
+    }
     let param_names = func
         .params
         .iter()
@@ -217,10 +227,10 @@ pub fn prune_unused_dead_local_bindings(func: &mut PreHirFunction) -> bool {
         .collect::<HashSet<_>>();
     // Built once for the whole function rather than per-binding: same
     // rationale as `prune_unused_temp_bindings` above.
-    let use_map = DefUseMap::build(&func.body);
+    let use_count: HashMap<&str, usize> = DefUseRefMap::build_uses(&func.body);
     let mut changed = false;
     func.locals.retain(|binding| {
-        // LHS assigns do not count as "uses" in `use_map`, so a
+        // LHS assigns do not count as "uses" in `use_count`, so a
         // write-only stack home (`local_18 = param_3`) would previously drop its
         // binding while leaving the assign — undeclared identifier / compile_error
         // (`matrix_multiply`-class). Keep the binding whenever the name is still
@@ -229,12 +239,7 @@ pub fn prune_unused_dead_local_bindings(func: &mut PreHirFunction) -> bool {
             || param_names.contains(binding.name.as_str())
             || binding.name.starts_with("slot_")
             || matches!(binding.ty, NirType::Aggregate { .. })
-            || use_map
-                .use_count
-                .get(binding.name.as_str())
-                .copied()
-                .unwrap_or(0)
-                > 0
+            || use_count.get(binding.name.as_str()).copied().unwrap_or(0) > 0
             || binding
                 .initializer
                 .as_ref()

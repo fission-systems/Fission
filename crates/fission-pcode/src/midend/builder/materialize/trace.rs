@@ -820,7 +820,8 @@ impl<'a> PreviewBuilder<'a> {
             return;
         };
         let terminator_index = self.block_terminator_index(block);
-        let same_block_consumers = Self::collect_output_use_sites_in_block(block, op_idx, output);
+        let same_block_consumers =
+            self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
         let consumer_count = same_block_consumers.len();
         let first_consumer = same_block_consumers.first().copied();
         let first_consumer_stmt = first_consumer

@@ -8,7 +8,8 @@
 //! so HIR never ships a worse-than-NIR broken form from a bad pass interaction.
 
 use super::{HirExpr, HirFunction, HirLValue, HirStmt};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::HashSet as StdHashSet;
 
 /// One structural presentation violation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,7 +22,7 @@ pub(crate) struct PresentationViolation {
 pub(crate) fn check_hir_presentation_invariants(
     before: &HirFunction,
     after: &HirFunction,
-    globals: &HashSet<String>,
+    globals: &StdHashSet<String>,
 ) -> Result<(), Vec<PresentationViolation>> {
     let mut violations = Vec::new();
 
@@ -73,12 +74,13 @@ pub(crate) fn check_hir_presentation_invariants(
     // tree renders as a jump to nowhere -- always a regression regardless of
     // what the pre-polish tree looked like (unlike the "only flag increases"
     // checks above, there's no such thing as an acceptable dangling goto).
-    let mut goto_targets = HashSet::new();
+    let mut goto_targets = HashSet::default();
     collect_goto_targets_in_stmts(&after.body, &mut goto_targets);
-    let mut defined_labels = HashSet::new();
+    let mut defined_labels = HashSet::default();
     collect_label_defs_in_stmts(&after.body, &mut defined_labels);
-    let dangling: Vec<&String> = goto_targets.difference(&defined_labels).collect();
+    let mut dangling: Vec<&String> = goto_targets.difference(&defined_labels).collect();
     if !dangling.is_empty() {
+        dangling.sort();
         violations.push(PresentationViolation {
             code: "dangling_goto",
             detail: format!("goto target(s) with no matching label after polish: {dangling:?}"),
@@ -447,11 +449,11 @@ fn count_real_calls_in_expr(expr: &HirExpr) -> usize {
     }
 }
 
-fn count_loads_in_stmts(stmts: &[HirStmt], globals: &HashSet<String>) -> usize {
+fn count_loads_in_stmts(stmts: &[HirStmt], globals: &StdHashSet<String>) -> usize {
     stmts.iter().map(|s| count_loads_in_stmt(s, globals)).sum()
 }
 
-fn count_loads_in_stmt(stmt: &HirStmt, globals: &HashSet<String>) -> usize {
+fn count_loads_in_stmt(stmt: &HirStmt, globals: &StdHashSet<String>) -> usize {
     match stmt {
         HirStmt::Assign { rhs, .. } => count_loads_in_expr(rhs, globals),
         HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) => count_loads_in_expr(e, globals),
@@ -499,7 +501,7 @@ fn count_loads_in_stmt(stmt: &HirStmt, globals: &HashSet<String>) -> usize {
     }
 }
 
-fn count_loads_in_expr(expr: &HirExpr, globals: &HashSet<String>) -> usize {
+fn count_loads_in_expr(expr: &HirExpr, globals: &StdHashSet<String>) -> usize {
     match expr {
         HirExpr::Load { ptr, .. } => 1 + count_loads_in_expr(ptr, globals),
         HirExpr::Unary { expr, .. } | HirExpr::Cast { expr, .. } => {
@@ -541,14 +543,14 @@ fn body_effectively_empty(stmts: &[HirStmt]) -> bool {
 
 fn undef_local_uses(func: &HirFunction) -> HashSet<String> {
     let formals: HashSet<&str> = func.params.iter().map(|b| b.name.as_str()).collect();
-    let mut defs = HashMap::new();
+    let mut defs = HashMap::default();
     count_var_defs_in_stmts(&func.body, &mut defs);
     for local in &func.locals {
         if local.initializer.is_some() {
             *defs.entry(local.name.clone()).or_default() += 1;
         }
     }
-    let mut used = HashSet::new();
+    let mut used = HashSet::default();
     collect_var_uses_in_stmts(&func.body, &mut used);
     for binding in func.params.iter().chain(func.locals.iter()) {
         if let Some(initializer) = &binding.initializer {
@@ -650,7 +652,8 @@ mod tests {
             return_type: int_ty(32, true),
             ..Default::default()
         };
-        let err = check_hir_presentation_invariants(&before, &after, &HashSet::new()).unwrap_err();
+        let err =
+            check_hir_presentation_invariants(&before, &after, &StdHashSet::new()).unwrap_err();
         assert!(
             err.iter().any(|v| v.code == "use_without_def"),
             "expected use_without_def, got {err:?}"
@@ -671,7 +674,7 @@ mod tests {
             ..Default::default()
         };
         let after = before.clone();
-        assert!(check_hir_presentation_invariants(&before, &after, &HashSet::new()).is_ok());
+        assert!(check_hir_presentation_invariants(&before, &after, &StdHashSet::new()).is_ok());
     }
 
     #[test]
@@ -713,7 +716,8 @@ mod tests {
             return_type: int_ty(32, true),
             ..Default::default()
         };
-        let err = check_hir_presentation_invariants(&before, &after, &HashSet::new()).unwrap_err();
+        let err =
+            check_hir_presentation_invariants(&before, &after, &StdHashSet::new()).unwrap_err();
         assert!(
             err.iter().any(|v| v.code == "call_count_increased"),
             "expected call_count_increased, got {err:?}"
@@ -745,12 +749,12 @@ mod tests {
             return_type: int_ty(32, true),
             ..Default::default()
         };
-        assert!(check_hir_presentation_invariants(&before, &before, &HashSet::new()).is_ok());
+        assert!(check_hir_presentation_invariants(&before, &before, &StdHashSet::new()).is_ok());
 
         let mut after_broken = before.clone();
         after_broken.params[0].name = "ptr".into();
-        let err =
-            check_hir_presentation_invariants(&before, &after_broken, &HashSet::new()).unwrap_err();
+        let err = check_hir_presentation_invariants(&before, &after_broken, &StdHashSet::new())
+            .unwrap_err();
         assert!(
             err.iter()
                 .any(|v| v.code == "use_without_def" && v.detail.contains("param_1")),
@@ -762,6 +766,6 @@ mod tests {
             base: Box::new(HirExpr::Var("ptr".into())),
             offset: 1,
         });
-        assert!(check_hir_presentation_invariants(&before, &before, &HashSet::new()).is_ok());
+        assert!(check_hir_presentation_invariants(&before, &before, &StdHashSet::new()).is_ok());
     }
 }

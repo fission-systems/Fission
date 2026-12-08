@@ -347,6 +347,7 @@ pub(crate) fn validate_scalar_ssa_report(
 #[derive(Debug)]
 struct Dominance {
     reachable: BTreeSet<usize>,
+    reachable_mask: Vec<bool>,
     /// True when block 0 has at least one reachable CFG predecessor (in which
     /// case the caller enters block 0 along the virtual `SSA_ENTRY_PREDECESSOR`
     /// edge in addition to its CFG predecessors).
@@ -514,6 +515,7 @@ impl Dominance {
         }
 
         Self {
+            reachable_mask: (0..block_count).map(|b| reachable.contains(&b)).collect(),
             reachable,
             entry_has_predecessors,
             idom,
@@ -522,8 +524,13 @@ impl Dominance {
         }
     }
 
+    #[inline]
+    fn is_reachable(&self, block: usize) -> bool {
+        self.reachable_mask.get(block).copied().unwrap_or(false)
+    }
+
     fn dominates(&self, definition: usize, use_block: usize) -> bool {
-        if !self.reachable.contains(&use_block) {
+        if !self.is_reachable(use_block) {
             return false;
         }
         let mut cur = use_block;
@@ -571,6 +578,8 @@ fn guarded_scalar_range(varnode: &Varnode) -> Option<ScalarRange> {
 struct StorageLayout {
     guards: BTreeMap<u64, SsaAddressSpaceGuard>,
     partitions: BTreeMap<u64, Vec<SsaStorageKey>>,
+    partition_base: BTreeMap<u64, usize>,
+    storage_list: Vec<SsaStorageKey>,
 }
 
 impl StorageLayout {
@@ -595,13 +604,11 @@ impl StorageLayout {
         }
 
         let mut layout = Self::default();
+        let mut boundaries: Vec<u64> = Vec::new();
+        let mut covered_ranges: Vec<(u64, u64)> = Vec::new();
         for (space_id, (kind, mut space_ranges)) in ranges {
             space_ranges.sort_unstable();
-            let observed_start = space_ranges
-                .iter()
-                .map(|(start, _)| *start)
-                .min()
-                .expect("space has a range");
+            let observed_start = space_ranges[0].0;
             let observed_end_exclusive = space_ranges
                 .iter()
                 .map(|(_, end)| *end)
@@ -616,13 +623,16 @@ impl StorageLayout {
                 },
             );
 
-            let mut boundaries = BTreeSet::new();
+            boundaries.clear();
+            boundaries.reserve(space_ranges.len() * 2);
             for &(start, end) in &space_ranges {
-                boundaries.insert(start);
-                boundaries.insert(end);
+                boundaries.push(start);
+                boundaries.push(end);
             }
-            let boundaries = boundaries.into_iter().collect::<Vec<_>>();
-            let mut covered_ranges: Vec<(u64, u64)> = Vec::new();
+            boundaries.sort_unstable();
+            boundaries.dedup();
+
+            covered_ranges.clear();
             for &(start, end) in &space_ranges {
                 if let Some((_, covered_end)) = covered_ranges.last_mut()
                     && start <= *covered_end
@@ -632,6 +642,7 @@ impl StorageLayout {
                     covered_ranges.push((start, end));
                 }
             }
+            let base_idx = layout.storage_list.len();
             let mut partitions = Vec::new();
             let mut covered_index = 0;
             for boundary_pair in boundaries.windows(2) {
@@ -650,44 +661,75 @@ impl StorageLayout {
                 }
                 let size = u32::try_from(end - start)
                     .expect("partition is bounded by an observed u32-sized varnode");
-                partitions.push(SsaStorageKey {
+                let key = SsaStorageKey {
                     space_id,
                     offset: start,
                     size,
-                });
+                };
+                partitions.push(key);
+                layout.storage_list.push(key);
             }
+            layout.partition_base.insert(space_id, base_idx);
             layout.partitions.insert(space_id, partitions);
         }
         layout
     }
 
     fn storages(&self) -> impl Iterator<Item = SsaStorageKey> + '_ {
-        self.partitions.values().flatten().copied()
+        self.storage_list.iter().copied()
+    }
+
+    #[inline]
+    fn storage_count(&self) -> usize {
+        self.storage_list.len()
+    }
+
+    #[inline]
+    fn storage_index(&self, storage: SsaStorageKey) -> usize {
+        let base = self.partition_base[&storage.space_id];
+        let partitions = &self.partitions[&storage.space_id];
+        let pos = partitions
+            .binary_search(&storage)
+            .expect("eligible storage exists in layout");
+        base + pos
+    }
+
+    #[inline]
+    fn for_each_access_piece(
+        &self,
+        varnode: &Varnode,
+        mut f: impl FnMut(u32, SsaStorageKey, usize),
+    ) -> usize {
+        let Some(range) = guarded_scalar_range(varnode) else {
+            return 0;
+        };
+        let Some(partitions) = self.partitions.get(&range.space_id) else {
+            return 0;
+        };
+        let base = self.partition_base[&range.space_id];
+        let start_index = partitions.partition_point(|storage| storage.offset < range.start);
+        let mut count = 0usize;
+        for (rel_idx, storage) in partitions[start_index..].iter().enumerate() {
+            if storage.offset >= range.end_exclusive {
+                break;
+            }
+            let end = storage.offset + u64::from(storage.size);
+            if range.start <= storage.offset && end <= range.end_exclusive {
+                let byte_offset = u32::try_from(storage.offset - range.start)
+                    .expect("piece lies within a u32-sized varnode");
+                f(byte_offset, *storage, base + start_index + rel_idx);
+                count += 1;
+            }
+        }
+        count
     }
 
     fn access_pieces(&self, varnode: &Varnode) -> Vec<(u32, SsaStorageKey)> {
-        let Some(range) = guarded_scalar_range(varnode) else {
-            return Vec::new();
-        };
-        let Some(partitions) = self.partitions.get(&range.space_id) else {
-            return Vec::new();
-        };
-        let start_index = partitions.partition_point(|storage| storage.offset < range.start);
-        partitions[start_index..]
-            .iter()
-            .take_while(|storage| storage.offset < range.end_exclusive)
-            .filter(|storage| {
-                let end = storage.offset + u64::from(storage.size);
-                range.start <= storage.offset && end <= range.end_exclusive
-            })
-            .map(|storage| {
-                (
-                    u32::try_from(storage.offset - range.start)
-                        .expect("piece lies within a u32-sized varnode"),
-                    *storage,
-                )
-            })
-            .collect()
+        let mut out = Vec::new();
+        self.for_each_access_piece(varnode, |byte_offset, storage, _| {
+            out.push((byte_offset, storage));
+        });
+        out
     }
 }
 
@@ -750,16 +792,21 @@ pub(super) fn build_scalar_ssa_with_dominators(
     }
 
     let layout = StorageLayout::build(pcode, &dominance.reachable);
-    let mut definition_blocks: BTreeMap<SsaStorageKey, BTreeSet<usize>> = BTreeMap::new();
+    let block_count = pcode.blocks.len();
+    let storage_count = layout.storage_count();
+    let mut definition_blocks: Vec<Vec<usize>> = vec![Vec::new(); storage_count];
     for &block in &dominance.reachable {
         let Some(pcode_block) = pcode.blocks.get(block) else {
             continue;
         };
         for op in &pcode_block.ops {
             if let Some(output) = op.output.as_ref() {
-                for (_, storage) in layout.access_pieces(output) {
-                    definition_blocks.entry(storage).or_default().insert(block);
-                }
+                layout.for_each_access_piece(output, |_, _, storage_idx| {
+                    let blocks = &mut definition_blocks[storage_idx];
+                    if blocks.last() != Some(&block) {
+                        blocks.push(block);
+                    }
+                });
             }
         }
     }
@@ -768,23 +815,46 @@ pub(super) fn build_scalar_ssa_with_dominators(
     // 0 (which has `frontier == {}`), so read-only inputs never seed spurious
     // block-0 phis while loop-modified storages still receive a phi at block 0.
     if !dominance.entry_has_predecessors {
-        for storage in layout.storages() {
-            definition_blocks.entry(storage).or_default().insert(0);
+        for blocks in &mut definition_blocks {
+            if blocks.first() != Some(&0) {
+                blocks.insert(0, 0);
+            }
         }
     }
 
-    let mut phi_plan: BTreeMap<usize, BTreeSet<SsaStorageKey>> = BTreeMap::new();
-    for (&storage, defining_blocks) in &definition_blocks {
-        let mut work = defining_blocks.clone();
-        let mut placed = BTreeSet::new();
-        while let Some(block) = work.pop_first() {
+    let mut phi_plan: BTreeMap<usize, Vec<(SsaStorageKey, usize)>> = BTreeMap::new();
+    let mut work: Vec<usize> = Vec::new();
+    let mut def_gen = vec![0u32; block_count];
+    let mut placed_gen = vec![0u32; block_count];
+    let mut idf_gen = 0u32;
+    for (storage_idx, &storage) in layout.storage_list.iter().enumerate() {
+        let defining = &definition_blocks[storage_idx];
+        if defining.is_empty() {
+            continue;
+        }
+        idf_gen = idf_gen.wrapping_add(1);
+        if idf_gen == 0 {
+            def_gen.fill(0);
+            placed_gen.fill(0);
+            idf_gen = 1;
+        }
+        work.clear();
+        for &b in defining {
+            def_gen[b] = idf_gen;
+            work.push(b);
+        }
+        while let Some(block) = work.pop() {
             for &frontier_block in &dominance.frontier[block] {
-                if !placed.insert(frontier_block) {
+                if placed_gen[frontier_block] == idf_gen {
                     continue;
                 }
-                phi_plan.entry(frontier_block).or_default().insert(storage);
-                if !defining_blocks.contains(&frontier_block) {
-                    work.insert(frontier_block);
+                placed_gen[frontier_block] = idf_gen;
+                phi_plan
+                    .entry(frontier_block)
+                    .or_default()
+                    .push((storage, storage_idx));
+                if def_gen[frontier_block] != idf_gen {
+                    work.push(frontier_block);
                 }
             }
         }
@@ -794,16 +864,16 @@ pub(super) fn build_scalar_ssa_with_dominators(
         address_spaces: layout.guards.clone(),
         ..NirScalarSsa::default()
     };
-    let mut stacks: BTreeMap<SsaStorageKey, Vec<SsaValueId>> = BTreeMap::new();
-    for storage in layout.storages() {
+    let mut stacks: Vec<Vec<SsaValueId>> = Vec::with_capacity(storage_count);
+    for &storage in &layout.storage_list {
         let input = allocate_value(&mut ssa, storage, SsaValueDefinition::Input);
         ssa.inputs.insert(storage, input);
-        stacks.insert(storage, vec![input]);
+        stacks.push(vec![input]);
     }
 
-    let mut phi_outputs = BTreeMap::new();
+    let mut phi_outputs = rustc_hash::FxHashMap::<(usize, usize), SsaValueId>::default();
     for (&block, block_storages) in &phi_plan {
-        for &storage in block_storages {
+        for &(storage, storage_idx) in block_storages {
             let output = allocate_value(
                 &mut ssa,
                 storage,
@@ -811,7 +881,7 @@ pub(super) fn build_scalar_ssa_with_dominators(
                     block: block as u32,
                 },
             );
-            phi_outputs.insert((block, storage), output);
+            phi_outputs.insert((block, storage_idx), output);
         }
     }
 
@@ -823,34 +893,32 @@ pub(super) fn build_scalar_ssa_with_dominators(
             let Some(output_varnode) = op.output.as_ref() else {
                 continue;
             };
-            let output_storages = layout.access_pieces(output_varnode);
-            if output_storages.is_empty() {
-                continue;
-            }
             let site = SsaOpSite {
                 block: block as u32,
                 op: op_index as u32,
             };
-            let mut pieces = Vec::with_capacity(output_storages.len());
-            for (byte_offset, storage) in output_storages {
+            let mut pieces = Vec::new();
+            layout.for_each_access_piece(output_varnode, |byte_offset, storage, _| {
                 let output = allocate_value(&mut ssa, storage, SsaValueDefinition::Operation(site));
                 pieces.push(SsaAccessPiece {
                     byte_offset,
                     value: output,
                 });
+            });
+            if !pieces.is_empty() {
+                ssa.operation_outputs.insert(site, pieces);
             }
-            ssa.operation_outputs.insert(site, pieces);
         }
     }
 
-    let mut phi_operands: BTreeMap<(usize, SsaStorageKey), Vec<SsaPhiOperand>> = BTreeMap::new();
+    let mut phi_operands = rustc_hash::FxHashMap::<(usize, usize), Vec<SsaPhiOperand>>::default();
     if dominance.entry_has_predecessors
         && let Some(entry_storages) = phi_plan.get(&0)
     {
-        for &storage in entry_storages {
+        for &(storage, storage_idx) in entry_storages {
             let input = ssa.inputs[&storage];
             phi_operands
-                .entry((0, storage))
+                .entry((0, storage_idx))
                 .or_default()
                 .push(SsaPhiOperand {
                     predecessor: SSA_ENTRY_PREDECESSOR,
@@ -873,12 +941,14 @@ pub(super) fn build_scalar_ssa_with_dominators(
 
     for (block, block_storages) in phi_plan {
         let mut phis = Vec::with_capacity(block_storages.len());
-        for storage in block_storages {
-            let mut operands = phi_operands.remove(&(block, storage)).unwrap_or_default();
+        for (storage, storage_idx) in block_storages {
+            let mut operands = phi_operands
+                .remove(&(block, storage_idx))
+                .unwrap_or_default();
             operands.sort_unstable_by_key(|operand| operand.predecessor);
             phis.push(NirPhiNode {
                 storage,
-                output: phi_outputs[&(block, storage)],
+                output: phi_outputs[&(block, storage_idx)],
                 operands,
             });
         }
@@ -914,60 +984,61 @@ fn rename_block(
     successors: &[Vec<usize>],
     dominance: &Dominance,
     layout: &StorageLayout,
-    phi_plan: &BTreeMap<usize, BTreeSet<SsaStorageKey>>,
-    phi_outputs: &BTreeMap<(usize, SsaStorageKey), SsaValueId>,
-    stacks: &mut BTreeMap<SsaStorageKey, Vec<SsaValueId>>,
+    phi_plan: &BTreeMap<usize, Vec<(SsaStorageKey, usize)>>,
+    phi_outputs: &rustc_hash::FxHashMap<(usize, usize), SsaValueId>,
+    stacks: &mut Vec<Vec<SsaValueId>>,
     ssa: &mut NirScalarSsa,
-    phi_operands: &mut BTreeMap<(usize, SsaStorageKey), Vec<SsaPhiOperand>>,
+    phi_operands: &mut rustc_hash::FxHashMap<(usize, usize), Vec<SsaPhiOperand>>,
 ) {
     let mut pushed = Vec::new();
     if let Some(block_storages) = phi_plan.get(&block) {
-        for &storage in block_storages {
-            stacks
-                .get_mut(&storage)
-                .expect("phi storage has an input value")
-                .push(phi_outputs[&(block, storage)]);
-            pushed.push(storage);
+        for &(_storage, storage_idx) in block_storages {
+            stacks[storage_idx].push(phi_outputs[&(block, storage_idx)]);
+            pushed.push(storage_idx);
         }
     }
 
     if let Some(pcode_block) = pcode.blocks.get(block) {
+        let NirScalarSsa {
+            values,
+            operation_outputs,
+            operation_inputs,
+            ..
+        } = ssa;
         for (op_index, op) in pcode_block.ops.iter().enumerate() {
             for (input_index, input) in op.inputs.iter().enumerate() {
-                let input_storages = layout.access_pieces(input);
-                if input_storages.is_empty() {
-                    continue;
-                }
-                let mut pieces = Vec::with_capacity(input_storages.len());
-                for (byte_offset, storage) in input_storages {
-                    let value = *stacks
-                        .get(&storage)
-                        .and_then(|stack| stack.last())
+                let mut pieces = Vec::new();
+                layout.for_each_access_piece(input, |byte_offset, _storage, storage_idx| {
+                    let value = *stacks[storage_idx]
+                        .last()
                         .expect("eligible storage has an input value");
                     pieces.push(SsaAccessPiece { byte_offset, value });
+                });
+                if !pieces.is_empty() {
+                    operation_inputs.insert(
+                        SsaUseSite {
+                            block: block as u32,
+                            op: op_index as u32,
+                            input: input_index as u32,
+                        },
+                        pieces,
+                    );
                 }
-                ssa.operation_inputs.insert(
-                    SsaUseSite {
-                        block: block as u32,
-                        op: op_index as u32,
-                        input: input_index as u32,
-                    },
-                    pieces,
-                );
             }
 
             let site = SsaOpSite {
                 block: block as u32,
                 op: op_index as u32,
             };
-            if let Some(outputs) = ssa.operation_outputs.get(&site).cloned() {
+            if let Some(outputs) = operation_outputs.get(&site) {
                 for piece in outputs {
-                    let storage = ssa.value(piece.value).expect("allocated output").storage;
-                    stacks
-                        .get_mut(&storage)
-                        .expect("output storage has an input value")
-                        .push(piece.value);
-                    pushed.push(storage);
+                    let storage = values
+                        .get(piece.value.0 as usize)
+                        .expect("allocated output")
+                        .storage;
+                    let storage_idx = layout.storage_index(storage);
+                    stacks[storage_idx].push(piece.value);
+                    pushed.push(storage_idx);
                 }
             }
         }
@@ -977,13 +1048,12 @@ fn rename_block(
         let Some(successor_storages) = phi_plan.get(&successor) else {
             continue;
         };
-        for &storage in successor_storages {
-            let value = *stacks
-                .get(&storage)
-                .and_then(|stack| stack.last())
+        for &(_storage, storage_idx) in successor_storages {
+            let value = *stacks[storage_idx]
+                .last()
                 .expect("phi storage has a reaching value");
             phi_operands
-                .entry((successor, storage))
+                .entry((successor, storage_idx))
                 .or_default()
                 .push(SsaPhiOperand {
                     predecessor: block as u32,
@@ -1007,11 +1077,8 @@ fn rename_block(
         );
     }
 
-    for storage in pushed.into_iter().rev() {
-        let popped = stacks
-            .get_mut(&storage)
-            .expect("pushed storage remains present")
-            .pop();
+    for storage_idx in pushed.into_iter().rev() {
+        let popped = stacks[storage_idx].pop();
         debug_assert!(popped.is_some());
     }
 }
@@ -1544,17 +1611,18 @@ fn build_out_of_ssa_facts(
     // Covers must exist before phi congruence can be interference-checked
     // (moved ahead of where the adjacent Copy/Cast merge below already
     // needed them) -- see `coalesce_phi_congruence_class`.
-    let uses = collect_value_uses(ssa);
+    let uses = collect_value_uses_dense(ssa);
+    let mut cover_scratch = CoverScratch::new(pcode.blocks.len());
     let value_covers = (0..ssa.values.len())
         .map(|index| {
-            build_value_cover(
+            build_value_cover_with_scratch(
                 pcode,
                 ssa,
                 SsaValueId(index as u32),
-                uses.get(&SsaValueId(index as u32))
-                    .map_or(&[], Vec::as_slice),
+                &uses[index],
                 predecessors,
                 dominance,
+                &mut cover_scratch,
             )
         })
         .collect::<Vec<_>>();
@@ -1641,16 +1709,18 @@ fn build_out_of_ssa_facts(
         }
     }
 
-    let mut grouped = BTreeMap::<usize, Vec<SsaValueId>>::new();
+    let mut root_to_group = vec![u32::MAX; ssa.values.len()];
+    let mut member_groups: Vec<Vec<SsaValueId>> = Vec::new();
     for index in 0..ssa.values.len() {
         let root = find_root(&mut parents, index);
-        grouped
-            .entry(root)
-            .or_default()
-            .push(SsaValueId(index as u32));
+        let group_slot = &mut root_to_group[root];
+        if *group_slot == u32::MAX {
+            *group_slot = member_groups.len() as u32;
+            member_groups.push(vec![SsaValueId(index as u32)]);
+        } else {
+            member_groups[*group_slot as usize].push(SsaValueId(index as u32));
+        }
     }
-    let mut member_groups = grouped.into_values().collect::<Vec<_>>();
-    member_groups.sort_unstable_by_key(|members| members[0]);
 
     let reachability = guard_reachability(ssa, successors);
     // Collected once, not re-walked per congruence class. `dynamic_guards` is
@@ -1682,12 +1752,7 @@ fn build_out_of_ssa_facts(
         storage_family.sort_unstable();
         storage_family.dedup();
         for member in &members {
-            guard_crossing.mark(
-                ssa,
-                *member,
-                uses.get(member).map_or(&[], Vec::as_slice),
-                &mut crossing_marks,
-            );
+            guard_crossing.mark(ssa, *member, &uses[member.0 as usize], &mut crossing_marks);
         }
         let crossing_guards: Vec<SsaOpSite> = crossing_marks.drain_into_guards(&guards);
         debug_assert_eq!(
@@ -1701,7 +1766,7 @@ fn build_out_of_ssa_facts(
                             dominance,
                             *member,
                             *guard,
-                            uses.get(member).map_or(&[], Vec::as_slice),
+                            &uses[member.0 as usize],
                             reachable,
                         )
                     })
@@ -1819,12 +1884,64 @@ fn merge_covers(cover: impl IntoIterator<Item = SsaCoverBlock>) -> Vec<SsaCoverB
         .collect()
 }
 
+struct CoverScratch {
+    visited_gen: Vec<(u32, u32)>,
+    epoch: u32,
+    queue: VecDeque<(u32, u32)>,
+    cover: Vec<SsaCoverBlock>,
+}
+
+impl CoverScratch {
+    fn new(block_count: usize) -> Self {
+        Self {
+            visited_gen: vec![(0, 0); block_count],
+            epoch: 0,
+            queue: VecDeque::new(),
+            cover: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn begin(&mut self, block_count: usize) -> u32 {
+        if self.visited_gen.len() < block_count {
+            self.visited_gen.resize(block_count, (0, 0));
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.visited_gen.fill((0, 0));
+            self.epoch = 1;
+        }
+        self.queue.clear();
+        self.cover.clear();
+        self.epoch
+    }
+}
+
 fn collect_value_cover(
     definition: SsaValueDefinition,
     use_spans: impl IntoIterator<Item = (u32, u32)>,
     block_end: impl Fn(u32) -> u32,
     predecessors: &[Vec<usize>],
     dominance: &Dominance,
+) -> Vec<SsaCoverBlock> {
+    let mut scratch = CoverScratch::new(predecessors.len());
+    collect_value_cover_with_scratch(
+        definition,
+        use_spans,
+        block_end,
+        predecessors,
+        dominance,
+        &mut scratch,
+    )
+}
+
+fn collect_value_cover_with_scratch(
+    definition: SsaValueDefinition,
+    use_spans: impl IntoIterator<Item = (u32, u32)>,
+    block_end: impl Fn(u32) -> u32,
+    predecessors: &[Vec<usize>],
+    dominance: &Dominance,
+    scratch: &mut CoverScratch,
 ) -> Vec<SsaCoverBlock> {
     let (definition_block, definition_start) = match definition {
         SsaValueDefinition::Input => {
@@ -1839,8 +1956,8 @@ fn collect_value_cover(
             (site.block, site.op.saturating_mul(2).saturating_add(2))
         }
     };
-    let mut use_spans = use_spans.into_iter().peekable();
-    if use_spans.peek().is_none() {
+    let mut uses_iter = use_spans.into_iter();
+    let Some(first) = uses_iter.next() else {
         if definition_block == SSA_ENTRY_PREDECESSOR {
             return Vec::new();
         }
@@ -1849,62 +1966,98 @@ fn collect_value_cover(
             start: definition_start,
             end_exclusive: definition_start.saturating_add(1),
         }];
-    }
-    let is_input = matches!(definition, SsaValueDefinition::Input);
-    let mut cover = Vec::new();
-    for (use_block, use_end) in use_spans {
-        if use_block == SSA_ENTRY_PREDECESSOR {
+    };
+
+    let mut same_block_max_end: Option<u32> = None;
+    let mut overflow_span: Option<(u32, u32)> = None;
+    for span in std::iter::once(first).chain(uses_iter.by_ref()) {
+        if span.0 == SSA_ENTRY_PREDECESSOR {
             continue;
         }
-        let mut queue = VecDeque::from([(use_block, use_end)]);
-        // Track the widest `end` visited per block rather than a bare bool set:
-        // a loop back-edge re-entry can reach the same block with a larger
-        // `end` (`block_end(B) > use_end`) that extends live-range interference.
-        let mut visited_max_end: BTreeMap<u32, u32> = BTreeMap::new();
-        while let Some((block, end)) = queue.pop_front() {
-            let first_visit = match visited_max_end.get(&block) {
-                None => true,
-                Some(&prev_max) if end > prev_max => false,
-                Some(_) => continue,
-            };
-            visited_max_end.insert(block, end);
-            if block == definition_block {
-                if definition_start < end {
-                    cover.push(SsaCoverBlock {
-                        block,
-                        start: definition_start,
-                        end_exclusive: end,
-                    });
-                }
-                continue;
-            }
-            let definition_can_reach = dominance.reachable.contains(&(block as usize))
-                && (is_input || dominance.dominates(definition_block as usize, block as usize));
-            if !definition_can_reach {
-                continue;
-            }
-            cover.push(SsaCoverBlock {
-                block,
-                start: 0,
+        if span.0 == definition_block {
+            same_block_max_end = Some(same_block_max_end.map_or(span.1, |m| m.max(span.1)));
+        } else {
+            overflow_span = Some(span);
+            break;
+        }
+    }
+    let Some(first_other) = overflow_span else {
+        return match same_block_max_end {
+            Some(end) if definition_start < end => vec![SsaCoverBlock {
+                block: definition_block,
+                start: definition_start,
                 end_exclusive: end,
-            });
-            if first_visit {
-                for &predecessor in predecessors.get(block as usize).into_iter().flatten() {
-                    queue.push_back((predecessor as u32, block_end(predecessor as u32)));
-                }
+            }],
+            _ => Vec::new(),
+        };
+    };
+
+    let epoch = scratch.begin(predecessors.len());
+    if let Some(end) = same_block_max_end {
+        scratch.queue.push_back((definition_block, end));
+    }
+    scratch.queue.push_back(first_other);
+    for (use_block, use_end) in uses_iter {
+        if use_block != SSA_ENTRY_PREDECESSOR {
+            scratch.queue.push_back((use_block, use_end));
+        }
+    }
+
+    let is_input = matches!(definition, SsaValueDefinition::Input);
+    while let Some((block, end)) = scratch.queue.pop_front() {
+        let block_usize = block as usize;
+        let first_visit = if let Some(slot) = scratch.visited_gen.get_mut(block_usize) {
+            if slot.0 != epoch {
+                *slot = (epoch, end);
+                true
+            } else if end > slot.1 {
+                slot.1 = end;
+                false
+            } else {
+                continue;
+            }
+        } else {
+            false
+        };
+        if block == definition_block {
+            if definition_start < end {
+                scratch.cover.push(SsaCoverBlock {
+                    block,
+                    start: definition_start,
+                    end_exclusive: end,
+                });
+            }
+            continue;
+        }
+        let definition_can_reach = dominance.is_reachable(block_usize)
+            && (is_input || dominance.dominates(definition_block as usize, block_usize));
+        if !definition_can_reach {
+            continue;
+        }
+        scratch.cover.push(SsaCoverBlock {
+            block,
+            start: 0,
+            end_exclusive: end,
+        });
+        if first_visit {
+            for &predecessor in predecessors.get(block_usize).into_iter().flatten() {
+                scratch
+                    .queue
+                    .push_back((predecessor as u32, block_end(predecessor as u32)));
             }
         }
     }
-    merge_covers(cover)
+    merge_covers(scratch.cover.drain(..))
 }
 
-fn build_value_cover(
+fn build_value_cover_with_scratch(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     value_id: SsaValueId,
     uses: &[ValueUsePoint],
     predecessors: &[Vec<usize>],
     dominance: &Dominance,
+    scratch: &mut CoverScratch,
 ) -> Vec<SsaCoverBlock> {
     let value = ssa.value(value_id).expect("known value");
     let block_end = |block: u32| {
@@ -1919,7 +2072,35 @@ fn build_value_cover(
         );
         (use_point.block, end)
     });
-    collect_value_cover(value.definition, spans, block_end, predecessors, dominance)
+    collect_value_cover_with_scratch(
+        value.definition,
+        spans,
+        block_end,
+        predecessors,
+        dominance,
+        scratch,
+    )
+}
+
+#[cfg(test)]
+fn build_value_cover(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    value_id: SsaValueId,
+    uses: &[ValueUsePoint],
+    predecessors: &[Vec<usize>],
+    dominance: &Dominance,
+) -> Vec<SsaCoverBlock> {
+    let mut scratch = CoverScratch::new(predecessors.len());
+    build_value_cover_with_scratch(
+        pcode,
+        ssa,
+        value_id,
+        uses,
+        predecessors,
+        dominance,
+        &mut scratch,
+    )
 }
 
 /// The live cover of every SSA value, dense by `SsaValueId`, exactly as the
@@ -1936,17 +2117,18 @@ pub(super) fn scalar_ssa_value_covers(
     predecessors: &[Vec<usize>],
 ) -> Vec<Vec<SsaCoverBlock>> {
     let dominance = Dominance::analyze(successors, predecessors);
-    let uses = collect_value_uses(ssa);
+    let uses = collect_value_uses_dense(ssa);
+    let mut scratch = CoverScratch::new(pcode.blocks.len());
     (0..ssa.values.len())
         .map(|index| {
-            let value = SsaValueId(index as u32);
-            build_value_cover(
+            build_value_cover_with_scratch(
                 pcode,
                 ssa,
-                value,
-                uses.get(&value).map_or(&[], Vec::as_slice),
+                SsaValueId(index as u32),
+                &uses[index],
                 predecessors,
                 &dominance,
+                &mut scratch,
             )
         })
         .collect()
@@ -1967,18 +2149,20 @@ pub(super) fn scalar_ssa_value_covers_of(
         return BTreeMap::new();
     }
     let dominance = Dominance::analyze(successors, predecessors);
-    let uses = collect_value_uses_where(ssa, phi_is_read);
+    let uses = collect_value_uses_dense_where(ssa, phi_is_read);
+    let mut scratch = CoverScratch::new(pcode.blocks.len());
     values
         .iter()
         .filter(|value| (value.0 as usize) < ssa.values.len())
         .map(|&value| {
-            let cover = build_value_cover(
+            let cover = build_value_cover_with_scratch(
                 pcode,
                 ssa,
                 value,
-                uses.get(&value).map_or(&[], Vec::as_slice),
+                &uses[value.0 as usize],
                 predecessors,
                 &dominance,
+                &mut scratch,
             );
             (value, cover)
         })
@@ -2037,10 +2221,12 @@ struct ValueUsePoint {
     op: Option<u32>,
 }
 
+#[cfg(test)]
 fn collect_value_uses(ssa: &NirScalarSsa) -> BTreeMap<SsaValueId, Vec<ValueUsePoint>> {
     collect_value_uses_where(ssa, &|_| true)
 }
 
+#[cfg(test)]
 fn collect_value_uses_where(
     ssa: &NirScalarSsa,
     phi_is_read: &dyn Fn(SsaValueId) -> bool,
@@ -2061,6 +2247,40 @@ fn collect_value_uses_where(
                     block: operand.predecessor,
                     op: None,
                 });
+            }
+        }
+    }
+    uses
+}
+
+fn collect_value_uses_dense(ssa: &NirScalarSsa) -> Vec<Vec<ValueUsePoint>> {
+    collect_value_uses_dense_where(ssa, &|_| true)
+}
+
+fn collect_value_uses_dense_where(
+    ssa: &NirScalarSsa,
+    phi_is_read: &dyn Fn(SsaValueId) -> bool,
+) -> Vec<Vec<ValueUsePoint>> {
+    let mut uses = vec![Vec::new(); ssa.values.len()];
+    for (site, pieces) in &ssa.operation_inputs {
+        for piece in pieces {
+            if let Some(list) = uses.get_mut(piece.value.0 as usize) {
+                list.push(ValueUsePoint {
+                    block: site.block,
+                    op: Some(site.op),
+                });
+            }
+        }
+    }
+    for phis in ssa.phis.values() {
+        for phi in phis.iter().filter(|phi| phi_is_read(phi.output)) {
+            for operand in &phi.operands {
+                if let Some(list) = uses.get_mut(operand.value.0 as usize) {
+                    list.push(ValueUsePoint {
+                        block: operand.predecessor,
+                        op: None,
+                    });
+                }
             }
         }
     }
@@ -2097,24 +2317,40 @@ fn build_memory_out_of_ssa_facts(
 
     let uses = collect_memory_value_uses(ssa);
     let empty_uses: Vec<MemoryValueUsePoint> = Vec::new();
+    let mut cover_scratch = CoverScratch::new(pcode.blocks.len());
     let covers: Vec<Vec<SsaCoverBlock>> = ssa
         .memory_values
         .iter()
         .map(|value| {
             let value_uses = uses.get(&value.id).unwrap_or(&empty_uses);
-            build_memory_value_cover(pcode, ssa, value.id, value_uses, predecessors, dominance)
+            build_memory_value_cover_with_scratch(
+                pcode,
+                ssa,
+                value.id,
+                value_uses,
+                predecessors,
+                dominance,
+                &mut cover_scratch,
+            )
         })
         .collect();
 
-    let mut member_groups = BTreeMap::<usize, Vec<usize>>::new();
+    let mut root_to_group = vec![u32::MAX; ssa.memory_values.len()];
+    let mut member_groups: Vec<Vec<usize>> = Vec::new();
     for index in 0..ssa.memory_values.len() {
         let root = find_root(&mut parents, index);
-        member_groups.entry(root).or_default().push(index);
+        let group_slot = &mut root_to_group[root];
+        if *group_slot == u32::MAX {
+            *group_slot = member_groups.len() as u32;
+            member_groups.push(vec![index]);
+        } else {
+            member_groups[*group_slot as usize].push(index);
+        }
     }
 
     let mut high_variables = Vec::with_capacity(member_groups.len());
     let mut value_high_variables = vec![SsaMemoryHighVariableId(0); ssa.memory_values.len()];
-    for (id, members) in member_groups.into_values().enumerate() {
+    for (id, members) in member_groups.into_iter().enumerate() {
         let hv_id = SsaMemoryHighVariableId(id as u32);
         let cover = merge_covers(
             members
@@ -2137,13 +2373,14 @@ fn build_memory_out_of_ssa_facts(
     (high_variables, value_high_variables, covers)
 }
 
-fn build_memory_value_cover(
+fn build_memory_value_cover_with_scratch(
     pcode: &PcodeFunction,
     ssa: &NirScalarSsa,
     value_id: SsaMemoryValueId,
     uses: &[MemoryValueUsePoint],
     predecessors: &[Vec<usize>],
     dominance: &Dominance,
+    scratch: &mut CoverScratch,
 ) -> Vec<SsaCoverBlock> {
     let value = ssa.memory_value(value_id).expect("known memory value");
     let block_end = |block: u32| {
@@ -2158,7 +2395,14 @@ fn build_memory_value_cover(
         );
         (use_point.block, end)
     });
-    collect_value_cover(value.definition, spans, block_end, predecessors, dominance)
+    collect_value_cover_with_scratch(
+        value.definition,
+        spans,
+        block_end,
+        predecessors,
+        dominance,
+        scratch,
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -4798,5 +5042,118 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![0, SSA_ENTRY_PREDECESSOR]
         );
+    }
+
+    #[test]
+    fn cover_scratch_matches_reference_per_use_bfs_on_cyclic_cfg() {
+        fn ref_collect_cover(
+            definition: SsaValueDefinition,
+            use_spans: &[(u32, u32)],
+            block_end: impl Fn(u32) -> u32,
+            predecessors: &[Vec<usize>],
+            dominance: &Dominance,
+        ) -> Vec<SsaCoverBlock> {
+            let (definition_block, definition_start) = match definition {
+                SsaValueDefinition::Input => {
+                    if dominance.entry_has_predecessors {
+                        (SSA_ENTRY_PREDECESSOR, 0)
+                    } else {
+                        (0, 0)
+                    }
+                }
+                SsaValueDefinition::Phi { block } => (block, 0),
+                SsaValueDefinition::Operation(site) => {
+                    (site.block, site.op.saturating_mul(2).saturating_add(2))
+                }
+            };
+            if use_spans.is_empty() {
+                if definition_block == SSA_ENTRY_PREDECESSOR {
+                    return Vec::new();
+                }
+                return vec![SsaCoverBlock {
+                    block: definition_block,
+                    start: definition_start,
+                    end_exclusive: definition_start.saturating_add(1),
+                }];
+            }
+            let is_input = matches!(definition, SsaValueDefinition::Input);
+            let mut cover = Vec::new();
+            for &(use_block, use_end) in use_spans {
+                if use_block == SSA_ENTRY_PREDECESSOR {
+                    continue;
+                }
+                let mut queue = VecDeque::from([(use_block, use_end)]);
+                let mut visited_max_end: BTreeMap<u32, u32> = BTreeMap::new();
+                while let Some((block, end)) = queue.pop_front() {
+                    let first_visit = match visited_max_end.get(&block) {
+                        None => true,
+                        Some(&prev_max) if end > prev_max => false,
+                        Some(_) => continue,
+                    };
+                    visited_max_end.insert(block, end);
+                    if block == definition_block {
+                        if definition_start < end {
+                            cover.push(SsaCoverBlock {
+                                block,
+                                start: definition_start,
+                                end_exclusive: end,
+                            });
+                        }
+                        continue;
+                    }
+                    let definition_can_reach = dominance.reachable.contains(&(block as usize))
+                        && (is_input
+                            || dominance.dominates(definition_block as usize, block as usize));
+                    if !definition_can_reach {
+                        continue;
+                    }
+                    cover.push(SsaCoverBlock {
+                        block,
+                        start: 0,
+                        end_exclusive: end,
+                    });
+                    if first_visit {
+                        for &predecessor in predecessors.get(block as usize).into_iter().flatten() {
+                            queue.push_back((predecessor as u32, block_end(predecessor as u32)));
+                        }
+                    }
+                }
+            }
+            merge_covers(cover)
+        }
+
+        // Cyclic CFG: 0 -> 1 -> 2 -> 3, loop back 2 -> 1, block 4 unreachable -> 2.
+        let successors = vec![vec![1], vec![2, 3], vec![1, 3], vec![], vec![2]];
+        let predecessors = vec![vec![], vec![0, 2], vec![1, 4], vec![1, 2], vec![]];
+        let dominance = Dominance::analyze(&successors, &predecessors);
+        let block_end = |b: u32| 10 + b * 2;
+        let defs = [
+            SsaValueDefinition::Input,
+            SsaValueDefinition::Phi { block: 1 },
+            SsaValueDefinition::Operation(SsaOpSite { block: 0, op: 1 }),
+            SsaValueDefinition::Operation(SsaOpSite { block: 1, op: 2 }),
+        ];
+        let span_sets: Vec<Vec<(u32, u32)>> = vec![
+            vec![],
+            vec![(1, 7), (1, 11)],
+            vec![(1, 7), (2, 8), (3, 5)],
+            vec![(0, 6), (2, 6), (2, 12)],
+            vec![(SSA_ENTRY_PREDECESSOR, 4), (4, 8), (3, 6)],
+        ];
+        let mut scratch = CoverScratch::new(predecessors.len());
+        for def in defs {
+            for spans in &span_sets {
+                let got = collect_value_cover_with_scratch(
+                    def,
+                    spans.iter().copied(),
+                    block_end,
+                    &predecessors,
+                    &dominance,
+                    &mut scratch,
+                );
+                let expected = ref_collect_cover(def, spans, block_end, &predecessors, &dominance);
+                assert_eq!(got, expected, "def={def:?} spans={spans:?}");
+            }
+        }
     }
 }

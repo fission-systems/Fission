@@ -59,7 +59,8 @@
 //! brute force for every input at small widths, the loop facts against the
 //! concrete interpreter in `ssa_test_support`.
 
-use std::collections::{BTreeSet, HashMap};
+use crate::midend::HashMap;
+use std::collections::BTreeSet;
 
 use fission_midend_core::ir::{
     NirScalarSsa, SsaOpSite, SsaUseSite, SsaValueDefinition, SsaValueId,
@@ -540,7 +541,7 @@ pub(in crate::midend) fn compute_loop_recurrences(
         }
 
         // ---- chain: values that are `phi + constant` this iteration ----------
-        let mut affine: HashMap<SsaValueId, Affine> = HashMap::new();
+        let mut affine: HashMap<SsaValueId, Affine> = HashMap::default();
         for phi in ssa.phis.get(&(header as u32)).into_iter().flatten() {
             if width_bits(phi.storage.size).is_some() {
                 affine.insert(
@@ -553,7 +554,7 @@ pub(in crate::midend) fn compute_loop_recurrences(
             }
         }
         // Compare results whose operands are a chain value and a constant.
-        let mut tests: HashMap<SsaValueId, RecordedTest> = HashMap::new();
+        let mut tests: HashMap<SsaValueId, RecordedTest> = HashMap::default();
         for &block in availability.reverse_postorder() {
             if !body.contains(&block) {
                 continue;

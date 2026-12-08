@@ -76,6 +76,95 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    pub(super) fn collect_output_use_sites_in_block_indexed<'b>(
+        &self,
+        block: &'b crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Vec<(usize, &'b PcodeOp)> {
+        let Some(block_idx) = self.block_position(block) else {
+            return Self::collect_output_use_sites_in_block(block, op_idx, output);
+        };
+        let key = VarnodeKey::from(output);
+        let candidates = self.space_op_index.candidate_ops(&key);
+        let in_block = SpaceOpIndex::candidates_in_block(&candidates, block_idx);
+        let start = in_block.partition_point(|&(_, idx)| idx <= op_idx);
+        let mut uses = Vec::new();
+        for &(_, idx) in &in_block[start..] {
+            let candidate = &block.ops[idx];
+            if Self::op_kills_varnode_definition(candidate, &key) {
+                break;
+            }
+            if candidate
+                .inputs
+                .iter()
+                .any(|input| Self::varnode_matches_key(input, &key))
+            {
+                uses.push((idx, candidate));
+            }
+        }
+        uses
+    }
+
+    pub(in crate::midend::builder::materialize) fn has_output_use_in_block_indexed(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> bool {
+        let Some(block_idx) = self.block_position(block) else {
+            return !Self::collect_output_use_sites_in_block(block, op_idx, output).is_empty();
+        };
+        let key = VarnodeKey::from(output);
+        let candidates = self.space_op_index.candidate_ops(&key);
+        let in_block = SpaceOpIndex::candidates_in_block(&candidates, block_idx);
+        let start = in_block.partition_point(|&(_, idx)| idx <= op_idx);
+        for &(_, idx) in &in_block[start..] {
+            let candidate = &block.ops[idx];
+            if Self::op_kills_varnode_definition(candidate, &key) {
+                break;
+            }
+            if candidate
+                .inputs
+                .iter()
+                .any(|input| Self::varnode_matches_key(input, &key))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn count_output_uses_in_block_indexed(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> usize {
+        let Some(block_idx) = self.block_position(block) else {
+            return Self::collect_output_use_sites_in_block(block, op_idx, output).len();
+        };
+        let key = VarnodeKey::from(output);
+        let candidates = self.space_op_index.candidate_ops(&key);
+        let in_block = SpaceOpIndex::candidates_in_block(&candidates, block_idx);
+        let start = in_block.partition_point(|&(_, idx)| idx <= op_idx);
+        let mut count = 0usize;
+        for &(_, idx) in &in_block[start..] {
+            let candidate = &block.ops[idx];
+            if Self::op_kills_varnode_definition(candidate, &key) {
+                break;
+            }
+            if candidate
+                .inputs
+                .iter()
+                .any(|input| Self::varnode_matches_key(input, &key))
+            {
+                count += 1;
+            }
+        }
+        count
+    }
+
     pub(super) fn analyze_no_consumer_materialization_profile(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -83,8 +172,7 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         rhs: &PreHirExpr,
     ) -> NoConsumerMaterializationProfile {
-        let same_block_consumers =
-            Self::collect_output_use_sites_in_block(block, op_idx, output).len();
+        let same_block_consumers = self.count_output_uses_in_block_indexed(block, op_idx, output);
         let (cross_block_consumers, has_phi_merge_use) =
             self.collect_output_use_sites_outside_block(block.start_address, output);
         NoConsumerMaterializationProfile {
@@ -847,5 +935,60 @@ mod tests {
             (0, false),
             "fixture must exercise a real consumer"
         );
+    }
+
+    #[test]
+    fn indexed_same_block_use_site_scans_match_linear_reference() {
+        let vn = |space_id, offset, size| Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let rax = vn(1, 0x0, 8);
+        let eax = vn(1, 0x0, 4);
+        let ah = vn(1, 0x1, 1);
+        let rbx = vn(1, 0x8, 8);
+        let wide = vn(2, 0x100, 128);
+        let c = constant(7);
+
+        let blocks = vec![block(vec![
+            op(0, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(1)]),
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(rbx.clone()),
+                vec![eax.clone(), constant(2)],
+            ),
+            // Preserving Cast on rax does not kill rax's definition.
+            op(2, PcodeOpcode::Cast, Some(rax.clone()), vec![rax.clone()]),
+            op(3, PcodeOpcode::Copy, Some(rbx.clone()), vec![ah.clone()]),
+            // Overwrite kills rax before op 5.
+            op(4, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(9)]),
+            op(5, PcodeOpcode::Copy, Some(wide.clone()), vec![rax.clone()]),
+            op(6, PcodeOpcode::Copy, Some(rbx.clone()), vec![wide.clone()]),
+            op(7, PcodeOpcode::Copy, Some(rbx.clone()), vec![c.clone()]),
+        ])];
+        let pcode = pcode_function(blocks.clone());
+        let options = test_options();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+
+        for (op_idx, probe) in [(0, &rax), (0, &eax), (4, &rax), (5, &wide), (6, &c)] {
+            let expected =
+                PreviewBuilder::collect_output_use_sites_in_block(&pcode.blocks[0], op_idx, probe);
+            assert_eq!(
+                builder.collect_output_use_sites_in_block_indexed(&pcode.blocks[0], op_idx, probe),
+                expected
+            );
+            assert_eq!(
+                builder.has_output_use_in_block_indexed(&pcode.blocks[0], op_idx, probe),
+                !expected.is_empty()
+            );
+            assert_eq!(
+                builder.count_output_uses_in_block_indexed(&pcode.blocks[0], op_idx, probe),
+                expected.len()
+            );
+        }
     }
 }

@@ -6,7 +6,7 @@ use super::recurrences::{
     find_init_before, find_loop_variable_dataflow, is_iv_update_dataflow, loop_variant_vars,
 };
 use super::row_stride_fill::try_recover_row_stride_fill_inner_loop;
-use super::variable_uses::count_var_uses_in_stmt;
+use super::variable_uses::stmt_mentions_var;
 use crate::prelude::*;
 
 /// Try to upgrade a `While` loop at `stmts[loop_idx]` to a `For` loop using
@@ -74,7 +74,7 @@ fn try_scev_upgrade(stmts: &mut Vec<PreHirStmt>, loop_idx: usize) -> bool {
         }
         let has_unsafe_tail = tail
             .iter()
-            .any(|stmt| count_var_uses_in_stmt(stmt, &var) > 0 || stmt_has_loop_exit_or_jump(stmt));
+            .any(|stmt| stmt_mentions_var(stmt, &var) || stmt_has_loop_exit_or_jump(stmt));
         if has_unsafe_tail {
             return false;
         }
