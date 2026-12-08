@@ -421,6 +421,7 @@ impl<'a> PreviewBuilder<'a> {
             active_materialized_rhs_keys: BuilderCacheSet::default(),
             runtime_space_numbering: std::cell::Cell::new(None),
             x86_32_frame_address_escapes: std::cell::Cell::new(None),
+            x86_32_block_definitions: std::cell::RefCell::new(HashMap::default()),
             opaque_global_index: std::sync::OnceLock::new(),
             sized_global_index: std::sync::OnceLock::new(),
             load_address_bindings: HashSet::default(),

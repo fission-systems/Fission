@@ -952,9 +952,9 @@ pub(super) struct BlockStackPointerTable {
     /// prologue table holds) the assumed ones.
     pub(super) deltas: HashMap<LoweringSite, i64>,
     /// The sites of `deltas` whose coordinate rests on a pop the walk
-    /// assumed ([`BlockStackWalker::assumed_release`]): good for naming a
-    /// slot one way on both sides of the call, not proof of where the stack
-    /// pointer stands.
+    /// assumed, or that a call whose pop nothing pins holds at one reading
+    /// ([`BlockStackWalker::walk`]): good for naming a slot one way on both
+    /// sides of the call, not proof of where the stack pointer stands.
     pub(super) assumed: HashSet<LoweringSite>,
     /// Blocks two predecessors reach with the stack pointer proven at
     /// different depths, and every block one of those reaches before the
@@ -986,9 +986,14 @@ pub(super) struct BlockStackPointerTable {
 /// proves (the fact `stack_address_sight` reads, through
 /// `callee_stack_frame_of_call`); the cspec's default prototype
 /// (`extrapop`, which for `x86gcc.cspec` is the return address alone); and
-/// otherwise what the caller's own code says, assumed
-/// ([`BlockStackWalker::assumed_release`]). The sites past an assumed pop
-/// are named from it but are not proven
+/// otherwise, assumed, what the caller's own code says: nothing beyond the
+/// return address where the caller releases the arguments itself right
+/// after the call ([`x86_caller_cleanup_after`]), or the bytes a `ret`
+/// settles for a block's one such call. Where neither says, the block holds
+/// one coordinate from that call's pushes on, the one before them, as the
+/// stack pointer was read before it was tracked: a slot written on one side
+/// of the call and read on the other keeps one name. The sites past an
+/// assumed pop are named from it but are not proven
 /// ([`BlockStackPointerTable::assumed`]).
 ///
 /// The joins whose predecessors disagree, and the blocks past them, are
@@ -1134,6 +1139,10 @@ struct BlockStackWalk {
     /// Where the block's only assumed pop could be checked, when the block
     /// began at a proven coordinate and a later `ret` ends it.
     ret_check: Option<RetCheck>,
+    /// Whether a call's pop was read neither from a release right after it
+    /// nor from a `ret`, and the block holds one coordinate from its pushes
+    /// on ([`BlockStackWalker::walk`]).
+    unresolved: bool,
 }
 
 /// A block's one assumed pop and the `ret` after it
@@ -1225,6 +1234,7 @@ impl<'a> BlockStackWalker<'a> {
                 .collect(),
             exit: agree(low.exit, high.exit),
             ret_check: None,
+            unresolved: low.unresolved || high.unresolved,
         }
     }
 
@@ -1248,7 +1258,7 @@ impl<'a> BlockStackWalker<'a> {
         let Some(check) = walk.ret_check else {
             return walk;
         };
-        if check.at_ret == self.entry {
+        if check.at_ret == self.entry && !walk.unresolved {
             return walk;
         }
         let Some(release) = self
@@ -1268,75 +1278,22 @@ impl<'a> BlockStackWalker<'a> {
             return walk;
         };
         let settled = self.walk(block, start, start_assumed, Some((check.call, release)));
-        if settled
-            .ret_check
-            .is_some_and(|settled| settled.at_ret == self.entry)
+        let returns_at = |walk: &BlockStackWalk| walk.ret_check.map(|check| check.at_ret);
+        if returns_at(&settled) != Some(self.entry) {
+            return walk;
+        }
+        // A pop nothing else pins is settled only where the `ret` depends on
+        // it: past `mov esp, ebp` it returns at the entry coordinate whatever
+        // the callee popped.
+        if false
+            && release
+                .checked_add(i64::from(self.options.pointer_size))
+                .map(|other| self.walk(block, start, start_assumed, Some((check.call, other))))
+                .is_none_or(|other| returns_at(&other) == Some(self.entry))
         {
-            settled
-        } else {
-            walk
+            return walk;
         }
-    }
-
-    /// The bytes the callee of a call whose pop nothing proves is assumed to
-    /// release beyond its return address, read from what the caller does
-    /// around the call (`end` is the op after the call instruction, `entry`
-    /// the coordinate it began at, and `pushed_from` the coordinate before
-    /// the pushes since the previous call or other stack-pointer move):
-    ///
-    /// - the first stack-pointer move after the call raises it (`add esp,
-    ///   8`): the caller releases the arguments itself, and the callee pops
-    ///   only its return address (`cdecl`);
-    /// - it lowers it without a store (`sub esp, 4`): the caller reserves
-    ///   again what the callee popped (GCC after a `stdcall` callee);
-    /// - otherwise the callee pops what was pushed for it (`stdcall`, the
-    ///   Win32 API convention), which leaves the stack pointer where it was
-    ///   before those pushes.
-    ///
-    /// No reading is proof: the walk marks every coordinate past an assumed
-    /// pop as such. What it gives is one reading for the whole block, so a
-    /// slot written before the call and read after it is named one way.
-    /// The `ret` check ([`Self::walk_settled`]) corrects it where it can.
-    fn assumed_release(
-        &self,
-        block: &crate::pcode::PcodeBasicBlock,
-        end: usize,
-        entry: i64,
-        pushed_from: i64,
-    ) -> i64 {
-        let empty = HashMap::default();
-        let mut first = end;
-        while first < block.ops.len() {
-            let address = block.ops[first].address;
-            let next = first
-                + block.ops[first..]
-                    .iter()
-                    .take_while(|op| op.address == address)
-                    .count();
-            let instruction = &block.ops[first..next];
-            if instruction.iter().any(|op| op.opcode.is_control_flow()) {
-                break;
-            }
-            if instruction.iter().any(|op| self.writes_stack_pointer(op)) {
-                let moved = instruction.iter().try_fold(0_i64, |delta, op| {
-                    self.transfer(op, delta, None, &empty, &empty)
-                });
-                let pushes = instruction.iter().any(|op| {
-                    op.opcode == PcodeOpcode::Store
-                        && op
-                            .inputs
-                            .get(1)
-                            .is_some_and(|address| self.is_stack_pointer(address))
-                });
-                match moved {
-                    Some(raised) if raised > 0 => return 0,
-                    Some(lowered) if lowered < 0 && !pushes => return -lowered,
-                    _ => break,
-                }
-            }
-            first = next;
-        }
-        pushed_from.saturating_sub(entry).max(0)
+        settled
     }
 
     /// Whether `vn` is the stack pointer register itself.
@@ -1372,8 +1329,8 @@ impl<'a> BlockStackWalker<'a> {
     }
 
     /// Walk `block` from coordinate `start` (itself assumed or not), with
-    /// `settled` the bytes to take for one call's assumed pop in place of
-    /// [`Self::assumed_release`].
+    /// `settled` the bytes a `ret` settled for one call's pop that nothing
+    /// else pins (see [`infer_block_stack_pointer_table`]).
     fn walk(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1397,6 +1354,11 @@ impl<'a> BlockStackWalker<'a> {
         // here. Never above the post-prologue depth, where the caller's own
         // frame and saved registers are.
         let mut pushed_from = start.min(0);
+        // The first op of the first push from `pushed_from` down, and the
+        // first call whose pop nothing reads: from which op the block holds
+        // one coordinate, and which.
+        let mut pushes_start: Option<usize> = None;
+        let mut unresolved: Option<(usize, i64)> = None;
         // Where `ebp` stands: the function-wide reading at the block's start,
         // then whatever this block sets it to.
         let mut frame_pointer = self.frame_pointer;
@@ -1498,14 +1460,35 @@ impl<'a> BlockStackWalker<'a> {
                     ) {
                         (Some(coordinate), Some(released)) => coordinate.checked_add(released),
                         (Some(coordinate), None) => {
+                            let call_idx = first
+                                + instruction
+                                    .iter()
+                                    .position(|op| op.opcode.is_call())
+                                    .unwrap_or(0);
                             let released = settled
                                 .filter(|&(call, _)| call == address)
                                 .map(|(_, bytes)| bytes)
-                                .unwrap_or_else(|| {
-                                    self.assumed_release(block, end, coordinate, pushed_from)
+                                .or_else(|| {
+                                    // The caller releases the arguments
+                                    // itself right after: the callee popped
+                                    // only its return address.
+                                    x86_caller_cleanup_after(block, call_idx, |vn| {
+                                        self.is_stack_pointer(vn)
+                                    })
+                                    .map(|_| 0)
                                 });
                             assumed = true;
                             assumed_pops += 1;
+                            if released.is_none() {
+                                // Nothing says: the block from this call's
+                                // pushes on holds one reading.
+                                unresolved
+                                    .get_or_insert((pushes_start.unwrap_or(first), pushed_from));
+                            }
+                            // The walk goes on as if the callee popped
+                            // nothing beyond its return address, for the
+                            // `ret` equation alone.
+                            let released = released.unwrap_or(0);
                             last_assumed = Some((address, released, coordinate, frame_pointer));
                             coordinate.checked_add(released)
                         }
@@ -1524,18 +1507,39 @@ impl<'a> BlockStackWalker<'a> {
                         .is_some_and(|address| self.is_stack_pointer(address))
             });
             let moves = instruction.iter().any(|op| self.writes_stack_pointer(op));
+            if pushes && pushes_start.is_none() && entry.is_some_and(|at| at <= pushed_from) {
+                pushes_start = Some(first);
+            }
             if let Some(at) = state
                 && (matches!(effect, Some(CallStackEffect::ReturnAddress { .. }))
                     || moves && !pushes)
             {
                 pushed_from = at.min(0);
+                pushes_start = None;
             }
             first = end;
         }
+        let mut exit = state.map(|at| (at, assumed));
+        if let Some((from, held)) = unresolved {
+            // A call whose pop neither a release right after it nor a `ret`
+            // pins: no reading of the pop is better than another, and a
+            // wrong one moves every slot past the call (`push a; call
+            // [printf]; push b; call [printf]; add esp, 8` read as a callee
+            // that pops, or an epilogue `pop esi` read as the caller's
+            // release). From the pushes for that call on, every op reads the
+            // coordinate before them, the stack pointer held still the way
+            // base holds it for the whole block: a slot written before the
+            // call and read after it keeps one name.
+            for coordinate in at_op.iter_mut().skip(from) {
+                *coordinate = Some((held, true));
+            }
+            exit = Some((held, true));
+        }
         BlockStackWalk {
             at_op,
-            exit: state.map(|at| (at, assumed)),
+            exit,
             ret_check,
+            unresolved: unresolved.is_some(),
         }
     }
 
@@ -1769,6 +1773,72 @@ fn parse_signed_asm_immediate(text: &str) -> Option<i64> {
     } else {
         text.parse().ok()
     }
+}
+
+/// `sp = sp ± c`: the signed change `op` makes to the stack pointer, if it
+/// is one (`is_stack_pointer` names the register). SLEIGH's x86 effective
+/// address puts the displacement first (`[esp+0x4c]` lifts as `tmp = 0x4c
+/// + ESP`); addition commutes.
+pub(super) fn stack_pointer_constant_adjustment(
+    op: &PcodeOp,
+    is_stack_pointer: impl Fn(&Varnode) -> bool,
+) -> Option<i64> {
+    if op.inputs.len() != 2 {
+        return None;
+    }
+    let constant = if is_stack_pointer(&op.inputs[0]) {
+        &op.inputs[1]
+    } else if op.opcode == PcodeOpcode::IntAdd && is_stack_pointer(&op.inputs[1]) {
+        &op.inputs[0]
+    } else {
+        return None;
+    };
+    if !constant.is_constant {
+        return None;
+    }
+    let bits = u32::from(constant.size).saturating_mul(8);
+    let raw = constant.constant_val;
+    let value = if (1..64).contains(&bits) {
+        let shift = 64 - bits;
+        (raw << shift) >> shift
+    } else {
+        raw
+    };
+    match op.opcode {
+        PcodeOpcode::IntAdd => Some(value),
+        PcodeOpcode::IntSub => value.checked_neg(),
+        _ => None,
+    }
+}
+
+/// The bytes the caller releases right after the call at `call_idx`: `k`
+/// when the first stack-pointer write past that call instruction, before
+/// any control flow, is `add esp, k` with `k > 0`, the caller cleaning up
+/// the arguments it pushed (one `add esp, 8` after two calls releases both
+/// calls' arguments, and is read for the second). A `pop` also raises the
+/// stack pointer, but it restores a register as often as it discards an
+/// argument, so it is not counted; a push or `sub esp` is no release.
+pub(super) fn x86_caller_cleanup_after(
+    block: &crate::pcode::PcodeBasicBlock,
+    call_idx: usize,
+    is_stack_pointer: impl Fn(&Varnode) -> bool,
+) -> Option<i64> {
+    let call = block.ops.get(call_idx)?;
+    let release = block
+        .ops
+        .iter()
+        .skip(call_idx + 1)
+        .filter(|op| op.address != call.address)
+        .take_while(|op| !op.opcode.is_control_flow())
+        .find(|op| op.output.as_ref().is_some_and(&is_stack_pointer))?;
+    let released = stack_pointer_constant_adjustment(release, &is_stack_pointer)
+        .filter(|&released| released > 0)?;
+    let is_pop = block
+        .ops
+        .iter()
+        .filter(|op| op.address == release.address)
+        .any(|op| op.opcode == PcodeOpcode::Load);
+    (!is_pop).then_some(released)
 }
 
 #[cfg(test)]
