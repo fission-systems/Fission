@@ -1122,6 +1122,20 @@ fission_cli decomp app.exe --addr 0x140001000
 fission_cli decomp app.exe --all --limit 25
 ```
 
+An address that no discovered function starts at is decompiled as
+`sub_<addr>`. When that address (from `--addr` or `--addresses-file`) lies
+outside every executable section -- `.rodata`, `.data`, `.init_array`, or
+a non-allocated ELF section such as `.comment`, which the loader maps at 0
+-- it is still decompiled, because code in a writable section
+(unpacked or self-modifying) is real code, but the bytes are not known to be
+code. `decomp` says so: one `warning: 0x... is in .rodata (readable, not
+executable), outside every executable section; ...` line on stderr, and under
+`--contract v1` a `{"code": "address_not_executable", "message": ...}` entry
+in the envelope's `warnings`. The JSON rows and the exit code are unchanged.
+A binary that marks no section executable (a raw image or format without
+section permissions) is not checked, and an address in no section at all is
+still a failed row.
+
 ### Main options
 
 #### `--lang <c|go|rust>`

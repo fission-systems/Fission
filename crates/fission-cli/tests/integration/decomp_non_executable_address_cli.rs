@@ -1,0 +1,195 @@
+//! `decomp --addr` at an address outside every executable section (#2133).
+//!
+//! Such an address is still decompiled -- code in a writable section is real
+//! code -- but the result must say the bytes are not known to be code: a
+//! `warning:` line on stderr and, under `--contract v1`, an
+//! `address_not_executable` entry in the envelope's `warnings`. An address in
+//! an executable section says nothing, and an unmapped one stays a failure.
+//!
+//! The fixture is `crates/fission-dir/testdata/ground_truth_fixture.elf`
+//! (x86-64, static, not PIE). Its sections, as `info --sections` reads them:
+//! `.comment` (not allocated, so mapped at 0 with no permissions -- the row
+//! the issue reports as "the ELF header" at 0x1 in a PIE), `.rodata` at
+//! 0x200190 (R), `.text` at 0x201470 (R X, `sum_bytes` at its start) and
+//! `.data` at 0x202698 (RW; 0x2026a0 holds the `STT_OBJECT` `g_value`, eight
+//! zero bytes that decode as `add [rax], al`).
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+const CODE: &str = "address_not_executable";
+
+fn fixture() -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-dir/testdata/ground_truth_fixture.elf")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .args(args)
+        .env_remove("FISSION_CONTRACT")
+        .env("FISSION_BENCHMARK_NO_CACHE", "1")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .output()
+        .expect("run fission_cli")
+}
+
+/// `--contract v1 decomp <fixture> --addr <address> --json`: the envelope
+/// and the stderr text.
+fn contract_decomp(address: &str) -> (Value, String) {
+    let fixture = fixture();
+    let output = run(&[
+        "--contract",
+        "v1",
+        "--no-db",
+        "decomp",
+        &fixture,
+        "--addr",
+        address,
+        "--json",
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|error| panic!("stdout is not one JSON value ({error}): {stdout}"));
+    (
+        envelope,
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+fn warning_codes(envelope: &Value) -> Vec<String> {
+    envelope["warnings"]
+        .as_array()
+        .expect("the envelope always has `warnings`")
+        .iter()
+        .filter_map(|warning| warning["code"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn not_executable_message<'a>(envelope: &'a Value) -> &'a str {
+    envelope["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .find(|warning| warning["code"] == CODE)
+        .and_then(|warning| warning["message"].as_str())
+        .unwrap_or_else(|| panic!("no {CODE} warning: {envelope}"))
+}
+
+#[test]
+fn rodata_is_decompiled_with_a_warning() {
+    let (envelope, stderr) = contract_decomp("0x200190");
+    assert_eq!(envelope["ok"], true, "{envelope}");
+    let message = not_executable_message(&envelope);
+    assert!(
+        message.starts_with("0x200190 is in .rodata (readable, not executable)"),
+        "{message}"
+    );
+    assert!(
+        stderr.contains("warning: 0x200190 is in .rodata"),
+        "stderr: {stderr}"
+    );
+    // The row itself is unchanged: still the synthesized function.
+    assert_eq!(envelope["data"][0]["name"], "sub_200190", "{envelope}");
+}
+
+#[test]
+fn writable_data_is_decompiled_with_a_warning() {
+    let (envelope, _) = contract_decomp("0x2026a0");
+    assert_eq!(envelope["ok"], true, "{envelope}");
+    let message = not_executable_message(&envelope);
+    assert!(
+        message.starts_with("0x2026a0 is in .data (readable, writable, not executable)"),
+        "{message}"
+    );
+    assert_eq!(envelope["data"][0]["name"], "sub_2026a0", "{envelope}");
+}
+
+#[test]
+fn a_non_allocated_section_at_address_zero_is_decompiled_with_a_warning() {
+    let (envelope, _) = contract_decomp("0x1");
+    let message = not_executable_message(&envelope);
+    assert!(
+        message.starts_with("0x1 is in .comment (no permissions)"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_function_in_text_carries_no_warning() {
+    let (envelope, stderr) = contract_decomp("0x201470");
+    assert_eq!(envelope["ok"], true, "{envelope}");
+    assert_eq!(envelope["warnings"], serde_json::json!([]), "{envelope}");
+    assert!(
+        !stderr.contains("outside every executable section"),
+        "{stderr}"
+    );
+    assert_eq!(envelope["data"][0]["name"], "sum_bytes", "{envelope}");
+}
+
+#[test]
+fn an_unmapped_address_is_still_refused_and_not_called_non_executable() {
+    let (envelope, _) = contract_decomp("0x900000");
+    assert_eq!(envelope["ok"], false, "{envelope}");
+    assert!(envelope["error"]["code"].is_string(), "{envelope}");
+    assert!(
+        !warning_codes(&envelope).contains(&CODE.to_string()),
+        "{envelope}"
+    );
+}
+
+#[test]
+fn an_addresses_file_warns_once_per_non_executable_address() {
+    let dir = fission_util::tempdir::tempdir().expect("temp dir");
+    let addresses = dir.path().join("addrs.txt");
+    std::fs::write(&addresses, "0x201470\n0x200190\n0x2026a0\n").expect("write addresses");
+    let fixture = fixture();
+    let output = run(&[
+        "--contract",
+        "v1",
+        "--no-db",
+        "decomp",
+        &fixture,
+        "--addresses-file",
+        addresses.to_str().expect("utf-8 path"),
+        "--json",
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope: Value = serde_json::from_str(stdout.trim()).expect("one envelope");
+    let messages: Vec<&str> = envelope["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter(|warning| warning["code"] == CODE)
+        .filter_map(|warning| warning["message"].as_str())
+        .collect();
+    assert_eq!(messages.len(), 2, "{envelope}");
+    assert!(
+        messages[0].starts_with("0x200190 is in .rodata"),
+        "{messages:?}"
+    );
+    assert!(
+        messages[1].starts_with("0x2026a0 is in .data"),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn plain_text_output_warns_on_stderr_and_keeps_stdout_code_only() {
+    let fixture = fixture();
+    let output = run(&["--no-db", "decomp", &fixture, "--addr", "0x200190"]);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning: 0x200190 is in .rodata (readable, not executable)"),
+        "stderr: {stderr}"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("outside every executable section"),
+        "{stdout}"
+    );
+    assert!(!stderr.contains("@fission-warning"), "stderr: {stderr}");
+}

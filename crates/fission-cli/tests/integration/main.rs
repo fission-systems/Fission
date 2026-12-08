@@ -24,6 +24,7 @@ mod contract_v1_cli;
 mod debug_capabilities_cli;
 mod debug_oneshot_cli;
 mod decomp_layout_cli;
+mod decomp_non_executable_address_cli;
 mod decomp_timeout_cli;
 mod dense_switch_cli;
 mod disasm_window_cli;

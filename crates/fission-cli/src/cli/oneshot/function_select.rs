@@ -36,6 +36,75 @@ impl BatchSelectionAccounting {
 pub(crate) struct BatchFunctionSelection {
     pub(crate) functions: Vec<FunctionInfo>,
     pub(crate) accounting: BatchSelectionAccounting,
+    /// Addresses the caller named (`--addr`, `--addresses-file`) that lie
+    /// outside every executable section, in request order. They are still
+    /// decompiled; the caller reports each one as a warning.
+    pub(crate) non_executable: Vec<NonExecutableAddress>,
+}
+
+/// A requested address that lies in a mapped section but in no executable
+/// one: the ELF header, `.rodata`, `.init_array`, `.data`.
+///
+/// Decompiling it is not refused -- code in a writable section (unpacked or
+/// self-modifying) is real code -- but the bytes are not known to be code,
+/// and a result that says nothing about it reads as a function that exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NonExecutableAddress {
+    pub(crate) address: u64,
+    /// The section the bytes are read from (`""` when it has no name).
+    pub(crate) section: String,
+    pub(crate) readable: bool,
+    pub(crate) writable: bool,
+}
+
+impl NonExecutableAddress {
+    /// The `code` of the warning, in the contract envelope's `warnings`.
+    pub(crate) const CODE: &'static str = "address_not_executable";
+
+    pub(crate) fn message(&self) -> String {
+        let section = if self.section.is_empty() {
+            "an unnamed section".to_string()
+        } else {
+            self.section.clone()
+        };
+        let permissions = match (self.readable, self.writable) {
+            (true, true) => "readable, writable, not executable",
+            (true, false) => "readable, not executable",
+            (false, true) => "writable, not executable",
+            (false, false) => "no permissions",
+        };
+        format!(
+            "0x{:x} is in {section} ({permissions}), outside every executable section; \
+             it was decompiled as code, but the bytes may be data",
+            self.address
+        )
+    }
+}
+
+/// Whether `address` lies outside every executable section of `binary`.
+///
+/// `None` when the address is in an executable section, when it is in no
+/// section at all (unmapped: decompiling it fails on its own), and when the
+/// binary marks no section executable. A format or raw blob whose sections
+/// carry no permissions says nothing about where code is, so the absence of
+/// the flag is not evidence there.
+pub(crate) fn non_executable_address(
+    binary: &LoadedBinary,
+    address: u64,
+) -> Option<NonExecutableAddress> {
+    if !binary.sections.iter().any(|section| section.is_executable) {
+        return None;
+    }
+    let section = binary.section_containing_for_execution(address)?;
+    if section.is_executable {
+        return None;
+    }
+    Some(NonExecutableAddress {
+        address,
+        section: section.name.clone(),
+        readable: section.is_readable,
+        writable: section.is_writable,
+    })
 }
 
 pub(crate) fn select_batch_functions(
@@ -81,6 +150,7 @@ pub(crate) fn select_batch_functions(
     BatchFunctionSelection {
         functions: selected,
         accounting,
+        non_executable: Vec::new(),
     }
 }
 
@@ -218,6 +288,7 @@ pub(crate) fn select_explicit_functions(
     BatchFunctionSelection {
         functions,
         accounting,
+        non_executable: Vec::new(),
     }
 }
 
@@ -428,6 +499,76 @@ mod tests {
         );
         assert_eq!(selected.accounting.functions_excluded_provenance_count, 0);
         assert!(selected.accounting.include_nonuser_functions);
+    }
+
+    fn section(name: &str, va: u64, executable: bool, writable: bool) -> SectionInfo {
+        SectionInfo {
+            name: name.to_string(),
+            virtual_address: va,
+            virtual_size: 0x100,
+            file_offset: 0,
+            file_size: 0x100,
+            is_executable: executable,
+            is_writable: writable,
+            is_readable: true,
+        }
+    }
+
+    fn binary_with(sections: Vec<SectionInfo>) -> LoadedBinary {
+        let mut builder = LoadedBinaryBuilder::new(
+            "sections.bin".to_string(),
+            fission_loader::loader::DataBuffer::Heap(vec![0; 0x100]),
+        )
+        .format("ELF")
+        .is_64bit(true);
+        for section in sections {
+            builder = builder.add_section(section);
+        }
+        builder.build().expect("build binary")
+    }
+
+    #[test]
+    fn an_address_outside_every_executable_section_is_named_with_its_section() {
+        let binary = binary_with(vec![
+            section(".text", 0x1000, true, false),
+            section(".rodata", 0x2000, false, false),
+            section(".init_array", 0x3000, false, true),
+        ]);
+        let rodata = non_executable_address(&binary, 0x2010).expect(".rodata is not code");
+        assert_eq!(rodata.section, ".rodata");
+        assert!(rodata.readable && !rodata.writable);
+        assert!(
+            rodata
+                .message()
+                .starts_with("0x2010 is in .rodata (readable, not executable)"),
+            "{}",
+            rodata.message()
+        );
+        let init_array = non_executable_address(&binary, 0x3000).expect("RW data is not code");
+        assert_eq!(init_array.section, ".init_array");
+        assert!(init_array.writable);
+    }
+
+    #[test]
+    fn an_executable_or_unmapped_address_is_not_flagged() {
+        let binary = binary_with(vec![
+            section(".text", 0x1000, true, false),
+            section(".rodata", 0x2000, false, false),
+        ]);
+        assert_eq!(non_executable_address(&binary, 0x1000), None);
+        assert_eq!(non_executable_address(&binary, 0x10ff), None);
+        // In no section at all: decompiling it fails on its own.
+        assert_eq!(non_executable_address(&binary, 0x9000), None);
+    }
+
+    #[test]
+    fn a_binary_without_section_permissions_is_not_checked() {
+        let binary = binary_with(vec![
+            section("blob", 0x1000, false, false),
+            section("more", 0x2000, false, true),
+        ]);
+        assert_eq!(non_executable_address(&binary, 0x1000), None);
+        assert_eq!(non_executable_address(&binary, 0x2000), None);
     }
 
     #[test]

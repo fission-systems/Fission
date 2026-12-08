@@ -1,7 +1,7 @@
 use crate::cli::args::OneShotArgs;
 use crate::cli::oneshot::function_select::{
-    select_batch_functions, select_explicit_functions, select_function_by_address,
-    select_functions_from_addresses_file,
+    non_executable_address, select_batch_functions, select_explicit_functions,
+    select_function_by_address, select_functions_from_addresses_file,
 };
 use fission_loader::loader::LoadedBinary;
 use std::io;
@@ -11,18 +11,15 @@ pub(crate) fn collect_target_functions(
     binary: &LoadedBinary,
 ) -> io::Result<crate::cli::oneshot::function_select::BatchFunctionSelection> {
     if let Some(addr) = cli.address {
-        if let Some(func) =
-            select_function_by_address(binary, addr).or_else(|| binary.function_at(addr))
-        {
-            return Ok(select_explicit_functions(
-                vec![func.clone()],
-                cli.include_nonuser_functions,
-            ));
-        }
-        return Ok(select_explicit_functions(
-            vec![],
-            cli.include_nonuser_functions,
-        ));
+        let functions = select_function_by_address(binary, addr)
+            .or_else(|| binary.function_at(addr))
+            .map(|func| vec![func.clone()])
+            .unwrap_or_default();
+        let mut selection = select_explicit_functions(functions, cli.include_nonuser_functions);
+        // The address asked for, not the function it resolved to: an address
+        // in `.rodata` is not made code by a function record that covers it.
+        selection.non_executable = non_executable_address(binary, addr).into_iter().collect();
+        return Ok(selection);
     }
 
     if cli.decomp_all {
@@ -31,10 +28,13 @@ pub(crate) fn collect_target_functions(
             // exited zero: a file holding one bad line among good addresses
             // looked exactly like a binary with no functions.
             let functions = select_functions_from_addresses_file(binary, address_file)?;
-            return Ok(select_explicit_functions(
-                functions,
-                cli.include_nonuser_functions,
-            ));
+            let non_executable = functions
+                .iter()
+                .filter_map(|func| non_executable_address(binary, func.address))
+                .collect();
+            let mut selection = select_explicit_functions(functions, cli.include_nonuser_functions);
+            selection.non_executable = non_executable;
+            return Ok(selection);
         }
         return Ok(select_batch_functions(
             binary,
