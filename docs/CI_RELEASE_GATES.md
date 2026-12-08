@@ -3,7 +3,7 @@
 | Gate | Trigger | Required evidence |
 |---|---|---|
 | Fast Gate | All PR targets, GitHub merge candidates and pushes to main | Change plan from event SHAs, with affected Linux tests, CLI smoke and pre-merge lanes when selected |
-| Heavy | Nightly or workflow dispatch | Linux workspace tests, Windows and macOS coverage, MSRV, compile surface and the RustSec advisory check |
+| Heavy | Nightly or workflow dispatch | Linux workspace tests, Windows tests and native debugger, macOS build, coverage, compile surface and the RustSec advisory check |
 | FreshBench full sweep | Nightly or workflow dispatch | One shard per M1 build (48), per-function results, and comparison with a compatible passing main sweep |
 | Release PR | `Prepare Release PR` dispatch | Version bump, drafted notes and the pinned candidate; never tags |
 | Release E2E and packages | Intentional release dispatch or SemVer tag push | L0 and L1 on the exact SHA, which must be the merged Release PR on top of its candidate; release CLI E2E and five unpacked platform packages |
@@ -277,6 +277,16 @@ register, flag, vector register and a 16 KiB scratch buffer.
 The PR and nightly runs share the seed, so every PR case is also a nightly case.
 A divergence only the nightly finds gets a curated case before it is added to
 the baseline, so the PR run reproduces every entry.
+
+## Toolchain
+
+Fission promises no minimum supported Rust version (MSRV). No manifest declares
+`rust-version`, and CI is the only toolchain contract: it runs `stable`. The
+workspace uses edition 2024, so the practical floor is Rust 1.85, but nothing
+checks it. An MSRV check was removed (#1178) because, without a declared
+`rust-version`, it skipped every step and still reported success. To promise an
+MSRV, declare `rust-version` in the workspace and add a lane that compiles on
+that toolchain and fails when it cannot read the value.
 
 ## Toolchain canary
 

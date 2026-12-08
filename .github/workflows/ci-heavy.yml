@@ -111,12 +111,6 @@ jobs:
       profile: release
       upload_artifact: true
 
-  msrv-check:
-    name: MSRV Check
-    uses: ./.github/workflows/reusable-msrv.yml
-    with:
-      crates: "fission-midend-structuring,fission-pcode,fission-loader,fission-decompiler"
-
   # ── Extended (nightly + manual only) ──────────────────────────────────────
   test-linux-full:
     name: Full Tests (Linux · extended)
@@ -125,7 +119,8 @@ jobs:
       os: ubuntu-latest
       crates: ""
       profile: debug
-      # dioxus needs GUI sys libs; static is covered by its own job.
+      # fission-static is excluded from the workspace run and then tested by a
+      # separate step of the same job (reusable-run-tests.yml), so it is covered.
       exclude_crates: "fission-static"
       run_interactive_runtime_tests: true
       run_script_emulator_tests: true
@@ -190,7 +185,6 @@ jobs:
       - build-macos-heavy
       - test-windows-heavy
       - test-windows-native-debugger
-      - msrv-check
       - test-linux-full
       - compile-surface
       - coverage
@@ -224,7 +218,6 @@ jobs:
           require_success "macOS heavy build" "${{ needs.build-macos-heavy.result }}"
           require_success "Windows heavy tests" "${{ needs.test-windows-heavy.result }}"
           require_success "Windows native debugger" "${{ needs.test-windows-native-debugger.result }}"
-          require_success "MSRV" "${{ needs.msrv-check.result }}"
           require_success "Security advisories" "${{ needs.advisories.result }}"
 
           # Coverage is diagnostic/advisory only, but distinguish valid measurement from
