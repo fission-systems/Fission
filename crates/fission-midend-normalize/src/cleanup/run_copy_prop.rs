@@ -812,16 +812,35 @@ fn alias_explicit_value(
     (matches!(rhs, PreHirExpr::Cast { .. }) || value != *rhs).then(|| (value, dst_ty.clone()))
 }
 
-/// `dst = root` where `root` is an opaque aggregate (an `undefinedN` local)
-/// and `dst` is a scalar holding a different number of bytes: C converts the
-/// aggregate's low bytes to `dst`'s type on assignment, and `dst` is that
-/// value from then on. Folding the alias reads the bare `root` where `dst` was
-/// read, so a comparison or arithmetic runs on all of `root`'s bytes, and
-/// nothing records the narrowing: `convert_int` spells conversions only
-/// between integers, so `alias_explicit_value` has no view to put back.
-/// Integer-to-integer aliases are not this case (their conversion is recorded
-/// and they keep folding).
-fn alias_converts_opaque_aggregate(
+/// What the pass knows of a variable's width.
+enum AliasWidth {
+    Bits(u32),
+    /// A pointer: 32 or 64 bits, which this pass does not know.
+    Pointer,
+    /// `NirType::Unknown`: the printer infers a width later.
+    Unknown,
+}
+
+fn alias_width(ty: &NirType) -> AliasWidth {
+    match ty {
+        NirType::Int { bits, .. } | NirType::Float { bits } => AliasWidth::Bits(*bits),
+        NirType::Bool => AliasWidth::Bits(8),
+        NirType::Aggregate { size, .. } => AliasWidth::Bits(size.saturating_mul(8)),
+        NirType::Ptr(_) => AliasWidth::Pointer,
+        NirType::Unknown => AliasWidth::Unknown,
+    }
+}
+
+/// `dst = root` where reading the bare `root` in place of `dst` cannot denote
+/// `dst`'s value at `dst`'s width: the two hold a different number of bytes,
+/// or a width is unknown, and nothing spells the conversion. C converts on the
+/// assignment (`x = agg` keeps the low bytes), and `dst` is that value from
+/// then on, so a comparison or arithmetic over the bare root would run on all
+/// of `root`'s bytes. Two integers are the exception: `alias_explicit_value`
+/// spells their conversion and `subst_expr` applies it at every read. Equal
+/// types and equal widths fold as before; a pointer folds with a 32 or 64 bit
+/// integer or aggregate, and with another pointer.
+fn alias_changes_width_without_conversion(
     dst: &str,
     rhs: &PreHirExpr,
     types: &HashMap<String, NirType>,
@@ -829,17 +848,36 @@ fn alias_converts_opaque_aggregate(
     let PreHirExpr::Var(root) = rhs else {
         return false;
     };
-    let (Some(dst_ty), Some(NirType::Aggregate { size, .. })) =
-        (types.get(dst), types.get(root.as_str()))
-    else {
+    let (Some(dst_ty), Some(root_ty)) = (types.get(dst), types.get(root.as_str())) else {
         return false;
     };
-    let dst_bits = match dst_ty {
-        NirType::Int { bits, .. } | NirType::Float { bits } => *bits,
-        NirType::Bool => 8,
-        _ => return false,
+    if dst_ty == root_ty
+        || matches!(
+            (dst_ty, root_ty),
+            (NirType::Int { .. }, NirType::Int { .. })
+        )
+    {
+        return false;
+    }
+    match (alias_width(dst_ty), alias_width(root_ty)) {
+        (AliasWidth::Bits(d), AliasWidth::Bits(r)) => d != r,
+        (AliasWidth::Pointer, AliasWidth::Pointer) => false,
+        (AliasWidth::Pointer, AliasWidth::Bits(b)) | (AliasWidth::Bits(b), AliasWidth::Pointer) => {
+            b != 32 && b != 64
+        }
+        _ => true,
+    }
+}
+
+/// `dst = root` between two integers of different bit widths.
+fn int_alias_changes_width(dst: &str, rhs: &PreHirExpr, types: &HashMap<String, NirType>) -> bool {
+    let PreHirExpr::Var(root) = rhs else {
+        return false;
     };
-    dst_bits != size.saturating_mul(8)
+    matches!(
+        (types.get(dst), types.get(root.as_str())),
+        (Some(NirType::Int { bits: d, .. }), Some(NirType::Int { bits: r, .. })) if d != r
+    )
 }
 
 fn run(
@@ -1008,17 +1046,25 @@ fn run(
             let explicit =
                 alias_explicit_value(dst, pre_alias_source.as_deref(), rhs, &views, types);
             views.remove(dst);
-            if alias_converts_opaque_aggregate(dst, rhs, types) {
+            if alias_changes_width_without_conversion(dst, rhs, types) {
                 // `dst = root` converts between widths the printer cannot
                 // spell as a cast: every read of `dst` is the converted
                 // value, and the bare root is not.
                 continue;
             }
             if is_pure_copyable(rhs) {
+                // A plain read of an integer alias of another width is the
+                // alias's own value, `(uint)root`, not the bare root: the
+                // map holds the explicit conversion. (A same-width change of
+                // signedness keeps substituting the bare source.)
+                let plain = match &explicit {
+                    Some((value, _)) if int_alias_changes_width(dst, rhs, types) => value.clone(),
+                    _ => rhs.clone(),
+                };
                 if let Some(view) = explicit {
                     views.insert(dst.clone(), view);
                 }
-                map.insert(dst.clone(), rhs.clone());
+                map.insert(dst.clone(), plain);
             } else if foldable.contains(dst) && reads.get(dst).copied().unwrap_or(0) == 1 {
                 // Single-read expression folding: the one consumer must be in
                 // this same run, which the substitution below enforces because
@@ -1202,76 +1248,110 @@ mod tests {
         NirType::Int { bits, signed }
     }
 
-    /// `xVar1 = agg; out = xVar1 + 1` where `agg` is a 16-byte `undefined16`
-    /// local and `xVar1` holds 8 bytes: the assignment keeps the low 8 bytes,
-    /// and the alias must not be folded into a read of all 16.
+    fn agg_ty(size: u32) -> NirType {
+        NirType::Aggregate {
+            size,
+            fields: Vec::new(),
+        }
+    }
+
+    /// `dst = root; out = (dst == 0)`: the read of `dst` is a compare, the
+    /// issue's shape. Returns the rendered reader after the fold.
+    fn alias_then_compare(dst_ty: NirType, root_ty: NirType) -> (bool, String) {
+        let mut xvar = temp("xVar1");
+        xvar.ty = dst_ty;
+        let mut root = local("root");
+        root.ty = root_ty;
+        let mut out = local("out");
+        out.ty = int_ty(8, false);
+        let cmp = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(var("xVar1")),
+            rhs: Box::new(k(0)),
+            ty: int_ty(8, false),
+        };
+        let mut f = func(
+            vec![xvar, root, out],
+            vec![set("xVar1", var("root")), set("out", cmp)],
+        );
+        let changed = propagate_copies_in_runs(&mut f);
+        (
+            changed,
+            format!("{:?}", f.body.last().expect("the reader survives")),
+        )
+    }
+
+    /// The read must still be of the alias, at the alias's width: never a bare
+    /// read of a root of another width.
+    fn assert_alias_kept(dst_ty: NirType, root_ty: NirType) {
+        let (_, read) = alias_then_compare(dst_ty.clone(), root_ty.clone());
+        assert!(
+            read.contains("xVar1") && !read.contains("root"),
+            "{dst_ty:?} = {root_ty:?}: the read of the alias became a read of the root: {read}"
+        );
+    }
+
+    /// `xVar1 = agg16; out = (xVar1 == 0)`: the assignment keeps the low 8
+    /// bytes, and the compare must not run over all 16.
     #[test]
     fn an_alias_of_a_wider_aggregate_is_not_folded() {
-        let mut xvar = temp("xVar1");
-        xvar.ty = int_ty(64, false);
-        let mut agg = local("agg");
-        agg.ty = NirType::Aggregate {
-            size: 16,
-            fields: Vec::new(),
-        };
-        let mut out = local("out");
-        out.ty = int_ty(64, false);
-        let mut f = func(
-            vec![xvar, agg, out],
-            vec![
-                set("xVar1", var("agg")),
-                set("out", add(var("xVar1"), k(1))),
-            ],
-        );
-        propagate_copies_in_runs(&mut f);
-        let read = format!("{:?}", f.body.last().expect("the reader survives"));
+        assert_alias_kept(int_ty(64, false), agg_ty(16));
+    }
+
+    #[test]
+    fn a_pointer_alias_of_a_wider_aggregate_is_not_folded() {
+        assert_alias_kept(NirType::Ptr(Box::new(NirType::Unknown)), agg_ty(16));
+    }
+
+    #[test]
+    fn an_aggregate_alias_of_a_wider_aggregate_is_not_folded() {
+        assert_alias_kept(agg_ty(8), agg_ty(16));
+    }
+
+    #[test]
+    fn an_aggregate_alias_of_a_narrower_integer_is_not_folded() {
+        assert_alias_kept(agg_ty(16), int_ty(64, false));
+    }
+
+    #[test]
+    fn an_alias_of_an_unknown_width_root_is_not_folded() {
+        assert_alias_kept(int_ty(64, false), NirType::Unknown);
+    }
+
+    /// An integer alias that narrows: the recorded conversion is applied to a
+    /// plain read too, so the compare stays 32 bits wide (`(uint)root == 0`).
+    #[test]
+    fn a_narrowing_integer_alias_keeps_its_conversion_on_a_plain_read() {
+        let (changed, read) = alias_then_compare(int_ty(32, false), int_ty(64, false));
+        assert!(changed, "{read}");
         assert!(
-            read.contains("xVar1") && !read.contains("agg"),
-            "the read of the 8-byte alias became a read of the 16-byte aggregate: {read}"
+            read.contains("Cast") && read.contains("root"),
+            "the 32-bit alias must be read through a conversion of the root: {read}"
+        );
+        assert!(
+            !read.contains("lhs: Var(\"root\")"),
+            "the compare ran on the bare 64-bit root: {read}"
         );
     }
 
-    /// Control: an alias of an aggregate of the same width is no conversion.
+    /// Controls: aliases that hold the same number of bytes fold.
     #[test]
     fn an_alias_of_a_same_width_aggregate_still_folds() {
-        let mut xvar = temp("xVar1");
-        xvar.ty = int_ty(64, false);
-        let mut agg = local("agg");
-        agg.ty = NirType::Aggregate {
-            size: 8,
-            fields: Vec::new(),
-        };
-        let mut out = local("out");
-        out.ty = int_ty(64, false);
-        let mut f = func(
-            vec![xvar, agg, out],
-            vec![
-                set("xVar1", var("agg")),
-                set("out", add(var("xVar1"), k(1))),
-            ],
-        );
-        assert!(propagate_copies_in_runs(&mut f));
-        assert!(!render(&f).contains("xVar1"), "{}", render(&f));
+        let (changed, read) = alias_then_compare(int_ty(64, false), agg_ty(8));
+        assert!(changed && !read.contains("xVar1"), "{read}");
     }
 
-    /// Control for the test above: an alias of a same-width integer folds.
     #[test]
     fn an_alias_of_a_same_width_integer_still_folds() {
-        let mut xvar = temp("xVar1");
-        xvar.ty = int_ty(64, false);
-        let mut src = local("src");
-        src.ty = int_ty(64, false);
-        let mut out = local("out");
-        out.ty = int_ty(64, false);
-        let mut f = func(
-            vec![xvar, src, out],
-            vec![
-                set("xVar1", var("src")),
-                set("out", add(var("xVar1"), k(1))),
-            ],
-        );
-        assert!(propagate_copies_in_runs(&mut f));
-        assert!(!render(&f).contains("xVar1"), "{}", render(&f));
+        let (changed, read) = alias_then_compare(int_ty(64, false), int_ty(64, false));
+        assert!(changed && !read.contains("xVar1"), "{read}");
+    }
+
+    #[test]
+    fn a_pointer_alias_of_a_same_width_integer_still_folds() {
+        let (changed, read) =
+            alias_then_compare(NirType::Ptr(Box::new(NirType::Unknown)), int_ty(64, false));
+        assert!(changed && !read.contains("xVar1"), "{read}");
     }
 
     /// Run `xVar1 = narrow; out = <outer>(xVar1)`, the alias fold, then the
