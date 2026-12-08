@@ -569,10 +569,11 @@ impl SightPass<'_, '_> {
             }
         }
         env.stored = env.stored.join(left);
-        let purge = self
-            .builder
-            .x86_32_callee_stack_frame(op)
-            .and_then(|frame| frame.return_stack_delta);
+        let purge = super::callee_return_stack_delta(
+            self.builder.type_context,
+            self.builder.options,
+            op,
+        );
         match purge {
             Some(delta) => self.set_stack_pointer(env, StackRef::At(stack_pointer).shift(delta)),
             None => self.set_stack_pointer(env, StackRef::Unplaced),

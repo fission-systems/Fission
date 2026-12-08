@@ -1,4 +1,4 @@
-use super::calls::callee_stack_frame_of_call;
+use super::calls::callee_return_stack_delta;
 use super::*;
 use crate::midend::cspec::RegisterNamer;
 use std::collections::VecDeque;
@@ -844,7 +844,20 @@ pub(super) fn infer_block_stack_pointer_deltas(
     frame_pointer_bias: Option<i64>,
 ) -> HashMap<LoweringSite, i64> {
     let mut deltas = HashMap::default();
-    if pcode.blocks.len() < 2 || successors.len() != pcode.blocks.len() {
+    // The walk models the x86 call (a return-address push the callee's
+    // `ret` takes back) and the x86 entry table beside it. Where that table
+    // is not built the entry block keeps the old reading, and a table for
+    // the blocks after it would name one slot two ways: measured on an
+    // AArch64 binary, where the same `[sp+0x48]` was `local_48` in the entry
+    // block and `local_18` after it.
+    if !matches!(
+        options.calling_convention,
+        crate::midend::support::CallingConvention::X86_32
+            | crate::midend::support::CallingConvention::WindowsX64
+            | crate::midend::support::CallingConvention::SystemVAmd64
+    ) || pcode.blocks.len() < 2
+        || successors.len() != pcode.blocks.len()
+    {
         return deltas;
     }
     let probe_calls = alloca_probe_call_addresses(pcode, options, type_context);
@@ -918,13 +931,6 @@ struct BlockStackWalker<'a> {
     /// The frame pointer's coordinate, when the prologue established one and
     /// nothing past the prologue rewrites it, for `mov esp, ebp`.
     frame_pointer: Option<i64>,
-    /// Whether a callee a call's own body does not describe may release its
-    /// stack arguments. The cspec says so per prototype: `extrapop` is what a
-    /// call takes off the stack, and when the default prototype's is the
-    /// return address alone (`x86gcc.cspec`'s `__cdecl`, `extrapop="4"`) no
-    /// callee pops. When it is `unknown` (`x86win.cspec`'s `__stdcall`) or the
-    /// cspec is not loaded, it may.
-    callee_may_pop: bool,
 }
 
 struct BlockStackWalk {
@@ -975,7 +981,6 @@ impl<'a> BlockStackWalker<'a> {
             frame_pointer: frame_pointer_bias
                 .filter(|_| !frame_pointer_rewritten)
                 .and_then(|bias| frame_size.checked_add(bias)?.checked_sub(pointer_size)),
-            callee_may_pop: options.cspec_extrapop != Some(pointer_size),
         })
     }
 
@@ -995,17 +1000,13 @@ impl<'a> BlockStackWalker<'a> {
         if !callee_may_pop {
             return Some(0);
         }
-        let pointer_size = i64::from(self.options.pointer_size);
         let call = instruction
             .iter()
             .find(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))?;
-        if let Some(delta) = callee_stack_frame_of_call(self.type_context, call)
-            .and_then(|frame| frame.return_stack_delta)
-        {
-            // The delta counts the popped return address too.
-            return delta.checked_sub(pointer_size).filter(|&bytes| bytes >= 0);
-        }
-        (!self.callee_may_pop).then_some(0)
+        // The delta counts the popped return address too.
+        callee_return_stack_delta(self.type_context, self.options, call)?
+            .checked_sub(i64::from(self.options.pointer_size))
+            .filter(|&bytes| bytes >= 0)
     }
 
     /// Walk `block` from coordinate `start`.
@@ -2172,6 +2173,33 @@ mod tests {
         );
         assert_eq!(coordinate(&table, 1, 0), Some(0));
         assert_eq!(coordinate(&table, 2, 0), Some(-4));
+    }
+
+    /// The walk is the x86 one: where the entry table is not built for the
+    /// ISA, a table for the blocks after it would name one slot two ways
+    /// (`[sp+0x48]` as `local_48` in the entry block and `local_18` after it,
+    /// on an AArch64 binary). The same fixture under another convention
+    /// proves nothing.
+    #[test]
+    fn a_non_x86_function_gets_no_block_table() {
+        let mut block1 = push_eax(0x1100);
+        block1.extend(esp_move(0x1101, true, 0));
+        let successors = vec![vec![1], vec![2], vec![]];
+        let func = function(
+            vec![esp_move(0x1000, true, 0x10), block1, probe(0x1200)],
+            &successors,
+        );
+        let mut options = x86_32_options();
+        assert!(
+            !infer_block_stack_pointer_deltas(&func, &options, None, &successors, 0x10, None)
+                .is_empty(),
+            "the x86 fixture proves coordinates"
+        );
+        options.calling_convention = CallingConvention::AArch64;
+        assert!(
+            infer_block_stack_pointer_deltas(&func, &options, None, &successors, 0x10, None)
+                .is_empty()
+        );
     }
 
     /// Two paths that reach a block with the stack pointer at different

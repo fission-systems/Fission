@@ -1550,40 +1550,40 @@ impl<'a> PreviewBuilder<'a> {
             // stack address resolves whatever its number.
             let whitelisted = match self.options.calling_convention {
                 CallingConvention::Arm32 => match ptr.offset {
-                    0x54 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
+                    0x54 => Some((StackBase::Rsp, 0)),
                     0x4c => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::PowerPc32 => match ptr.offset {
-                    0x04 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
+                    0x04 => Some((StackBase::Rsp, 0)),
                     _ => None,
                 },
                 CallingConvention::PowerPc64 => match ptr.offset {
-                    0x08 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
+                    0x08 => Some((StackBase::Rsp, 0)),
                     _ => None,
                 },
                 CallingConvention::LoongArch32 => match ptr.offset {
-                    0x10c => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
+                    0x10c => Some((StackBase::Rsp, 0)),
                     0x158 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::LoongArch64 => match ptr.offset {
-                    0x118 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
+                    0x118 => Some((StackBase::Rsp, 0)),
                     0x1b0 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::Mips32 => match ptr.offset {
-                    0x74 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
+                    0x74 => Some((StackBase::Rsp, 0)),
                     0x78 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::Mips64 => match ptr.offset {
-                    0xe8 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
+                    0xe8 => Some((StackBase::Rsp, 0)),
                     0xf0 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::AArch64 => match ptr.offset {
-                    0x08 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
+                    0x08 => Some((StackBase::Rsp, 0)),
                     0x40e8 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
