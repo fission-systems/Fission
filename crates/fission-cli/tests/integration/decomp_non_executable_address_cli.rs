@@ -177,6 +177,86 @@ fn an_addresses_file_warns_once_per_non_executable_address() {
 }
 
 #[test]
+fn contract_mode_shows_people_the_warning_and_not_the_record_line() {
+    let (envelope, stderr) = contract_decomp("0x200190");
+    assert_eq!(
+        warning_codes(&envelope),
+        vec![CODE.to_string()],
+        "{envelope}"
+    );
+    assert!(
+        stderr.contains("warning: 0x200190 is in .rodata"),
+        "stderr: {stderr}"
+    );
+    // The child's machine-readable line is the supervisor's, not the user's.
+    assert!(!stderr.contains("@fission-warning"), "stderr: {stderr}");
+}
+
+#[test]
+fn a_warning_reaches_the_envelope_of_a_command_that_then_fails() {
+    // The address is selected (and warned about) before `--project` refuses
+    // a language other than C, so the child exits non-zero after the warning.
+    let fixture = fixture();
+    let output = run(&[
+        "--contract",
+        "v1",
+        "--no-db",
+        "decomp",
+        &fixture,
+        "--addr",
+        "0x200190",
+        "--project",
+        "--lang",
+        "rust",
+        "--json",
+    ]);
+    assert!(!output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope: Value = serde_json::from_str(stdout.trim()).expect("one envelope");
+    assert_eq!(envelope["ok"], false, "{envelope}");
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("--lang rust")),
+        "{envelope}"
+    );
+    assert!(
+        not_executable_message(&envelope).starts_with("0x200190 is in .rodata"),
+        "{envelope}"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("@fission-warning"), "stderr: {stderr}");
+}
+
+#[test]
+fn a_pie_names_the_allocated_section_not_debug_info_mapped_at_zero() {
+    // `x64_dyn_lsda_pie_test.elf` is a PIE with DWARF: `.debug_info` (not
+    // allocated) is mapped at 0 with 0x1d8d bytes and covers `.interp` at
+    // 0x318, which is the section the bytes at 0x318 come from.
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-loader/testdata/x64_dyn_lsda_pie_test.elf")
+        .to_string_lossy()
+        .into_owned();
+    let output = run(&[
+        "--contract",
+        "v1",
+        "--no-db",
+        "decomp",
+        &fixture,
+        "--addr",
+        "0x318",
+        "--json",
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope: Value = serde_json::from_str(stdout.trim()).expect("one envelope");
+    let message = not_executable_message(&envelope);
+    assert!(
+        message.starts_with("0x318 is in .interp (readable, not executable)"),
+        "{message}"
+    );
+}
+
+#[test]
 fn plain_text_output_warns_on_stderr_and_keeps_stdout_code_only() {
     let fixture = fixture();
     let output = run(&["--no-db", "decomp", &fixture, "--addr", "0x200190"]);
