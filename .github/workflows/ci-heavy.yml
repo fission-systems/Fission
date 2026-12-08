@@ -120,7 +120,8 @@ jobs:
       crates: ""
       profile: debug
       # fission-static is excluded from the workspace run and then tested by a
-      # separate step of the same job (reusable-run-tests.yml), so it is covered.
+      # second `cargo nextest run -p fission-static` in the same step of
+      # reusable-run-tests.yml, so it is covered.
       exclude_crates: "fission-static"
       run_interactive_runtime_tests: true
       run_script_emulator_tests: true
