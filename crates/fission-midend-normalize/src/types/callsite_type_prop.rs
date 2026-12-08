@@ -125,6 +125,58 @@ pub(super) fn tighten_binding_ty_from_pointer_contract(
     }
 }
 
+/// Name-to-index map preserving first-occurrence and `locals`-before-`params`
+/// precedence across bindings.
+struct BindingIndex {
+    locals: HashMap<String, usize>,
+    params: HashMap<String, usize>,
+}
+
+impl BindingIndex {
+    fn from_function(func: &PreHirFunction) -> Self {
+        let mut locals = HashMap::with_capacity_and_hasher(func.locals.len(), Default::default());
+        for (idx, binding) in func.locals.iter().enumerate() {
+            locals.entry(binding.name.clone()).or_insert(idx);
+        }
+        let mut params = HashMap::with_capacity_and_hasher(func.params.len(), Default::default());
+        for (idx, binding) in func.params.iter().enumerate() {
+            params.entry(binding.name.clone()).or_insert(idx);
+        }
+        Self { locals, params }
+    }
+
+    fn has_param(&self, name: &str) -> bool {
+        self.params.contains_key(name)
+    }
+
+    fn get<'a>(&self, func: &'a PreHirFunction, name: &str) -> Option<&'a PreHirBinding> {
+        if let Some(&idx) = self.locals.get(name) {
+            return func.locals.get(idx);
+        }
+        self.params.get(name).and_then(|&idx| func.params.get(idx))
+    }
+
+    fn local_mut<'a>(
+        &self,
+        locals: &'a mut [PreHirBinding],
+        name: &str,
+    ) -> Option<&'a mut PreHirBinding> {
+        self.locals.get(name).and_then(|&idx| locals.get_mut(idx))
+    }
+
+    fn get_mut<'a>(
+        &self,
+        locals: &'a mut [PreHirBinding],
+        params: &'a mut [PreHirBinding],
+        name: &str,
+    ) -> Option<&'a mut PreHirBinding> {
+        if let Some(&idx) = self.locals.get(name) {
+            return locals.get_mut(idx);
+        }
+        self.params.get(name).and_then(|&idx| params.get_mut(idx))
+    }
+}
+
 /// A string literal passed where a known API's prototype reads characters of
 /// the other width is spelled the way that callee reads it.
 ///
@@ -189,7 +241,7 @@ fn spell_string_literal_args_as_the_callee_reads_them(func: &mut PreHirFunction)
 ///
 /// Returns `true` if any binding type was updated.
 pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
-    // Build a lookup map from binding name to index in func.locals / func.params.
+    let binding_index = BindingIndex::from_function(func);
     let mut changed = spell_string_literal_args_as_the_callee_reads_them(func);
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
     let void_receivers = drop_void_call_receivers(&mut func.body, &func.callee_summaries);
@@ -248,8 +300,8 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
                 let mut refined_here = false;
                 if let Some(recv_name) = receiver
                     && summary.prototype.return_lattice != NirType::Unknown
-                    && let Some(b) = binding_by_name_mut(&mut func.locals, recv_name)
-                        .or_else(|| binding_by_name_mut(&mut func.params, recv_name))
+                    && let Some(b) =
+                        binding_index.get_mut(&mut func.locals, &mut func.params, recv_name)
                 {
                     let tightened = tighten_binding_ty(b, &summary.prototype.return_lattice);
                     changed |= tightened;
@@ -308,10 +360,10 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
                 if matches!(ret_ty, NirType::Ptr(_)) {
                     let stable_local_result = definition_counts.get(recv_name).copied() == Some(1)
                         && !self_referential.contains(recv_name)
-                        && !func.params.iter().any(|param| param.name == *recv_name);
+                        && !binding_index.has_param(recv_name);
                     if stable_local_result {
                         let (tightened, can_apply_surface) = if let Some(binding) =
-                            binding_by_name_mut(&mut func.locals, recv_name)
+                            binding_index.local_mut(&mut func.locals, recv_name)
                         {
                             let tightened = if binding.surface_type_name.is_none() {
                                 tighten_binding_ty_from_pointer_contract(
@@ -347,8 +399,8 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
                             refined_here |= surfaced;
                         }
                     }
-                } else if let Some(binding) = binding_by_name_mut(&mut func.locals, recv_name)
-                    .or_else(|| binding_by_name_mut(&mut func.params, recv_name))
+                } else if let Some(binding) =
+                    binding_index.get_mut(&mut func.locals, &mut func.params, recv_name)
                 {
                     let tightened = tighten_binding_ty(binding, &ret_ty);
                     changed |= tightened;
@@ -372,6 +424,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
             if matches!(param_ty.as_ref(), Some(NirType::Ptr(_))) {
                 changed |= promote_pointer_copy_carrier_from_typed_source(
                     func,
+                    &binding_index,
                     &pointer_copy_sources,
                     &definition_counts,
                     &self_referential,
@@ -395,9 +448,7 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
                         &definition_counts,
                         &self_referential,
                     );
-            if let Some(b) = binding_by_name_mut(&mut func.locals, arg_var)
-                .or_else(|| binding_by_name_mut(&mut func.params, arg_var))
-            {
+            if let Some(b) = binding_index.get_mut(&mut func.locals, &mut func.params, arg_var) {
                 let tightened = param_ty.as_ref().is_some_and(|param_ty| {
                     if holds_one_value && matches!(param_ty, NirType::Ptr(_)) {
                         tighten_binding_ty_from_pointer_contract(b, param_ty, pointer_bits)
@@ -468,14 +519,32 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
         changed = true;
     }
     changed |= cast_direct_callee_pointer_arguments(func);
-    changed |= strip_pointer_width_integer_copy_casts_in_stmts(
-        &mut func.body,
-        &func.locals,
-        &func.params,
-        pointer_bits,
-    );
+    changed |= strip_pointer_width_integer_copy_casts(func, pointer_bits);
 
     changed
+}
+
+fn strip_pointer_width_integer_copy_casts(func: &mut PreHirFunction, pointer_bits: u32) -> bool {
+    if !func
+        .locals
+        .iter()
+        .chain(func.params.iter())
+        .any(|binding| matches!(binding.ty, NirType::Ptr(_)))
+    {
+        return false;
+    }
+    let mut ptr_names: HashSet<String> = HashSet::default();
+    let mut seen: HashSet<String> = HashSet::default();
+    for binding in func.locals.iter().chain(func.params.iter()) {
+        if seen.insert(binding.name.clone()) && matches!(binding.ty, NirType::Ptr(_)) {
+            ptr_names.insert(binding.name.clone());
+        }
+    }
+    strip_pointer_width_integer_copy_casts_in_stmts_indexed(
+        &mut func.body,
+        &ptr_names,
+        pointer_bits,
+    )
 }
 
 fn binding_by_name_mut<'a>(
@@ -501,10 +570,9 @@ fn arg_var_name(expr: &PreHirExpr) -> Option<String> {
     }
 }
 
-fn strip_pointer_width_integer_copy_casts_in_stmts(
+fn strip_pointer_width_integer_copy_casts_in_stmts_indexed(
     stmts: &mut [PreHirStmt],
-    locals: &[PreHirBinding],
-    params: &[PreHirBinding],
+    ptr_names: &HashSet<String>,
     pointer_bits: u32,
 ) -> bool {
     let mut changed = false;
@@ -515,12 +583,9 @@ fn strip_pointer_width_integer_copy_casts_in_stmts(
                 rhs,
                 ..
             } => {
-                let destination_is_pointer = binding_type(locals, params, destination)
-                    .is_some_and(|ty| matches!(ty, NirType::Ptr(_)));
-                if destination_is_pointer
+                if ptr_names.contains(destination.as_str())
                     && let Some(source) = pointer_width_integer_copy_source(rhs, pointer_bits)
-                    && binding_type(locals, params, source)
-                        .is_some_and(|ty| matches!(ty, NirType::Ptr(_)))
+                    && ptr_names.contains(source)
                 {
                     *rhs = PreHirExpr::Var(source.to_string());
                     changed = true;
@@ -529,10 +594,9 @@ fn strip_pointer_width_integer_copy_casts_in_stmts(
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. } => {
-                changed |= strip_pointer_width_integer_copy_casts_in_stmts(
+                changed |= strip_pointer_width_integer_copy_casts_in_stmts_indexed(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                    locals,
-                    params,
+                    ptr_names,
                     pointer_bits,
                 );
             }
@@ -541,16 +605,14 @@ fn strip_pointer_width_integer_copy_casts_in_stmts(
                 else_body,
                 ..
             } => {
-                changed |= strip_pointer_width_integer_copy_casts_in_stmts(
+                changed |= strip_pointer_width_integer_copy_casts_in_stmts_indexed(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                    locals,
-                    params,
+                    ptr_names,
                     pointer_bits,
                 );
-                changed |= strip_pointer_width_integer_copy_casts_in_stmts(
+                changed |= strip_pointer_width_integer_copy_casts_in_stmts_indexed(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                    locals,
-                    params,
+                    ptr_names,
                     pointer_bits,
                 );
             }
@@ -558,41 +620,36 @@ fn strip_pointer_width_integer_copy_casts_in_stmts(
                 init, update, body, ..
             } => {
                 if let Some(init) = init {
-                    changed |= strip_pointer_width_integer_copy_casts_in_stmts(
+                    changed |= strip_pointer_width_integer_copy_casts_in_stmts_indexed(
                         std::slice::from_mut(init.as_mut()),
-                        locals,
-                        params,
+                        ptr_names,
                         pointer_bits,
                     );
                 }
                 if let Some(update) = update {
-                    changed |= strip_pointer_width_integer_copy_casts_in_stmts(
+                    changed |= strip_pointer_width_integer_copy_casts_in_stmts_indexed(
                         std::slice::from_mut(update.as_mut()),
-                        locals,
-                        params,
+                        ptr_names,
                         pointer_bits,
                     );
                 }
-                changed |= strip_pointer_width_integer_copy_casts_in_stmts(
+                changed |= strip_pointer_width_integer_copy_casts_in_stmts_indexed(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                    locals,
-                    params,
+                    ptr_names,
                     pointer_bits,
                 );
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= strip_pointer_width_integer_copy_casts_in_stmts(
+                    changed |= strip_pointer_width_integer_copy_casts_in_stmts_indexed(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
-                        locals,
-                        params,
+                        ptr_names,
                         pointer_bits,
                     );
                 }
-                changed |= strip_pointer_width_integer_copy_casts_in_stmts(
+                changed |= strip_pointer_width_integer_copy_casts_in_stmts_indexed(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                    locals,
-                    params,
+                    ptr_names,
                     pointer_bits,
                 );
             }
@@ -600,18 +657,6 @@ fn strip_pointer_width_integer_copy_casts_in_stmts(
         }
     }
     changed
-}
-
-fn binding_type<'a>(
-    locals: &'a [PreHirBinding],
-    params: &'a [PreHirBinding],
-    name: &str,
-) -> Option<&'a NirType> {
-    locals
-        .iter()
-        .chain(params.iter())
-        .find(|binding| binding.name == name)
-        .map(|binding| &binding.ty)
 }
 
 fn pointer_width_integer_copy_source(expr: &PreHirExpr, pointer_bits: u32) -> Option<&str> {
@@ -702,6 +747,7 @@ fn collect_pointer_copy_sources(
 /// bit-preserving copy from pointer evidence proves their value role.
 fn promote_pointer_copy_carrier_from_typed_source(
     func: &mut PreHirFunction,
+    binding_index: &BindingIndex,
     copy_sources: &HashMap<String, String>,
     definition_counts: &HashMap<String, usize>,
     self_referential: &HashSet<String>,
@@ -715,18 +761,13 @@ fn promote_pointer_copy_carrier_from_typed_source(
         if !visited.insert(current.clone()) {
             return false;
         }
-        let Some(binding) = func
-            .locals
-            .iter()
-            .chain(func.params.iter())
-            .find(|binding| binding.name == current)
-        else {
+        let Some(binding) = binding_index.get(func, &current) else {
             return false;
         };
         if let NirType::Ptr(_) = &binding.ty {
             break binding.ty.clone();
         }
-        if func.params.iter().any(|param| param.name == current)
+        if binding_index.has_param(&current)
             || binding.surface_type_name.is_some()
             || !matches!(binding.ty, NirType::Int { bits, .. } if bits == pointer_bits)
             || !super::type_flow::binding_is_safe_for_backward_refine(
@@ -748,7 +789,7 @@ fn promote_pointer_copy_carrier_from_typed_source(
         return false;
     }
     for name in carriers {
-        let Some(binding) = binding_by_name_mut(&mut func.locals, &name) else {
+        let Some(binding) = binding_index.local_mut(&mut func.locals, &name) else {
             return false;
         };
         binding.ty = pointer_type.clone();
@@ -2948,5 +2989,51 @@ mod tests {
             PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => assert_eq!(args.len(), 2),
             other => panic!("unexpected stmt: {other:?}"),
         }
+    }
+
+    #[test]
+    fn binding_index_preserves_locals_before_params_precedence_and_first_duplicate() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let char_ptr = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: true,
+        }));
+        let mut func = PreHirFunction {
+            name: "precedence".to_owned(),
+            params: vec![PreHirBinding {
+                name: "x".to_owned(),
+                ty: u64_ty.clone(),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            }],
+            locals: vec![
+                PreHirBinding {
+                    name: "x".to_owned(),
+                    ty: char_ptr.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::Temp),
+                    initializer: None,
+                },
+                PreHirBinding {
+                    name: "x".to_owned(),
+                    ty: u64_ty,
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::Temp),
+                    initializer: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let index = BindingIndex::from_function(&func);
+        assert_eq!(index.get(&func, "x").map(|b| &b.ty), Some(&char_ptr));
+        let mutated = index
+            .get_mut(&mut func.locals, &mut func.params, "x")
+            .expect("indexed binding");
+        assert_eq!(mutated.origin, Some(NirBindingOrigin::Temp));
     }
 }

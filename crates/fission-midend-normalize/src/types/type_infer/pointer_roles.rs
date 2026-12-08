@@ -82,11 +82,11 @@ pub(crate) fn scalar_induction_evidence(func: &PreHirFunction) -> ScalarInductio
         }
     }
 
-    fn collect(
-        stmts: &[PreHirStmt],
-        negated: &mut HashSet<String>,
-        stepped: &mut HashSet<String>,
-        copies: &mut Vec<(String, String)>,
+    fn collect<'a>(
+        stmts: &'a [PreHirStmt],
+        negated: &mut HashSet<&'a str>,
+        stepped: &mut HashSet<&'a str>,
+        copies: &mut Vec<(&'a str, &'a str)>,
     ) {
         for stmt in stmts {
             match stmt {
@@ -96,13 +96,13 @@ pub(crate) fn scalar_induction_evidence(func: &PreHirFunction) -> ScalarInductio
                     ..
                 } => {
                     if negated_integer(rhs) {
-                        negated.insert(name.clone());
+                        negated.insert(name.as_str());
                     }
                     if negative_step_update(name, rhs) {
-                        stepped.insert(name.clone());
+                        stepped.insert(name.as_str());
                     }
                     if let Some(source) = copied_variable(rhs) {
-                        copies.push((name.clone(), source.to_owned()));
+                        copies.push((name.as_str(), source));
                     }
                 }
                 PreHirStmt::Block(body)
@@ -152,13 +152,20 @@ pub(crate) fn scalar_induction_evidence(func: &PreHirFunction) -> ScalarInductio
     let mut stepped = HashSet::default();
     let mut copies = Vec::new();
     collect(&func.body, &mut negated, &mut stepped, &mut copies);
-    let mut candidates: HashSet<String> = negated.intersection(&stepped).cloned().collect();
+    if negated.is_empty() || stepped.is_empty() {
+        return ScalarInductionEvidence::default();
+    }
+    let mut candidates: HashSet<String> = negated
+        .iter()
+        .filter(|name| stepped.contains(*name))
+        .map(|name| (*name).to_owned())
+        .collect();
+    if candidates.is_empty() {
+        return ScalarInductionEvidence::default();
+    }
     let mut copied_targets: HashMap<&str, Vec<&str>> = HashMap::default();
     for (target, source) in &copies {
-        copied_targets
-            .entry(source.as_str())
-            .or_default()
-            .push(target.as_str());
+        copied_targets.entry(*source).or_default().push(*target);
     }
     let mut pending: Vec<String> = candidates.iter().cloned().collect();
     let mut next = 0;
@@ -189,6 +196,13 @@ pub(super) fn apply_scalar_role_override_for_pointer_locals(
     func: &mut PreHirFunction,
     scalar_induction: &ScalarInductionEvidence,
 ) -> bool {
+    if !func
+        .locals
+        .iter()
+        .any(|binding| binding.surface_type_name.is_none() && matches!(binding.ty, NirType::Ptr(_)))
+    {
+        return false;
+    }
     let mut roles: HashMap<String, BindingUseRole> = HashMap::default();
     collect_binding_use_roles_stmts(&func.body, &mut roles);
     let scalar_ty = scalar_role_type_for_function(func);
@@ -233,6 +247,11 @@ fn binding_can_hold_pointer(binding: &PreHirBinding, pointer_bits: u32) -> bool 
 
 pub(super) fn apply_address_role_pointer_override_for_locals(func: &mut PreHirFunction) -> bool {
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
+    if !func.locals.iter().any(|binding| {
+        binding_can_hold_pointer(binding, pointer_bits) && !matches!(binding.ty, NirType::Ptr(_))
+    }) {
+        return false;
+    }
     let mut roles: HashMap<String, BindingUseRole> = HashMap::default();
     collect_binding_use_roles_stmts(&func.body, &mut roles);
     let mut changed = false;
@@ -370,6 +389,14 @@ pub(crate) fn pointer_compare_peer_promotions_with_evidence(
     func: &PreHirFunction,
     scalar_induction: &ScalarInductionEvidence,
 ) -> HashMap<String, NirType> {
+    if !func
+        .locals
+        .iter()
+        .chain(func.params.iter())
+        .any(|binding| matches!(binding.ty, NirType::Ptr(_)))
+    {
+        return HashMap::default();
+    }
     let types = collect_known_binding_types(func);
     let mut promote: HashMap<String, NirType> = HashMap::default();
     collect_pointer_compare_peer_promotions(&func.body, &types, &mut promote);
@@ -508,19 +535,63 @@ fn collect_pointer_compare_peer_promotions_expr(
     }
 }
 
+fn collect_address_taken_in_expr(expr: &PreHirExpr, out: &mut HashSet<String>) {
+    match expr {
+        PreHirExpr::AddressOfLocal(name) => {
+            out.insert(name.clone());
+        }
+        PreHirExpr::Var(_) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(_, _) => {}
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => collect_address_taken_in_expr(expr, out),
+        PreHirExpr::Binary { lhs, rhs, .. }
+        | PreHirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            collect_address_taken_in_expr(lhs, out);
+            collect_address_taken_in_expr(rhs, out);
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                collect_address_taken_in_expr(arg, out);
+            }
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_address_taken_in_expr(cond, out);
+            collect_address_taken_in_expr(then_expr, out);
+            collect_address_taken_in_expr(else_expr, out);
+        }
+    }
+}
+
 fn zero_initializer_aliases(func: &PreHirFunction) -> HashSet<String> {
     use crate::analysis::defuse::{DefUseMap, collect_address_taken_locals};
 
-    let definitions = DefUseMap::build(&func.body);
-    let mut address_taken = collect_address_taken_locals(&func.body);
-    let initializers = func
+    if !func
         .locals
         .iter()
-        .chain(func.params.iter())
-        .filter_map(|binding| binding.initializer.clone())
-        .map(|expr| PreHirStmt::Expr(expr, Default::default()))
-        .collect::<Vec<_>>();
-    address_taken.extend(collect_address_taken_locals(&initializers));
+        .any(|binding| matches!(binding.initializer.as_ref(), Some(PreHirExpr::Const(0, _))))
+    {
+        return HashSet::default();
+    }
+
+    let definitions = DefUseMap::build(&func.body);
+    let mut address_taken = collect_address_taken_locals(&func.body);
+    for binding in func.locals.iter().chain(func.params.iter()) {
+        if let Some(expr) = binding.initializer.as_ref() {
+            collect_address_taken_in_expr(expr, &mut address_taken);
+        }
+    }
 
     // A declaration initializer is an entry value, not a reaching-definition
     // fact for every use. Restrict this function-wide rewrite to immutable,
@@ -2856,5 +2927,49 @@ mod tests {
             "an unstepped base must not become a pointer: {:?}",
             func.locals[0].ty
         );
+    }
+
+    #[test]
+    fn zero_initializer_aliases_checks_initializer_address_of_local_without_cloning() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let mut func = PreHirFunction {
+            name: "zero_init_addr_taken".to_owned(),
+            locals: vec![
+                PreHirBinding {
+                    name: "z_free".to_owned(),
+                    ty: i32_ty.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::Temp),
+                    initializer: Some(PreHirExpr::Const(0, i32_ty.clone())),
+                },
+                PreHirBinding {
+                    name: "z_taken".to_owned(),
+                    ty: i32_ty.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::Temp),
+                    initializer: Some(PreHirExpr::Const(0, i32_ty.clone())),
+                },
+                PreHirBinding {
+                    name: "alias".to_owned(),
+                    ty: NirType::Ptr(Box::new(i32_ty)),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::Temp),
+                    initializer: Some(PreHirExpr::AddressOfLocal("z_taken".to_owned())),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let aliases = zero_initializer_aliases(&func);
+        assert!(aliases.contains("z_free"));
+        assert!(!aliases.contains("z_taken"));
+
+        // Non-zero initializer fast path returns empty cleanly.
+        func.locals.truncate(1);
+        func.locals[0].initializer = None;
+        assert!(zero_initializer_aliases(&func).is_empty());
     }
 }
