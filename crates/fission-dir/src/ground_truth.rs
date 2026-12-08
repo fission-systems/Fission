@@ -3305,7 +3305,10 @@ fn demote_unextended_run(
         .and_then(|d| d.detail.clone())
         .unwrap_or_else(|| "the return value differed".to_string());
     let msg = format!(
-        "with the high bits of a narrow argument left as the caller had them the machine and          the tree differ ({why}); a tree that narrows a parameter the machine reads whole and a          callee that relies on the caller's 32-bit extension are indistinguishable, so the          argument width is unresolved"
+        "with the high bits of a narrow argument left as the caller had them the machine and \
+         the tree differ ({why}); a tree that narrows a parameter the machine reads whole and a \
+         callee that relies on the caller's 32-bit extension are indistinguishable, so the \
+         argument width is unresolved"
     );
     divergences.truncate(pending.divergences);
     *denominators = pending.denominators;

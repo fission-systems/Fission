@@ -265,10 +265,10 @@ fn correct_narrow_parameters_stay_equivalent() {
                         set_param(pair, i, ty);
                     }
                 });
-                match report.outcome {
-                    VerifyOutcome::Equivalent { .. } => {}
+                match &report.outcome {
                     VerifyOutcome::Inconclusive { reason } => {
-                        assert!(reason.contains("argument width is unresolved"), "{reason}")
+                        assert!(reason.contains("argument width is unresolved"), "{reason}");
+                        assert!(report.denominators.unknown_runs > 0);
                     }
                     other => panic!("{fixture} {name}: {other:?}"),
                 }
@@ -355,5 +355,17 @@ fn clang_x64_narrow_comparisons_stay_equivalent() {
             VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS, "{name}"),
             other => panic!("{name}: {other:?}"),
         }
+    }
+}
+
+/// A correct narrow tree over a plan short enough that only run 4 can be the
+/// unextended run (`--runs 5`) is Equivalent: run 4 is scheduled, so the
+/// guard that refuses a plan with no unextended run does not fire.
+#[test]
+fn a_short_plan_with_the_scheduled_run_agrees_on_a_correct_narrow_tree() {
+    let report = check_runs("return_width_x64_o2.elf", "lt_u8", 5, |_| {});
+    match report.outcome {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, 5),
+        other => panic!("{other:?}"),
     }
 }
