@@ -413,8 +413,8 @@ fn continue_step_and_poll_are_refused_on_a_host_without_register_access() {
         debugger.attach(pid).map_err(|e| e.to_string())?;
 
         let refusals = [
-            ("continue", debugger.continue_execution().err()),
-            ("single-step", debugger.single_step().err()),
+            ("continue_execution", debugger.continue_execution().err()),
+            ("single_step", debugger.single_step().err()),
             ("poll_event", debugger.poll_event(0).err()),
         ];
         for (operation, error) in refusals {

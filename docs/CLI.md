@@ -467,7 +467,7 @@ release builds; a build without default features leaves it out. Check
 `debug capabilities` on the installed build for operation-level availability.
 On Linux, register reads, software breakpoints and every operation that takes a
 stop (launch, continue, single-step, event polling) are implemented for x86-64
-hosts only. On other Linux hosts (AArch64, ARM) the report lists them as
+hosts only. On other Linux hosts (for example AArch64) the report lists them as
 `unsupported` with reason `native_debugger_not_implemented`, and each is refused
 with that reason before a child is started or the target is resumed or written.
 Attach, detach, memory access and module lists work there.
