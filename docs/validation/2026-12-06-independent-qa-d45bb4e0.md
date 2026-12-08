@@ -331,6 +331,7 @@ Checked against `verify`, which needs #1978's register names fixed (a local rena
 | #2132 | P2 | CI coverage | `coverage_summary.py` rejects real llvm-cov LCOV (LF sums per function, DA lists each line once): no coverage measured since 2026-11-25 |
 | #2133 | P2 | CLI | `decomp --addr` at a non-executable address (ELF header, `.rodata`, `.init_array`) prints a C function with `ok: true` and no warning |
 | #2137 | P3 | CLI exit status | Without `--contract v1`, `decomp` exits 0 when no requested function was decompiled (text and `--json`); the contract and `--name` exit 1 |
+| #2138 | P3 | Test quality (`fission-sleigh` smoke) | Unlace smoke check (a) uses a word address as a byte offset; 12 word-addressed rows pass on padding or a neighbouring function |
 
 Every P0/P1 decompiler issue also reproduces on v0.8.0. Each issue names whether PreHIR is already wrong (lift/build) or only HIR (presentation), so the owner is known before anyone opens the code. AArch64 issues carry P1 labels because AArch64 is a best-effort cell. Their defects are P0-class.
 
@@ -625,6 +626,32 @@ Each check breaks the fix on purpose and runs the PR's own test. A test that sti
 | | the low-part guard forced true | fails (the `XMM0` case) |
 
 All 6 mutants are killed. M2 and M4 are each caught by one test only, so those two tests carry the prefix-trust rule alone. Script: `2026-12-06-independent-qa/mutants-1995.py <checkout> <target-dir>`.
+
+### #2136 Unlace processor smoke rows (merged; `main` a21e82473, 2026-12-08)
+
+The merge is test-only: the change against `cdd2764e4` touches no production source.
+
+Suite results:
+
+| check | result | counts |
+|---|---|---|
+| (a) `fission-sleigh` `unlace_processor_smoke` | 10 of 10 tests pass | 270 rows pass + 34 xfail = the README's 304 mapped rows; 0 instructions untraced |
+| (b) and (c) `fission-cli` `unlace_processor_smoke` | 5 of 5 tests pass | 70 decompiled, 224 refused (= the compile-only count), 10 xfail |
+
+Independent checks:
+
+- **`unimpl` detector.** A replica of `constructor_is_unimpl`, run over every `.sinc`/`.slaspec`, finds 1,014 of 1,014 `unimpl` constructors.
+- **The 9 `emulate` expectations** match a hand evaluation of the fixture sources:
+  - Blackfin 2-word sum: `0x12ab9200`;
+  - CSKY `(7-5)<<2`: 8;
+  - `maxi`: 9, 9, 5;
+  - `clamp`: 99, 99, 99, 42.
+- **The released v1.0.0 binary** returns all 8 CSKY values correctly.
+  - The Blackfin `LSETUP` loop returns `0x32093200` with exit 0 and outcome `returned`: a silent wrong value. Added to #2035 (same cause: the emulator drops globalset commits). Unlike the Thumb case, this one is live today.
+  - `verify --tier ground-truth` on the same function reports Diverged (3/16 checked), not a false Equivalent.
+- **Defect found (#2138, P3 test quality).** Check (a) turns a row address into a byte offset as `address - base` even when the default space has `wordsize=2`.
+  - 12 Nova, ND100 and S1C6200 rows lift zero padding or a neighbouring row's function, and pass.
+  - A scratch probe at `(address - base) * 2` lifts each named function, and all 14 rows still pass (a). The fix hides no current failure, but those rows' named instructions were never decoded.
 
 ## Not evaluated / partial
 
