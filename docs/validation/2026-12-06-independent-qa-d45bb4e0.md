@@ -11,6 +11,8 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 
 ## Release-readiness grid
 
+**v1.1.0 release merge `31779c395` (#2154 merged after the FAIL below; engine identical to `da69be3f7`, only version bumps, notes and `mkdocs.yml` differ; no tag yet): FAIL to tag as is** ([#1121 comment](https://github.com/fission-systems/Fission/issues/1121#issuecomment-7511027082)). The merged notes still omit #2144 and #2112.
+
 **v1.1.0 candidate `da69be3f7` (release PR #2154), assessed 2026-12-08: FAIL** ([comment](https://github.com/fission-systems/Fission/pull/2154#issuecomment-7510268737)). It keeps two v1.0.0 regressions: #2144 (silent always-0 quotient, from #2127, which the draft notes list as a correctness fix) and #2112 (hang; fix #2117 unmerged). Neither is in Known limitations. The #1729 fix is confirmed by native execution, and no regression from #1729 was found.
 
 **v1.0.0 was tagged at `cdd2764e4` and published 2026-12-08 03:03 UTC (40 assets).**
