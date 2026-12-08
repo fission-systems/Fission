@@ -29,6 +29,8 @@ mod registry;
 mod spine;
 #[cfg(test)]
 mod thumb_semantics_tests;
+#[cfg(test)]
+mod unlace_processor_smoke_tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
