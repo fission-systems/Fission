@@ -341,15 +341,17 @@ impl<'a> PreviewBuilder<'a> {
             rbp_frame_bias,
             rsp_prologue_delta_table,
         ) = entry_analysis::infer_entry_stack_layout(pcode, options, type_context);
+        let frame_pointer_holds_frame = entry_analysis::frame_pointer_holds_frame(pcode, options);
+        // `mov rsp, rbp` returns to the frame only while `rbp` holds it: the
+        // same fact the block walk and the `[rbp+k]` slots read.
         let rsp_frame_coordinate_table = entry_analysis::infer_frame_relative_rsp_offsets(
             pcode,
             options,
             &heritage_successors,
             stack_frame_size,
-            entry_frame_pointer_established,
+            entry_frame_pointer_established && frame_pointer_holds_frame,
             rbp_frame_bias,
         );
-        let frame_pointer_holds_frame = entry_analysis::frame_pointer_holds_frame(pcode, options);
         let block_stack_pointer_deltas = entry_analysis::infer_block_stack_pointer_deltas(
             pcode,
             options,

@@ -454,6 +454,15 @@ fn is_stack_pointer(name: Option<&str>) -> bool {
 /// conventions whose call pushes a return address (x86) are judged: their
 /// `pop` reads the bare stack top. Elsewhere the answer is `true`, the old
 /// reading.
+///
+/// The fact is whole-function and blind to paths, by choice: one non-frame
+/// write anywhere makes every `[ebp+k]` a load through `ebp`, even in a
+/// frame-pointer function whose other reads see the frame. That output is
+/// raw but never wrong; a slot name on a read that sees another value is.
+/// The precise answer is per read (every write reaching it is a frame
+/// write) and is not attempted here. `enter n, k` with a nesting level `k`
+/// of 2 or more steps `ebp` down past the copied frame pointers before it
+/// sets it, and so reads as a non-frame write; compilers do not emit it.
 pub(super) fn frame_pointer_holds_frame(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
@@ -1027,20 +1036,11 @@ impl<'a> BlockStackWalker<'a> {
         }
         let namer = RegisterNamer::from_options(options);
         // `mov esp, ebp` returns to where the prologue set `ebp` only while
-        // `ebp` still holds it. A write to it past the entry block that is
-        // not a load (`pop ebp`) ends that, and so does any write that is
-        // not a frame write at all ([`frame_pointer_holds_frame`]).
-        let frame_pointer_rewritten = !frame_pointer_holds_frame(pcode, options)
-            || pcode.blocks.iter().skip(1).any(|block| {
-                block.ops.iter().any(|op| {
-                    op.opcode != PcodeOpcode::Load
-                        && op.output.as_ref().is_some_and(|output| {
-                            is_register_varnode(output)
-                                && register_name(&namer, output)
-                                    .is_some_and(|name| matches!(name.as_str(), "ebp" | "rbp"))
-                        })
-                })
-            });
+        // `ebp` still holds it: the same fact that makes `[ebp+k]` a frame
+        // slot ([`frame_pointer_holds_frame`]). Inside one block, a restore
+        // (`pop ebp`, `leave`) ends it for the rest of the block
+        // ([`Self::walk`]).
+        let frame_pointer_rewritten = !frame_pointer_holds_frame(pcode, options);
         Some(Self {
             namer,
             options,
@@ -1085,6 +1085,9 @@ impl<'a> BlockStackWalker<'a> {
         // eax` or an alloca probe's size.
         let mut known_consts: HashMap<VarnodeKey, i64> = HashMap::default();
         let mut state = Some(start);
+        // Where `ebp` stands: the function-wide reading at the block's start,
+        // then whatever this block sets it to.
+        let mut frame_pointer = self.frame_pointer;
         let mut first = 0;
         while first < block.ops.len() {
             let address = block.ops[first].address;
@@ -1105,11 +1108,32 @@ impl<'a> BlockStackWalker<'a> {
                         .copied()
                 })
                 .flatten();
+            // Temporaries this instruction computed from the stack pointer
+            // (`lea ebp, [esp+8]` adds into one, then copies it).
+            let mut stack_addresses: HashMap<VarnodeKey, i64> = HashMap::default();
             for op in instruction {
                 // The call op itself reads the stack pointer the callee is
                 // entered with: its return address already pushed.
                 at_op.push(state);
-                state = state.and_then(|delta| self.transfer(op, delta, &known_consts));
+                let before = state;
+                state =
+                    state.and_then(|delta| self.transfer(op, delta, frame_pointer, &known_consts));
+                if let Some(output) = op.output.as_ref() {
+                    let set_to = before
+                        .and_then(|delta| self.stack_address_set_by(op, delta, &stack_addresses));
+                    if self.overlaps_frame_pointer(output) {
+                        frame_pointer = set_to.filter(|_| output.size == self.options.pointer_size);
+                    } else if !is_register_varnode(output) {
+                        match set_to {
+                            Some(at) => {
+                                stack_addresses.insert(VarnodeKey::from(output), at);
+                            }
+                            None => {
+                                stack_addresses.remove(&VarnodeKey::from(output));
+                            }
+                        }
+                    }
+                }
                 if let Some(output) = op.output.as_ref() {
                     let key = VarnodeKey::from(output);
                     match (op.opcode, op.inputs.first().and_then(const_offset)) {
@@ -1145,11 +1169,51 @@ impl<'a> BlockStackWalker<'a> {
         BlockStackWalk { at_op, exit: state }
     }
 
-    /// The displacement after `op`, given the one before it.
+    /// Whether `vn` is any part of the frame pointer register.
+    fn overlaps_frame_pointer(&self, vn: &Varnode) -> bool {
+        is_register_varnode(vn)
+            && register_name(&self.namer, vn)
+                .is_some_and(|name| matches!(name.as_str(), "ebp" | "rbp" | "bp" | "bpl"))
+    }
+
+    /// The stack address `op` computes, given the stack pointer's coordinate
+    /// `delta` before it: the stack pointer itself, or it moved by a
+    /// constant, directly or through a temporary `stack_addresses` holds.
+    /// `None` for anything else (`pop ebp`, `leave`'s reload, `mov ebp,
+    /// eax`).
+    fn stack_address_set_by(
+        &self,
+        op: &PcodeOp,
+        delta: i64,
+        stack_addresses: &HashMap<VarnodeKey, i64>,
+    ) -> Option<i64> {
+        let pointer_size = self.options.pointer_size;
+        let address_of = |vn: &Varnode| {
+            if is_register_varnode(vn) {
+                (vn.offset == self.stack_pointer && vn.size == pointer_size).then_some(delta)
+            } else {
+                stack_addresses.get(&VarnodeKey::from(vn)).copied()
+            }
+        };
+        match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::Copy, [input]) => address_of(input),
+            (PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd, [base, amount]) => {
+                address_of(base)?.checked_add(const_offset(amount)?)
+            }
+            (PcodeOpcode::IntSub | PcodeOpcode::PtrSub, [base, amount]) => {
+                address_of(base)?.checked_sub(const_offset(amount)?)
+            }
+            _ => None,
+        }
+    }
+
+    /// The displacement after `op`, given the one before it and where the
+    /// frame pointer stands.
     fn transfer(
         &self,
         op: &PcodeOp,
         delta: i64,
+        frame_pointer: Option<i64>,
         known_consts: &HashMap<VarnodeKey, i64>,
     ) -> Option<i64> {
         let pointer_size = self.options.pointer_size;
@@ -1181,7 +1245,7 @@ impl<'a> BlockStackWalker<'a> {
             (PcodeOpcode::Copy, [input]) if is_stack_pointer(input) => Some(delta),
             // `mov esp, ebp` (`leave`): back to where the prologue set the
             // frame pointer.
-            (PcodeOpcode::Copy, [input]) if is_frame_pointer(input) => self.frame_pointer,
+            (PcodeOpcode::Copy, [input]) if is_frame_pointer(input) => frame_pointer,
             (PcodeOpcode::IntAdd, [left, right]) if is_stack_pointer(left) => {
                 delta.checked_add(constant(right)?)
             }
@@ -2429,11 +2493,100 @@ mod tests {
         assert_eq!(coordinate(&run(true), 1, 1), None);
     }
 
+    /// `pop ebp` restores the caller's frame pointer, a frame write: a
+    /// function whose epilogue pops it in its own block still returns to the
+    /// frame through `mov esp, ebp` in another. Inside one block the walk
+    /// follows `ebp` itself: after a `pop ebp` there, `mov esp, ebp` reads the
+    /// caller's frame, which has no coordinate here, and after `mov ebp, esp`
+    /// there it returns to where that set it.
+    #[test]
+    fn mov_esp_ebp_follows_the_frame_pointer_through_its_block() {
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let leave_at = |address: u64| {
+            at_address(
+                address,
+                vec![op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(esp.clone()),
+                    vec![ebp.clone()],
+                )],
+            )
+        };
+        let pop_ebp = |address: u64| {
+            at_address(
+                address,
+                vec![
+                    op(
+                        0,
+                        PcodeOpcode::Load,
+                        Some(tmp(0x300, 4)),
+                        vec![imm(3, 4), esp.clone()],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::IntAdd,
+                        Some(esp.clone()),
+                        vec![esp.clone(), imm(4, 4)],
+                    ),
+                    op(2, PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x300, 4)]),
+                ],
+            )
+        };
+        // Block 1: `mov esp, ebp`, probe. Block 2: `pop ebp`, `mov esp,
+        // ebp`, probe. Block 3: `lea ebp, [esp+8]`, `sub esp, 0x20`, `mov
+        // esp, ebp`, probe.
+        let mut block1 = leave_at(0x1100);
+        block1.extend(probe(0x1102));
+        let mut block2 = pop_ebp(0x1200);
+        block2.extend(leave_at(0x1201));
+        block2.extend(probe(0x1203));
+        let mut block3 = at_address(
+            0x1300,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp(0x400, 4)),
+                    vec![esp.clone(), imm(8, 4)],
+                ),
+                op(1, PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x400, 4)]),
+            ],
+        );
+        block3.extend(esp_move(0x1304, true, 0x20));
+        block3.extend(leave_at(0x1307));
+        block3.extend(probe(0x1309));
+        let successors = [vec![1, 2, 3], vec![], vec![], vec![]];
+        let func = function(
+            vec![esp_move(0x1000, true, 0x10), block1, block2, block3],
+            &successors,
+        );
+        let table = infer_block_stack_pointer_deltas(
+            &func,
+            &x86_32_options(),
+            None,
+            &successors,
+            0x10,
+            Some(0),
+        );
+        // The frame pointer stands at `frame_size + bias - pointer_size`.
+        assert_eq!(coordinate(&table, 1, 1), Some(0xc));
+        assert_eq!(coordinate(&table, 2, 4), None);
+        // Block 3 begins at 0 (the entry block's `sub esp, 0x10` from 0x10).
+        assert_eq!(coordinate(&table, 3, 4), Some(8));
+    }
+
     /// `ebp` holds the frame only while every write to it is a frame write:
     /// set from `esp` or restored from the stack top. The shapes of a
     /// frame-pointer function hold it; an optimized function that loads a
     /// pointer into `ebp` (`mov ebp, [esp+8]`), copies one in, or steps it
     /// does not, and `[ebp]` there is no frame slot.
+    ///
+    /// Each non-frame write below is added to a function that has all the
+    /// frame writes: a frame-pointer function with one stray write. It loses
+    /// the frame everywhere, the decision [`frame_pointer_holds_frame`]
+    /// documents.
     #[test]
     fn the_frame_pointer_holds_the_frame_only_without_a_non_frame_write() {
         let esp = reg(0x10, 4);
