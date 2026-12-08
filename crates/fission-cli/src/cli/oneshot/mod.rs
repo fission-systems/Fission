@@ -25,6 +25,7 @@ mod identify;
 mod inventory;
 mod languages;
 mod leads;
+mod load;
 mod lookup;
 mod nir_stats;
 mod patch;
@@ -78,132 +79,6 @@ use script::execute_script;
 use std::fs;
 use std::io;
 
-/// Force `binary`'s SLEIGH language to `language_id`, bypassing the usual
-/// ELF/PE/Mach-O `.opinion`-based auto-detection entirely.
-///
-/// Most of Fission's ~130 lift-ready languages (see `fission-sleigh`'s
-/// runtime-readiness audit -- 100% of constructor templates covered)
-/// describe raw-firmware/embedded targets (8-bit MCUs, legacy ISA variants)
-/// that never carry an ELF/PE/Mach-O header to auto-detect from -- same as
-/// in Ghidra itself, where these need to be picked from a language list,
-/// not inferred. This is that manual picker for the CLI.
-fn language_descriptor(
-    language_id: &str,
-) -> Result<fission_core::architecture::ArchitectureDescriptor> {
-    let known = fission_core::architecture::known_language_ids()
-        .map_err(|e| anyhow::anyhow!("failed to load SLEIGH language manifest: {e}"))?;
-    if !known.contains(language_id) {
-        let prefix = language_id.split(':').next().unwrap_or(language_id);
-        let mut suggestions: Vec<&String> =
-            known.iter().filter(|id| id.starts_with(prefix)).collect();
-        suggestions.sort();
-        anyhow::bail!(
-            "unknown --language `{language_id}` (not a lift-ready SLEIGH language id).{}",
-            if suggestions.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "\nDid you mean one of:\n  {}",
-                    suggestions
-                        .iter()
-                        .take(15)
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n  ")
-                )
-            }
-        );
-    }
-
-    let parts: Vec<&str> = language_id.split(':').collect();
-    let [processor, endian, size, variant] = parts[..] else {
-        anyhow::bail!(
-            "malformed --language id `{language_id}` (expected processor:endian:size:variant)"
-        );
-    };
-    let bitness: u8 = size.parse().map_err(|_| {
-        anyhow::anyhow!("malformed --language id `{language_id}`: size `{size}` is not a number")
-    })?;
-
-    let endian_word = match endian {
-        "LE" | "le" => "little",
-        "BE" | "be" => "big",
-        other => other,
-    };
-    Ok(fission_core::architecture::ArchitectureDescriptor {
-        processor: processor.to_string(),
-        endian: endian_word.to_string(),
-        bitness,
-        variant: variant.to_string(),
-        abi: None,
-        raw_machine: "cli-language-override".to_string(),
-    })
-}
-
-fn apply_language_override(binary: &mut LoadedBinary, language_id: &str) -> Result<()> {
-    let architecture = language_descriptor(language_id)?;
-    binary.load_spec = Some(fission_core::architecture::BinaryLoadSpec::new(
-        binary.format.clone(),
-        binary.image_base,
-        language_id,
-        "default",
-        "cli-language-override",
-    ));
-    binary.arch_spec = language_id.to_string();
-    binary.is_64bit = architecture.bitness == 64;
-    binary.architecture = Some(architecture);
-    Ok(())
-}
-
-/// `BinaryLoadSpec::source` of a binary whose format took `--language` while
-/// loading (Intel HEX, S-record), as opposed to one relabelled after.
-const CLI_LOAD_LANGUAGE_SOURCE: &str = "cli-language";
-
-/// Load `data` as a raw image mapped at `base`: one executable section
-/// holding the whole file, one function at `entry`. A raw image carries no
-/// header, so the language is the caller's to give.
-fn load_raw_image(
-    data: Vec<u8>,
-    path: String,
-    base: u64,
-    entry: Option<u64>,
-    language_id: Option<&str>,
-) -> Result<LoadedBinary> {
-    let language_id = language_id.ok_or_else(|| {
-        anyhow::anyhow!(
-            "--base loads the file as a raw image, which says nothing about what it holds; \
-             give --language too (`fission_cli languages` lists the IDs)"
-        )
-    })?;
-    let architecture = language_descriptor(language_id)?;
-    let entry = entry.unwrap_or(base);
-    let end = base.checked_add(data.len() as u64).ok_or_else(|| {
-        anyhow::anyhow!("--base 0x{base:x} plus the file's size overflows the address space")
-    })?;
-    anyhow::ensure!(
-        (base..end).contains(&entry),
-        "--entry 0x{entry:x} is outside the image (0x{base:x}..0x{end:x})"
-    );
-    let hint = fission_loader::loader::formats::raw::RawLoadHint {
-        image_base: base,
-        entry_point: entry,
-        architecture,
-        load_spec: fission_core::architecture::BinaryLoadSpec::new(
-            "Raw Binary",
-            base,
-            language_id,
-            "default",
-            "cli-raw-load",
-        ),
-    };
-    fission_loader::loader::formats::raw::BinaryLoader::parse_with_hint(
-        fission_loader::loader::DataBuffer::Heap(data),
-        path,
-        hint,
-    )
-    .map_err(|err| anyhow::anyhow!("failed to load raw image: {err}"))
-}
-
 /// Print a one-time stderr warning when the DIE detection engine
 /// (`fission_loader::detect`, backed by the full DIE corpus compiled in from
 /// `fission-resources`) finds a Packer/Protector/SFX on this binary at Medium+
@@ -217,54 +92,6 @@ fn load_raw_image(
 /// with no indication why. Low-confidence hits are suppressed here (kept
 /// for `info --detections`'s more exhaustive listing) since a single weak
 /// indicator isn't worth interrupting every run for.
-/// Where this invocation's analysis database lives, unless it was told not to
-/// have one.
-pub(crate) fn analysis_db_path(
-    binary_path: &std::path::Path,
-    explicit: Option<&std::path::Path>,
-    disabled: bool,
-) -> Option<std::path::PathBuf> {
-    if disabled {
-        return None;
-    }
-    Some(match explicit {
-        Some(path) => path.to_path_buf(),
-        None => fission_project::Project::default_path(binary_path),
-    })
-}
-
-/// Read the analysis database and put its decisions onto the binary.
-///
-/// A database for a *different* binary is an error rather than a shrug: its
-/// names would land on whatever happens to live at those addresses and the
-/// result would read like analysis. A missing one is the ordinary case and
-/// says nothing.
-fn apply_analysis_db(cli: &OneShotArgs, binary: &mut LoadedBinary) -> Result<()> {
-    let Some(path) = analysis_db_path(&cli.binary, cli.analysis_db.as_deref(), cli.no_analysis_db)
-    else {
-        return Ok(());
-    };
-    let Some(project) =
-        fission_project::Project::read(&path).map_err(|e| anyhow::anyhow!("{e}"))?
-    else {
-        return Ok(());
-    };
-    let report = project
-        .apply(binary)
-        .map_err(|e| anyhow::anyhow!("{e} (database: {})", path.display()))?;
-    if cli.verbose && report.total_applied() > 0 {
-        eprintln!(
-            "[*] {} decision(s) ({} name(s), {} signature(s), {} comment(s)) from {}",
-            report.total_applied(),
-            report.names_applied,
-            report.signatures_applied,
-            report.comments_applied,
-            path.display()
-        );
-    }
-    Ok(())
-}
-
 fn warn_if_packed_or_protected(binary: &LoadedBinary) {
     let detection = fission_loader::detect(binary);
     let hits: Vec<&fission_loader::Detection> = detection
@@ -472,8 +299,20 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     logging_options.level = if batch { "error" } else { "warn" }.to_string();
     fission_core::logging::init_with_options(logging_options);
 
-    let mut binary = crate::cli::unpack::load_analysed(&args.binary)?;
+    let mut binary = load::load_program(&load::LoadRequest {
+        path: &args.binary,
+        flags: &args.load,
+        unpack: true,
+        archive_listing: false,
+        verbose: false,
+    })?
+    .program()?
+    .binary;
     discover_functions_with_runtime(&mut binary);
+    // The decisions `decomp` shows (names, signatures, types) land on the
+    // decompiler's tree only. The oracle below reads the image as loaded,
+    // so a decision cannot change what the function is checked against.
+    load::apply_analysis_db(&args.binary, &args.load, false, &mut binary)?;
     let selection = OneShotArgs {
         address: args.addr,
         decomp_all: batch,
@@ -503,8 +342,7 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     let facts = rust_decomp::shared_fact_store(&binary, batch || functions.len() > 1, false);
 
     let mut harness = verify_harness(&args, || {
-        fission_loader::loader::LoadedBinary::from_file(&args.binary)
-            .with_context(|| format!("failed to read binary at {}", args.binary.display()))
+        load::load_execution_image(&args.binary, &args.load)
     });
 
     let mut totals = VerifyTotals::default();
@@ -625,8 +463,12 @@ pub(super) fn verify_function_value(
         Ok(pair) => {
             if run_concrete {
                 let samples = fission_dir::default_samples(pair.hir.params.len());
-                let report =
-                    fission_dir::diff_prehir_hir_detailed(&pair.prehir, &pair.hir, &samples);
+                let report = fission_dir::diff_prehir_hir_declared(
+                    &pair.prehir,
+                    &pair.hir,
+                    &samples,
+                    pair.debug_info_declares_void,
+                );
                 tiers.push((
                     "concrete",
                     report.outcome.category().into(),
@@ -822,10 +664,15 @@ fn verify_mutation_matrix(
 
     let samples = fission_dir::default_samples(pair.hir.params.len());
     let mut concrete = |hir: &HirFunction| {
-        fission_dir::diff_prehir_hir_detailed(&pair.prehir, hir, &samples)
-            .outcome
-            .category()
-            .to_string()
+        fission_dir::diff_prehir_hir_declared(
+            &pair.prehir,
+            hir,
+            &samples,
+            pair.debug_info_declares_void,
+        )
+        .outcome
+        .category()
+        .to_string()
     };
 
     let plan = ground_truth_plan(args);
@@ -1409,8 +1256,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
 
     // Parse binary using fission-loader
     crate::cli::unpack::require_runtime_resources()?;
-    let binary = fission_loader::loader::LoadedBinary::from_file(binary_path)
-        .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
+    let binary = load::load_execution_image(binary_path, &args.load)?;
 
     let mut state = fission_emulator::MachineState::new();
 
@@ -1443,6 +1289,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 &process_args,
             )?);
         }
+        // A flat image (raw, Intel HEX, S-record, UF2) has no loader of its own:
+        // its sections are the image.
+        fmt if fission_emulator::os::is_flat_image_format(fmt) => {
+            fission_emulator::loader::map_binary_to_state(&mut state, &binary)?
+        }
         fmt => anyhow::bail!("Unsupported binary format for sandbox loader: {}", fmt),
     }
 
@@ -1469,6 +1320,9 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let os: Box<dyn fission_emulator::OsEnvironment> = match binary.format.as_str() {
         "PE" => Box::new(fission_emulator::WindowsEnv::new()),
         "ELF" | "ELF64" => Box::new(fission_emulator::LinuxEnv::new()),
+        fmt if fission_emulator::os::is_flat_image_format(fmt) => {
+            Box::new(fission_emulator::os::BareMetalEnv::new())
+        }
         fmt => anyhow::bail!("Unsupported binary format for sandbox: {}", fmt),
     };
 
@@ -1492,6 +1346,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Protocol stdout is one JSON document. The guest bytes remain in VFS
     // and are attached to the typed report; text mode keeps console echo.
     emu.set_host_stdout_echo(!args.json);
+    emu.vfs.host_files = args.host_files.into();
 
     if let Some(info) = linux_image {
         emu.apply_linux_image(info)?;
@@ -1566,6 +1421,14 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         outcome?;
     }
 
+    // How the run ended. A seek restores the machine to an earlier step,
+    // exit and halt state and the guest's output included, but the report's
+    // top-level `exit_code`, `halt_requested` and `guest_output` describe the
+    // run; the machine at the sought step is `ttd_state`.
+    let run_halt_requested = emu.halt_requested;
+    let run_exit_code = emu.exit_code;
+    let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
+
     let mut ttd_state = None;
     if let Some(seek_step) = args.ttd_seek {
         tracing::info!("Seeking to TTD step {} after execution", seek_step);
@@ -1617,7 +1480,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         fission_emulator::SandboxMetricsReport::from_run_quality(
             binary_label.clone(),
             emu.binary.format.clone(),
-            emu.halt_requested,
+            run_halt_requested,
             emu.pc,
             emu.metrics.clone(),
             Some((max_events, max_kinds, max_hle, max_unk)),
@@ -1626,7 +1489,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         fission_emulator::SandboxMetricsReport::from_run(
             binary_label.clone(),
             emu.binary.format.clone(),
-            emu.halt_requested,
+            run_halt_requested,
             emu.pc,
             emu.metrics.clone(),
             None,
@@ -1650,12 +1513,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     } else {
         report
     };
-    if let Some(code) = emu.exit_code {
+    if let Some(code) = run_exit_code {
         tracing::info!("Guest exited with code {code}");
     }
     let report = report
-        .with_exit_code(emu.exit_code)
-        .with_guest_output(&emu.vfs);
+        .with_exit_code(run_exit_code)
+        .with_guest_output(run_guest_vfs.as_ref().unwrap_or(&emu.vfs));
     let report = match symbolic_report {
         Some(symbolic) => report.with_symbolic(symbolic),
         None => report,
@@ -1789,201 +1652,36 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         cli.binary.display()
     );
 
-    let binary_data = fs::read(&cli.binary)
-        .with_context(|| format!("failed to read binary `{}`", cli.binary.display()))?;
-
-    // A universal file holds several architectures, and every later command
-    // sees only the one taken here. The inventory is read before slicing so
-    // `info` can report what the file carries, not just what was picked.
-    let universal = fission_loader::loader::macho::universal_slices(&binary_data);
-    let binary_data = match cli.arch.as_deref() {
-        Some(arch) => {
-            let range = fission_loader::loader::macho::universal_slice_range(&binary_data, arch)
-                .ok_or_else(|| {
-                    let carried: Vec<&str> =
-                        universal.iter().map(|slice| slice.arch.as_str()).collect();
-                    if carried.is_empty() {
-                        anyhow::anyhow!(
-                            "`{}` is not a universal binary; --arch has nothing to choose from",
-                            cli.binary.display()
-                        )
-                    } else {
-                        anyhow::anyhow!(
-                            "`{}` carries {}, not `{arch}`",
-                            cli.binary.display(),
-                            carried.join(", ")
-                        )
-                    }
-                })?;
-            binary_data[range].to_vec()
-        }
-        None => binary_data,
-    };
-
-    // An `ar` archive holds object files, not a program: `--member` picks the
-    // one every later command sees, exactly as `--arch` picks a slice. A
-    // universal static library is an archive per slice; without `--arch` the
-    // member comes from the slice the loader would have preferred.
-    let archive_bytes = if cli.arch.is_none() && !universal.is_empty() {
-        fission_loader::loader::macho::default_universal_slice_range(&binary_data)
-            .map(|range| &binary_data[range])
-            .filter(|slice| fission_loader::loader::containers::archive::is_archive(slice))
-    } else {
-        Some(binary_data.as_slice())
-            .filter(|bytes| fission_loader::loader::containers::archive::is_archive(bytes))
-    };
-    let mut archive_member = None;
-    let binary_data = match (archive_bytes, cli.member.as_deref()) {
-        (Some(archive), Some(selector)) => {
-            let member =
-                fission_loader::loader::containers::archive::select_archive_member(archive, selector)
-                    .map_err(|err| {
-                        anyhow::Error::from(err).context(format!(
-                            "failed to select member `{selector}` of `{}` (`fission_cli info` on the archive lists its members)",
-                            cli.binary.display()
-                        ))
-                    })?;
-            let bytes = archive[member.range()].to_vec();
-            archive_member = Some(member);
-            bytes
-        }
-        (Some(archive), None) if cli.info => {
-            let members = fission_loader::loader::containers::archive::archive_members(archive)
-                .map_err(|err| {
-                    anyhow::Error::from(err)
-                        .context(format!("failed to read archive `{}`", cli.binary.display()))
-                })?
-                .unwrap_or_default();
+    let program = match load::load_program(&load::LoadRequest {
+        path: &cli.binary,
+        flags: &cli.load_flags(),
+        // `patch` edits the file's own bytes, so it always sees them as they are.
+        unpack: !cli.no_unpack && cli.patch.is_none(),
+        archive_listing: cli.info,
+        verbose: cli.verbose,
+    })? {
+        load::Loaded::Program(program) => *program,
+        load::Loaded::ArchiveListing {
+            members,
+            universal,
+            size,
+        } => {
             return Ok(print_archive_info(
                 &cli.binary,
                 &members,
                 &universal,
-                archive.len(),
+                size,
                 cli.json,
             )?);
         }
-        (Some(_), None) => anyhow::bail!(
-            "`{}` is an ar archive of object files; pick one with --member <NAME> (`fission_cli info {}` lists them)",
-            cli.binary.display(),
-            cli.binary.display()
-        ),
-        (None, Some(_)) => anyhow::bail!(
-            "`{}` is not an ar archive; --member has nothing to choose from",
-            cli.binary.display()
-        ),
-        (None, None) => binary_data,
     };
-
-    anyhow::ensure!(
-        cli.raw_entry.is_none() || cli.raw_base.is_some(),
-        "--entry only applies to a raw image; give --base too"
-    );
-
-    // A file carrying a packer Fission can undo statically is analysed as the
-    // program it carries, not as its unpacking stub. Nothing is executed and
-    // the file on disk is never written: the rebuilt image lives in memory,
-    // and the loaded binary records where it came from. `patch` edits the
-    // file's own bytes, so it always sees them as they are.
-    let (binary_data, unpacked_from) =
-        if cli.raw_base.is_none() && !cli.no_unpack && cli.patch.is_none() {
-            crate::cli::unpack::unpack_for_analysis(binary_data, &cli.binary)
-        } else {
-            (binary_data, None)
-        };
-    crate::cli::unpack::require_runtime_resources()?;
-    let mut binary = match cli.raw_base {
-        Some(base) => load_raw_image(
-            binary_data.clone(),
-            cli.binary.to_string_lossy().to_string(),
-            base,
-            cli.raw_entry,
-            cli.language_override.as_deref(),
-        )?,
-        None => {
-            let path = cli.binary.to_string_lossy().to_string();
-            // Formats that name no processor (Intel HEX, S-record) take the
-            // language at load time; every other format ignores it and is
-            // relabelled below.
-            let explicit_language = match cli.language_override.as_deref() {
-                Some(language_id) => Some(fission_loader::loader::pipeline::ExplicitLanguage {
-                    language_id: language_id.to_string(),
-                    architecture: language_descriptor(language_id)?,
-                    source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
-                }),
-                None => None,
-            };
-            // A directory the user named is a request: one that is not there
-            // must fail, not make a name quietly go missing.
-            for dir in &cli.library_paths {
-                if !dir.is_dir() {
-                    return Err(anyhow::Error::from(std::io::Error::new(
-                        if dir.exists() {
-                            std::io::ErrorKind::InvalidInput
-                        } else {
-                            std::io::ErrorKind::NotFound
-                        },
-                        format!(
-                            "library path is not an existing directory: {}",
-                            dir.display()
-                        ),
-                    )));
-                }
-            }
-            let loaded = LoadedBinary::from_bytes_with_options(
-                binary_data.clone(),
-                path,
-                &fission_loader::loader::pipeline::LoadOptions {
-                    language: explicit_language.as_ref(),
-                    library_dirs: &cli.library_paths,
-                },
-            );
-            loaded.map_err(|err| {
-                let hint = if cli.language_override.is_some() {
-                    " (to read it as a raw image, give --base <ADDR>)"
-                } else if err.to_string().contains("LoadSpecNotFound") {
-                    " (the file names no processor: give --language, \
-                     `fission_cli languages` lists the IDs)"
-                } else {
-                    ""
-                };
-                // Context, not a new message: the contract classifier finds
-                // the loader's `FissionError` in the chain.
-                anyhow::Error::from(err).context(format!(
-                    "failed to parse binary `{}`{hint}",
-                    cli.binary.display()
-                ))
-            })?
-        }
-    };
-
-    binary.unpacked_from = unpacked_from;
-
-    // A raw image and a format that took the language at load time already
-    // carry it, with their own provenance; relabelling would overwrite that.
-    let language_taken_at_load = binary
-        .load_spec()
-        .is_some_and(|spec| spec.source == CLI_LOAD_LANGUAGE_SOURCE);
-    if let Some(language_id) = cli
-        .language_override
-        .as_deref()
-        .filter(|_| cli.raw_base.is_none() && !language_taken_at_load)
-    {
-        apply_language_override(&mut binary, language_id)?;
-        if cli.verbose {
-            eprintln!("[*] Forced SLEIGH language: {language_id}");
-        }
-    }
-
-    // Section file offsets index the loaded data. For every container format
-    // that is the file (or the universal slice) itself; an Intel HEX or
-    // S-record file is decoded into a different image, and the commands below
-    // that read bytes by file offset must read that image, not the text.
-    let loaded_bytes_are_the_file = binary.data.as_slice() == binary_data.as_slice();
-    let binary_data = if loaded_bytes_are_the_file {
-        binary_data
-    } else {
-        binary.data.as_slice().to_vec()
-    };
+    let load::LoadedProgram {
+        mut binary,
+        binary_data,
+        universal,
+        archive_member,
+        loaded_bytes_are_the_file,
+    } = program;
 
     // The one function discovery. Every command that reads the function table
     // reads the table this builds, so `list`, `decomp --all`, `callgraph`,
@@ -2032,7 +1730,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // anything reads it. Everything downstream -- listing, decompiling,
     // disassembling -- goes through this same `LoadedBinary`, so a chosen
     // name reaches all of them from here and nowhere else.
-    apply_analysis_db(cli, &mut binary)?;
+    load::apply_analysis_db(&cli.binary, &cli.load_flags(), cli.verbose, &mut binary)?;
 
     warn_if_packed_or_protected(&binary);
 

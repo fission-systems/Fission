@@ -78,6 +78,27 @@ pub enum DetectionType {
     Sfx,
 }
 
+impl DetectionType {
+    /// Whether this kind of detection claims the file is a wrapper around
+    /// another program -- a stub plus a compressed, encrypted or archived
+    /// payload -- rather than naming what built or links into its code.
+    ///
+    /// Such a claim is about the file's layout, so it needs evidence tied to
+    /// the layout: bytes at the entry point, a packer's section, a payload in
+    /// the overlay. A packer's name somewhere in the file is not that: a tool
+    /// that detects, documents or builds packers carries every name as data.
+    #[must_use]
+    pub fn is_wrapper(self) -> bool {
+        matches!(
+            self,
+            DetectionType::Packer
+                | DetectionType::Protector
+                | DetectionType::Sfx
+                | DetectionType::Installer
+        )
+    }
+}
+
 impl std::fmt::Display for DetectionType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -379,6 +400,13 @@ fn detect_by_imports(binary: &LoadedBinary, result: &mut DetectionResult) {
     }
 }
 
+/// Confidence of a packer claim resting on strings found anywhere in the
+/// file. A packer claim is about the file's layout (a stub plus a payload),
+/// and a tool that detects or builds packers carries their names as data, so
+/// the claim stays listed but never reaches the packed warning on its own.
+/// The DIE engine applies the same rule ([`DetectionType::is_wrapper`]).
+const STRING_ONLY_WRAPPER_CONFIDENCE: Confidence = Confidence::Low;
+
 /// Detect by strings in binary
 ///
 /// Performance optimizations:
@@ -465,8 +493,13 @@ fn detect_by_strings(binary: &LoadedBinary, result: &mut DetectionResult) {
 
     if has_pyinstaller {
         result.add(
-            Detection::new(DetectionType::Packer, "PyInstaller", None, Confidence::High)
-                .with_details("Python application packaged with PyInstaller"),
+            Detection::new(
+                DetectionType::Packer,
+                "PyInstaller",
+                None,
+                STRING_ONLY_WRAPPER_CONFIDENCE,
+            )
+            .with_details("PyInstaller strings in the file; no archive located"),
         );
         result.add(Detection::new(
             DetectionType::Language,
@@ -478,12 +511,15 @@ fn detect_by_strings(binary: &LoadedBinary, result: &mut DetectionResult) {
 
     // py2exe detection
     if contains_bytes(data, b"py2exe") || contains_bytes(data, b"PYTHONSCRIPT") {
-        result.add(Detection::new(
-            DetectionType::Packer,
-            "py2exe",
-            None,
-            Confidence::High,
-        ));
+        result.add(
+            Detection::new(
+                DetectionType::Packer,
+                "py2exe",
+                None,
+                STRING_ONLY_WRAPPER_CONFIDENCE,
+            )
+            .with_details("py2exe strings in the file; no archive located"),
+        );
         result.add(Detection::new(
             DetectionType::Language,
             "Python",
@@ -494,12 +530,15 @@ fn detect_by_strings(binary: &LoadedBinary, result: &mut DetectionResult) {
 
     // cx_Freeze detection
     if contains_bytes(data, b"cx_Freeze") {
-        result.add(Detection::new(
-            DetectionType::Packer,
-            "cx_Freeze",
-            None,
-            Confidence::High,
-        ));
+        result.add(
+            Detection::new(
+                DetectionType::Packer,
+                "cx_Freeze",
+                None,
+                STRING_ONLY_WRAPPER_CONFIDENCE,
+            )
+            .with_details("cx_Freeze strings in the file; no archive located"),
+        );
         result.add(Detection::new(
             DetectionType::Language,
             "Python",

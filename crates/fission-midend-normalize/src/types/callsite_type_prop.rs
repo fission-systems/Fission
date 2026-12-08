@@ -1155,6 +1155,7 @@ mod tests {
         surface: Option<&str>,
     ) -> CallSummary {
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x2000),
                 symbol: target.to_string(),
@@ -1188,6 +1189,7 @@ mod tests {
 
     fn imported_variadic_summary(target: &str, fixed_arity: usize) -> CallSummary {
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x3000),
                 symbol: target.to_string(),
@@ -2208,6 +2210,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "wrapper_foo".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: None,
                         symbol: "wrapper_foo".to_string(),
@@ -2360,6 +2363,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "printf".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: Some(0x140007000),
                         symbol: "printf".to_string(),
@@ -2738,6 +2742,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "wrapper_message_box".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: None,
                         symbol: "wrapper_message_box".to_string(),
@@ -2825,6 +2830,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "recursive_fib".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: Some(0x100000),
                         symbol: "recursive_fib".to_string(),
@@ -2899,6 +2905,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "known_without_signature".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: None,
                         symbol: "known_without_signature".to_string(),

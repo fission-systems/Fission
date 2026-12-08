@@ -34,7 +34,7 @@ pub const DEFAULT_RUNS: usize = 256;
 pub const DEFAULT_SEED: u64 = 0x6b75_6e61_6669_7373;
 
 /// Runs whose every word is an edge value.
-pub const EDGE_RUNS: u32 = 16;
+pub const EDGE_RUNS: u32 = 18;
 
 /// How many runs, from which seed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +110,7 @@ enum Uniform {
 use Uniform::{Drawn, Word};
 
 /// The first runs, as (arguments and registers; call results; memory).
-pub const UNIFORM_RUNS: usize = 8;
+pub const UNIFORM_RUNS: usize = 10;
 const UNIFORM: [(Uniform, Uniform, Uniform); UNIFORM_RUNS] = [
     (Word(0), Word(0), Word(0)),
     (Word(u64::MAX), Word(u64::MAX), Word(u64::MAX)),
@@ -120,6 +120,12 @@ const UNIFORM: [(Uniform, Uniform, Uniform); UNIFORM_RUNS] = [
     (Drawn, Word(1), Word(0)),
     (Drawn, Drawn, Word(0)),
     (Drawn, Word(0), Word(u64::MAX)),
+    // The low 32 bits of every slot are zero and the high 32 are not: a
+    // 32-bit parameter that is a count or a flag takes its zero path while a
+    // wider value passes through the same register unmasked. A drawn word
+    // has its low half zero about once in 2^32, so no other run reaches it.
+    (Word(0xffff_ffff_0000_0000), Word(0), Word(0)),
+    (Word(0x0000_0001_0000_0000), Word(0), Word(0)),
 ];
 
 /// In a drawn run, one call result in this many is zero: a null pointer, a
@@ -570,6 +576,20 @@ mod tests {
             .filter(|&i| EDGES.contains(&late.register_word(i)))
             .count();
         assert!((50..200).contains(&edges), "about one in eight: {edges}");
+    }
+
+    #[test]
+    fn a_uniform_run_leaves_the_low_half_of_a_64_bit_argument_zero_and_the_high_half_not() {
+        let hi_run = (0..UNIFORM_RUNS as u32)
+            .map(|run| InitialState::new(DEFAULT_SEED, run))
+            .find(|s| s.argument_word(0, &NirType::Unknown, 64) == 0xffff_ffff_0000_0000)
+            .expect("a uniform run with only the high half set");
+        for i in 0..4 {
+            let w = hi_run.argument_word(i, &NirType::Unknown, 64);
+            assert_eq!((w as u32, w >> 32), (0, 0xffff_ffff), "slot {i}");
+            // A 32-bit target reads the low half: zero, as the all-zero run.
+            assert_eq!(hi_run.argument_word(i, &NirType::Unknown, 32), 0);
+        }
     }
 
     #[test]

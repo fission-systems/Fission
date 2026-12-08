@@ -641,6 +641,12 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
+        if self.join_web.aborted.get().is_some() {
+            // A join-web rebuild that is already discarded: stop lowering.
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web rebuild discarded",
+            ));
+        }
         let created_trace = if self.active_trace_id.is_none() {
             let trace_id = self.next_trace_id();
             self.active_trace_id = Some(trace_id);
@@ -649,6 +655,9 @@ impl<'a> PreviewBuilder<'a> {
             false
         };
         let result = self.lower_varnode_inner(vn, visiting);
+        if !self.join_web.applied_is_empty() {
+            self.note_join_web_read_result(vn, &result);
+        }
         if created_trace {
             self.last_trace_id = self.active_trace_id;
             self.active_trace_id = None;
@@ -1046,6 +1055,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.live_register_name_for_join_register_read(vn)
             {
                 self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
             if is_register_space_id(vn.space_id)
@@ -1053,6 +1063,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.live_register_name_for_join_register_read(vn)
             {
                 self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
             // An entry alias (`mov ebx, edi`) names the register by the
@@ -1075,6 +1086,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.sla_hw_name(vn.offset, vn.size)
             {
                 let name = self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
             if is_register_space_id(vn.space_id) {
@@ -1104,6 +1116,7 @@ impl<'a> PreviewBuilder<'a> {
                         })
                 };
                 let name = self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
         }
@@ -1132,7 +1145,7 @@ impl<'a> PreviewBuilder<'a> {
                 let mut prior_visiting = visiting.clone();
                 self.varnode_redirect_depth += 1;
                 let result = self
-                    .with_lowering_site(site, |this| this.lower_def_op(op, &mut prior_visiting))
+                    .lower_def_op_at(site, op, &mut prior_visiting)
                     .map(|expr| self.project_alias_def_expr(vn, op, expr))
                     .map_err(|err| {
                         let classified = self.classify_varnode_lowering_error(op, err);
@@ -1190,7 +1203,7 @@ impl<'a> PreviewBuilder<'a> {
                 ty: type_from_size(vn.size, false),
             }),
             Some((site, op)) => self
-                .with_lowering_site(site, |this| this.lower_def_op(op, visiting))
+                .lower_def_op_at(site, op, visiting)
                 .map(|expr| self.project_alias_def_expr(vn, op, expr))
                 .map_err(|err| {
                     let classified = self.classify_varnode_lowering_error(op, err);

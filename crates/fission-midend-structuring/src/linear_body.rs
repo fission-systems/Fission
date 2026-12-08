@@ -932,12 +932,21 @@ pub fn lower_conditional_tail(
             ) => {
                 // An arm that lowered to nothing is the join itself, so
                 // this is a one-armed `if` and resumes there, whatever the
-                // other arm reported.
-                let skip_to = if then_body.is_empty() || else_body.is_empty() {
-                    skip_past_one_armed_if(exit, origin_idx, then_skip.max(else_skip))
-                } else {
-                    then_skip.max(else_skip)
+                // other arm reported. An arm that does work and then runs
+                // into the join reports the join too, and is no different:
+                // the join is not the `if`'s to own while the other arm's
+                // `return` is laid out beyond it. Without this the join (a
+                // loop header, in the unroll-by-2 pre-step shape) was handed
+                // to the `if` and printed nowhere.
+                let reaches_join = |body: &Rc<Vec<PreHirStmt>>, arm_skip: usize| {
+                    body.is_empty() || exit == LinearExit::Join(arm_skip)
                 };
+                let skip_to =
+                    if reaches_join(&then_body, then_skip) || reaches_join(&else_body, else_skip) {
+                        skip_past_one_armed_if(exit, origin_idx, then_skip.max(else_skip))
+                    } else {
+                        then_skip.max(else_skip)
+                    };
                 Ok(ConditionalTailLoweringResult::Lowered((
                     PreHirStmt::If {
                         origin,

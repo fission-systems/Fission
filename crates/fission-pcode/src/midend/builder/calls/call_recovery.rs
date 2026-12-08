@@ -439,9 +439,7 @@ impl<'a> PreviewBuilder<'a> {
                 .get(site.op_idx)?
                 .clone();
             let expr = self
-                .with_lowering_site(site, |this| {
-                    this.lower_def_op(&def_op, &mut HashSet::default())
-                })
+                .lower_def_op_at(site, &def_op, &mut HashSet::default())
                 .ok()?;
             if !path_values.contains(&expr) {
                 path_values.push(expr);
@@ -940,7 +938,7 @@ impl<'a> PreviewBuilder<'a> {
     /// branch block before its conditional branch, the other in the arm that
     /// branch enters, the arm entered only from the branch and leaving only
     /// to the call's block, which the branch's other edge also reaches.
-    fn conditional_overwrite_shapes(
+    pub(in crate::midend::builder) fn conditional_overwrite_shapes(
         &self,
         reached_defs: &[LoweringSite],
         call_block_idx: usize,
@@ -993,7 +991,7 @@ impl<'a> PreviewBuilder<'a> {
     /// entered only from the branch and leaves only to the call's block, which
     /// the branch's other edge also reaches directly, so the branch condition
     /// decides which write the call sees.
-    fn triangle_select_arg(
+    pub(in crate::midend::builder) fn triangle_select_arg(
         &mut self,
         reached_defs: &[LoweringSite],
         call_block_idx: usize,
@@ -1026,10 +1024,8 @@ impl<'a> PreviewBuilder<'a> {
                     .ops
                     .get(site.op_idx)?
                     .clone();
-                this.with_lowering_site(site, |this| {
-                    this.lower_def_op(&def_op, &mut HashSet::default())
-                })
-                .ok()
+                this.lower_def_op_at(site, &def_op, &mut HashSet::default())
+                    .ok()
             };
             let branch_value = lower_def(self, branch_def)?;
             let arm_value = lower_def(self, arm_def)?;
@@ -2992,7 +2988,21 @@ impl<'a> PreviewBuilder<'a> {
                 {
                     None
                 } else {
-                    self.try_lower_materialized_output_rhs(scan_block.start_address, prev)?
+                    // `prev`'s operands are read without the lowering site
+                    // moving to `prev`; the join-web repair attributes the
+                    // reads to `prev` (V5).
+                    let call_site = self.current_lowering_site;
+                    let outer = self.join_web.operation_site.replace((
+                        LoweringSite {
+                            block_idx: scan_block.index as usize,
+                            op_idx: prev_idx,
+                        },
+                        call_site,
+                    ));
+                    let lowered =
+                        self.try_lower_materialized_output_rhs(scan_block.start_address, prev);
+                    self.join_web.operation_site = outer;
+                    lowered?
                 };
                 // A tail call prefers the register a copy reads (`mov ecx,
                 // edx; jmp rax` passes `edx`, not the slot's own entry

@@ -68,7 +68,11 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    pub(in crate::midend) fn lower_def_op(
+    /// Lower `op` at the current lowering site. A caller that lowers a
+    /// definition at the site of a different use goes through
+    /// `lower_def_op_at`, which is the only way to reach this from outside
+    /// the builder.
+    pub(in crate::midend::builder) fn lower_def_op(
         &mut self,
         op: &PcodeOp,
         visiting: &mut HashSet<VarnodeKey>,
@@ -84,6 +88,29 @@ impl<'a> PreviewBuilder<'a> {
         if created_trace {
             self.last_trace_id = self.active_trace_id;
             self.active_trace_id = None;
+        }
+        result
+    }
+
+    /// Lower `op` as the definition at `site`, for a use at the enclosing
+    /// lowering site. Reads inside it are lowered at `site`; the join-web
+    /// repair (V5) compares that with the site the expression is placed at,
+    /// at each read (`note_join_web_read_result`). This entry also records
+    /// the definition itself when its expression names a web, which covers a
+    /// web name that reaches the expression through a cached binding instead
+    /// of a read.
+    pub(in crate::midend) fn lower_def_op_at(
+        &mut self,
+        site: LoweringSite,
+        op: &PcodeOp,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<PreHirExpr, MlilPreviewError> {
+        let use_site = self.current_lowering_site;
+        let result = self.with_lowering_site(site, |this| this.lower_def_op(op, visiting));
+        if let (Ok(expr), Some(use_site)) = (&result, use_site)
+            && use_site != site
+        {
+            self.note_def_reevaluation(site, use_site, expr);
         }
         result
     }
@@ -149,7 +176,8 @@ impl<'a> PreviewBuilder<'a> {
                     .ok_or(MlilPreviewError::UnsupportedExprAddressMaterialization)?;
                 let expr = self.lower_varnode(&op.inputs[0], visiting)?;
                 let expr = if op.opcode == PcodeOpcode::IntSExt {
-                    self.opaque_integer_operand_view(expr, &op.inputs[0], op.opcode)
+                    let expr = self.opaque_integer_operand_view(expr, &op.inputs[0], op.opcode);
+                    Self::view_sext_source_as_signed(expr, op.inputs[0].size, output.size)
                 } else {
                     expr
                 };
@@ -545,6 +573,28 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// `IntSExt` widens the sign bit of its input. A `Cast` to a wider signed type
+    /// extends according to the *source expression's* signedness (C semantics), so
+    /// an operand typed unsigned (a 32-bit constant with bit 31 set, a `uint`
+    /// local) would be zero-extended once printed or folded. Give the source its
+    /// signed view at the p-code input width so the extension the p-code applies
+    /// is the one the tree states.
+    fn view_sext_source_as_signed(expr: PreHirExpr, in_size: u32, out_size: u32) -> PreHirExpr {
+        if !matches!(in_size, 1 | 2 | 4) || in_size >= out_size {
+            return expr;
+        }
+        let signed_ty = type_from_size(in_size, true);
+        if let PreHirExpr::Cast { ty, .. } = &expr
+            && *ty == signed_ty
+        {
+            return expr;
+        }
+        PreHirExpr::Cast {
+            ty: signed_ty,
+            expr: Box::new(expr),
+        }
+    }
+
     /// Give an opaque wide value the scalar view required by an
     /// integer p-code operand. `NirType::Aggregate { fields: [] }` is the
     /// builder's byte-storage fallback; using its variable directly in C
@@ -809,9 +859,7 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(address) = self.stack_local_address_expr(op) {
             return Ok(address);
         }
-        if op.opcode == PcodeOpcode::IntXor
-            && VarnodeKey::from(&op.inputs[0]) == VarnodeKey::from(&op.inputs[1])
-        {
+        if binary_op_folds_to_constant_zero(op) {
             let output = op
                 .output
                 .as_ref()
@@ -1359,4 +1407,20 @@ pub(super) fn coerce_float_const_operand(expr: PreHirExpr, vn: &Varnode) -> PreH
         return PreHirExpr::Const(bits, float_type_from_size(vn.size));
     }
     expr
+}
+
+/// Binary operations whose result is the constant 0 whatever the operand
+/// values are: `x ^ x`, `x - x`, `x & 0`, `x * 0`. `lower_binary_op` folds
+/// them, and the scalar-SSA plan asks the same predicate so that it never
+/// counts an operand of such an operation as read (#1986).
+pub(in crate::midend) fn binary_op_folds_to_constant_zero(op: &PcodeOp) -> bool {
+    let [lhs, rhs] = match op.inputs.as_slice() {
+        [lhs, rhs] => [lhs, rhs],
+        _ => return false,
+    };
+    match op.opcode {
+        PcodeOpcode::IntXor | PcodeOpcode::IntSub => VarnodeKey::from(lhs) == VarnodeKey::from(rhs),
+        PcodeOpcode::IntAnd | PcodeOpcode::IntMult => lhs.is_zero() || rhs.is_zero(),
+        _ => false,
+    }
 }

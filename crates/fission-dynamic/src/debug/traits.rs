@@ -1050,6 +1050,7 @@ pub trait ExecutionBackend: Send {
 // ============================================================================
 
 use super::timeline::ExecutionSnapshot;
+use fission_ttd::TtdBackend;
 
 /// Time-travel / reversible execution backend trait
 ///
@@ -1072,7 +1073,7 @@ use super::timeline::ExecutionSnapshot;
 /// debugger.reverse_step()?;        // Step backwards
 /// debugger.reverse_continue()?;    // Run backwards to breakpoint
 /// ```
-pub trait TimeTravelDebugger: Send {
+pub trait TimeTravelDebugger: Send + TtdBackend {
     /// Start recording execution
     fn start_recording(&mut self) -> FissionResult<()>;
 

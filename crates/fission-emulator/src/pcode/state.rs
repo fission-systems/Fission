@@ -1,55 +1,14 @@
 use crate::pcode::page_map::PageMap;
+use crate::pcode::persistent_map::PersistentMap;
 use crate::pcode::spaces::SpaceLayout;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// A persistent map keyed by an address-space id or a page address.
-///
-/// Hashed with [`crate::block_cache::PcHasher`], not `im`'s default SipHash:
-/// every register, temporary and memory access looks a key up here, and
-/// SipHash was about a third of an emulation-bound run. The keys are space
-/// ids and page addresses, which a guest cannot pick to collide any more
-/// than it picks its own code layout.
-pub type AddrMap<V> =
-    im::HashMap<u64, V, std::hash::BuildHasherDefault<crate::block_cache::PcHasher>>;
-
-/// Deserialize an `im::HashMap` without trusting the encoded length for allocation.
-///
-/// `im`'s own `Deserialize` calls `Vec::with_capacity(len)` with the length read from
-/// the (untrusted) stream, so a crafted length aborts or panics before any entry is
-/// read. Here entries are pushed one at a time; the byte limit bounds the real work.
-fn deserialize_im_map<'de, D, K, V, S>(deserializer: D) -> Result<im::HashMap<K, V, S>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
-    V: Deserialize<'de> + Clone,
-    S: std::hash::BuildHasher + Default,
-{
-    struct MapVisitor<K, V, S>(std::marker::PhantomData<(K, V, S)>);
-    impl<'de, K, V, S> serde::de::Visitor<'de> for MapVisitor<K, V, S>
-    where
-        K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
-        V: Deserialize<'de> + Clone,
-        S: std::hash::BuildHasher + Default,
-    {
-        type Value = im::HashMap<K, V, S>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a map")
-        }
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut access: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut map = im::HashMap::default();
-            while let Some((k, v)) = access.next_entry()? {
-                map.insert(k, v);
-            }
-            Ok(map)
-        }
-    }
-    deserializer.deserialize_map(MapVisitor(std::marker::PhantomData))
-}
+/// A persistent map keyed by an address-space id or a page address: cloning
+/// it (every snapshot, every restore) shares storage, and a write copies only
+/// what it touches. See [`PersistentMap`].
+pub type AddrMap<V> = PersistentMap<V>;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum MemoryPage {
@@ -87,7 +46,6 @@ impl MemoryPage {
 pub struct AddressSpace {
     pub name: String,
     // Hybrid Page-based memory allocation (4KB pages)
-    #[serde(deserialize_with = "deserialize_im_map")]
     pub pages: AddrMap<MemoryPage>,
     pub page_size: u64,
     /// Root symbolic array representing this address space in SMT Array Theory
@@ -107,12 +65,10 @@ impl AddressSpace {
     fn get_page_mut(&mut self, addr: u64) -> &mut MemoryPage {
         let page_addr = addr & !(self.page_size - 1);
         let ps = self.page_size as usize;
-        // One lookup, not two. `pages` is a persistent HAMT keyed with SipHash
-        // -- chosen so a snapshot is a cheap clone -- so `contains_key` then
-        // `get_mut` hashed the same address twice on every access.
+        // One lookup, not two: `contains_key` then `get_mut` would hash the
+        // same address twice on every access.
         self.pages
-            .entry(page_addr)
-            .or_insert_with(|| MemoryPage::new_concrete(ps))
+            .get_or_insert_with(page_addr, || MemoryPage::new_concrete(ps))
     }
 
     fn get_page(&self, addr: u64) -> Option<&MemoryPage> {
@@ -150,7 +106,7 @@ impl AddressSpace {
     /// Read `size` bytes, a page span at a time.
     ///
     /// Not byte at a time: each byte used to cost its own page lookup, and a
-    /// lookup is a SipHash into a persistent HAMT, so an eight-byte guest load
+    /// lookup is a hash into a persistent map, so an eight-byte guest load
     /// hashed the same page address eight times. Accesses that stay inside one
     /// page -- nearly all of them -- now hash once.
     pub fn read(&self, addr: u64, size: usize) -> Result<Vec<u8>> {
@@ -282,7 +238,7 @@ pub type LazyMemory = std::sync::Arc<dyn Fn(u64) -> u8 + Send + Sync>;
 /// shadow (taint or symbolic node) has been put on it.
 ///
 /// Every op reads or writes temporaries, and the address-space map is a
-/// persistent HAMT: each access paid a lookup in the space map, one in the
+/// persistent map: each access paid a lookup in the space map, one in the
 /// page map, and a copy-on-write check on both. Temporaries live only within
 /// one instruction, so nothing else needs them in that form. Offsets past
 /// [`UNIQUE_FILE_LIMIT`] stay in the map.
@@ -335,35 +291,38 @@ impl UniqueFile {
         }
     }
 
-    /// `size` (1..=8) bytes at `addr`, little-endian, zero-extended. The
-    /// interpreter's compact path; `addr + size` is within the table.
     #[inline(always)]
-    pub(crate) fn load(&self, addr: u64, size: usize) -> u64 {
+    pub(crate) fn load_endian(&self, addr: u64, size: usize, big_endian: bool) -> u64 {
         let at = addr as usize;
         let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
         if offset + size <= UNIQUE_PAGE {
             return match self.pages.get(page).and_then(Option::as_ref) {
+                Some(bytes) if big_endian => be_load(&bytes[offset..offset + size]),
                 Some(bytes) => le_load(&bytes[offset..offset + size]),
                 None => 0,
             };
         }
         let mut buf = [0u8; 8];
         self.read(addr, &mut buf[..size]);
-        u64::from_le_bytes(buf)
+        decode_u64(&buf[..size], big_endian)
     }
 
-    /// Store the low `size` (1..=8) bytes of `value` at `addr`.
     #[inline(always)]
-    pub(crate) fn store(&mut self, addr: u64, size: usize, value: u64) {
+    pub(crate) fn store_endian(&mut self, addr: u64, size: usize, value: u64, big_endian: bool) {
         let at = addr as usize;
         let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
         if offset + size <= UNIQUE_PAGE
             && let Some(Some(bytes)) = self.pages.get_mut(page)
         {
-            le_store(&mut bytes[offset..offset + size], value);
+            if big_endian {
+                be_store(&mut bytes[offset..offset + size], value);
+            } else {
+                le_store(&mut bytes[offset..offset + size], value);
+            }
             return;
         }
-        self.write(addr, &value.to_le_bytes()[..size]);
+        let bytes = encode_u64(value, size, big_endian);
+        self.write(addr, &bytes[..size]);
     }
 
     /// The pages written so far, as `(address, bytes)`, emptying the table.
@@ -397,7 +356,7 @@ pub(crate) fn le_load(bytes: &[u8]) -> u64 {
     }
 }
 
-/// Store the low `bytes.len()` (1..=8) bytes of `value`.
+/// Store the low `bytes.len()` (1..=8) bytes of `value` in little-endian order.
 #[inline(always)]
 pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
     match bytes.len() {
@@ -409,10 +368,143 @@ pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
     }
 }
 
+/// How many pages [`RamTlb`] remembers.
+const RAM_TLB_ENTRIES: usize = 64;
+
+/// The protection flags of recently used RAM pages: a software TLB in front
+/// of [`PageMap::page_flags`].
+///
+/// Every guest load and store asks the page map whether its page allows
+/// the access, which is a binary search over the mappings, and every store
+/// asks again whether it hit code. An entry here answers both for one page,
+/// and is good only while the page map's [`PageMap::generation`] is the one
+/// it was read under -- any map, unmap, `mprotect` or restored layout gives
+/// the map a new one, and a page map built or deserialised anew has one no
+/// entry can hold. So nothing has to invalidate it, and a clone of the state
+/// can keep it: the clone's page map has the same generation exactly as
+/// long as it has the same mappings.
+///
+/// Flags only. The page's bytes stay in `spaces`, the one store snapshots
+/// and restores see; a cached reference to them is what would need
+/// invalidating.
+#[derive(Clone)]
+pub struct RamTlb {
+    entries: [RamTlbEntry; RAM_TLB_ENTRIES],
+    /// Never fill: every check goes to the page map. For tests comparing
+    /// the two.
+    pub(crate) disabled: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RamTlbEntry {
+    page: u64,
+    /// Zero, which no page map has, marks an empty entry.
+    generation: u64,
+    flags: u8,
+}
+
+impl Default for RamTlb {
+    fn default() -> Self {
+        Self {
+            entries: [RamTlbEntry::default(); RAM_TLB_ENTRIES],
+            disabled: false,
+        }
+    }
+}
+
+/// A big-endian value of 1 to 8 bytes.
+#[inline(always)]
+pub(crate) fn be_load(bytes: &[u8]) -> u64 {
+    match bytes.len() {
+        8 => u64::from_be_bytes(bytes.try_into().expect("8 bytes")),
+        4 => u64::from(u32::from_be_bytes(bytes.try_into().expect("4 bytes"))),
+        2 => u64::from(u16::from_be_bytes(bytes.try_into().expect("2 bytes"))),
+        1 => u64::from(bytes[0]),
+        _ => {
+            let mut val = 0u64;
+            for &b in bytes.iter().take(8) {
+                val = (val << 8) | u64::from(b);
+            }
+            val
+        }
+    }
+}
+
+impl RamTlb {
+    #[inline]
+    fn slot(page: u64) -> usize {
+        (page >> crate::pcode::page_map::PAGE_SHIFT) as usize % RAM_TLB_ENTRIES
+    }
+
+    /// The flags of the mapped page at `page` (page-aligned), from the cache
+    /// or else from `map`, which then fills the cache. `None`: not mapped.
+    #[inline]
+    fn page_flags(&mut self, map: &PageMap, page: u64) -> Option<u8> {
+        let generation = map.generation();
+        let entry = &mut self.entries[Self::slot(page)];
+        if entry.page == page && entry.generation == generation {
+            return Some(entry.flags);
+        }
+        let flags = map.page_flags(page)?;
+        if !self.disabled {
+            *entry = RamTlbEntry {
+                page,
+                generation,
+                flags,
+            };
+        }
+        Some(flags)
+    }
+}
+
+/// The page holding all of `[addr, addr + size)`, when one does (and
+/// `size` is not zero).
+#[inline]
+fn single_page(addr: u64, size: usize) -> Option<u64> {
+    use crate::pcode::page_map::{PAGE_MASK, PAGE_SIZE};
+    let offset = addr & !PAGE_MASK;
+    (size != 0 && (size as u64) <= PAGE_SIZE - offset).then_some(addr & PAGE_MASK)
+}
+
+/// Store the low `bytes.len()` (1..=8) bytes of `value` in big-endian order.
+#[inline(always)]
+pub(crate) fn be_store(bytes: &mut [u8], value: u64) {
+    match bytes.len() {
+        8 => bytes.copy_from_slice(&value.to_be_bytes()),
+        4 => bytes.copy_from_slice(&(value as u32).to_be_bytes()),
+        2 => bytes.copy_from_slice(&(value as u16).to_be_bytes()),
+        1 => bytes[0] = value as u8,
+        n => {
+            let be = value.to_be_bytes();
+            bytes.copy_from_slice(&be[8 - n..]);
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn decode_u64(bytes: &[u8], big_endian: bool) -> u64 {
+    if big_endian {
+        be_load(bytes)
+    } else {
+        le_load(bytes)
+    }
+}
+
+#[inline(always)]
+pub(crate) fn encode_u64(value: u64, size: usize, big_endian: bool) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let n = size.min(8);
+    if big_endian {
+        be_store(&mut out[..n], value);
+    } else {
+        le_store(&mut out[..n], value);
+    }
+    out
+}
+
 /// Holds the complete state of the emulated machine.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MachineState {
-    #[serde(deserialize_with = "deserialize_im_map")]
     pub spaces: AddrMap<AddressSpace>,
 
     /// Guest virtual memory map + protections (user-mode).
@@ -480,6 +572,10 @@ pub struct MachineState {
     /// The same for unique space, which until then lives in `unique_file`.
     #[serde(skip, default = "yes")]
     pub unique_shadowed: bool,
+
+    /// Recently checked RAM pages' flags. See [`RamTlb`].
+    #[serde(skip)]
+    pub ram_tlb: RamTlb,
 }
 
 /// How much of register space is mirrored in the flat host array.
@@ -533,6 +629,7 @@ impl MachineState {
             unique_file: UniqueFile::default(),
             register_shadowed: false,
             unique_shadowed: false,
+            ram_tlb: RamTlb::default(),
         }
     }
 
@@ -568,6 +665,11 @@ impl MachineState {
             unique_file: _,
             register_shadowed,
             unique_shadowed,
+            // Kept, not copied: an entry is valid only while its page map's
+            // generation is current, and `page_map` (generation included) is
+            // copied below. Generations are never reused, so an entry from
+            // before the restore matches only the mappings it was read from.
+            ram_tlb: _,
         } = src;
         self.spaces = spaces.clone();
         self.page_map.clone_from(page_map);
@@ -682,15 +784,14 @@ impl MachineState {
             size,
             crate::pcode::page_map::AccessKind::Read,
         )?;
-        // A read needs no `entry`: that takes the map's nodes for writing
+        // A read needs no `get_or_insert_with`: that takes the map's nodes for writing
         // (a copy-on-write check on each), and memory reads come through
         // here. A space read before it exists is still created, as before.
         match self.spaces.get(&space_id) {
             Some(space) => space.read_into(addr, buf),
             None => self
                 .spaces
-                .entry(space_id)
-                .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")))
+                .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")))
                 .read_into(addr, buf),
         }
 
@@ -720,8 +821,7 @@ impl MachineState {
                 let ram = self.spaces_layout.ram;
                 let space = self
                     .spaces
-                    .entry(ram)
-                    .or_insert_with(|| AddressSpace::new(format!("space_{ram}")));
+                    .get_or_insert_with(ram, || AddressSpace::new(format!("space_{ram}")));
                 let _ = space.write(page, &bytes);
             }
             if page >= page_align_down(last) {
@@ -766,6 +866,16 @@ impl MachineState {
         if !self.enforce_page_faults || space_id != self.spaces_layout.ram {
             return Ok(());
         }
+        // One page, and it allows the access: what `check_range` answers
+        // for an access inside a mapped page, without searching the map.
+        // Anything else -- unmapped, refused, spanning pages -- takes the
+        // whole path below, faults and demand paging included.
+        if let Some(page) = single_page(addr, size)
+            && let Some(flags) = self.ram_tlb.page_flags(&self.page_map, page)
+            && PageMap::flags_allow(flags, kind)
+        {
+            return Ok(());
+        }
         if self.page_map.check_range(addr, size, kind).is_err() {
             self.map_lazy_pages(addr, size);
             self.page_map
@@ -773,6 +883,24 @@ impl MachineState {
                 .map_err(|e| anyhow::anyhow!(e))?;
         }
         Ok(())
+    }
+
+    /// The executable pages a write of `size` bytes at `addr` touches: the
+    /// pages whose cached blocks it makes stale.
+    /// [`PageMap::exec_pages_in_range`], with a write inside one mapped
+    /// page that is not executable -- nearly every store -- answered from
+    /// [`RamTlb`] without building a list.
+    pub fn exec_pages_written(&mut self, addr: u64, size: usize) -> Vec<u64> {
+        if let Some(page) = single_page(addr, size)
+            && let Some(flags) = self.ram_tlb.page_flags(&self.page_map, page)
+        {
+            return if flags & crate::pcode::page_map::prot::EXEC == 0 {
+                Vec::new()
+            } else {
+                vec![page]
+            };
+        }
+        self.page_map.exec_pages_in_range(addr, size)
     }
 
     /// Make `[addr, addr + len)` of RAM read as zero, as a kernel does when
@@ -963,15 +1091,13 @@ impl MachineState {
             self.unique_file.write(addr, data);
             return Ok(());
         }
-        // One lookup: `spaces` is a SipHash HAMT, and every register and
-        // temporary write comes through here. `write` also clears the shadow
+        // One lookup: every register and temporary write comes through here. `write` also clears the shadow
         // of the bytes it writes. (A per-byte `clear_shadow` loop used to
         // follow it, to trace the shadow it removed; it ran after `write` had
         // already cleared it, so it never found any and only cost a page
         // lookup per byte.)
         self.spaces
-            .entry(space_id)
-            .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")))
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")))
             .write(addr, data)?;
 
         // The host register file *is* register space, so keeping it current is
@@ -996,8 +1122,7 @@ impl MachineState {
             let pages = self.unique_file.drain();
             let space = self
                 .spaces
-                .entry(space_id)
-                .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")));
+                .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
             for (at, bytes) in pages {
                 let _ = space.write(at, &bytes[..]);
             }
@@ -1046,6 +1171,147 @@ mod tests {
             .spaces
             .get(&state.ram_space())
             .map_or(0, |space| space.pages.len())
+    }
+
+    /// The RAM TLB against no TLB at all: the same random run -- maps,
+    /// unmaps, `mprotect`s, restored layouts, restored state clones,
+    /// `restore_from` a saved state, page
+    /// faults switched on and off, demand paging, tracing, shadow -- on a
+    /// state that caches page flags and on one that never does, compared
+    /// after every step. A cached entry outliving the mapping it was read
+    /// from shows up as one side reading or writing where the other faults.
+    #[test]
+    fn ram_tlb_agrees_with_the_page_map_through_every_change_to_it() {
+        use crate::pcode::page_map::{AccessKind, prot};
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % bound
+        };
+        const BASE: u64 = 0x40_0000;
+        const PAGES: u64 = 8;
+        let prots = [
+            prot::NONE,
+            prot::READ,
+            prot::RW,
+            prot::RX,
+            prot::RWX,
+            prot::WRITE,
+        ];
+        let mut fast = MachineState::new();
+        fast.enforce_page_faults = true;
+        fast.page_map
+            .map_region(BASE, PAGES * 0x1000, prot::RW, true);
+        let mut slow = fast.clone();
+        slow.ram_tlb.disabled = true;
+        let ram = fast.ram_space();
+        let mut saved = (fast.clone(), slow.clone());
+        let mut layout = fast.page_map.snapshot_layout();
+        let mut hits = 0usize;
+        let mut refusals = 0usize;
+
+        for step in 0..20_000 {
+            let page = BASE + next(PAGES + 2) * 0x1000;
+            let len = (1 + next(3)) * 0x1000;
+            let p = prots[next(prots.len() as u64) as usize];
+            let what = next(100);
+            let both = |f: &mut dyn FnMut(&mut MachineState)| {
+                f(&mut fast);
+                f(&mut slow);
+            };
+            let mut both = both;
+            match what {
+                0..=5 => both(&mut |s| s.page_map.map_region(page, len, p, true)),
+                6..=8 => both(&mut |s| s.page_map.unmap_region(page, len)),
+                9..=16 => both(&mut |s| {
+                    s.page_map.mprotect(page, len, p);
+                }),
+                17 => layout = fast.page_map.snapshot_layout(),
+                18 => {
+                    let l = layout.clone();
+                    both(&mut |s| s.page_map.restore_layout(l.clone()));
+                }
+                19 => saved = (fast.clone(), slow.clone()),
+                20 => {
+                    fast = saved.0.clone();
+                    slow = saved.1.clone();
+                }
+                21 => both(&mut |s| s.enforce_page_faults = !s.enforce_page_faults),
+                22 => both(&mut |s| {
+                    s.lazy_memory = match s.lazy_memory {
+                        Some(_) => None,
+                        None => Some(std::sync::Arc::new(|a| (a as u8) ^ 0x33)),
+                    }
+                }),
+                23 => both(&mut |s| s.tracing_memory = !s.tracing_memory),
+                // A restore in place, as a fuzzer resets to its snapshot: the
+                // TLB is kept across it while the page map (and its
+                // generation) comes from the saved state.
+                25 | 26 => {
+                    fast.restore_from(&saved.0);
+                    slow.restore_from(&saved.1);
+                }
+                24 => {
+                    let at = page + next(0x1000);
+                    both(&mut |s| s.set_shadow_memory(ram, at, 7));
+                }
+                _ => {
+                    // An access, sometimes straddling a page boundary.
+                    let at = page + next(0x1000);
+                    let size = [1usize, 2, 4, 8, 16][next(5) as usize];
+                    if next(2) == 0 {
+                        let mut a = vec![0u8; size];
+                        let mut b = vec![0u8; size];
+                        let ra = fast.read_into(ram, at, &mut a).map_err(|e| e.to_string());
+                        let rb = slow.read_into(ram, at, &mut b).map_err(|e| e.to_string());
+                        assert_eq!(ra, rb, "read of {size} at {at:#x}, step {step}");
+                        assert_eq!(a, b, "bytes read at {at:#x}, step {step}");
+                        hits += usize::from(ra.is_ok());
+                        refusals += usize::from(ra.is_err());
+                    } else {
+                        let data: Vec<u8> = (0..size).map(|i| (step + i) as u8).collect();
+                        let ra = fast.write_space(ram, at, &data).map_err(|e| e.to_string());
+                        let rb = slow.write_space(ram, at, &data).map_err(|e| e.to_string());
+                        assert_eq!(ra, rb, "write of {size} at {at:#x}, step {step}");
+                        hits += usize::from(ra.is_ok());
+                        refusals += usize::from(ra.is_err());
+                    }
+                    assert_eq!(
+                        fast.exec_pages_written(at, size),
+                        slow.page_map.exec_pages_in_range(at, size),
+                        "executable pages under {at:#x}, step {step}"
+                    );
+                }
+            }
+            assert_eq!(
+                fast.page_map.mappings(),
+                slow.page_map.mappings(),
+                "step {step}"
+            );
+            assert_eq!(fast.trace_mem_reads, slow.trace_mem_reads, "step {step}");
+            assert_eq!(fast.trace_mem_writes, slow.trace_mem_writes, "step {step}");
+            if step % 512 == 0 {
+                // Spot-check the whole window byte for byte.
+                let mut a = vec![0u8; (PAGES as usize + 2) * 0x1000];
+                let mut b = a.clone();
+                fast.spaces.get(&ram).expect("ram").read_into(BASE, &mut a);
+                slow.spaces.get(&ram).expect("ram").read_into(BASE, &mut b);
+                assert!(a == b, "memory differs at step {step}");
+            }
+        }
+        // The run exercised both answers, and the cache was used.
+        assert!(
+            hits > 1000 && refusals > 1000,
+            "{hits} ok, {refusals} refused"
+        );
+        assert!(
+            fast.ram_tlb.entries.iter().any(|e| e.generation != 0),
+            "the TLB was never filled"
+        );
+        assert!(slow.ram_tlb.entries.iter().all(|e| e.generation == 0));
+        let _ = AccessKind::Read;
     }
 
     /// A read the guest sized is refused before a buffer of that size exists:

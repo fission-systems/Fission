@@ -1,6 +1,6 @@
 [package]
 name = "fission-emulator"
-version = "0.8.0"
+version = "1.0.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 license = "Apache-2.0"
@@ -8,7 +8,9 @@ description = "Fission P-Code Execution Engine and OS HLE"
 
 [features]
 default = []
-## Route float callouts through pure-Rust softfloat policy (NaN quieting).
+## No effect. Float p-code ops always run on the pure-Rust softfloat in
+## `src/softfloat.rs` (#1930); the host FPU is never used for guest values.
+## Kept so `--features softfloat` and the CI check that names it still build.
 softfloat = []
 
 [dependencies]
@@ -23,5 +25,7 @@ tracing = "0.1"
 serde = { version = "1.0", features = ["derive", "rc"] }
 bincode = "1.3.3"
 serde_json = "1.0.150"
-im = { version = "15.1.0", features = ["serde"] }
 libc = "0.2"
+
+[dev-dependencies]
+fission-sleigh-specs = { path = "../fission-sleigh/specs" }

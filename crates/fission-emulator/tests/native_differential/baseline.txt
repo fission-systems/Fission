@@ -47,7 +47,7 @@ x86_64 VADDSD XMM2 #1807 VEX scalar result drops SRC1[127:64] @directed
 x86_64 VADDSS XMM15 #1807 VEX scalar result drops SRC1[127:32] @directed
 x86_64 VMULSD XMM6 #1807 VEX scalar result drops SRC1[127:64] @directed
 x86_64 VSUBSS XMM14 #1807 VEX scalar result drops SRC1[127:32] @directed
-x86_64 VFMSUBADD213PS XMM2 #1809 not fused: sign of an exact zero @directed
+x86_64 VFMSUBADD213PS XMM2 #1809 not fused: sign of an exact zero
 x86_64 VFNMSUB231PS XMM3 #1809 not fused @directed
 
 # ── AArch64 ─────────────────────────────────────────────────────────────────
@@ -69,9 +69,7 @@ aarch64 IRG ~mtetag #1474 random allocation tag not modelled @host @directed
 # MTE runs only where the CPU has it (the arm runner; the M4 Pro SIGILLs).
 aarch64 GMI x8 #1817 address-tag bit dropped @host @directed
 # Found by the constructor-directed cases (directed.rs); every run has them.
-# 64-bit (8B) vector forms: MOVI writes one byte instead of the replicated
-# immediate; BIF/BIT/BSL leave bits 127:64 instead of clearing them.
-aarch64 MOVI q13,q27 #1793 8B immediate not replicated @directed
+# 64-bit (8B) vector forms: BIF/BIT/BSL leave bits 127:64 instead of clearing them.
 aarch64 BIF q12 #1793 8B form keeps bits 127:64 @directed
 aarch64 BIT q7 #1793 8B form keeps bits 127:64 @directed
 aarch64 BSL q17 #1793 8B form keeps bits 127:64 @directed
@@ -82,7 +80,7 @@ aarch64 BFCVTN q26 #1796 IEEE half instead of BFloat16 @directed
 aarch64 BFCVTN2 q25 #1796 IEEE half instead of BFloat16 @directed
 aarch64 FCVTXN q7,q9 #1797 round to nearest instead of to odd @directed
 aarch64 FCVTXN2 q9 #1797 round to nearest instead of to odd @directed
-aarch64 FJCVTZS CY,NG,OV,ZR #1798 NZCV not written, no modulo/NaN handling @directed
+aarch64 FJCVTZS CY,NG,OV,ZR #1798 NZCV not written @directed
 aarch64 FMOV q12~fp16,q16~fp16,q27~fp16,q4~fp16,x22~fp16,x23~fp16 #1799 half-precision immediate and GPR<->Hn moves convert @directed
 aarch64 SABD q28 #1800 .4S lane 2 computed from the wrong bits @directed
 aarch64 UCVTF q0,q10,q24~fp16,q30~fp16,q4 #1800 64-bit unsigned source converted as signed @directed

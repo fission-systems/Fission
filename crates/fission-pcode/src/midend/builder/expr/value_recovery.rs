@@ -452,12 +452,13 @@ impl<'a> PreviewBuilder<'a> {
             let piece_expr = if let Some(name) = materialized {
                 PreHirExpr::Var(name)
             } else {
-                match self.with_lowering_site(
+                match self.lower_def_op_at(
                     LoweringSite {
                         block_idx: def_site.block as usize,
                         op_idx: def_site.op as usize,
                     },
-                    |this| this.lower_def_op(&def_op, visiting),
+                    &def_op,
+                    visiting,
                 ) {
                     Ok(expr) => expr,
                     Err(_) => {
@@ -819,12 +820,13 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(Some(PreHirExpr::Var(name)));
         }
         let op = pred_block.ops[def_idx].clone();
-        let expr = self.with_lowering_site(
+        let expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: pred_idx,
                 op_idx: def_idx,
             },
-            |this| this.lower_def_op(&op, visiting),
+            &op,
+            visiting,
         )?;
         Ok(Some(self.project_alias_def_expr(vn, &op, expr)))
     }
@@ -960,6 +962,38 @@ impl<'a> PreviewBuilder<'a> {
         Ok(None)
     }
 
+    /// The value a narrow register definition wrote, for a wider read that
+    /// takes it as its low lane.
+    ///
+    /// A definition already materialized is read through its variable, which
+    /// holds the value it wrote (unless its inputs are all constants, which
+    /// rebuild identically anywhere). Rebuilding it from its inputs places them at
+    /// the wide read, after the definition's own statement has run: for a
+    /// read-modify-write such as `xor al,[p+2]` the rebuilt `al ^ m` reads the
+    /// register it just replaced, so a following `xor eax,0x5a` applied the
+    /// first xor twice.
+    fn partial_definition_value(
+        &mut self,
+        output: &Varnode,
+        op: &PcodeOp,
+        block_idx: usize,
+        op_idx: usize,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<PreHirExpr, MlilPreviewError> {
+        // A definition fed by constants alone rebuilds to the same value
+        // anywhere, so it stays inline rather than going through a variable.
+        let position_independent = op.inputs.iter().all(|input| input.is_constant);
+        if !position_independent
+            && let Some(name) = self
+                .materialized_vns
+                .get(&MaterializedVarnodeKey::new(output, op))
+                .cloned()
+        {
+            return Ok(PreHirExpr::Var(name));
+        }
+        self.lower_def_op_at(LoweringSite { block_idx, op_idx }, op, visiting)
+    }
+
     fn try_finish_zero_extended_partial(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -982,13 +1016,7 @@ impl<'a> PreviewBuilder<'a> {
         if !Self::ranges_cover(upper_start, requested_end, zeroed_ranges) {
             return Ok(None);
         }
-        let expr = self.with_lowering_site(
-            LoweringSite {
-                block_idx,
-                op_idx: partial_idx,
-            },
-            |this| this.lower_def_op(op, visiting),
-        )?;
+        let expr = self.partial_definition_value(output, op, block_idx, partial_idx, visiting)?;
         Ok(Some(PreHirExpr::Cast {
             ty: type_from_size(vn.size, false),
             expr: Box::new(expr),
@@ -1065,13 +1093,8 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         let op = &block.ops[candidate_idx];
-        let expr = self.with_lowering_site(
-            LoweringSite {
-                block_idx: site.block_idx,
-                op_idx: candidate_idx,
-            },
-            |this| this.lower_def_op(op, visiting),
-        )?;
+        let expr =
+            self.partial_definition_value(&candidate, op, site.block_idx, candidate_idx, visiting)?;
         Ok(Some(PreHirExpr::Cast {
             ty: type_from_size(vn.size, false),
             expr: Box::new(expr),

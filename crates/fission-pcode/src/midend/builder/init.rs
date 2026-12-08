@@ -265,11 +265,18 @@ impl<'a> PreviewBuilder<'a> {
         }
         let address_to_index = build_address_to_index_map(pcode);
         let block_target_keys = build_block_target_keys(pcode);
-        let target_key_to_index = block_target_keys
+        let target_key_to_index: HashMap<u64, usize> = block_target_keys
             .iter()
             .enumerate()
             .map(|(idx, key)| (*key, idx))
             .collect();
+        // The inverse map silently keeps the last duplicate, so the keys must
+        // be pairwise distinct (`build_block_target_keys` guarantees it).
+        debug_assert_eq!(
+            target_key_to_index.len(),
+            block_target_keys.len(),
+            "block target keys must be unique"
+        );
         let layout_fallthrough = build_layout_fallthrough_map(pcode);
         let mut successors =
             build_successor_index_map(pcode, &address_to_index, &layout_fallthrough);
@@ -378,6 +385,7 @@ impl<'a> PreviewBuilder<'a> {
             heritage_idom,
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
+            join_web: super::join_web::JoinWebState::default(),
             successors,
             predecessors,
             reachability_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
@@ -447,6 +455,7 @@ impl<'a> PreviewBuilder<'a> {
             last_trace_id: None,
             next_trace_id: 1,
             lowering_site_depth: 0,
+            placement_site: None,
             materialize_owner_repartition: std::cell::RefCell::new(
                 super::materialize::MaterializeOwnerRepartition::default(),
             ),

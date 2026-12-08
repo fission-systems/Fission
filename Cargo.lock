@@ -183,15 +183,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4388bee8683e3d04af747c73422af53102d2bd24d9eadb6cbc100baef4b43f8"
 
 [[package]]
-name = "bitmaps"
-version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "031043d04099746d8db04daf1fa424b2bc8bd69d92b25962dcde24da39ab64a2"
-dependencies = [
- "typenum",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -264,7 +255,7 @@ checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
  "cpufeatures",
- "rand_core 0.10.1",
+ "rand_core",
 ]
 
 [[package]]
@@ -501,7 +492,7 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "fission-analysis-db"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-loader",
  "serde",
@@ -510,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "fission-analysis-kernel"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-analysis-db",
  "fission-analysis-kernel",
@@ -526,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "fission-analysis-protocol"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -534,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "fission-causal"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "fission-emulator",
@@ -550,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "fission-cli"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -587,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "fission-core"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "fission-resources",
@@ -603,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "fission-cspec"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "fission-core",
@@ -615,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "fission-decompiler"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-analysis-db",
  "fission-analysis-protocol",
@@ -640,9 +631,10 @@ dependencies = [
 
 [[package]]
 name = "fission-dir"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
+ "fission-core",
  "fission-decompiler",
  "fission-emulator",
  "fission-loader",
@@ -661,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "fission-dynamic"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "fission-core",
@@ -682,16 +674,16 @@ dependencies = [
 
 [[package]]
 name = "fission-emulator"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bincode",
  "fission-loader",
  "fission-pcode-ir",
  "fission-sleigh",
+ "fission-sleigh-specs",
  "fission-solver",
  "fission-ttd",
- "im",
  "libc",
  "serde",
  "serde_json",
@@ -701,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "fission-evidence"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-util",
  "serde",
@@ -711,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "fission-fuzz"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "fission-emulator",
@@ -723,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "fission-loader"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -732,7 +724,6 @@ dependencies = [
  "fission-signatures",
  "fission-util",
  "gimli",
- "memmap2",
  "msvc-demangler",
  "pdb",
  "rayon",
@@ -746,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "fission-mcp"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -755,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "fission-midend-core"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-core",
  "fission-loader",
@@ -768,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "fission-midend-normalize"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-core",
  "fission-midend-core",
@@ -781,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "fission-midend-prehir"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-core",
  "fission-midend-core",
@@ -792,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "fission-midend-structuring"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-core",
  "fission-midend-core",
@@ -802,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "fission-pcode"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-core",
  "fission-cspec",
@@ -823,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "fission-pcode-ir"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "rustc-hash",
  "serde",
@@ -832,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "fission-plugin"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "fission-core",
@@ -847,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "fission-project"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-loader",
  "fission-util",
@@ -858,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "fission-quotient"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "fission-decompiler",
@@ -876,11 +867,11 @@ dependencies = [
 
 [[package]]
 name = "fission-resources"
-version = "0.8.0"
+version = "1.0.0"
 
 [[package]]
 name = "fission-script"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-core",
  "fission-dynamic",
@@ -894,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "fission-signatures"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-core",
  "fission-util",
@@ -909,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "fission-slacomp"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-util",
  "flate2",
@@ -917,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "fission-sleigh"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -938,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "fission-sleigh-specs"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-util",
  "tracing",
@@ -947,7 +938,7 @@ dependencies = [
 
 [[package]]
 name = "fission-solver"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "tracing",
@@ -955,7 +946,7 @@ dependencies = [
 
 [[package]]
 name = "fission-static"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -978,14 +969,14 @@ dependencies = [
 
 [[package]]
 name = "fission-ttd"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-core",
 ]
 
 [[package]]
 name = "fission-util"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -993,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "fission-wasm"
-version = "0.8.0"
+version = "1.0.0"
 dependencies = [
  "fission-cli",
  "fission-core",
@@ -1112,7 +1103,7 @@ dependencies = [
  "js-sys",
  "libc",
  "r-efi 6.0.0",
- "rand_core 0.10.1",
+ "rand_core",
  "wasm-bindgen",
 ]
 
@@ -1350,21 +1341,6 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
-]
-
-[[package]]
-name = "im"
-version = "15.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d0acd33ff0285af998aaf9b57342af478078f53492322fafc47450e09397e0e9"
-dependencies = [
- "bitmaps",
- "rand_core 0.6.4",
- "rand_xoshiro",
- "serde",
- "sized-chunks",
- "typenum",
- "version_check",
 ]
 
 [[package]]
@@ -1904,14 +1880,8 @@ checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
 dependencies = [
  "chacha20",
  "getrandom 0.4.3",
- "rand_core 0.10.1",
+ "rand_core",
 ]
-
-[[package]]
-name = "rand_core"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
 
 [[package]]
 name = "rand_core"
@@ -1925,16 +1895,7 @@ version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
 dependencies = [
- "rand_core 0.10.1",
-]
-
-[[package]]
-name = "rand_xoshiro"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f97cdb2a36ed4183de61b2f824cc45c9f1037f28afe0a322e9fff4c108b5aaa"
-dependencies = [
- "rand_core 0.6.4",
+ "rand_core",
 ]
 
 [[package]]
@@ -2389,9 +2350,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -2436,16 +2397,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "sized-chunks"
-version = "0.6.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16d69225bde7a69b235da73377861095455d298f2b970996eec25ddbb42b3d1e"
-dependencies = [
- "bitmaps",
- "typenum",
-]
 
 [[package]]
 name = "slab"
@@ -2842,12 +2793,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
-name = "typenum"
-version = "1.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
-
-[[package]]
 name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3235,7 +3180,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.8.0"
+version = "1.0.0"
 
 [[package]]
 name = "yoke"

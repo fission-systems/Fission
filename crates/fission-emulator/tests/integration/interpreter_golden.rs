@@ -34,8 +34,10 @@
 //!    result made the following `pop` load from 4 GiB too high. See the
 //!    32-bit test below.
 //!
-//! On halt `pc` is left past the whole block; the final-PC values below pin
-//! that convention.
+//! On halt `pc` is left just past the instruction that halted (the `syscall`
+//! or `svc`), however the run was bounded; the final-PC values below pin that
+//! convention. It used to be past the whole translation block, which includes
+//! instructions after the halting one that never ran.
 //!
 //! They all run by default: a gate that has to be asked for is not one.
 
@@ -254,9 +256,10 @@ fn printf_malloc_reaches_its_expected_end_state() {
         "syscall trace"
     );
 
-    // Golden: retired count, final PC (past the halting block) and path.
+    // Golden: retired count, final PC (just past the halting `syscall`: the
+    // `0f 05` at 0x10025c7) and path.
     assert_eq!(emu.inst_count, 4957, "retired instructions");
-    assert_eq!(emu.pc, 0x10025d2, "final PC");
+    assert_eq!(emu.pc, 0x10025c9, "final PC");
     assert_eq!(pcs.len(), 4957);
     assert_eq!(
         path_fingerprint(&pcs),
@@ -304,7 +307,8 @@ fn a_binary_without_simd_takes_its_expected_path() {
     );
     // Golden values.
     assert_eq!(emu.inst_count, 14, "retired instructions");
-    assert_eq!(emu.pc, 0x4000c7, "final PC");
+    // The `syscall` (`0f 05`) at 0x4000b9 halts; its end is the pc.
+    assert_eq!(emu.pc, 0x4000bb, "final PC");
     assert_eq!(pcs.len(), 14);
     assert_eq!(
         path_fingerprint(&pcs),
@@ -366,7 +370,8 @@ fn aarch64_runs_to_its_source_level_result() {
     );
     // Golden values.
     assert_eq!(emu.inst_count, 2495, "retired instructions");
-    assert_eq!(emu.pc, 0x1028868, "final PC");
+    // The `svc #0` at 0x1028854 halts; its end is the pc.
+    assert_eq!(emu.pc, 0x1028858, "final PC");
     assert_eq!(pcs.len(), 2495);
     assert_eq!(
         path_fingerprint(&pcs),

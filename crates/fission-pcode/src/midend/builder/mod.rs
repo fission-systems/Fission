@@ -18,6 +18,7 @@ mod dynamic_guards;
 mod entry_analysis;
 mod expr;
 mod init;
+mod join_web;
 mod materialize;
 mod memory;
 mod pointee_layout;
@@ -66,6 +67,10 @@ pub(super) fn record_register_origin(name: &str, offset: u64, size: u32) {
             .entry(name.to_string())
             .or_insert((offset, size));
     });
+}
+
+pub(super) fn snapshot_register_origins() -> HashMap<String, (u64, u32)> {
+    REGISTER_ORIGINS.with(|slot| slot.borrow().clone())
 }
 
 pub(super) fn take_register_origins() -> HashMap<String, (u64, u32)> {
@@ -210,25 +215,61 @@ fn seed_callee_summaries_from_type_context(
 ) -> IndexMap<String, CallSummary> {
     // The context names every call target in the program, and a prototype is
     // looked up by symbol. Scanning the targets once per prototype made this
-    // the product of the two on every builder; index them once instead. The
-    // first reference carrying a symbol wins, in the order that scan visited
-    // them: `call_target_refs`, then `iat_target_refs`.
+    // the product of the two on every builder; index them once instead.
+    //
+    // One symbol can name several addresses (an ARM PLT stub and the Thumb
+    // trampoline in front of it, a GOT slot). The context's maps are `HashMap`s
+    // whose order changes per process, so "the first one visited" made the
+    // summary's address, and with it every call that a later pass resolves by
+    // address, differ from run to run. Visit them in a fixed order instead:
+    // `call_target_refs` before `iat_target_refs`, each by ascending address.
+    // The first reference carrying a symbol is its `target`; every other address
+    // is kept as an alias so no call through one of them is lost.
     let mut target_by_symbol: crate::fast_hash::FastMap<&str, &CallTargetRef> =
         crate::fast_hash::FastMap::default();
+    let mut aliases_by_symbol: crate::fast_hash::FastMap<&str, Vec<u64>> =
+        crate::fast_hash::FastMap::default();
     if !context.call_prototype_summaries.is_empty() {
+        fn ordered(
+            refs: &std::collections::HashMap<u64, CallTargetRef>,
+        ) -> Vec<(&u64, &CallTargetRef)> {
+            let mut refs = refs.iter().collect::<Vec<_>>();
+            refs.sort_unstable_by_key(|(address, _)| **address);
+            refs
+        }
         target_by_symbol.reserve(context.call_target_refs.len() + context.iat_target_refs.len());
-        for target in context
-            .call_target_refs
-            .values()
-            .chain(context.iat_target_refs.values())
-        {
-            target_by_symbol
+        // An address in both maps belongs to the program-target symbol, as
+        // `resolve_call_target_by_address` reads it; an import-table entry
+        // never takes it over. (`build_nir_type_context` merges the two maps
+        // the other way round, import last, but only to key its symbol-named
+        // prototype tables; the address-to-symbol read the builder and
+        // `deindirect` share is this one, so the two are kept apart on purpose.)
+        let program_targets = ordered(&context.call_target_refs);
+        let import_targets = ordered(&context.iat_target_refs)
+            .into_iter()
+            .filter(|(address, _)| !context.call_target_refs.contains_key(address));
+        for (&address, target) in program_targets.into_iter().chain(import_targets) {
+            let first = target_by_symbol
                 .entry(target.symbol.as_str())
                 .or_insert(target);
+            if first.address.unwrap_or(address) != address {
+                aliases_by_symbol
+                    .entry(target.symbol.as_str())
+                    .or_default()
+                    .push(address);
+            }
+        }
+        for aliases in aliases_by_symbol.values_mut() {
+            aliases.sort_unstable();
+            aliases.dedup();
         }
     }
+    // Prototype order is the order summaries are stored and hashed in, so it is
+    // by symbol, not by whichever order the `HashMap` happens to yield.
+    let mut prototypes = context.call_prototype_summaries.iter().collect::<Vec<_>>();
+    prototypes.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     let mut summaries = IndexMap::new();
-    for (symbol, prototype) in &context.call_prototype_summaries {
+    for (symbol, prototype) in prototypes {
         let mut param_lattices = vec![NirType::Unknown; prototype.max_arity];
         for (index, pointee) in prototype.param_pointer_pointees.iter().enumerate() {
             let Some(pointee) = pointee else {
@@ -267,6 +308,10 @@ fn seed_callee_summaries_from_type_context(
         summaries.insert(
             symbol.clone(),
             CallSummary {
+                alias_addresses: aliases_by_symbol
+                    .get(symbol.as_str())
+                    .cloned()
+                    .unwrap_or_default(),
                 target,
                 prototype: PrototypeSummary {
                     min_arity: prototype.min_arity,
@@ -834,10 +879,22 @@ impl<'a> PreviewBuilder<'a> {
         Ok(body)
     }
 
-    pub(super) fn build_hir(
+    fn build_hir_pass(
         &mut self,
         name: &str,
         address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        self.build_hir_pass_with_checkpoint(name, address, &mut None)
+    }
+
+    /// One full lowering of the function. When the function can have a join
+    /// web, `checkpoint` receives the builder as it stands once the prelude is
+    /// done, so a rebuild can resume there.
+    fn build_hir_pass_with_checkpoint(
+        &mut self,
+        name: &str,
+        address: u64,
+        checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         self.current_function_name = Some(name.to_string());
         let _build = trace_span!(
@@ -866,6 +923,39 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_ssa_emission();
+        if self.join_web.seed.is_none()
+            && !self.join_web.repair_disabled
+            && self.join_web_may_apply()
+        {
+            let mut builder = self.clone();
+            // A clone shares these two with its original. The rebuild
+            // resumes from here as a fresh builder would, so it gets its own
+            // counters at the values the prelude left.
+            builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
+                self.structuring_total_work_units.get(),
+            ));
+            builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
+            *checkpoint = Some(join_web::JoinWebCheckpoint {
+                builder,
+                origins: snapshot_register_origins(),
+            });
+        }
+        self.build_hir_after_prelude(name, address)
+    }
+
+    /// The part of a lowering that follows the prelude (heritage, call-result
+    /// priming, SSA emission plan): the join-web plan, the body and the
+    /// function surface.
+    fn build_hir_after_prelude(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        if !self.prepare_join_web_emission() {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web repair declined",
+            ));
+        }
         self.plan_exact_call_argument_merges();
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
@@ -873,6 +963,9 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = self.lower_body_keeping_call_argument_promises()?;
+        if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
+            self.detect_join_webs(address);
+        }
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body
@@ -1271,10 +1364,15 @@ impl<'a> PreviewBuilder<'a> {
     ) -> T {
         fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let prev = self.current_lowering_site;
+        let prev_placement = self.placement_site;
+        if self.lowering_site_depth == 0 && self.join_web.pin.is_none() {
+            self.placement_site = Some(site);
+        }
         self.lowering_site_depth += 1;
         self.current_lowering_site = Some(site);
         let result = f(self);
         self.current_lowering_site = prev;
+        self.placement_site = prev_placement;
         self.lowering_site_depth = self.lowering_site_depth.saturating_sub(1);
         result
     }
@@ -1363,10 +1461,19 @@ impl<'a> PreviewBuilder<'a> {
                 let candidate = self
                     .sla_hw_name(output.offset, output.size)
                     .unwrap_or_else(|| "reg".to_string());
+                let is_flag = Self::is_x86_status_flag_output(output);
                 if !self.used_param_local_names.contains(&candidate)
-                    && (Self::is_x86_status_flag_output(output)
-                        || !self.temps.contains_key(&candidate))
+                    && (is_flag
+                        || (!self.temps.contains_key(&candidate)
+                            && self.join_web_hardware_claim_allowed(
+                                &candidate,
+                                key.def_addr,
+                                key.def_seq,
+                            )))
                 {
+                    if !is_flag {
+                        self.join_web_note_hardware_claim(&candidate, key.def_addr, key.def_seq);
+                    }
                     name = Some(candidate);
                 }
             }
@@ -1724,5 +1831,73 @@ mod callee_summary_seed_tests {
             summaries["unreferenced"].target.provenance,
             CallTargetProvenance::Reference
         );
+    }
+
+    /// A symbol at several addresses (an ARM PLT stub and the Thumb trampoline
+    /// in front of it, plus its GOT slot) must seed the same summary in every
+    /// process. The context's maps are `HashMap`s whose order is random per
+    /// instance, so each iteration builds fresh ones: with "first one visited
+    /// wins" the target address and the summary order flip between iterations.
+    #[test]
+    fn a_symbol_at_several_addresses_seeds_the_same_summary_every_time() {
+        let build = || {
+            let mut context = PreviewTypeContext::default();
+            for address in [0x2814u64, 0x2818, 0x281c, 0x2820] {
+                context.call_target_refs.insert(
+                    address,
+                    target(address, "printf", CallTargetProvenance::Import),
+                );
+            }
+            context.iat_target_refs.insert(
+                0x30020,
+                target(0x30020, "printf", CallTargetProvenance::Import),
+            );
+            for index in 0..16u64 {
+                let symbol = format!("fn_{index:02}");
+                context.call_target_refs.insert(
+                    0x4000 + index * 4,
+                    target(0x4000 + index * 4, &symbol, CallTargetProvenance::Direct),
+                );
+                context.call_prototype_summaries.insert(
+                    symbol,
+                    NirCallPrototypeSummary {
+                        max_arity: 1,
+                        ..NirCallPrototypeSummary::default()
+                    },
+                );
+            }
+            context.call_prototype_summaries.insert(
+                "printf".to_string(),
+                NirCallPrototypeSummary {
+                    max_arity: 1,
+                    ..NirCallPrototypeSummary::default()
+                },
+            );
+            seed_callee_summaries_from_type_context(&context)
+        };
+
+        let first = build();
+        let printf = &first["printf"];
+        assert_eq!(printf.target.address, Some(0x2814));
+        assert_eq!(
+            printf.alias_addresses,
+            vec![0x2818, 0x281c, 0x2820, 0x30020]
+        );
+        let mut symbols = first.keys().cloned().collect::<Vec<_>>();
+        let seeded_order = symbols.clone();
+        symbols.sort();
+        assert_eq!(
+            seeded_order, symbols,
+            "summaries are stored in symbol order"
+        );
+
+        for _ in 0..64 {
+            let again = build();
+            assert_eq!(again, first);
+            assert!(
+                again.keys().eq(first.keys()),
+                "summary order must not follow the HashMap"
+            );
+        }
     }
 }
