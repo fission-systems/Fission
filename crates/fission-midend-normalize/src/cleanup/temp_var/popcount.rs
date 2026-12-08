@@ -26,8 +26,10 @@ fn elide_popcount_round(func: &mut PreHirFunction, use_map: &DefUseMap) -> bool 
     if changed {
         let remaining_names: HashSet<String> =
             func.body.iter().flat_map(collect_assigned_names).collect();
+        let init_reads = crate::analysis::defuse::names_read_by_initializers(func);
         func.locals.retain(|b| {
             remaining_names.contains(&b.name)
+                || init_reads.contains(&b.name)
                 || use_map.use_count.get(&b.name).copied().unwrap_or(0) > 0
         });
     }

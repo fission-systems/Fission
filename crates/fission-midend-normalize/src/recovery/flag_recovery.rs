@@ -1396,8 +1396,10 @@ fn remove_dead_flag_assigns(func: &mut PreHirFunction) {
     let uses = DefUseMap::build(&func.body);
     let mut assigned = HashMap::default();
     count_flag_defs(&func.body, &mut assigned);
+    let init_reads = crate::analysis::defuse::names_read_by_initializers(func);
     func.locals.retain(|binding| {
         !is_flag_var(&binding.name)
+            || init_reads.contains(&binding.name)
             || uses.use_count.get(&binding.name).copied().unwrap_or(0) > 0
             || assigned.contains_key(&binding.name)
     });
