@@ -169,6 +169,7 @@ pub struct TypedScalarEffects {
     pub returned: AbiValue,
     pub memory: BTreeMap<u64, u8>,
     pub written: BTreeSet<u64>,
+    pub read: BTreeSet<u64>,
 }
 
 #[derive(Debug)]
@@ -235,18 +236,24 @@ fn tree_effects(
         *previous = byte;
         written.insert(addr);
     }
+    ensure!(
+        run.reads.iter().all(|addr| memory.contains_key(addr)),
+        "typed memory tree read outside declared ranges"
+    );
     Ok(TypedScalarEffects {
         returned: tree_return(run, return_type)?,
         memory,
         written,
+        read: run.reads.clone(),
     })
 }
 
-/// Compare typed scalar return, final bytes and observed write footprints on
+/// Compare typed scalar return, final bytes and distinct read/write footprints on
 /// independently supplied ranges of mapped memory. Both trees read the same
 /// unseeded initial bytes that the machine receives. Tree reads outside the
 /// supplied memory, reported writes outside it, calls, userops and syscalls
-/// are refused. Machine-side read footprints are not compared.
+/// are refused. The exact synthetic return-address slot is the sole read
+/// exemption; access order and multiplicity are not compared.
 /// This intentionally cannot exclude private stack writes or verify complete
 /// process state, FP status effects, or all admissible inputs.
 pub fn observe_typed_scalar_effects(
@@ -279,7 +286,7 @@ pub fn observe_typed_scalar_effects(
         return_type,
         &image,
     )?;
-    let (outcome, written) =
+    let (outcome, written, read) =
         harness.call_typed_observed_leaf(address, args, return_type, &addresses)?;
     match outcome {
         TypedCallOutcome::Returned(Some(returned)) => {
@@ -299,6 +306,7 @@ pub fn observe_typed_scalar_effects(
                 returned,
                 memory,
                 written,
+                read,
             };
             Ok(TypedScalarEffectObservation::Returned {
                 machine,
@@ -327,6 +335,12 @@ mod tests {
         let wrote = tree_effects(&run, AbiType::F32, &image).unwrap();
         assert_eq!(no_write.memory, wrote.memory);
         assert_ne!(no_write, wrote);
+        run.reads.insert(0x11);
+        let read = tree_effects(&run, AbiType::F32, &image).unwrap();
+        assert_ne!(wrote, read);
+        run.reads.insert(0x12);
+        assert!(tree_effects(&run, AbiType::F32, &image).is_err());
+        run.reads.clear();
         run.writes.insert(0x12, 0);
         assert!(tree_effects(&run, AbiType::F32, &image).is_err());
         assert_eq!(
