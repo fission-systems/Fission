@@ -109,6 +109,27 @@ pub enum Verdict {
     Diverged { kind: Kind, mnemonic: String },
 }
 
+/// The `rejects` key: LLVM's mnemonic, marked when a prefix rather than the
+/// opcode decides validity, so one baseline line covers the family:
+/// `lock+` when LLVM prints a LOCK prefix (a LOCK on an instruction that
+/// cannot take one is #UD), `rex2+` when objdump names an APX REX2 prefix
+/// (LLVM prints none).
+fn rejects_key(llvm: &Answer, objdump: &Answer, llvm_mnemonic: &str) -> String {
+    let text = |answer: &Answer| match answer {
+        Answer::Valid { text, .. } => text.to_ascii_lowercase(),
+        _ => String::new(),
+    };
+    let mut key = String::new();
+    if text(objdump).contains("{rex2") {
+        key.push_str("rex2+");
+    }
+    if text(llvm).split_whitespace().next() == Some("lock") {
+        key.push_str("lock+");
+    }
+    key.push_str(llvm_mnemonic);
+    key
+}
+
 /// The verdict for one byte string.
 pub fn judge(fission: &Answer, llvm: &Answer, objdump: &Answer) -> Verdict {
     if let Answer::Panic(_) = fission {
@@ -157,7 +178,7 @@ pub fn judge(fission: &Answer, llvm: &Answer, objdump: &Answer) -> Verdict {
             else {
                 return Verdict::Diverged {
                     kind: Kind::Rejects,
-                    mnemonic: llvm_mnemonic.clone(),
+                    mnemonic: rejects_key(llvm, objdump, llvm_mnemonic),
                 };
             };
             if len != llvm_len {
@@ -254,6 +275,36 @@ mod tests {
                 kind: Kind::Rejects,
                 mnemonic: "vaddps".into()
             }
+        );
+    }
+
+    #[test]
+    fn the_rejects_key_names_a_deciding_prefix() {
+        let valid = |text: &str, mnemonic: &str| Answer::Valid {
+            len: 2,
+            target: None,
+            mnemonic: mnemonic.into(),
+            text: text.into(),
+        };
+        let key = |llvm: &Answer, objdump: &Answer| match judge(&Answer::Invalid, llvm, objdump) {
+            Verdict::Diverged { mnemonic, .. } => mnemonic,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            key(&valid("lock cld", "cld"), &valid("lock cld", "cld")),
+            "lock+cld"
+        );
+        // A LOCK somewhere else in the text is not the prefix.
+        assert_eq!(
+            key(&valid("cld # lock", "cld"), &valid("cld", "cld")),
+            "cld"
+        );
+        assert_eq!(
+            key(
+                &valid("popq %fs", "popq"),
+                &valid("{rex2 0xd7} pop %fs", "pop")
+            ),
+            "rex2+popq"
         );
     }
 

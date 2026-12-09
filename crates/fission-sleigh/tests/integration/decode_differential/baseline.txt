@@ -10,8 +10,10 @@
 #             length   the oracles agree on a length Fission does not give
 #             target   the oracles agree on a direct target Fission does not give
 #             panic    Fission panicked
-#   mnemonic  Fission's mnemonic, lower case (for `rejects`, LLVM's); a
-#             trailing `*` covers a family (`vfmadd*`)
+#   mnemonic  Fission's mnemonic, lower case (for `rejects`, LLVM's, marked
+#             `lock+` when LLVM printed a LOCK prefix and `rex2+` when
+#             objdump named an APX REX2 prefix); a trailing `*` covers a
+#             family (`vfmadd*`, `lock+*`)
 #   witness   one byte string that shows it, hex; it is decoded at the start
 #             of the ISA's fixed slots every run, whatever the case count
 #   reason    why, briefly; a spec bug names its candidate fix
