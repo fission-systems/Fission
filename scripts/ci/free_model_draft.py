@@ -28,7 +28,8 @@ Its edits are kept only if they stay in ALLOWED paths, small and text-only:
   (the task miner's documentation tasks) is behaviour-neutral by design: every
   added or removed line in a `*.rs` file must then be a comment or blank
   (`comment_only_problems`), unless the file's Rust tokens are unchanged
-  (`same_rust_tokens`: rustfmt split an item over lines to fit a comment inside it).
+  (`same_rust_tokens`: rustfmt split an item over lines to fit a comment inside it)
+  and the added code line holds no comment.
   An added comment line that opens a code fence or an indented code block is
   refused as well (rustdoc would run it as a doctest).
   Markdown is not restricted further.
@@ -260,30 +261,39 @@ def _doctest_risk(text: str) -> bool:
 
 _RAW_STRING = re.compile(r'(?:br|cr|r)(#*)"')
 _PREFIXED_STRING = re.compile(r'[bc]"')
-_NEVER_JOINT = set("{}()[],;")
+_FREE_SPACING = set("{}()[],;")
 
 
 def rust_tokens(text: str) -> list[tuple[str, bool]] | None:
-    """The Rust source `text` as tokens with comments and whitespace dropped, or None
-    when it cannot be lexed (an unterminated comment or literal).
+    """The Rust source `text` as (token, gap) pairs with comments and whitespace
+    dropped, or None when it cannot be lexed (an unterminated comment or literal, or a
+    shebang line, which rustc strips before lexing).
 
-    Comments (`//`, `///`, `//!`, nested `/* */`) act as whitespace, as they do for
-    rustc. A token is a whole string, byte string, raw string or char literal (its text
-    kept exactly), a lifetime, a run of identifier characters, or one punctuation
-    character. Like rustc's `Spacing::Joint`, a punctuation token records whether the
-    character before it was punctuation with nothing in between, so `& &x` and `&&x`
-    differ; delimiters, `,` and `;` never join, so they always record False."""
+    `gap` says whether whitespace or a comment came between the token and the one
+    before it (True for the first token). Comments (`//`, `///`, `//!`, nested `/* */`)
+    count as gaps, as they do for rustc. A token is a whole string, byte string, raw
+    string or char literal (its text kept exactly), a lifetime, a run of identifier
+    characters, or one punctuation character. A number such as `1.0` lexes as `1` `.`
+    `0`, and `r#foo` as `r` `#` `foo`; the gap flags keep `1.0` apart from `1. 0`."""
+    if text.startswith("#!") and not text.startswith("#!["):
+        return None
     tokens: list[tuple[str, bool]] = []
-    i, n = 0, len(text)
+    i, n, gap = 0, len(text), True
+
+    def push(token: str) -> None:
+        nonlocal gap
+        tokens.append((token, gap))
+        gap = False
+
     while i < n:
         c = text[i]
         if c.isspace():
-            i += 1
+            i, gap = i + 1, True
         elif text.startswith("//", i):
             end = text.find("\n", i)
-            i = n if end < 0 else end
+            i, gap = (n if end < 0 else end), True
         elif text.startswith("/*", i):
-            depth, i = 1, i + 2
+            depth, i, gap = 1, i + 2, True
             while depth:
                 if i >= n:
                     return None
@@ -298,7 +308,7 @@ def rust_tokens(text: str) -> list[tuple[str, bool]] | None:
             end = text.find(close, raw.end())
             if end < 0:
                 return None
-            tokens.append((text[i:end + len(close)], False))
+            push(text[i:end + len(close)])
             i = end + len(close)
         elif c == '"' or _PREFIXED_STRING.match(text, i):
             start, i = i, text.index('"', i) + 1
@@ -306,7 +316,7 @@ def rust_tokens(text: str) -> list[tuple[str, bool]] | None:
                 i += 2 if text[i] == "\\" else 1
             if i >= n:
                 return None
-            tokens.append((text[start:i + 1], False))
+            push(text[start:i + 1])
             i += 1
         elif c == "'" or text.startswith("b'", i):
             # A char or byte literal (`'x'`, `'\n'`, `b'\''`) or a lifetime/label (`'a`).
@@ -323,18 +333,15 @@ def rust_tokens(text: str) -> list[tuple[str, bool]] | None:
                     end += 1
             if end < 0:
                 return None
-            tokens.append((text[i:end + 1], False))
+            push(text[i:end + 1])
             i = end + 1
         elif _is_ident(c):
             start = i
             while i < n and _is_ident(text[i]):
                 i += 1
-            tokens.append((text[start:i], False))
+            push(text[start:i])
         else:
-            joint = (c not in _NEVER_JOINT and i > 0 and not _is_ident(text[i - 1]) and not text[i - 1].isspace()
-                     and text[i - 1] not in "\"'" and bool(tokens) and tokens[-1][0] == text[i - 1]
-                     and tokens[-1][0] not in _NEVER_JOINT)
-            tokens.append((c, joint))
+            push(c)
             i += 1
     return tokens
 
@@ -346,43 +353,52 @@ def _is_ident(c: str) -> bool:
 _CLOSE = {"}": "{", ")": "(", "]": "["}
 
 
-def _without_brace_trailing_commas(tokens: list[tuple[str, bool]]) -> list[tuple[str, bool]] | None:
-    """Drop a `,` that only ends a `{ ... }` list, or None if the delimiters do not
-    balance. rustfmt adds one when it splits `Variant { field: T }` over lines (to
-    document the field, say), and there it changes nothing: struct fields, enum
-    variants, match arms, struct literals and `use` lists all accept it.
+def _layout_view(tokens: list[tuple[str, bool]]) -> list[tuple[str, bool | None]] | None:
+    """`tokens` with what rustfmt may change taken out, or None if the delimiters do not
+    balance. Each entry is (token, gap), where gap is None when it does not matter.
 
-    Kept everywhere else: before `)` or `]` (`(x,)` is a one-element tuple and `(x)` is
-    not), and anywhere inside a macro invocation or `macro_rules!` body, where a comma is
-    an input or output token that can change what the macro expands to. A group counts as
-    a macro group when `!` or `! name` comes right before its opening delimiter, and
-    everything nested in it counts too."""
-    out: list[tuple[str, bool]] = []
+    Inside a macro group every token and every gap is kept: a macro sees its input with
+    spacing (`stringify!`, `$l:literal` against `1. 0`, `/=` against `/ =`) and commas. A
+    group is a macro group when `!`, `! name`, `macro name` or `#`/`#!` (an attribute)
+    comes right before its opening delimiter; everything nested in it is too.
+
+    Outside macro groups two things are layout. A gap next to a delimiter, `,` or `;`
+    does not matter: none of them joins a neighbour into a longer token. And a `,` just
+    before `}` is dropped: rustfmt adds one when it splits `Variant { field: T }` over
+    lines, and struct fields, enum variants, match arms, struct literals and `use` lists
+    all accept it. One before `)` or `]` is kept (`(x,)` is a one-element tuple)."""
+    out: list[tuple[str, bool | None]] = []
     stack: list[tuple[str, bool]] = []  # (opener, inside a macro group)
-    for k, (text, joint) in enumerate(tokens):
+    for k, (text, gap) in enumerate(tokens):
+        in_macro = bool(stack and stack[-1][1])
         if text in ("{", "(", "["):
             prev = tokens[k - 1][0] if k else ""
             prev2 = tokens[k - 2][0] if k > 1 else ""
-            macro = prev == "!" or (prev2 == "!" and bool(prev) and _is_ident(prev[0]))
-            stack.append((text, macro or bool(stack and stack[-1][1])))
+            named = bool(prev) and _is_ident(prev[0])
+            macro = (prev in ("!", "#") or (prev2 == "!" and named) or (prev2 == "macro" and named)
+                     or (prev == "!" and prev2 == "#"))
+            stack.append((text, macro or in_macro))
         elif text in _CLOSE:
             if not stack or stack[-1][0] != _CLOSE[text]:
                 return None
-            opener, in_macro = stack.pop()
-            if text == "}" and not in_macro and out and out[-1] == (",", False):
+            stack.pop()
+            if text == "}" and not in_macro and out and out[-1][0] == ",":
                 out.pop()
-        out.append((text, joint))
+        prev_text = tokens[k - 1][0] if k else ""
+        free = not in_macro and (text in _FREE_SPACING or prev_text in _FREE_SPACING)
+        out.append((text, None if free else gap))
     return None if stack else out
 
 
 def same_rust_tokens(old: str, new: str) -> bool:
-    """Whether two versions of a Rust file differ only in comments, whitespace that
-    splits no token, and trailing commas before `}` outside macros: the layout rustfmt
-    produces when a comment is added inside a one-line item."""
+    """Whether two versions of a Rust file differ only in layout: comments, line breaks
+    where a space was, spacing next to delimiters, and trailing commas before `}`,
+    outside macro and attribute input (`_layout_view`). That is what rustfmt does when a
+    comment is added inside a one-line item."""
     a, b = rust_tokens(old), rust_tokens(new)
     if a is None or b is None:
         return False
-    a, b = _without_brace_trailing_commas(a), _without_brace_trailing_commas(b)
+    a, b = _layout_view(a), _layout_view(b)
     return a is not None and a == b
 
 
@@ -412,8 +428,10 @@ def comment_only_problems(diff: str, layout_only: frozenset[str] = frozenset()) 
     comment here; the review of the draft PR covers that.
 
     `layout_only` names files whose Rust tokens are unchanged (`same_rust_tokens`): a code
-    line there was only re-laid out, so it is not refused. The doctest check on added
-    comment lines still applies to those files."""
+    line there was only re-laid out, so it is not refused, unless it is an added line that
+    also holds a comment (`//`, `/*` or `*/`). Comments are gaps to `same_rust_tokens`, so
+    a doc comment there (a fence after `=> {`, say) would escape the doctest check; with
+    that refused, every added comment is on a comment line, where the doctest check runs."""
     problems, path, rust, header = [], "", False, False
     old_no = new_no = 0
     depth = {"+": 0, "-": 0}
@@ -436,7 +454,11 @@ def comment_only_problems(diff: str, layout_only: frozenset[str] = frozenset()) 
             if ok and sign == "+" and _doctest_risk(text):
                 problems.append(f"{path}:{number}: added comment opens a code fence or code block "
                                 f"(it would run as a doctest): {text.strip()[:80]}")
-            if not ok and path not in layout_only:
+            if not ok and sign == "+" and path in layout_only and any(m in text for m in ("//", "/*", "*/")):
+                # `same_rust_tokens` treats comments as gaps, so a comment that shares a line
+                # with code would skip the doctest check below; such a line is refused.
+                problems.append(f"{path}:{number}: added line has code and a comment: {text.strip()[:80]}")
+            elif not ok and path not in layout_only:
                 problems.append(f"{path}:{number}: {'added' if sign == '+' else 'removed'} line is code, "
                                 f"not a comment: {text.strip()[:80]}")
             if sign == "+":

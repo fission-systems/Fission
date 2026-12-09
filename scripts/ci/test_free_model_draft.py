@@ -381,16 +381,46 @@ class RustTokenTests(unittest.TestCase):
         self.assertFalse(fmd.same_rust_tokens("fn f() { '/' }", "fn f() { '*' }"))
 
     def test_chars_lifetimes_and_byte_chars_lex(self):
-        tokens = fmd.rust_tokens("fn f<'a>(c: char) { let q = '\\''; let r = b'x'; let s = '\\u{1F600}'; }")
-        self.assertIn(("'a", False), tokens)
-        self.assertIn(("'\\''", False), tokens)
-        self.assertIn(("b'x'", False), tokens)
-        self.assertIn(("'\\u{1F600}'", False), tokens)
+        tokens = [t for t, _ in fmd.rust_tokens("fn f<'a>(c: char) { let q = '\\''; let r = b'x'; let s = '\\u{1F600}'; }")]
+        for token in ("'a", "'\\''", "b'x'", "'\\u{1F600}'"):
+            self.assertIn(token, tokens)
 
     def test_unlexable_or_unbalanced_source_is_never_layout(self):
         self.assertFalse(fmd.same_rust_tokens("fn f() {}", "fn f() {} /* open"))
         self.assertFalse(fmd.same_rust_tokens('fn f() { "a }', 'fn f() { "a }'))
         self.assertFalse(fmd.same_rust_tokens("fn f() { }", "fn f() { } }"))
+
+    def test_a_gap_inside_a_number_or_raw_identifier_is_not_layout(self):
+        # Outside a macro these are compile errors; inside one a matcher sees the difference.
+        self.assertFalse(fmd.same_rust_tokens("fn f() { m!(1.0) }", "fn f() { m!(1. 0) }"))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { m!(1e-3) }", "fn f() { m!(1e -3) }"))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { m!(r#foo) }", "fn f() { m!(r # foo) }"))
+
+    def test_a_comment_that_ends_in_a_slash_does_not_join_punctuation(self):
+        self.assertFalse(fmd.same_rust_tokens("fn f() { m!(a /= b) }", "fn f() { m!(a / /**/= b) }"))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { a /= b; }", "fn f() { a / /**/= b; }"))
+
+    def test_every_gap_inside_macro_or_attribute_input_counts(self):
+        self.assertFalse(fmd.same_rust_tokens("fn f() { stringify!(g(x)) }", "fn f() { stringify!(g (x)) }"))
+        self.assertTrue(fmd.same_rust_tokens("fn f() { g(x) }", "fn f() { g (x) }"))
+        self.assertFalse(fmd.same_rust_tokens("#[a{x}]\nfn f() {}", "#[a{x,}]\nfn f() {}"))
+        self.assertFalse(fmd.same_rust_tokens("#![a{x}]\nfn f() {}", "#![a{x,}]\nfn f() {}"))
+        self.assertFalse(fmd.same_rust_tokens("macro m { {$a:ident} => {} }", "macro m { {$a:ident,} => {} }"))
+
+    def test_a_shebang_line_is_never_layout(self):
+        old = "#!/x /*\n// */\nfn main() {}\n"
+        self.assertFalse(fmd.same_rust_tokens(old, old))
+        self.assertTrue(fmd.same_rust_tokens("#![allow(x)]\nfn main() {}", "#![allow(x)]\nfn main() {}"))
+
+    def test_an_added_code_line_with_a_comment_is_refused_in_a_layout_only_file(self):
+        layout = frozenset({"crates/c/src/lib.rs"})
+        for line in ("+    A { /// ```", "+consts! { /// ```", "+fn f() { stringify!(a /** x */ b) }",
+                     "+    x(); */", "+let u = \"http://x\";"):
+            found = fmd.comment_only_problems(rs_diff("crates/c/src/lib.rs", (2, 2, [line])), layout)
+            self.assertEqual(len(found), 1, line)
+            self.assertIn("added line has code and a comment", found[0])
+        self.assertEqual(fmd.comment_only_problems(rs_diff("crates/c/src/lib.rs", (2, 2, ["-    x(); // old note"])),
+                                                   layout), [])
 
     def test_a_layout_only_file_skips_the_code_line_rule_but_not_the_doctest_rule(self):
         diff = rs_diff("crates/c/src/lib.rs", (2, 2, ["-    Evidence { id: EvidenceId },", "+    Evidence {",

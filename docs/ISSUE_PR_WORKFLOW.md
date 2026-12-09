@@ -153,10 +153,19 @@ within the budgets and failure classes below.
   An added comment line that opens a code fence (three or more backticks or
   tildes) or an indented code block is refused too, because rustdoc would run
   it as a doctest. `#[doc = ...]` is code, so it is refused.
-  One exception: a file whose Rust tokens are unchanged (`same_rust_tokens`:
-  comments and whitespace dropped, spacing inside punctuation kept, a trailing
-  comma before `}` ignored outside macros) may have code lines re-laid out, as
-  rustfmt does when a field doc comment goes inside `Variant { field: T }`.
+  One exception: a file whose Rust tokens are unchanged may have code lines
+  re-laid out, as rustfmt does when a field doc comment goes inside
+  `Variant { field: T }` (`same_rust_tokens`). Comments count as gaps, and
+  every token records whether a gap precedes it, so `1.0` != `1. 0` and
+  `/=` != `/ /**/=`. Outside macro and attribute input, a gap next to a
+  delimiter, `,` or `;` and a trailing comma before `}` are layout; inside it
+  (`m!(..)`, `#[..]`, `macro_rules!` and `macro` bodies) every gap and comma
+  counts. An added code line in such a file must not hold a comment (`//`,
+  `/*`, `*/`), so every added comment sits on a comment line, where the
+  doctest check runs. A file starting with a shebang is never layout-only.
+  Residual: derive and attribute proc macros receive the item, so they see a
+  doc comment or rustfmt's trailing comma (syn-based derives ignore both;
+  added doc lines were visible to them before this exception too).
   Markdown is not restricted further. The check runs in the model loop and
   again in the job that opens the PR.
 - Budgets, shared by model switches and repairs: at most 5 `opencode run`
