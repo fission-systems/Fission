@@ -363,6 +363,10 @@ struct ActiveRunObservers {
     first_undefined_read: Option<u64>,
     writes: Vec<(u64, u32)>,
     read_pages: BTreeMap<u64, u64>,
+    /// Only typed leaf observations collect byte ranges; legacy verify
+    /// keeps its existing low-cost page observer.
+    typed_reads: Option<Vec<(u64, u32)>>,
+    typed_return_slot: Option<std::ops::Range<u64>>,
     /// The seeded zero-initialized ranges of this run (empty when unseeded).
     seeded: Vec<std::ops::Range<u64>>,
     /// Whether the run read any byte of `seeded`.
@@ -401,6 +405,9 @@ impl fission_emulator::observe::Observer for HarnessObserver {
         if write {
             run.writes.push((addr, size));
         } else if size > 0 {
+            if let Some(reads) = &mut run.typed_reads {
+                reads.push((addr, size));
+            }
             if !run.read_seeded && !run.seeded.is_empty() {
                 let end = addr.saturating_add(u64::from(size));
                 run.read_seeded = run.seeded.iter().any(|r| addr < r.end && r.start < end);
@@ -1322,6 +1329,23 @@ impl EmulatorHarness {
         // The typed harness constructs an ordinary ABI caller. Seed saved
         // SIMD slices so a callee clearing a previously zero register cannot
         // accidentally pass the preservation check.
+        // The synthetic x86 return address is caller bookkeeping, not a
+        // tree memory input. Capture its exact slot before the machine runs.
+        let return_slot = if self.emu.arch.cc.return_addr_reg().is_none() {
+            let sp = self.emu.read_register_u64(self.emu.arch.sp_reg)?;
+            Some(
+                sp..sp
+                    .checked_add(u64::from(self.emu.arch.pointer_size))
+                    .context("return slot wraps")?,
+            )
+        } else {
+            None
+        };
+        if let Some(run) = self.harness_observer().run.as_mut() {
+            if run.typed_reads.is_some() {
+                run.typed_return_slot = return_slot;
+            }
+        }
         self.emu.seed_preserved_simd()?;
         let fp_entry = self.emu.snapshot_preserved_fp()?;
         self.emu.pc = address;
@@ -1376,7 +1400,7 @@ impl EmulatorHarness {
         args: &[AbiValue],
         return_type: AbiType,
         addresses: &BTreeSet<u64>,
-    ) -> Result<(TypedCallOutcome, BTreeSet<u64>)> {
+    ) -> Result<(TypedCallOutcome, BTreeSet<u64>, BTreeSet<u64>)> {
         let flow = crate::call_sites::call_sites(&self.emu.binary, address)?;
         anyhow::ensure!(
             flow.calls.is_empty() && flow.tail_jumps.is_empty() && !flow.instructions.is_empty(),
@@ -1388,6 +1412,8 @@ impl EmulatorHarness {
             first_undefined_read: None,
             writes: Vec::new(),
             read_pages: BTreeMap::new(),
+            typed_reads: Some(Vec::new()),
+            typed_return_slot: None,
             seeded: Vec::new(),
             read_seeded: false,
         });
@@ -1404,7 +1430,35 @@ impl EmulatorHarness {
             "typed memory observation refuses userops or syscalls"
         );
         let mut written = BTreeSet::new();
+        let mut read = BTreeSet::new();
         if matches!(outcome, TypedCallOutcome::Returned(_)) {
+            if let Some(slot) = &observer.typed_return_slot {
+                anyhow::ensure!(
+                    !addresses.iter().any(|addr| slot.contains(addr)),
+                    "typed observation ranges overlap synthetic return address"
+                );
+            }
+            for (start, size) in observer.typed_reads.unwrap_or_default() {
+                let end = start
+                    .checked_add(u64::from(size))
+                    .context("typed observed read wraps address space")?;
+                // Only a complete access inside the exact synthetic slot is
+                // exempt. Stack args/private spills are not silently excluded.
+                if observer
+                    .typed_return_slot
+                    .as_ref()
+                    .is_some_and(|slot| start >= slot.start && end <= slot.end)
+                {
+                    continue;
+                }
+                for addr in start..end {
+                    anyhow::ensure!(
+                        addresses.contains(&addr),
+                        "typed memory observation: read outside declared ranges at {addr:#x}"
+                    );
+                    read.insert(addr);
+                }
+            }
             for (start, size) in observer.writes {
                 let end = start
                     .checked_add(u64::from(size))
@@ -1418,7 +1472,7 @@ impl EmulatorHarness {
                 }
             }
         }
-        Ok((outcome, written))
+        Ok((outcome, written, read))
     }
 
     /// Read `len` bytes of RAM as the last [`Self::call`] left them -- the
@@ -1792,6 +1846,8 @@ impl EmulatorHarness {
                 first_undefined_read: None,
                 writes: Vec::new(),
                 read_pages: BTreeMap::new(),
+                typed_reads: None,
+                typed_return_slot: None,
                 seeded: if self.seeded.is_some() {
                     self.zero_init.clone()
                 } else {
