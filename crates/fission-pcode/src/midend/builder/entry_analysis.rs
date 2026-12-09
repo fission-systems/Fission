@@ -972,8 +972,8 @@ pub(super) struct BlockStackPointerTable {
     /// another reason (an `esp` write the walk does not read) is not here.
     pub(super) join_conflicts: HashSet<usize>,
     /// Whether the walk lost the stack pointer at an op it does not read
-    /// (`sub esp, edx`, `mov esp, [ebp-k]`) in a block past the entry, and an
-    /// op after it reads the stack pointer. The table is then empty, and the
+    /// (`sub esp, edx`, `mov esp, [ebp-k]`) in any block, the entry block
+    /// included, and an op after it reads the stack pointer. The table is then empty, and the
     /// function keeps the old reading everywhere, as a gated one does.
     pub(super) lost_before_a_read: bool,
 }
@@ -1102,7 +1102,7 @@ pub(super) fn unproven_call_pop_reaches_stack_pointer(
 /// whose pop is not proven reaches a stack-pointer read
 /// (`stack_pointer_walk_gated`, computed once by the caller) the table is
 /// empty, and every site keeps the old reading; so it is where the walk loses
-/// the stack pointer before a read past the entry block
+/// the stack pointer before a read in any block
 /// ([`BlockStackPointerTable::lost_before_a_read`]).
 ///
 /// The joins whose predecessors disagree, and the blocks past them, are
@@ -1124,6 +1124,10 @@ pub(super) fn infer_block_stack_pointer_table(
     // the blocks after it would name one slot two ways: measured on an
     // AArch64 binary, where the same `[sp+0x48]` was `local_48` in the entry
     // block and `local_18` after it.
+    //
+    // A function of one block is walked too: the table past the entry is
+    // empty, but the entry block can lose the stack pointer before a read
+    // (`lost_before_a_read`).
     if !options.calling_convention.call_pushes_return_address()
         || pcode.blocks.len() < 2
         || successors.len() != pcode.blocks.len()
@@ -1193,12 +1197,17 @@ pub(super) fn infer_block_stack_pointer_table(
             }
         }
     }
-    // A site past a lost stack pointer keeps the old reading, which counts
-    // from the block's start, beside walked sites before it, which count
-    // from entry: `push eax; mov [esp+8], ecx; ...; sub esp, edx; ...; mov
-    // esp, [ebp-0x1c]; mov ecx, [esp+8]` wrote one slot by one name and read
-    // it back by another. A function with such a read keeps the old reading
-    // everywhere, as one with an unproven pop does.
+    // A site past a lost stack pointer has no walked coordinate, beside
+    // walked sites before it: `push eax; mov [esp+8], ecx; ...; sub esp,
+    // edx; ...; mov esp, [ebp-0x1c]; mov ecx, [esp+8]` wrote one slot by one
+    // name and read it back by another. Past the entry block the read took
+    // the block's start; in the entry block, whose walked table holds only
+    // proven sites, it took no move at all. A function with such a read, the
+    // entry block included, keeps the old reading everywhere, as one with an
+    // unproven pop does. Filling only the lost sites from the old table
+    // would not do: that table counts only moves down, so a site past a
+    // `pop` or `add esp` would still name its slot apart from the walked
+    // sites before it.
     let reads_without_coordinate = |block: &crate::pcode::PcodeBasicBlock,
                                     at_op: &[Option<i64>]| {
         block.ops.iter().enumerate().any(|(op_idx, op)| {
@@ -1209,7 +1218,6 @@ pub(super) fn infer_block_stack_pointer_table(
         .blocks
         .iter()
         .enumerate()
-        .skip(1)
         .any(|(block_idx, block)| match start[block_idx] {
             Start::At(at) => reads_without_coordinate(block, &walker.walk(block, at).at_op),
             Start::Unproven => reads_without_coordinate(block, &[]),
