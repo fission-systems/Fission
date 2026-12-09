@@ -1,0 +1,207 @@
+name: PR bot
+
+# A Claude Managed Agents session reviews a PR, or fixes the findings of its
+# last review (scripts/ci/review_bot.py, prompt in .github/review-bot/).
+#
+# Who: only PRs opened by sjkim1127 from a branch of this repository, and only
+# on that account's own trigger. Every other PR is skipped.
+#
+# When:
+# - workflow_dispatch by sjkim1127 (Actions tab, or
+#   `gh workflow run review-bot.yml -f pr=N -f mode=review`):
+#   `review` reviews the current head; `fix` fixes the findings of the bot's
+#   last review on the PR's own head branch (`-f request=...` adds a note).
+#   No comment trigger: issue_comment runs are the classic way to hand
+#   secrets to whoever can comment.
+# - A PR is opened or marked ready: review it, only while the repository
+#   variable REVIEW_BOT_AUTO is `true` (off by default: every run costs money).
+#
+# Guardrails:
+# - The workflow and the script always come from main, never from the PR.
+# - The session mounts main; the agent fetches the PR head and reads it as
+#   data. Root .claude/skills of the mounted checkout load at session start,
+#   so mounting the PR head would let a PR inject instructions.
+# - The token the session gets is this job's own, with `contents: read` only.
+#   Commenting and pushing happen in the `post` job, which sends nothing to
+#   Anthropic.
+# - A fix comes back as a git bundle. The `post` job pushes it to the PR's
+#   head branch only if it is a fast-forward of the head the fix started
+#   from, its merges bring in only main, and none of its own commits touch
+#   .github/ (scripts/ci/review_bot.py check-fix). The push uses the
+#   REVIEW_BOT_PUSH_TOKEN secret so CI runs on the new head; without it the
+#   bundle stays in the run's artifacts.
+# - Every session has a hard list-cost budget and a deadline
+#   (.github/review-bot/config.json). A cancelled run would leave its session
+#   running to the budget, so runs queue rather than cancel.
+# - The report is model output: @-mentions are defused before posting.
+#
+# Setup: docs/PR_BOT.md.
+
+on:
+  pull_request:
+    types: [opened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number"
+        required: true
+        type: string
+      mode:
+        description: "review or fix"
+        required: true
+        type: choice
+        options: [review, fix]
+      request:
+        description: "fix mode: an extra note for the agent (optional)"
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pr-bot-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: false
+
+jobs:
+  session:
+    name: Run the session
+    if: >-
+      (github.event_name == 'pull_request'
+        && vars.REVIEW_BOT_AUTO == 'true'
+        && github.event.pull_request.user.login == 'sjkim1127'
+        && github.event.pull_request.head.repo.full_name == github.repository
+        && !github.event.pull_request.draft)
+      || (github.event_name == 'workflow_dispatch' && github.actor == 'sjkim1127')
+    runs-on: ubuntu-24.04
+    # Fix deadline 110 minutes (config.json) plus setup.
+    timeout-minutes: 125
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.decide.outputs.mode }}
+      pr: ${{ steps.decide.outputs.pr }}
+      posted: ${{ steps.run.outputs.posted }}
+      bundle: ${{ steps.run.outputs.bundle }}
+      head: ${{ steps.run.outputs.head }}
+      branch: ${{ steps.run.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Decide mode and PR
+        id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_EVENT_NUMBER: ${{ github.event.pull_request.number }}
+          PR_EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+          INPUT_PR: ${{ inputs.pr }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_REQUEST: ${{ inputs.request }}
+        run: |
+          set -euo pipefail
+          request=""
+          case "$EVENT" in
+            pull_request) mode=review; pr="$PR_EVENT_NUMBER"; head="$PR_EVENT_HEAD" ;;
+            workflow_dispatch) mode="$INPUT_MODE"; pr="$INPUT_PR"; head=""; request="$INPUT_REQUEST" ;;
+            *) echo "::error::unexpected event"; exit 1 ;;
+          esac
+          [[ "$pr" =~ ^[0-9]+$ ]] || { echo "::error::bad PR number"; exit 1; }
+          delim="REQUEST_$(openssl rand -hex 16)"
+          {
+            echo "mode=$mode"; echo "pr=$pr"; echo "head=$head"
+            echo "request<<$delim"; printf '%s\n' "$request"; echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install the Anthropic SDK
+        run: python -m pip install -r scripts/ci/review-bot-requirements.txt
+      - name: Run the session
+        id: run
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REPO_READ_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          MODE: ${{ steps.decide.outputs.mode }}
+          PR: ${{ steps.decide.outputs.pr }}
+          EXPECT_HEAD: ${{ steps.decide.outputs.head }}
+          REVIEW_BOT_REQUEST: ${{ steps.decide.outputs.request }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bot"
+          python scripts/ci/review_bot.py run --mode "$MODE" --pr "$PR" \
+            --author sjkim1127 --expect-head "$EXPECT_HEAD" \
+            --out "$RUNNER_TEMP/bot/comment.md" --bundle "$RUNNER_TEMP/bot/fix.bundle"
+      - name: Keep the comment and the bundle
+        if: steps.run.outputs.posted == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pr-bot-${{ github.run_id }}
+          path: ${{ runner.temp }}/bot/
+          retention-days: 14
+
+  post:
+    name: Post (and push a fix)
+    needs: session
+    if: needs.session.outputs.posted == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      PR: ${{ needs.session.outputs.pr }}
+      HEAD_SHA: ${{ needs.session.outputs.head }}
+      BRANCH: ${{ needs.session.outputs.branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: pr-bot-${{ github.run_id }}
+          path: ${{ runner.temp }}/bot
+      - name: Check the returned commits
+        id: check
+        if: needs.session.outputs.mode == 'fix' && needs.session.outputs.bundle == 'true'
+        env:
+          MAIN: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/pull/$PR/head:refs/bot/head"
+          python3 scripts/ci/review_bot.py check-fix --repo-dir . \
+            --bundle "$RUNNER_TEMP/bot/fix.bundle" --head "$HEAD_SHA" \
+            --main-ref "origin/$MAIN" | tee "$RUNNER_TEMP/bot/check.txt"
+      - name: Push to the PR branch
+        id: push
+        if: steps.check.outputs.push == 'true'
+        env:
+          PUSH_TOKEN: ${{ secrets.REVIEW_BOT_PUSH_TOKEN }}
+          TIP: ${{ steps.check.outputs.tip }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PUSH_TOKEN" ]; then
+            echo "REVIEW_BOT_PUSH_TOKEN is not set: not pushed; the bundle is in this run's artifacts." > "$RUNNER_TEMP/bot/push.txt"
+            exit 0
+          fi
+          # A plain push: GitHub refuses it unless it fast-forwards the branch.
+          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)" \
+              push origin "$TIP:refs/heads/$BRANCH" 2> "$RUNNER_TEMP/bot/push.err"; then
+            echo "Pushed \`${TIP:0:10}\` to \`$BRANCH\`." > "$RUNNER_TEMP/bot/push.txt"
+          else
+            echo "Push refused (the branch moved, or the token cannot push these files); the bundle is in this run's artifacts." > "$RUNNER_TEMP/bot/push.txt"
+          fi
+      - name: Post the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/bot/comment.md"
+          for extra in check.txt push.txt; do
+            if [ -f "$RUNNER_TEMP/bot/$extra" ]; then
+              { echo; echo '```'; cat "$RUNNER_TEMP/bot/$extra"; echo '```'; } >> "$body"
+            fi
+          done
+          gh pr comment "$PR" -R "$GITHUB_REPOSITORY" --body-file "$body"

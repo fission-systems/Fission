@@ -1,0 +1,41 @@
+name: PR bot sync
+
+# Creates or updates the PR bot's Managed Agents environment and agent from
+# .github/review-bot/ (scripts/ci/review_bot.py sync). It runs on main only,
+# so a merged change to the prompt or config is what approves it. Without the
+# ANTHROPIC_API_KEY secret it does nothing.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/review-bot/**"
+      - "scripts/ci/review_bot.py"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pr-bot-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync the agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Install the Anthropic SDK
+        run: python -m pip install -r scripts/ci/review-bot-requirements.txt
+      - name: Sync
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: python scripts/ci/review_bot.py sync
