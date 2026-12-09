@@ -73,25 +73,24 @@ pub fn try_crt_pattern_to_vec(
     Ok(result)
 }
 
-/// Convert a CRT-format `pattern` + `mask` pair into a `Vec<PatternByte>` pattern, panicking on invalid syntax.
-#[allow(dead_code)]
-pub fn crt_pattern_to_vec(pattern: &str, mask: &str) -> Vec<PatternByte> {
-    try_crt_pattern_to_vec(pattern, mask)
-        .unwrap_or_else(|e| panic!("invalid CRT pattern/mask pair: {e}"))
+/// Load MSVC/CRT pattern signatures from the resolved patterns corpus.
+pub fn load_msvc_signatures(signatures: &mut Vec<FunctionSignature>) -> Result<(), String> {
+    let pattern_file = ["msvc", "_x64", "_crt", ".json"].concat();
+    let Some(source) = ResourceProvider::global().pattern_file(&pattern_file) else {
+        return Ok(());
+    };
+    load_msvc_source(signatures, &source)
 }
 
-/// Load MSVC/CRT pattern signatures from the resolved patterns corpus.
-pub fn load_msvc_signatures(signatures: &mut Vec<FunctionSignature>) {
-    let pattern_file = ["msvc", "_x64", "_crt", ".json"].concat();
-    // The bundle's copy, else the one compiled into the binary.
-    let Some(source) = ResourceProvider::global().pattern_file(&pattern_file) else {
-        return;
-    };
+fn load_msvc_source(
+    signatures: &mut Vec<FunctionSignature>,
+    source: &fission_core::resources::ResourceFile,
+) -> Result<(), String> {
     let crt_json = source
         .read_to_string()
-        .unwrap_or_else(|e| panic!("Failed to read {}: {e}", source.describe()));
+        .map_err(|e| format!("Failed to read {}: {e}", source.describe()))?;
     let crt_items: Vec<JsonCrtSignature> = serde_json::from_str(&crt_json)
-        .unwrap_or_else(|e| panic!("Failed to parse {}: {e}", source.describe()));
+        .map_err(|e| format!("Failed to parse {}: {e}", source.describe()))?;
     for item in crt_items {
         let pattern = match try_crt_pattern_to_vec(&item.pattern, &item.mask) {
             Ok(p) => p,
@@ -115,6 +114,7 @@ pub fn load_msvc_signatures(signatures: &mut Vec<FunctionSignature>) {
         };
         signatures.push(sig);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -123,7 +123,7 @@ mod tests {
 
     #[test]
     fn crt_pattern_all_fixed() {
-        let result = crt_pattern_to_vec("4C 8B DC 48 83 EC", "FF FF FF FF FF FF");
+        let result = try_crt_pattern_to_vec("4C 8B DC 48 83 EC", "FF FF FF FF FF FF").unwrap();
         assert_eq!(
             result,
             vec![
@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn crt_pattern_with_mask_wildcard() {
         // mask "??" means wildcard
-        let result = crt_pattern_to_vec("48 83 EC 28 48 85 C9", "FF FF FF ?? FF FF FF");
+        let result = try_crt_pattern_to_vec("48 83 EC 28 48 85 C9", "FF FF FF ?? FF FF FF").unwrap();
         assert!(result[3].is_wildcard(), "mask wildcard should be wildcard");
         assert_eq!(result[0], PatternByte::exact(0x48));
     }
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn crt_pattern_with_pat_wildcard() {
         // pattern "??" means wildcard regardless of mask
-        let result = crt_pattern_to_vec("48 85 C9 74 ?? 48 83 EC", "FF FF FF FF ?? FF FF FF");
+        let result = try_crt_pattern_to_vec("48 85 C9 74 ?? 48 83 EC", "FF FF FF FF ?? FF FF FF").unwrap();
         assert!(
             result[4].is_wildcard(),
             "pattern wildcard should be wildcard"
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn crt_pattern_preserves_partial_bitmasks() {
-        let result = crt_pattern_to_vec("48 89 C0", "FF F0 0F");
+        let result = try_crt_pattern_to_vec("48 89 C0", "FF F0 0F").unwrap();
         assert_eq!(result[0], PatternByte::exact(0x48));
         assert_eq!(result[1], PatternByte::new(0x89, 0xF0));
         assert_eq!(result[2], PatternByte::new(0xC0, 0x0F));
@@ -185,9 +185,21 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_crt_corpus_returns_an_error_without_appending() {
+        let mut sigs = Vec::new();
+        let source = fission_core::resources::ResourceFile::Embedded {
+            path: "invalid-crt.json",
+            bytes: b"[{",
+        };
+        let err = load_msvc_source(&mut sigs, &source).unwrap_err();
+        assert!(err.contains("invalid-crt.json"));
+        assert!(sigs.is_empty());
+    }
+
+    #[test]
     fn load_msvc_signatures_loads_crt() {
         let mut sigs = Vec::new();
-        load_msvc_signatures(&mut sigs);
+        load_msvc_signatures(&mut sigs).unwrap();
         // CRT JSON has 10 entries; there should be at least that many.
         assert!(
             sigs.len() >= 10,
@@ -203,7 +215,7 @@ mod tests {
     #[test]
     fn load_msvc_signatures_populates_library() {
         let mut sigs = Vec::new();
-        load_msvc_signatures(&mut sigs);
+        load_msvc_signatures(&mut sigs).unwrap();
         let memcpy = sigs
             .iter()
             .find(|s| s.name == "memcpy")
@@ -218,7 +230,7 @@ mod tests {
     #[test]
     fn memcpy_matches_known_prologue() {
         let mut sigs = Vec::new();
-        load_msvc_signatures(&mut sigs);
+        load_msvc_signatures(&mut sigs).unwrap();
         let memcpy_sig = sigs
             .iter()
             .find(|s| s.name == "memcpy")
