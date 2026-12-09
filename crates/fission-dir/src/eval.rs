@@ -40,6 +40,8 @@
 use fission_midend_core::ir::NirType;
 use std::collections::HashMap;
 
+mod fp;
+
 /// A single scalar value: the raw two's-complement bit pattern, meaningful
 /// in its low declared-type-width bits -- every value entering or leaving
 /// an interpreter's environment is normalized to its declared type
@@ -54,12 +56,10 @@ pub type Value = i64;
 pub fn width_of(ty: &NirType) -> u32 {
     match ty {
         NirType::Bool => 1,
-        NirType::Int { bits, .. } => *bits,
+        NirType::Int { bits, .. } | NirType::Float { bits } => *bits,
         NirType::Ptr(_) => 64,
-        // Not reachable for any supported expression (Aggregate/Float
-        // carriers are all rejected before evaluation reaches here); fall
-        // back to full width rather than panicking if one slips through.
-        NirType::Aggregate { .. } | NirType::Float { .. } | NirType::Unknown => 64,
+        // Aggregate carrier values are not supported by this scalar tier.
+        NirType::Aggregate { .. } | NirType::Unknown => 64,
     }
 }
 
@@ -395,6 +395,9 @@ macro_rules! define_interp {
                 /// (the function is declared `void`): a `return e` whose `e`
                 /// makes no call is not evaluated, and none yields a value.
                 discard_return: bool,
+                // Some only for the explicitly typed entry point. Legacy
+                // integer concrete evaluation refuses floating expressions.
+                typed_return: Option<NirType>,
                 /// Statements left to execute before this call gives up.
                 ///
                 /// A decompiled body is not a program anyone has checked
@@ -478,7 +481,8 @@ macro_rules! define_interp {
                 }
             }
 
-            use super::{is_signed, normalize, width_of};
+            use super::{fp, is_signed, normalize, width_of};
+            use fission_emulator::float_ops::FloatBinOp;
             use crate::scalar_semantics::{ShiftKind, shift, sign_extend};
 
             /// `raw`'s low `bits` bits, as an unsigned value -- used for
@@ -519,12 +523,12 @@ macro_rules! define_interp {
             }
 
             /// The address and width a store targets, or `None` for a plain variable.
-            fn eval_store_target(lhs: &$LValue, env: &mut Env) -> Result<Option<(u64, u32)>> {
+            fn eval_store_target<'a>(lhs: &'a $LValue, env: &mut Env) -> Result<Option<(u64, &'a NirType)>> {
                 match lhs {
                     $LValue::Var(_) => Ok(None),
                     $LValue::Deref { ptr, ty } => {
-                        let addr = eval_expr(ptr, env)? as u64;
-                        Ok(Some((addr, width_of(ty))))
+                        let addr = eval_address(ptr, env)? as u64;
+                        Ok(Some((addr, ty)))
                     }
                     $LValue::Index {
                         base,
@@ -532,26 +536,81 @@ macro_rules! define_interp {
                         elem_ty,
                     } => {
                         let stride = bytes_for(width_of(elem_ty)) as i64;
-                        let i = eval_expr(index, env)?;
-                        let base_addr = eval_expr(base, env)?;
+                        let i = eval_address(index, env)?;
+                        let base_addr = eval_address(base, env)?;
                         let addr = base_addr.wrapping_add(i.wrapping_mul(stride)) as u64;
-                        Ok(Some((addr, width_of(elem_ty))))
+                        Ok(Some((addr, elem_ty)))
                     }
                     $LValue::FieldAccess { base, offset, ty, .. } => {
-                        let base_addr = eval_expr(base, env)?;
+                        let base_addr = eval_address(base, env)?;
                         let addr = base_addr.wrapping_add(*offset as i64) as u64;
-                        Ok(Some((addr, width_of(ty))))
+                        Ok(Some((addr, ty)))
                     }
                 }
             }
 
+            fn ensure_float_enabled(ty: &NirType, env: &Env) -> Result<()> {
+                if fp::is_float(ty) {
+                    anyhow::ensure!(env.typed_return.is_some(), "interp: FP requires explicit typed evaluation");
+                    fp::format(ty)?;
+                } else if env.typed_return.is_some() {
+                    anyhow::ensure!(
+                        !matches!(ty, NirType::Aggregate { .. } | NirType::Int { bits: 0 | 65.., .. }),
+                        "interp: typed scalar evaluator cannot represent {ty:?}"
+                    );
+                }
+                Ok(())
+            }
+
+            fn eval_as(expr: &$Expr, to: &NirType, env: &Env) -> Result<Value> {
+                ensure_float_enabled(to, env)?;
+                let value = eval_expr(expr, env)?;
+                match infer_ty(expr, env) {
+                    Ok(from) => fp::convert(value, from, to),
+                    Err(err) if fp::is_float(to) => Err(err),
+                    Err(_) => Ok(normalize(value, to)),
+                }
+            }
+
+            fn eval_truth(expr: &$Expr, env: &Env) -> Result<bool> {
+                let value = eval_expr(expr, env)?;
+                match infer_ty(expr, env) {
+                    Ok(ty) => fp::truth(value, ty),
+                    Err(_) => Ok(value != 0),
+                }
+            }
+
+            fn eval_address(expr: &$Expr, env: &Env) -> Result<Value> {
+                anyhow::ensure!(
+                    !infer_ty(expr, env).is_ok_and(fp::is_float),
+                    "interp: floating value used as an address or index"
+                );
+                eval_expr(expr, env)
+            }
+
             fn eval_expr(expr: &$Expr, env: &Env) -> Result<Value> {
+                if let Ok(ty) = infer_ty(expr, env) {
+                    ensure_float_enabled(ty, env)?;
+                }
                 match expr {
                     $Expr::Var(name) => env.get(name),
                     $Expr::Const(v, ty) => Ok(normalize(*v, ty)),
-                    $Expr::Cast { ty, expr } => Ok(normalize(eval_expr(expr, env)?, ty)),
+                    $Expr::Cast { ty, expr } => eval_as(expr, ty, env),
                     $Expr::Unary { op, expr, ty } => {
                         let v = eval_expr(expr, env)?;
+                        if let Ok(from) = infer_ty(expr, env) {
+                            if fp::is_float(from) {
+                                return match op {
+                                    $UnaryOp::Neg => fp::negate(v, from, ty),
+                                    $UnaryOp::Not => {
+                                        anyhow::ensure!(!fp::is_float(ty), "interp: logical not has floating result");
+                                        Ok(normalize(i64::from(!fp::truth(v, from)?), ty))
+                                    },
+                                    $UnaryOp::BitNot => bail!("interp: bitwise not on a float"),
+                                };
+                            }
+                        }
+                        anyhow::ensure!(!fp::is_float(ty), "interp: floating unary result without floating operand");
                         let raw = match op {
                             $UnaryOp::Neg => v.wrapping_neg(),
                             $UnaryOp::Not => {
@@ -572,20 +631,18 @@ macro_rules! define_interp {
                         else_expr,
                         ty,
                     } => {
-                        let c = eval_expr(cond, env)?;
-                        let v = if c != 0 {
-                            eval_expr(then_expr, env)?
+                        if eval_truth(cond, env)? {
+                            eval_as(then_expr, ty, env)
                         } else {
-                            eval_expr(else_expr, env)?
-                        };
-                        Ok(normalize(v, ty))
+                            eval_as(else_expr, ty, env)
+                        }
                     }
                     $Expr::Load { ptr, ty } => {
-                        let addr = eval_expr(ptr, env)? as u64;
+                        let addr = eval_address(ptr, env)? as u64;
                         Ok(normalize(env.mem.borrow().read(addr, width_of(ty))?, ty))
                     }
                     $Expr::PtrOffset { base, offset } => {
-                        Ok((eval_expr(base, env)?).wrapping_add(*offset))
+                        Ok((eval_address(base, env)?).wrapping_add(*offset))
                     }
                     // `p[i]` and `p->f` read memory: the printer writes them
                     // as C subscript and member access, and that is what the
@@ -597,8 +654,8 @@ macro_rules! define_interp {
                         elem_ty,
                     } => {
                         let stride = bytes_for(width_of(elem_ty)) as i64;
-                        let i = eval_expr(index, env)?;
-                        let addr = (eval_expr(base, env)?).wrapping_add(i.wrapping_mul(stride));
+                        let i = eval_address(index, env)?;
+                        let addr = (eval_address(base, env)?).wrapping_add(i.wrapping_mul(stride));
                         Ok(normalize(env.mem.borrow().read(addr as u64, width_of(elem_ty))?, elem_ty))
                     }
                     $Expr::FieldAccess {
@@ -607,7 +664,7 @@ macro_rules! define_interp {
                         if !matches!(infer_ty(base, env)?, NirType::Ptr(_)) {
                             bail!("interp: member access on a non-pointer base (a struct value)");
                         }
-                        let addr = (eval_expr(base, env)?).wrapping_add(*offset as i64);
+                        let addr = (eval_address(base, env)?).wrapping_add(*offset as i64);
                         Ok(normalize(env.mem.borrow().read(addr as u64, width_of(ty))?, ty))
                     }
                     $Expr::AddressOfGlobal(name) => env.global(name).map(|a| a as i64).ok_or_else(|| {
@@ -624,6 +681,10 @@ macro_rules! define_interp {
                         args,
                         ty,
                     } => {
+                        anyhow::ensure!(
+                            !fp::is_float(ty) && !args.iter().any(|arg| infer_ty(arg, env).is_ok_and(fp::is_float)),
+                            "interp: typed FP calls require a typed call stub"
+                        );
                         if is_modeled_intrinsic(target) {
                             return eval_builtin_call(target, args, ty, env);
                         }
@@ -750,16 +811,46 @@ macro_rules! define_interp {
                 let l = eval_expr(lhs, env)?;
                 // C's `&&` and `||` do not evaluate the right operand once
                 // the left decides: it may be a call or a guarded load.
-                match op {
-                    $BinaryOp::LogicalAnd if l == 0 => return Ok(normalize(0, ty)),
-                    $BinaryOp::LogicalOr if l != 0 => return Ok(normalize(1, ty)),
-                    _ => {}
+                if matches!(op, $BinaryOp::LogicalAnd | $BinaryOp::LogicalOr) {
+                    let left = match infer_ty(lhs, env) {
+                        Ok(ty) => fp::truth(l, ty)?,
+                        Err(_) => l != 0,
+                    };
+                    let truth = match op {
+                        $BinaryOp::LogicalAnd => left && eval_truth(rhs, env)?,
+                        _ => left || eval_truth(rhs, env)?,
+                    };
+                    anyhow::ensure!(!fp::is_float(ty), "interp: logical operation has floating result");
+                    return Ok(normalize(i64::from(truth), ty));
                 }
                 let r = eval_expr(rhs, env)?;
+                let lty = infer_ty(lhs, env)?;
+                let rty = infer_ty(rhs, env).ok();
+                if fp::is_float(lty) || rty.is_some_and(fp::is_float) || fp::is_float(ty) {
+                    let rty = infer_ty(rhs, env)?;
+                    let (fop, reverse) = match op {
+                        $BinaryOp::Add => (FloatBinOp::Add, false),
+                        $BinaryOp::Sub => (FloatBinOp::Sub, false),
+                        $BinaryOp::Mul => (FloatBinOp::Mul, false),
+                        $BinaryOp::Div => (FloatBinOp::Div, false),
+                        $BinaryOp::Eq => (FloatBinOp::Equal, false),
+                        $BinaryOp::Ne => (FloatBinOp::NotEqual, false),
+                        $BinaryOp::Lt | $BinaryOp::SLt => (FloatBinOp::Less, false),
+                        $BinaryOp::Le | $BinaryOp::SLe => (FloatBinOp::LessEqual, false),
+                        $BinaryOp::Gt | $BinaryOp::SGt => (FloatBinOp::Less, true),
+                        $BinaryOp::Ge | $BinaryOp::SGe => (FloatBinOp::LessEqual, true),
+                        _ => bail!("interp: unsupported floating binary operation {op:?}"),
+                    };
+                    return if reverse {
+                        fp::binary(fop, r, rty, l, lty, ty)
+                    } else {
+                        fp::binary(fop, l, lty, r, rty, ty)
+                    };
+                }
                 // Comparisons need the *operands'* width (to mask correctly
                 // for unsigned comparisons); arithmetic/logical ops are
                 // normalized to the *result* type `ty` after computing.
-                let operand_bits = width_of(infer_ty(lhs, env)?).clamp(1, 64);
+                let operand_bits = width_of(lty).clamp(1, 64);
                 // Where the two operands meet: C converts both to the wider
                 // type before comparing or dividing. Narrowing to the left
                 // operand's width instead made `(int)x == 0xFFFFFFFFLL` true
@@ -917,9 +1008,9 @@ macro_rules! define_interp {
                     $Stmt::Assign { lhs, rhs, .. } => {
                         // Stores go to memory; only a plain variable falls
                         // through to the environment below.
-                        if let Some((addr, bits)) = eval_store_target(lhs, env)? {
-                            let v = eval_expr(rhs, env)?;
-                            env.mem.borrow_mut().write(addr, bits, v);
+                        if let Some((addr, ty)) = eval_store_target(lhs, env)? {
+                            let v = eval_as(rhs, ty, env)?;
+                            env.mem.borrow_mut().write(addr, width_of(ty), v);
                             return Ok(Flow::Normal);
                         }
                         let name = match lhs {
@@ -942,7 +1033,7 @@ macro_rules! define_interp {
                         // few names every iteration, and cloning the name
                         // and its type there was most of a statement's cost.
                         if let Some(ty) = env.types.get(name.as_str()) {
-                            let v = normalize(eval_expr(rhs, env)?, ty);
+                            let v = eval_as(rhs, ty, env)?;
                             let bits = width_of(ty);
                             if let Some(addr) = env.global(name) {
                                 env.mem.borrow_mut().write(addr, bits, v);
@@ -955,7 +1046,7 @@ macro_rules! define_interp {
                             Ok(ty) => ty.clone(),
                             Err(_) => infer_ty(rhs, env)?.clone(),
                         };
-                        let v = normalize(eval_expr(rhs, env)?, &ty);
+                        let v = eval_as(rhs, &ty, env)?;
                         if let Some(addr) = env.global(name) {
                             env.mem.borrow_mut().write(addr, width_of(&ty), v);
                             env.types.insert(name.clone(), ty);
@@ -977,6 +1068,7 @@ macro_rules! define_interp {
                         expr,
                         cases,
                         default, .. } => {
+                        anyhow::ensure!(!infer_ty(expr, env).is_ok_and(fp::is_float), "interp: switch on floating operand");
                         let v = eval_expr(expr, env)?;
                         let body = cases
                             .iter()
@@ -995,7 +1087,7 @@ macro_rules! define_interp {
                         cond,
                         then_body,
                         else_body, .. } => {
-                        if eval_expr(cond, env)? != 0 {
+                        if eval_truth(cond, env)? {
                             exec_block(then_body, env)
                         } else {
                             exec_block(else_body, env)
@@ -1003,7 +1095,7 @@ macro_rules! define_interp {
                     }
                     $Stmt::While { cond, body, .. } => loop {
                         charge(env)?;
-                        if eval_expr(cond, env)? == 0 {
+                        if !eval_truth(cond, env)? {
                             return Ok(Flow::Normal);
                         }
                         match exec_block(body, env)? {
@@ -1019,7 +1111,7 @@ macro_rules! define_interp {
                             Flow::Break => return Ok(Flow::Normal),
                             other => return Ok(other),
                         }
-                        if eval_expr(cond, env)? == 0 {
+                        if !eval_truth(cond, env)? {
                             return Ok(Flow::Normal);
                         }
                     },
@@ -1037,7 +1129,7 @@ macro_rules! define_interp {
                         loop {
                             charge(env)?;
                             if let Some(cond) = cond {
-                                if eval_expr(cond, env)? == 0 {
+                                if !eval_truth(cond, env)? {
                                     return Ok(Flow::Normal);
                                 }
                             }
@@ -1065,7 +1157,14 @@ macro_rules! define_interp {
                             }
                             Ok(Flow::Return(None))
                         }
-                        Some(e) => Ok(Flow::Return(Some(eval_expr(e, env)?))),
+                        Some(e) => {
+                            let value = if let Some(ty) = &env.typed_return {
+                                eval_as(e, ty, env)?
+                            } else {
+                                eval_expr(e, env)?
+                            };
+                            Ok(Flow::Return(Some(value)))
+                        },
                         None => Ok(Flow::Return(None)),
                     },
                     $Stmt::Break => Ok(Flow::Break),
@@ -1502,7 +1601,7 @@ macro_rules! define_interp {
                 args: &[i64],
                 world: &World<'_>,
             ) -> Result<Run> {
-                run_observing(body, params, locals, args, world, true)
+                run_observing(body, params, locals, args, world, true, None)
             }
 
             /// As [`interpret`] for a function whose returned value nobody
@@ -1514,7 +1613,14 @@ macro_rules! define_interp {
                 locals: &[$Binding],
                 args: &[i64],
             ) -> Result<Option<Value>> {
-                Ok(run_observing(body, params, locals, args, &World::default(), false)?.ret)
+                Ok(run_observing(body, params, locals, args, &World::default(), false, None)?.ret)
+            }
+
+            /// Explicitly evaluate a scalar typed function. FP inputs and
+            /// returns are raw IEEE bits; the function return type drives
+            /// C's implicit return conversion. Not an equivalence verdict.
+            pub fn run_typed_scalar(func: &$Function, args: &[i64], world: &World<'_>) -> Result<Run> {
+                run_observing(&func.body, &func.params, &func.locals, args, world, true, Some(&func.return_type))
             }
 
             fn run_observing(
@@ -1524,6 +1630,7 @@ macro_rules! define_interp {
                 args: &[i64],
                 world: &World<'_>,
                 observe_return: bool,
+                typed_return: Option<&NirType>,
             ) -> Result<Run> {
                 let image = world.image;
                 let bound = world.bound;
@@ -1553,6 +1660,7 @@ macro_rules! define_interp {
                     local_addresses: world.local_addresses,
                     calls: RefCell::new(Vec::new()),
                     discard_return: !observe_return,
+                    typed_return: typed_return.cloned(),
                     fuel: STEP_FUEL,
                 };
                 // Machine state first, so a real declaration below wins.
@@ -1560,11 +1668,16 @@ macro_rules! define_interp {
                     env.types.insert(name.clone(), PTR_TY);
                     env.values.insert(name.clone(), *v);
                 }
+                if let Some(ty) = typed_return {
+                    ensure_float_enabled(ty, &env)?;
+                }
                 for (p, a) in params.iter().zip(args) {
+                    ensure_float_enabled(&p.ty, &env)?;
                     env.types.insert(p.name.clone(), p.ty.clone());
                     env.values.insert(p.name.clone(), normalize(*a, &p.ty));
                 }
                 for l in locals {
+                    ensure_float_enabled(&l.ty, &env)?;
                     env.types.insert(l.name.clone(), l.ty.clone());
                     // Only a local with an initializer gets a value. An
                     // uninitialized one stays unbound, so `Env::get` refuses a
@@ -1579,7 +1692,7 @@ macro_rules! define_interp {
                     // machine, rather than the "cannot check this" it is. The
                     // same default could equally have made a wrong body agree.
                     if let Some(init) = &l.initializer {
-                        let v = normalize(eval_expr(init, &env)?, &l.ty);
+                        let v = eval_as(init, &l.ty, &env)?;
                         env.set(&l.name, v);
                     }
                 }
@@ -2833,5 +2946,108 @@ mod free_names_tests {
 
         let free = hir_free_names(&func);
         assert_eq!(free, vec!["RBX".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod typed_fp_expression_tests {
+    use super::*;
+    use fission_midend_core::ir::{HirBinaryOp, HirExpr, HirFunction, HirStmt, NirBinding};
+    use fission_midend_prehir::{
+        PreHirBinaryOp, PreHirBinding, PreHirExpr, PreHirFunction, PreHirStmt,
+    };
+
+    #[test]
+    fn both_tree_interpreters_use_fp_multiplication_and_numeric_return_cast() {
+        let int = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let float = NirType::Float { bits: 32 };
+        let hir = HirFunction {
+            params: vec![NirBinding {
+                name: "x".into(),
+                ty: int.clone(),
+                surface_type_name: None,
+                origin: None,
+                initializer: None,
+            }],
+            return_type: int.clone(),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::Mul,
+                    lhs: Box::new(HirExpr::Cast {
+                        ty: float.clone(),
+                        expr: Box::new(HirExpr::Var("x".into())),
+                    }),
+                    rhs: Box::new(HirExpr::Const(1.5f32.to_bits() as i64, float.clone())),
+                    ty: float.clone(),
+                }),
+                Default::default(),
+            )],
+            ..HirFunction::default()
+        };
+        let pre = PreHirFunction {
+            params: vec![PreHirBinding {
+                name: "x".into(),
+                ty: int.clone(),
+                surface_type_name: None,
+                origin: None,
+                initializer: None,
+            }],
+            return_type: int,
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Mul,
+                    lhs: Box::new(PreHirExpr::Cast {
+                        ty: float.clone(),
+                        expr: Box::new(PreHirExpr::Var("x".into())),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(1.5f32.to_bits() as i64, float.clone())),
+                    ty: float,
+                }),
+                Default::default(),
+            )],
+            ..PreHirFunction::default()
+        };
+        let world = World::default();
+        assert_eq!(
+            hir::run_typed_scalar(&hir, &[-300], &world).unwrap().ret,
+            Some(-450)
+        );
+        assert_eq!(
+            prehir::run_typed_scalar(&pre, &[-300], &world).unwrap().ret,
+            Some(-450)
+        );
+        assert!(run_hir(&hir.body, &hir.params, &hir.locals, &[-300], &world).is_err());
+        assert!(run_prehir(&pre.body, &pre.params, &pre.locals, &[-300], &world).is_err());
+    }
+
+    #[test]
+    fn float_negative_zero_does_not_take_the_true_branch() {
+        let float = NirType::Float { bits: 32 };
+        let int = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let hir = HirFunction {
+            return_type: int.clone(),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Select {
+                    cond: Box::new(HirExpr::Const((-0.0f32).to_bits() as i64, float)),
+                    then_expr: Box::new(HirExpr::Const(1, int.clone())),
+                    else_expr: Box::new(HirExpr::Const(2, int.clone())),
+                    ty: int,
+                }),
+                Default::default(),
+            )],
+            ..HirFunction::default()
+        };
+        assert_eq!(
+            hir::run_typed_scalar(&hir, &[], &World::default())
+                .unwrap()
+                .ret,
+            Some(2)
+        );
     }
 }
