@@ -952,6 +952,7 @@ pub(super) fn infer_block_stack_pointer_deltas(
         successors,
         stack_frame_size,
         frame_pointer_bias,
+        unproven_call_pop_reaches_stack_pointer(pcode, options, type_context, successors),
     )
     .deltas
 }
@@ -970,6 +971,11 @@ pub(super) struct BlockStackPointerTable {
     /// and the block's start is not one of them. A block unproven for
     /// another reason (an `esp` write the walk does not read) is not here.
     pub(super) join_conflicts: HashSet<usize>,
+    /// Whether the walk lost the stack pointer at an op it does not read
+    /// (`sub esp, edx`, `mov esp, [ebp-k]`) in a block past the entry, and an
+    /// op after it reads the stack pointer. The table is then empty, and the
+    /// function keeps the old reading everywhere, as a gated one does.
+    pub(super) lost_before_a_read: bool,
 }
 
 /// Whether a call whose pop is not proven reaches a read of the stack
@@ -1093,8 +1099,11 @@ pub(super) fn unproven_call_pop_reaches_stack_pointer(
 /// A call's return-address push comes back at the callee's return; what the
 /// callee releases beyond it is read only where proven
 /// ([`unproven_call_pop_reaches_stack_pointer`]). In a function where a call
-/// whose pop is not proven reaches a stack-pointer read the table is empty,
-/// and every site keeps the old reading.
+/// whose pop is not proven reaches a stack-pointer read
+/// (`stack_pointer_walk_gated`, computed once by the caller) the table is
+/// empty, and every site keeps the old reading; so it is where the walk loses
+/// the stack pointer before a read past the entry block
+/// ([`BlockStackPointerTable::lost_before_a_read`]).
 ///
 /// The joins whose predecessors disagree, and the blocks past them, are
 /// returned beside the coordinates
@@ -1106,6 +1115,7 @@ pub(super) fn infer_block_stack_pointer_table(
     successors: &[Vec<usize>],
     stack_frame_size: i64,
     frame_pointer_bias: Option<i64>,
+    stack_pointer_walk_gated: bool,
 ) -> BlockStackPointerTable {
     let mut table = BlockStackPointerTable::default();
     // The walk models the x86 call (a return-address push the callee's
@@ -1117,7 +1127,7 @@ pub(super) fn infer_block_stack_pointer_table(
     if !options.calling_convention.call_pushes_return_address()
         || pcode.blocks.len() < 2
         || successors.len() != pcode.blocks.len()
-        || unproven_call_pop_reaches_stack_pointer(pcode, options, type_context, successors)
+        || stack_pointer_walk_gated
     {
         return table;
     }
@@ -1182,6 +1192,34 @@ pub(super) fn infer_block_stack_pointer_table(
                 worklist.push_back(successor);
             }
         }
+    }
+    // A site past a lost stack pointer keeps the old reading, which counts
+    // from the block's start, beside walked sites before it, which count
+    // from entry: `push eax; mov [esp+8], ecx; ...; sub esp, edx; ...; mov
+    // esp, [ebp-0x1c]; mov ecx, [esp+8]` wrote one slot by one name and read
+    // it back by another. A function with such a read keeps the old reading
+    // everywhere, as one with an unproven pop does.
+    let reads_without_coordinate = |block: &crate::pcode::PcodeBasicBlock,
+                                    at_op: &[Option<i64>]| {
+        block.ops.iter().enumerate().any(|(op_idx, op)| {
+            at_op.get(op_idx).copied().flatten().is_none() && walker.reads_stack_pointer(op)
+        })
+    };
+    let lost_before_a_read = pcode
+        .blocks
+        .iter()
+        .enumerate()
+        .skip(1)
+        .any(|(block_idx, block)| match start[block_idx] {
+            Start::At(at) => reads_without_coordinate(block, &walker.walk(block, at).at_op),
+            Start::Unproven => reads_without_coordinate(block, &[]),
+            Start::Unreached | Start::Conflict => false,
+        });
+    if lost_before_a_read {
+        return BlockStackPointerTable {
+            lost_before_a_read,
+            ..BlockStackPointerTable::default()
+        };
     }
     for (block_idx, block) in pcode.blocks.iter().enumerate().skip(1) {
         let walk = match start[block_idx] {
@@ -2784,6 +2822,7 @@ mod tests {
             &successors,
             0x10,
             Some(0),
+            false,
         );
         let site = |block_idx, op_idx| {
             table
@@ -2994,6 +3033,11 @@ mod tests {
     /// follows `ebp` itself: after a `pop ebp` there, `mov esp, ebp` reads the
     /// caller's frame, which has no coordinate here, and after `mov ebp, esp`
     /// there it returns to where that set it.
+    ///
+    /// The probe past the lost stack pointer reads it, so a function with
+    /// that block keeps the old reading everywhere
+    /// ([`BlockStackPointerTable::lost_before_a_read`]); the walk's own
+    /// coordinates are read from a function without it.
     #[test]
     fn mov_esp_ebp_follows_the_frame_pointer_through_its_block() {
         let esp = reg(0x10, 4);
@@ -3052,24 +3096,33 @@ mod tests {
         block3.extend(esp_move(0x1304, true, 0x20));
         block3.extend(leave_at(0x1307));
         block3.extend(probe(0x1309));
-        let successors = [vec![1, 2, 3], vec![], vec![], vec![]];
-        let func = function(
-            vec![esp_move(0x1000, true, 0x10), block1, block2, block3],
-            &successors,
-        );
-        let table = infer_block_stack_pointer_deltas(
-            &func,
-            &x86_32_options(),
-            None,
-            &successors,
-            0x10,
-            Some(0),
-        );
+        // The entry block, then `blocks`, each a successor of the entry.
+        let walk = |blocks: Vec<Vec<PcodeOp>>| {
+            let mut successors = vec![(1..=blocks.len()).collect::<Vec<_>>()];
+            successors.extend(blocks.iter().map(|_| Vec::new()));
+            let mut all = vec![esp_move(0x1000, true, 0x10)];
+            all.extend(blocks);
+            infer_block_stack_pointer_table(
+                &function(all, &successors),
+                &x86_32_options(),
+                None,
+                &successors,
+                0x10,
+                Some(0),
+                false,
+            )
+        };
+        let kept = walk(vec![block1, block3]);
+        assert!(!kept.lost_before_a_read);
         // The frame pointer stands at `frame_size + bias - pointer_size`.
-        assert_eq!(coordinate(&table, 1, 1), Some(0xc));
-        assert_eq!(coordinate(&table, 2, 4), None);
+        assert_eq!(coordinate(&kept.deltas, 1, 1), Some(0xc));
         // Block 3 begins at 0 (the entry block's `sub esp, 0x10` from 0x10).
-        assert_eq!(coordinate(&table, 3, 4), Some(8));
+        assert_eq!(coordinate(&kept.deltas, 2, 4), Some(8));
+        let lost = walk(vec![block2]);
+        assert!(
+            lost.lost_before_a_read && lost.deltas.is_empty(),
+            "a probe past `pop ebp; mov esp, ebp` keeps the walk"
+        );
     }
 
     /// `ebp` holds the frame only while every write to it is a frame write:

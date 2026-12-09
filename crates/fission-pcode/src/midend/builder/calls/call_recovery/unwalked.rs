@@ -9,8 +9,9 @@
 //! of a block past the entry sits at the block's start, so those rules printed
 //! the pushes the old rules dropped as stores to one slot: two i386 binaries
 //! wrote one local from several stack slots in 46 and 33 functions. These are
-//! the old rules, unchanged, for those functions; they go when a call's pop is
-//! modelled.
+//! the old rules, unchanged, for those functions. They go with the gate when a
+//! call's pop is modelled (#2178). Each walked rule in `call_recovery.rs` names
+//! its copy here.
 
 use super::*;
 

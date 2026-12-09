@@ -1237,6 +1237,8 @@ impl<'a> PreviewBuilder<'a> {
             && self.options.calling_convention == CallingConvention::X86_32
     }
 
+    /// Gated functions run base's copy of this rule instead:
+    /// `recover_x86_32_stack_args_unwalked` (`call_recovery/unwalked.rs`).
     fn recover_x86_32_stack_args_from_block(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1511,6 +1513,9 @@ impl<'a> PreviewBuilder<'a> {
     /// two-parameter `f`). A declared prototype stays as declared, and an
     /// argument whose expression has an effect of its own (a call) is kept:
     /// dropping it would drop the effect. See `x86_32_trailing_pad_slots`.
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `cap_x86_32_stack_args_at_callee_reach_unwalked` (`call_recovery/unwalked.rs`).
     fn cap_x86_32_stack_args_at_callee_reach(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1716,6 +1721,9 @@ impl<'a> PreviewBuilder<'a> {
     /// be read as one pointer-sized value each (a wider or narrower store
     /// into it). Nothing is lowered here, so a caller that keeps another
     /// recovery pays no binding side effects for this one.
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `x86_32_declared_stack_arg_stores_unwalked` (`call_recovery/unwalked.rs`).
     fn x86_32_declared_stack_arg_stores(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -2408,6 +2416,9 @@ impl<'a> PreviewBuilder<'a> {
     /// one parameter for both. An address computed from `esp` (`lea eax,
     /// [esp+0x1c]`) is a value of its own, printed as `esp + 28` when no
     /// slot covers it, and the same text then stands for two addresses.
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `x86_32_value_reads_esp_moved_before_unwalked` (`call_recovery/unwalked.rs`).
     fn x86_32_value_reads_esp_moved_before(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -2506,6 +2517,9 @@ impl<'a> PreviewBuilder<'a> {
     /// `f(eax, eax)` in a loop that keeps `eax` as a variable. The arguments
     /// stop before such a value; one lowered to the register's definition
     /// (`&local_8`) reads right and is kept.
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `lower_x86_32_stack_arg_stores_unwalked` (`call_recovery/unwalked.rs`).
     fn lower_x86_32_stack_arg_stores(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -2607,6 +2621,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// `esp = esp ± c`: the signed change to the stack pointer, if `op` is one.
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `x86_32_esp_constant_adjustment_unwalked` (`call_recovery/unwalked.rs`).
     fn x86_32_esp_constant_adjustment(&self, op: &PcodeOp) -> Option<i64> {
         stack_pointer_constant_adjustment(op, |vn| self.is_x86_32_esp(vn))
     }
@@ -2644,6 +2661,9 @@ impl<'a> PreviewBuilder<'a> {
 
     /// The bytes the caller releases right after the call at `call_idx`
     /// ([`x86_caller_cleanup_after`]).
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `x86_32_caller_cleanup_after_unwalked` (`call_recovery/unwalked.rs`).
     fn x86_32_caller_cleanup_after(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -2720,6 +2740,9 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Recover cdecl args staged as `mov [esp+k], val` (k ≥ 0) before CallInd.
     /// Distinct from push-below-ESP (`offset < 0`) and from frame restage (`[ebp+8]`).
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `recover_x86_32_esp_staged_args_unwalked` (`call_recovery/unwalked.rs`).
     pub(in crate::midend::builder) fn recover_x86_32_esp_staged_args_from_block(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -2960,6 +2983,9 @@ impl<'a> PreviewBuilder<'a> {
     /// In a function that keeps the old reading of the stack pointer
     /// (`stack_pointer_walk_gated`), the rule from before the walk
     /// (`call_recovery::unwalked`).
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `x86_32_store_is_recovered_call_arg_unwalked` (`call_recovery/unwalked.rs`).
     pub(in crate::midend::builder) fn store_is_recovered_call_arg(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -3545,6 +3571,9 @@ impl<'a> PreviewBuilder<'a> {
     /// Whether the store at `op_idx` is one of the `[esp+k]` stores the
     /// next call's staged-argument scan reads
     /// ([`Self::x86_32_esp_staged_arg_stores`]).
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `x86_32_store_is_esp_staged_call_arg_unwalked` (`call_recovery/unwalked.rs`).
     pub(in crate::midend::builder) fn x86_32_store_is_esp_staged_call_arg(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -3638,6 +3667,9 @@ impl<'a> PreviewBuilder<'a> {
     /// `block` writes a byte of `register`: one before it in its block, or
     /// any op of a block that reaches that block (all of the block itself,
     /// where a loop reaches it again).
+    ///
+    /// Gated functions run base's copy of this rule instead:
+    /// `register_written_in_function_unwalked` (`call_recovery/unwalked.rs`).
     fn register_written_on_a_path_to(
         &self,
         block: &crate::pcode::PcodeBasicBlock,

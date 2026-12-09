@@ -335,7 +335,7 @@ impl<'a> PreviewBuilder<'a> {
         let mut register_param_aliases =
             entry_analysis::collect_entry_register_param_aliases(pcode, &register_namer);
         register_param_aliases.retain(|_, idx| *idx < entry_arity);
-        let stack_pointer_walk_gated = entry_analysis::unproven_call_pop_reaches_stack_pointer(
+        let mut stack_pointer_walk_gated = entry_analysis::unproven_call_pop_reaches_stack_pointer(
             pcode,
             options,
             type_context,
@@ -345,7 +345,7 @@ impl<'a> PreviewBuilder<'a> {
             stack_frame_size,
             entry_frame_pointer_established,
             rbp_frame_bias,
-            rsp_prologue_delta_table,
+            mut rsp_prologue_delta_table,
         ) = entry_analysis::infer_entry_stack_layout(
             pcode,
             options,
@@ -370,7 +370,16 @@ impl<'a> PreviewBuilder<'a> {
             &heritage_successors,
             stack_frame_size,
             entry_frame_pointer_established.then_some(rbp_frame_bias),
+            stack_pointer_walk_gated,
         );
+        // A walk lost before a stack-pointer read keeps the old reading in
+        // the whole function, the entry block's table and the argument rules
+        // included, as an unproven pop does.
+        if block_stack_pointer_table.lost_before_a_read {
+            stack_pointer_walk_gated = true;
+            rsp_prologue_delta_table =
+                entry_analysis::infer_entry_stack_layout(pcode, options, type_context, true).3;
+        }
         if preview_builder_diag_enabled() {
             let duplicate_starts = duplicate_block_start_count(pcode);
             if duplicate_starts > 0 {
