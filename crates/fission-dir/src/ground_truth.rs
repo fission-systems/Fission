@@ -1020,6 +1020,7 @@ fn run_ground_truth_suite(
     let mut non_error_samples = 0usize;
     let mut first_interpreter_error: Option<String> = None;
     let mut first_unknown: Option<String> = None;
+    let mut unobserved_stack_argument_runs = 0usize;
     let mut first_emulator_error: Option<String> = None;
 
     let strict_native = matches!(suite, RunSuiteKind::NativeCase(_));
@@ -2323,11 +2324,29 @@ fn run_ground_truth_suite(
             continue;
         }
 
-        // A suspect is classified first; keep the unresolved return width in
-        // its reason so the run does not look decided on the width.
-        let suspect = suspect.map(|msg| match &return_width_unresolved {
-            Some(width) => format!("{msg}; the return width is also unresolved: {width}"),
-            None => msg,
+        // The machine stub observes only ABI argument registers. Do not
+        // count a run as agreed when an argument may live on the stack.
+        // In a stack-only convention a tree claiming zero arguments is
+        // not independent evidence that the actual call has no arguments.
+        let stack_args_unresolved = unobserved_call_arguments("hir", &hir_run.calls, &machine.calls)
+            .or_else(|| {
+                prehir_run.and_then(|run| {
+                    unobserved_call_arguments("prehir", &run.calls, &machine.calls)
+                })
+            });
+        if stack_args_unresolved.is_some() {
+            unobserved_stack_argument_runs += 1;
+        }
+
+        // Preserve observed differences and suspects, noting the scope gap.
+        let suspect = suspect.map(|mut msg| {
+            if let Some(width) = &return_width_unresolved {
+                msg.push_str(&format!("; the return width is also unresolved: {width}"));
+            }
+            if let Some(stack) = &stack_args_unresolved {
+                msg.push_str(&format!("; {stack}"));
+            }
+            msg
         });
         if let Some(suspect_msg) = suspect {
             denominators.checked_runs += 1;
@@ -2371,11 +2390,9 @@ fn run_ground_truth_suite(
             continue;
         }
 
-        // Every other comparison above agreed. Only now is the return width the
-        // one thing left undecided, so the run says nothing about it rather
-        // than agreeing; a divergence the machine already showed is never
-        // downgraded to this.
-        if let Some(msg) = return_width_unresolved {
+        // Every other comparison above agreed. A missing call-argument
+        // or return observation is still undecided, not sampled agreement.
+        if let Some(msg) = stack_args_unresolved.or(return_width_unresolved) {
             denominators.unknown_runs += 1;
             first_unknown.get_or_insert_with(|| msg.clone());
             push_witness_bounded(
@@ -2560,6 +2577,15 @@ fn run_ground_truth_suite(
         );
     }
 
+    if unobserved_stack_argument_runs > 0 {
+        unresolved_effects.push(UnresolvedEffect {
+            kind: UnresolvedEffectKind::Environment,
+            description: format!(
+                "{} run(s) had unobserved stack call arguments; the stubs only observe integer argument registers",
+                unobserved_stack_argument_runs,
+            ),
+        });
+    }
     if denominators.skipped_emulator_errors > 0 {
         unresolved_effects.push(UnresolvedEffect {
             kind: UnresolvedEffectKind::Environment,
@@ -2651,7 +2677,7 @@ fn run_ground_truth_suite(
         };
         VerifyOutcome::Inconclusive {
             reason: format!(
-                "no run could be decided (both sides read state nothing defined, frame exclusion was unjustified, a budget ran out, or the return width was unresolved), in {} runs; first: {}{stopped}",
+                "no run could be decided (both sides read state nothing defined, frame exclusion was unjustified, a budget ran out, or the return width/call arguments were unresolved), in {} runs; first: {}{stopped}",
                 denominators.unknown_runs,
                 first_unknown.unwrap_or_default()
             ),
@@ -3002,6 +3028,27 @@ fn compare_escaped_objects(
                     untouched.map_or("unmapped".to_string(), |v| format!("{v:#04x}"))
                 ));
             }
+        }
+    }
+    None
+}
+
+/// Why a register-only call observation cannot establish argument agreement.
+fn unobserved_call_arguments(
+    side: &str,
+    calls: &[CallEvent],
+    machine: &[ObservedCall],
+) -> Option<String> {
+    for (n, (call, observed)) in calls.iter().zip(machine).enumerate() {
+        if observed.args.is_empty() || call.args.len() > observed.args.len() {
+            return Some(format!(
+                "{side}: call #{n} ({}) at {:#x} has unobserved stack arguments \
+                 ({} tree arguments, {} observed argument registers); call arity and stack values are unresolved",
+                call.target,
+                observed.site,
+                call.args.len(),
+                observed.args.len(),
+            ));
         }
     }
     None
@@ -3776,6 +3823,34 @@ mod tests {
             site,
             args: args.to_vec(),
         }
+    }
+
+    #[test]
+    fn stack_arguments_are_not_a_successful_register_only_comparison() {
+        // i386: no argument registers, even if the tree dropped every arg.
+        for args in [&[7_i64, 8][..], &[][..]] {
+            let tree = [event(0x10, args)];
+            let machine = [observed(0x10, &[])];
+            assert_eq!(declared_compare(&tree, &machine), None);
+            assert!(
+                unobserved_call_arguments("hir", &tree, &machine)
+                    .is_some_and(|reason| reason.contains("unobserved stack arguments"))
+            );
+        }
+
+        // Win64: a fifth tree argument is unresolved despite four matches.
+        let tree = [event(0x10, &[1, 2, 3, 4, 5])];
+        let machine = [observed(0x10, &[1, 2, 3, 4])];
+        assert_eq!(declared_compare(&tree, &machine), None);
+        assert!(unobserved_call_arguments("hir", &tree, &machine).is_some());
+
+        let register_only = [event(0x10, &[1, 2, 3, 4])];
+        assert_eq!(
+            unobserved_call_arguments("hir", &register_only, &machine),
+            None
+        );
+        assert_eq!(unobserved_call_arguments("hir", &[], &[]), None);
+        assert!(declared_compare(&tree, &[observed(0x10, &[9, 2, 3, 4])]).is_some());
     }
 
     #[test]
