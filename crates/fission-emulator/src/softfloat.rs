@@ -745,13 +745,15 @@ pub fn convert(src: Format, dst: Format, bits: u128) -> u128 {
     convert_context_impl(src, dst, bits, &mut FpContext::default())
 }
 
+/// Convert canonical IEEE/x87 values under an explicit rounding context.
+/// Unsupported x87 encodings are refused without changing sticky state.
 pub fn convert_with_context(
     src: Format,
     dst: Format,
     bits: u128,
     ctx: &mut FpContext,
 ) -> Option<u128> {
-    if src == Format::X87 || dst == Format::X87 {
+    if unsupported_x87(src, bits) {
         return None;
     }
     Some(convert_context_impl(src, dst, bits, ctx))
@@ -790,9 +792,6 @@ pub fn uint_to_float(fmt: Format, value: u64) -> u128 {
 
 /// Explicit rounding and sticky flags for integer-to-native-float casts.
 pub fn int_to_float_with_context(fmt: Format, value: i64, ctx: &mut FpContext) -> Option<u128> {
-    if fmt == Format::X87 {
-        return None;
-    }
     Some(round_pack_context(
         fmt,
         value < 0,
@@ -803,9 +802,6 @@ pub fn int_to_float_with_context(fmt: Format, value: i64, ctx: &mut FpContext) -
 }
 
 pub fn uint_to_float_with_context(fmt: Format, value: u64, ctx: &mut FpContext) -> Option<u128> {
-    if fmt == Format::X87 {
-        return None;
-    }
     Some(round_pack_context(fmt, false, 0, u128::from(value), ctx))
 }
 
@@ -1301,6 +1297,45 @@ mod tests {
             convert(Format::Single, Format::Half, f32_bits(65519.0)),
             0x7bff
         );
+    }
+
+    #[test]
+    fn x87_context_conversions_do_not_double_round_or_lose_integer_bits() {
+        let x = |exp: u128, sig: u128| (exp << 64) | sig;
+        // 1 + 2^-53 + 2^-63: above the binary64 halfway point by one x87 ulp.
+        let just_above = x(0x3fff, 0x8000_0000_0000_0401);
+        let halfway = x(0x3fff, 0x8000_0000_0000_0400);
+        for (mode, half, above) in [
+            (RoundingMode::NearestEven, 0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0001),
+            (RoundingMode::TowardNegative, 0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (RoundingMode::TowardPositive, 0x3ff0_0000_0000_0001, 0x3ff0_0000_0000_0001),
+            (RoundingMode::TowardZero, 0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
+        ] {
+            let mut ctx = FpContext { rounding: mode, ..Default::default() };
+            assert_eq!(convert_with_context(Format::X87, Format::Double, halfway, &mut ctx), Some(half));
+            assert!(ctx.flags.inexact);
+            ctx.flags = FpFlags::default();
+            assert_eq!(convert_with_context(Format::X87, Format::Double, just_above, &mut ctx), Some(above));
+            assert!(ctx.flags.inexact);
+            ctx.flags = FpFlags::default();
+            assert_eq!(uint_to_float_with_context(Format::X87, u64::MAX, &mut ctx),
+                Some(x(0x403e, u64::MAX as u128)));
+            assert_eq!(int_to_float_with_context(Format::X87, i64::MIN, &mut ctx),
+                Some(x(0xc03e, 0x8000_0000_0000_0000)));
+            assert_eq!(convert_with_context(Format::Double, Format::X87, 0x3ff0_0000_0000_0001, &mut ctx),
+                Some(x(0x3fff, 0x8000_0000_0000_0800)));
+            assert_eq!(ctx.flags, FpFlags::default());
+        }
+    }
+
+    #[test]
+    fn x87_context_conversion_refuses_unnormals_transactionally() {
+        let mut ctx = FpContext::default();
+        ctx.flags.inexact = true;
+        let before = ctx;
+        let invalid_encoding = (0x3fffu128 << 64) | 1;
+        assert_eq!(convert_with_context(Format::X87, Format::Double, invalid_encoding, &mut ctx), None);
+        assert_eq!(ctx, before);
     }
 
     #[test]
