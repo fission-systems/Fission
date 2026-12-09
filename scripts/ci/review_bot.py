@@ -20,18 +20,24 @@ own head branch.
 
 The agent can ask for a cargo command on a GitHub runner with the custom
 tool `run_cargo_on_runner` (the `cargo xtask remote` path). The workflow
-handles the call: it checks the arguments, dispatches main's remote.yml on the
-PR head (or on the agent's fix commits, after check-fix and a push to a
-temporary `remote/bot-*` branch), waits, and returns the log tail.
+handles the call: it checks the arguments, pushes the commit to run on (the
+PR head, or the agent's fix commits after check-fix) to a temporary
+`remote/bot<pr>-<run id>-*` branch, dispatches remote.yml on that branch, as
+`cargo xtask remote` does, waits, returns the log tail and deletes the branch.
+Dispatching on main instead would run PR code in main's cache scope.
 
-Credentials come from the environment and are never printed:
+Credentials come from the environment. They never go on a command line, into
+a message sent to the session, or into a comment:
   ANTHROPIC_API_KEY   the Console API key
   REPO_READ_TOKEN     a PAT with Contents: read only, for the repository
                       resource (the job token cannot be used: it can dispatch
                       workflows, and the git proxy forwards REST calls with it)
   GH_TOKEN            the workflow's token: reads the PR, dispatches remote.yml
-  PUSH_TOKEN          optional; pushes the temporary remote/bot-* branch for a
-                      runner run on fix commits
+  PUSH_TOKEN          optional; pushes and deletes the temporary branches.
+                      Without it the runner tool refuses every call.
+git gets PUSH_TOKEN through GIT_CONFIG_COUNT/GIT_CONFIG_KEY_0/GIT_CONFIG_VALUE_0
+(git_credential_env), and a failed git or gh call is reported with a fixed
+message, never with its command line or stderr.
 If ANTHROPIC_API_KEY or REPO_READ_TOKEN is missing, `run` and `sync` print a
 notice and exit 0, so the workflows are harmless before setup.
 """
@@ -46,7 +52,7 @@ import re
 import subprocess
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -65,6 +71,10 @@ RUNNER_SUBCOMMANDS = {"nextest", "test", "check", "clippy", "build", "fmt", "doc
 # Arguments that would change what cargo runs or which toolchain/config it uses.
 RUNNER_FORBIDDEN_PREFIXES = ("+", "-Z", "--config", "--manifest-path", "--target-dir", "--frozen-config")
 RUNNER_LOG_TAIL = 12_000
+MAIN_BRANCH = "main"
+# Head branches a fix is never pushed to, whatever the PR says.
+PROTECTED_BRANCH = re.compile(r"^(main|master|trunk|develop|gh-pages|release.*|hotfix.*|remote/.*|v[0-9].*)$")
+SAFE_BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 COMMENT_LIMIT = 60_000
 MODES = ("review", "fix")
 
@@ -92,7 +102,9 @@ def runner_tool() -> dict:
             "target `head` runs on the PR head; target `fix` runs on your commits, which you "
             "must first write with `git bundle create /mnt/session/outputs/fix.bundle work "
             "^<head SHA>`. Allowed subcommands: nextest, test, check, clippy, build, fmt, doc. "
-            "A run takes minutes; each session has a small run limit, so batch filters."
+            "A run takes minutes; each session has a small run limit, so batch filters. "
+            "The tool needs the workflow's push token (runs go through a temporary branch); "
+            "without it every call is refused with an error result saying so."
         ),
         "input_schema": {
             "type": "object",
@@ -206,6 +218,7 @@ class PullRequest:
     state: str
     title: str
     body: str
+    base_ref: str = MAIN_BRANCH
 
 
 def gh_json(args: list[str]) -> dict:
@@ -217,7 +230,7 @@ def read_pull_request(repo: str, number: int) -> PullRequest:
     data = gh_json(
         [
             "pr", "view", str(number), "-R", repo, "--json",
-            "number,headRefOid,headRefName,author,isCrossRepository,state,title,body",
+            "number,headRefOid,headRefName,baseRefName,author,isCrossRepository,state,title,body",
         ]
     )
     return PullRequest(
@@ -229,6 +242,7 @@ def read_pull_request(repo: str, number: int) -> PullRequest:
         state=data["state"],
         title=data.get("title") or "",
         body=data.get("body") or "",
+        base_ref=data.get("baseRefName") or "",
     )
 
 
@@ -339,16 +353,47 @@ def interrupt(client, session_id: str) -> None:
     client.beta.sessions.events.send(session_id=session_id, events=[{"type": "user.interrupt"}])
 
 
-def reconnectable_errors() -> tuple[type[BaseException], ...]:
-    errors: list[type[BaseException]] = [OSError]
-    try:
-        import anthropic
-        import httpx
+@dataclass
+class ToolResult:
+    text: str
+    is_error: bool = False
 
-        errors += [anthropic.APIConnectionError, httpx.TransportError]
-    except ImportError:
-        pass
-    return tuple(errors)
+
+def as_tool_result(value) -> ToolResult:
+    return value if isinstance(value, ToolResult) else ToolResult(str(value))
+
+
+def is_reconnectable(error: BaseException) -> bool:
+    """A dropped or failed connection, or a 5xx: worth reconnecting.
+
+    Resolved from the real `anthropic` module (it may be absent in the unit
+    tests). The SDK talks HTTP through its own client, so a transport failure
+    reaches us as anthropic.APIConnectionError (APITimeoutError included), and
+    a server failure as an APIStatusError with a 5xx status.
+    """
+    if isinstance(error, OSError):
+        return True
+    anthropic = sys.modules.get("anthropic")
+    if anthropic is None:
+        try:
+            import anthropic  # noqa: F811
+        except ImportError:
+            return False
+    if isinstance(error, anthropic.APIConnectionError):
+        return True
+    if isinstance(error, anthropic.APIStatusError):
+        return int(getattr(error, "status_code", 0) or 0) >= 500
+    return False
+
+
+@dataclass
+class _DriveState:
+    seen: set = field(default_factory=set)       # events fully handled
+    answered: set = field(default_factory=set)   # tool-use ids whose answer the server has
+    actions: dict = field(default_factory=dict)  # tool-use id -> event, for re-answering
+    results: dict = field(default_factory=dict)  # custom tool-use id -> ToolResult (run once)
+    last_message: str = ""
+    denied: int = 0
 
 
 def drive(client, session_id: str, kickoff: dict | None, deadline: float, tool_handler=None,
@@ -356,51 +401,80 @@ def drive(client, session_id: str, kickoff: dict | None, deadline: float, tool_h
     """Stream until the session settles. Returns (stop reason, last message, denials).
 
     Runner calls block for minutes, and the stream may drop meanwhile. On every
-    reconnect the event history is read first and deduplicated by event id
-    (SSE has no replay), so no tool call is missed or answered twice.
+    reconnect the event history is read first, oldest first (SSE has no
+    replay). A tool call counts as answered only once its answer was sent, or
+    once the history shows an answer; a failed send is retried after the
+    reconnect, with the cached result, so a runner run is never repeated.
+    Note: the deadline is checked when an event arrives or the stream drops,
+    not on a timer; a silent stream is bounded by the job's timeout.
     """
-    seen: set[str] = set()
-    last_message = ""
-    denied = 0
+    state = _DriveState()
     reconnects = 0
-    errors = reconnectable_errors()
 
-    def step(event) -> str | None:
-        nonlocal last_message, denied
-        event_id = getattr(event, "id", None)
-        if event_id is not None:
-            if event_id in seen:
-                return None
-            seen.add(event_id)
+    def answer(event) -> None:
+        event_id = event.id
+        if event_id in state.answered:
+            return
         kind = getattr(event, "type", "")
-        if kind == "agent.message":
-            text = text_of(event)
-            if text.strip():
-                last_message = text
-        elif kind in ("agent.tool_use", "agent.mcp_tool_use"):
-            if getattr(event, "evaluated_permission", None) == "ask":
-                # Nobody is watching: an undecided call is refused.
-                deny(client, session_id, event)
-                denied += 1
-        elif kind == "agent.custom_tool_use":
-            if tool_handler is None:
-                result = f"tool {getattr(event, 'name', '?')} is not available in this run"
-            else:
-                result = tool_handler(getattr(event, "name", ""), getattr(event, "input", None) or {})
+        if kind == "agent.custom_tool_use":
+            result = state.results.get(event_id)
+            if result is None:
+                if tool_handler is None:
+                    result = ToolResult(f"tool {getattr(event, 'name', '?')} is not available in this run", True)
+                else:
+                    result = as_tool_result(
+                        tool_handler(getattr(event, "name", ""), getattr(event, "input", None) or {}))
+                state.results[event_id] = result
             client.beta.sessions.events.send(
                 session_id=session_id,
                 events=[{
                     "type": "user.custom_tool_result",
-                    "custom_tool_use_id": event.id,
-                    "content": [{"type": "text", "text": result}],
+                    "custom_tool_use_id": event_id,
+                    "content": [{"type": "text", "text": result.text}],
+                    "is_error": result.is_error,
                 }],
             )
+        else:
+            # Nobody is watching: an undecided call is refused.
+            deny(client, session_id, event)
+            state.denied += 1
+        # Only after the send went through.
+        state.answered.add(event_id)
+
+    def step(event) -> str | None:
+        event_id = getattr(event, "id", None)
+        if event_id is not None and event_id in state.seen:
+            return None
+        kind = getattr(event, "type", "")
+        if kind == "agent.message":
+            text = text_of(event)
+            if text.strip():
+                state.last_message = text
+        elif kind == "user.custom_tool_result":
+            state.answered.add(getattr(event, "custom_tool_use_id", None))
+        elif kind == "user.tool_confirmation":
+            state.answered.add(getattr(event, "tool_use_id", None))
+        elif kind in ("agent.tool_use", "agent.mcp_tool_use"):
+            if getattr(event, "evaluated_permission", None) == "ask":
+                state.actions[event_id] = event
+                answer(event)
+        elif kind == "agent.custom_tool_use":
+            state.actions[event_id] = event
+            answer(event)
         elif kind == "session.status_idle":
-            reason = getattr(getattr(event, "stop_reason", None), "type", "") or "idle"
-            if reason != "requires_action":
+            stop_reason = getattr(event, "stop_reason", None)
+            reason = getattr(stop_reason, "type", "") or "idle"
+            if reason == "requires_action":
+                # Re-answer whatever the session still waits on.
+                for waiting in getattr(stop_reason, "event_ids", None) or []:
+                    if waiting not in state.answered and waiting in state.actions:
+                        answer(state.actions[waiting])
+            else:
                 return reason
         elif kind == "session.status_terminated":
             return "terminated"
+        if event_id is not None:
+            state.seen.add(event_id)
         return None
 
     first = True
@@ -413,25 +487,35 @@ def drive(client, session_id: str, kickoff: dict | None, deadline: float, tool_h
                     # Only after the send went through: a failed send is retried.
                     first = False
                 else:
-                    for event in client.beta.sessions.events.list(session_id=session_id):
+                    history = list(client.beta.sessions.events.list(session_id=session_id, order="asc"))
+                    # Answers first: a send that reached the server before the
+                    # connection dropped must not be sent twice.
+                    for event in history:
+                        kind = getattr(event, "type", "")
+                        if kind == "user.custom_tool_result":
+                            state.answered.add(getattr(event, "custom_tool_use_id", None))
+                        elif kind == "user.tool_confirmation":
+                            state.answered.add(getattr(event, "tool_use_id", None))
+                    for event in history:
                         stop = step(event)
                         if stop:
-                            return stop, last_message, denied
+                            return stop, state.last_message, state.denied
                 for event in stream:
                     stop = step(event)
                     if stop:
-                        return stop, last_message, denied
+                        return stop, state.last_message, state.denied
                     if clock() > deadline:
                         interrupt(client, session_id)
-                        return "deadline", last_message, denied
-        except errors:
-            pass
+                        return "deadline", state.last_message, state.denied
+        except Exception as error:  # noqa: BLE001 - anything else is re-raised
+            if not is_reconnectable(error):
+                raise
         reconnects += 1
         if clock() > deadline:
             interrupt(client, session_id)
-            return "deadline", last_message, denied
+            return "deadline", state.last_message, state.denied
         if reconnects > max_reconnects:
-            return "stream_closed", last_message, denied
+            return "stream_closed", state.last_message, state.denied
 
 
 def settle(client, session_id: str, deadline: float, clock=time.monotonic, sleep=time.sleep) -> str:
@@ -445,19 +529,32 @@ def settle(client, session_id: str, deadline: float, clock=time.monotonic, sleep
     return "deadline"
 
 
+def newest_outputs(client, session_id: str, names: tuple[str, ...]) -> dict[str, object]:
+    """The newest session output file for each name, over every page of the listing.
+
+    The listing pages; iterating it (not `.data`) walks all pages. A name the
+    agent wrote twice resolves to its newest copy everywhere.
+    """
+    newest: dict[str, object] = {}
+    for item in client.beta.files.list(scope_id=session_id, betas=[MANAGED_AGENTS_BETA]):
+        name = getattr(item, "filename", "")
+        if name not in names:
+            continue
+        current = newest.get(name)
+        if current is None or getattr(item, "created_at") > getattr(current, "created_at"):
+            newest[name] = item
+    return newest
+
+
 def fetch_outputs(client, session_id: str, names: tuple[str, ...], sleep=time.sleep) -> dict[str, bytes]:
     # Output files appear a few seconds after the session goes idle.
-    found: dict[str, bytes] = {}
+    newest: dict[str, object] = {}
     for attempt in range(4):
-        files = client.beta.files.list(scope_id=session_id, betas=[MANAGED_AGENTS_BETA])
-        for item in getattr(files, "data", files):
-            name = getattr(item, "filename", "")
-            if name in names and name not in found:
-                found[name] = client.beta.files.download(file_id=item.id).read()
-        if REPORT_NAME in found or attempt == 3:
+        newest = newest_outputs(client, session_id, names)
+        if REPORT_NAME in newest or attempt == 3:
             break
         sleep(3)
-    return found
+    return {name: client.beta.files.download(file_id=item.id).read() for name, item in newest.items()}
 
 
 def list_cost(client, session_id: str) -> str | None:
@@ -568,14 +665,45 @@ def is_ancestor(repo_dir: Path, older: str, newer: str) -> bool:
     return subprocess.run(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", older, newer]).returncode == 0
 
 
-def check_fix(repo_dir: Path, bundle: Path, head_sha: str, main_ref: str) -> tuple[str | None, list[str]]:
+def tree_entries(repo_dir: Path, rev: str, prefix: str) -> dict[str, str]:
+    """{path: "mode oid"} for every file under `prefix` in `rev` (NUL-separated, never quoted)."""
+    out = subprocess.run(["git", "-C", str(repo_dir), "-c", "core.quotePath=false", "ls-tree", "-r", "-z", rev],
+                         check=True, capture_output=True).stdout.decode("utf-8", "surrogateescape")
+    entries = {}
+    for record in out.split("\0"):
+        if not record:
+            continue
+        meta, path = record.split("\t", 1)
+        if path.startswith(prefix):
+            mode, _kind, oid = meta.split()
+            entries[path] = f"{mode} {oid}"
+    return entries
+
+
+def changed_paths(repo_dir: Path, old: str, new: str) -> list[str]:
+    out = subprocess.run(["git", "-C", str(repo_dir), "-c", "core.quotePath=false", "diff", "--no-renames",
+                          "--name-only", "-z", old, new], check=True, capture_output=True).stdout
+    return [path for path in out.decode("utf-8", "surrogateescape").split("\0") if path]
+
+
+def check_fix(repo_dir: Path, bundle: Path, head_sha: str, main_ref: str,
+              branch: str | None = None) -> tuple[str | None, list[str]]:
     """Fetch the bundle and check it. Returns (tip SHA or None, problems).
 
-    The commits may be pushed only if: the tip descends from the PR head (a
-    plain fast-forward); no commit of the bot's own touches a protected path;
-    and every merge commit only brings in main.
+    The commits may be pushed only if:
+    - the tip descends from the PR head (a plain fast-forward);
+    - every merge brings in only main (its other parents are on main);
+    - net over head..tip, every protected path that changed holds main's own
+      version at the tip (or is absent, as on main). Merges are not exempt,
+      and paths are compared NUL-separated, so neither an evil merge nor a
+      quoted non-ASCII path gets a protected change through.
+    - when `branch` is given, it is a branch a fix may be pushed to.
     """
     problems: list[str] = []
+    if branch is not None:
+        problem = push_branch_problem(branch)
+        if problem:
+            return None, [problem]
     try:
         git(repo_dir, "bundle", "verify", str(bundle))
         git(repo_dir, "fetch", "--no-tags", str(bundle), f"+refs/heads/{BUNDLE_BRANCH}:refs/bot/fix")
@@ -588,15 +716,88 @@ def check_fix(repo_dir: Path, bundle: Path, head_sha: str, main_ref: str) -> tup
         return None, ["bundle does not build on the PR head (not a fast-forward)"]
     for line in git(repo_dir, "rev-list", "--parents", f"{head_sha}..{tip}").splitlines():
         commit, *parents = line.split()
-        if len(parents) > 1:
-            for parent in parents[1:]:
-                if not is_ancestor(repo_dir, parent, main_ref):
-                    problems.append(f"merge {commit[:10]} brings in {parent[:10]}, which is not on main")
-            continue
-        for path in git(repo_dir, "diff-tree", "--no-commit-id", "--name-only", "-r", commit).splitlines():
-            if path.startswith(PROTECTED_PREFIXES):
-                problems.append(f"commit {commit[:10]} changes {path}")
+        for parent in parents[1:]:
+            if not is_ancestor(repo_dir, parent, main_ref):
+                problems.append(f"merge {commit[:10]} brings in {parent[:10]}, which is not on main")
+    changed = [path for path in changed_paths(repo_dir, head_sha, tip) if path.startswith(PROTECTED_PREFIXES)]
+    if changed:
+        at_tip = tree_entries(repo_dir, tip, ".github/")
+        on_main = tree_entries(repo_dir, main_ref, ".github/")
+        for path in changed:
+            if at_tip.get(path) != on_main.get(path):
+                problems.append(f"changes {path!r}, and not to main's version")
     return (None if problems else tip), problems
+
+
+def push_branch_problem(branch: str) -> str | None:
+    """Why a fix may not be pushed to this head branch, or None."""
+    if not SAFE_BRANCH.match(branch) or ".." in branch or branch.endswith((".lock", "/")):
+        return f"head branch {branch!r} is not a plain branch name"
+    if PROTECTED_BRANCH.match(branch):
+        return f"head branch {branch!r} looks protected; a fix is never pushed there"
+    return None
+
+
+# --------------------------------------------------------------------------
+# Credentials for git: environment only, never argv
+
+
+def basic_auth(token: str) -> str:
+    return base64.b64encode(f"x-access-token:{token}".encode()).decode()
+
+
+def git_credential_env(token: str, base: dict | None = None) -> dict[str, str]:
+    """An environment that gives git the token as an http.extraheader.
+
+    GIT_CONFIG_COUNT/KEY/VALUE keep it off the command line, where a failed
+    command's CalledProcessError text, `ps` or a log would show it.
+    """
+    env = dict(os.environ if base is None else base)
+    env.update({
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+        "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: basic {basic_auth(token)}",
+        "GIT_TERMINAL_PROMPT": "0",
+    })
+    return env
+
+
+def git_with_token(repo_dir: Path, token: str, *args: str) -> subprocess.CompletedProcess:
+    """Run git with the token in its environment. Never raises on failure:
+    the caller reports a fixed message, not this command's output."""
+    return subprocess.run(["git", "-C", str(repo_dir), *args], env=git_credential_env(token),
+                          capture_output=True, text=True)
+
+
+def redact(text: str, *secrets: str) -> str:
+    for secret in secrets:
+        if secret:
+            for form in (secret, basic_auth(secret)):
+                text = text.replace(form, "[redacted]")
+    return text
+
+
+def temp_branch_prefix(pr_number: int, run_id: str) -> str:
+    # The trailing dash keeps run 12 from matching run 123's branches.
+    return f"remote/bot{pr_number}-{run_id}-"
+
+
+def cleanup_branches(repo_dir: Path, token: str, remote_url: str, prefix: str) -> list[str]:
+    """Delete the remote branches that start with `prefix`. Returns those it deleted."""
+    listing = git_with_token(repo_dir, token, "ls-remote", "--heads", remote_url)
+    if listing.returncode != 0:
+        print("::warning::could not list the temporary runner branches")
+        return []
+    deleted = []
+    for line in listing.stdout.splitlines():
+        ref = line.split("\t", 1)[-1]
+        branch = ref.removeprefix("refs/heads/")
+        if ref.startswith("refs/heads/") and branch.startswith(prefix):
+            if git_with_token(repo_dir, token, "push", "--quiet", remote_url, f":{ref}").returncode == 0:
+                deleted.append(branch)
+            else:
+                print(f"::warning::could not delete {branch}")
+    return deleted
 
 
 # --------------------------------------------------------------------------
@@ -624,11 +825,13 @@ def run_gh(args: list[str]) -> str:
 
 
 class RunnerTool:
-    """Answers run_cargo_on_runner calls: dispatch main's remote.yml on a commit, wait, return the log tail."""
+    """Answers run_cargo_on_runner calls the `cargo xtask remote` way: push the
+    commit to a temporary remote/bot<pr>-<run id>-* branch, dispatch remote.yml
+    on that branch, wait, return the log tail, delete the branch."""
 
     def __init__(self, *, repo: str, pr: PullRequest, repo_dir: Path, workdir: Path, max_runs: int,
                  timeout_minutes: int, deadline: float, client=None, session_id: str = "",
-                 push_token: str = "", main_ref: str = "origin/main", gh=run_gh,
+                 push_token: str = "", run_id: str = "local", main_ref: str = "origin/main", gh=run_gh,
                  remote_url: str = "", clock=time.monotonic, sleep=time.sleep):
         self.repo = repo
         self.pr = pr
@@ -640,6 +843,7 @@ class RunnerTool:
         self.client = client
         self.session_id = session_id
         self.push_token = push_token
+        self.run_id = run_id
         self.main_ref = main_ref
         self.gh = gh
         self.remote_url = remote_url or f"https://github.com/{repo}"
@@ -647,108 +851,115 @@ class RunnerTool:
         self.sleep = sleep
         self.runs = 0
 
-    def __call__(self, name: str, tool_input: dict) -> str:
+    def __call__(self, name: str, tool_input: dict) -> ToolResult:
         if name != RUNNER_TOOL:
-            return f"unknown tool {name!r}"
+            return ToolResult(f"unknown tool {name!r}", True)
         try:
             return self.run(tool_input)
+        except subprocess.CalledProcessError as error:
+            # Never the command line or its output: either could hold a credential.
+            program = Path(str(error.cmd[0] if isinstance(error.cmd, (list, tuple)) else "command")).name
+            return ToolResult(f"runner error: a {program} command failed (exit status {error.returncode})", True)
         except Exception as error:  # report, never crash the session loop
-            return f"runner error: {type(error).__name__}: {str(error)[:500]}"
+            return ToolResult(f"runner error: {type(error).__name__}: {redact(str(error), self.push_token)[:500]}",
+                              True)
 
-    def run(self, tool_input: dict) -> str:
+    def run(self, tool_input: dict) -> ToolResult:
+        if not self.push_token:
+            return ToolResult(
+                f"refused: {RUNNER_TOOL} is not available in this run: runs go through a temporary branch, "
+                "and the workflow has no REVIEW_BOT_PUSH_TOKEN to push one. Report the checks you "
+                "could not run under NOT RUN.", True)
         args, refusal = parse_cargo_args(tool_input.get("args", ""))
         if refusal:
-            return f"refused: {refusal}"
+            return ToolResult(f"refused: {refusal}", True)
         os_name = tool_input.get("os") or "linux"
         if os_name not in RUNNER_OSES:
-            return f"refused: os must be one of {sorted(RUNNER_OSES)}"
+            return ToolResult(f"refused: os must be one of {sorted(RUNNER_OSES)}", True)
         target = tool_input.get("target")
         if target not in ("head", "fix"):
-            return "refused: target must be head or fix"
+            return ToolResult("refused: target must be head or fix", True)
         if self.runs >= self.max_runs:
-            return f"refused: this session already used its {self.max_runs} runner runs"
+            return ToolResult(f"refused: this session already used its {self.max_runs} runner runs", True)
         remaining = self.deadline - self.clock()
         if remaining < 300:
-            return "refused: too little time left before the session deadline"
+            return ToolResult("refused: too little time left before the session deadline", True)
         self.runs += 1
-        request_id = f"bot{self.pr.number}-{self.runs}-{os.urandom(3).hex()}"
+        branch = f"{temp_branch_prefix(self.pr.number, self.run_id)}{self.runs}-{os.urandom(3).hex()}"
+        request_id = branch.removeprefix("remote/")
 
-        branch = ""
         if target == "head":
             sha = self.pr.head_sha
         else:
-            sha, branch, problem = self.push_fix(request_id)
+            sha, problem = self.check_bundle(request_id)
             if problem:
-                return f"refused: {problem}"
+                return ToolResult(f"refused: {problem}", True)
+        pushed = git_with_token(self.repo_dir, self.push_token, "push", "--quiet", self.remote_url,
+                                f"{sha}:refs/heads/{branch}")
+        if pushed.returncode != 0:
+            return ToolResult(
+                "runner error: could not push the temporary branch (the token may lack access, or the "
+                "commit changes workflow files, which this token cannot push); nothing ran", True)
         try:
-            return self.dispatch_and_wait(sha, target, args, os_name, request_id, min(self.timeout, remaining - 120))
+            return self.dispatch_and_wait(sha, branch, target, args, os_name, request_id,
+                                          min(self.timeout, remaining - 120))
         finally:
-            if branch:
-                self.delete_branch(branch)
+            self.delete_branch(branch)
 
-    # -- fix commits: check, then push a temporary branch so the runner can fetch them
+    # -- fix commits: check them before they go anywhere
 
     def latest_bundle(self) -> bytes | None:
-        files = self.client.beta.files.list(scope_id=self.session_id, betas=[MANAGED_AGENTS_BETA])
-        candidates = [f for f in getattr(files, "data", files) if getattr(f, "filename", "") == BUNDLE_NAME]
-        if not candidates:
+        item = newest_outputs(self.client, self.session_id, (BUNDLE_NAME,)).get(BUNDLE_NAME)
+        if item is None:
             return None
-        newest = max(candidates, key=lambda f: str(getattr(f, "created_at", "")))
-        return self.client.beta.files.download(file_id=newest.id).read()
+        return self.client.beta.files.download(file_id=item.id).read()
 
-    def git_auth(self) -> list[str]:
-        basic = base64.b64encode(f"x-access-token:{self.push_token}".encode()).decode()
-        return ["-c", f"http.https://github.com/.extraheader=AUTHORIZATION: basic {basic}"]
-
-    def push_fix(self, request_id: str) -> tuple[str, str, str | None]:
-        if not self.push_token:
-            return "", "", "target fix needs REVIEW_BOT_PUSH_TOKEN, which this run does not have; use target head"
+    def check_bundle(self, request_id: str) -> tuple[str, str | None]:
         data = self.latest_bundle()
         if data is None:
-            return "", "", f"no /mnt/session/outputs/{BUNDLE_NAME} found yet; write the bundle first"
+            return "", f"no /mnt/session/outputs/{BUNDLE_NAME} found yet; write the bundle first"
         bundle = self.workdir / f"{request_id}.bundle"
         bundle.write_bytes(data)
         tip, problems = check_fix(self.repo_dir, bundle, self.pr.head_sha, self.main_ref)
         if tip is None:
-            return "", "", "; ".join(problems)
-        branch = f"remote/{tip[:12]}-{request_id}"
-        git(self.repo_dir, *self.git_auth(), "push", "--quiet", self.remote_url, f"{tip}:refs/heads/{branch}")
-        return tip, branch, None
+            return "", "; ".join(problems)
+        return tip, None
 
     def delete_branch(self, branch: str) -> None:
-        try:
-            git(self.repo_dir, *self.git_auth(), "push", "--quiet", self.remote_url, f":refs/heads/{branch}")
-        except subprocess.CalledProcessError:
-            print(f"::warning::could not delete {branch}")
+        if git_with_token(self.repo_dir, self.push_token, "push", "--quiet", self.remote_url,
+                          f":refs/heads/{branch}").returncode != 0:
+            print(f"::warning::could not delete {branch}; the workflow's cleanup step retries")
 
     # -- dispatch, wait, collect
 
-    def dispatch_and_wait(self, sha: str, target: str, args: list[str], os_name: str, request_id: str,
-                          budget_seconds: float) -> str:
+    def dispatch_and_wait(self, sha: str, branch: str, target: str, args: list[str], os_name: str,
+                          request_id: str, budget_seconds: float) -> ToolResult:
+        # On the temporary branch, never on main: the run's caches stay in
+        # that branch's scope, as with `cargo xtask remote`.
         self.gh([
-            "workflow", "run", "remote.yml", "-R", self.repo, "--ref", "main",
+            "workflow", "run", "remote.yml", "-R", self.repo, "--ref", branch,
             "-f", f"command={' '.join(args)}", "-f", f"os={RUNNER_OSES[os_name]}",
-            "-f", f"request_id={request_id}", "-f", f"sha={sha}",
+            "-f", f"request_id={request_id}",
         ])
         until = self.clock() + budget_seconds
-        run_id = self.find_run(request_id, until)
+        run_id = self.find_run(request_id, branch, until)
         if run_id is None:
-            return "runner error: the dispatched run did not appear; nothing ran"
+            return ToolResult("runner error: the dispatched run did not appear; nothing ran", True)
         conclusion = self.wait(run_id, until)
         url = f"https://github.com/{self.repo}/actions/runs/{run_id}"
         head = f"run {url}\ntarget {target} {sha[:10]}, {os_name}: cargo {' '.join(args)}\n"
         if conclusion is None:
             self.gh(["run", "cancel", str(run_id), "-R", self.repo])
-            return head + "timed out and was cancelled; no result"
+            return ToolResult(head + "timed out and was cancelled; no result", True)
         status, log = self.collect(run_id)
-        return head + f"conclusion {conclusion}, cargo exit status {status}\n--- log tail ---\n{log}"
+        return ToolResult(head + f"conclusion {conclusion}, cargo exit status {status}\n--- log tail ---\n{log}")
 
-    def find_run(self, request_id: str, until: float) -> int | None:
+    def find_run(self, request_id: str, branch: str, until: float) -> int | None:
         title = f"Remote run {request_id}"
         while self.clock() < until:
             runs = json.loads(self.gh([
                 "run", "list", "-R", self.repo, "--workflow", "remote.yml", "--event", "workflow_dispatch",
-                "--limit", "50", "--json", "databaseId,displayTitle",
+                "--branch", branch, "--limit", "50", "--json", "databaseId,displayTitle",
             ]) or "[]")
             for run in runs:
                 if run.get("displayTitle") == title:
@@ -810,7 +1021,7 @@ def cmd_sync(args) -> int:
     return 0
 
 
-def skip_reasons(pr: PullRequest, author: str, expect_head: str) -> list[str]:
+def skip_reasons(pr: PullRequest, author: str, expect_head: str, mode: str = "review") -> list[str]:
     problems = []
     if pr.state != "OPEN":
         problems.append(f"PR is {pr.state}")
@@ -820,6 +1031,12 @@ def skip_reasons(pr: PullRequest, author: str, expect_head: str) -> list[str]:
         problems.append("PR author is not allowed")
     if expect_head and pr.head_sha != expect_head:
         problems.append("head moved since the trigger")
+    if pr.base_ref != MAIN_BRANCH:
+        problems.append(f"PR targets {pr.base_ref!r}, not {MAIN_BRANCH}")
+    if mode == "fix":
+        problem = push_branch_problem(pr.head_ref)
+        if problem:
+            problems.append(problem)
     return problems
 
 
@@ -831,7 +1048,7 @@ def cmd_run(args) -> int:
     config, _ = load_config()
     repo = config["repository"]
     pr = read_pull_request(repo, args.pr)
-    problems = skip_reasons(pr, args.author, args.expect_head)
+    problems = skip_reasons(pr, args.author, args.expect_head, args.mode)
     if problems:
         print(f"::notice::PR bot skipped: {'; '.join(problems)}.")
         return 0
@@ -843,6 +1060,10 @@ def cmd_run(args) -> int:
             print("::notice::PR bot fix skipped: no bot review on this PR yet.")
             return 0
     task = build_task(args.mode, repo, pr, review=review, request=os.environ.get("REVIEW_BOT_REQUEST", ""))
+    push_token = os.environ.get("PUSH_TOKEN", "")
+    if push_token:
+        # The Actions log masks the secret itself, not this encoding of it.
+        print(f"::add-mask::{basic_auth(push_token)}")
     client = make_client()
     runner_config = config["runner"]
     workdir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "pr-bot-runner"
@@ -853,7 +1074,7 @@ def cmd_run(args) -> int:
             repo=repo, pr=pr, repo_dir=Path(args.repo_dir), workdir=workdir,
             max_runs=int(runner_config["max_runs"]), timeout_minutes=int(runner_config["timeout_minutes"]),
             deadline=deadline, client=client, session_id=session_id,
-            push_token=os.environ.get("PUSH_TOKEN", ""),
+            push_token=push_token, run_id=os.environ.get("GITHUB_RUN_ID", "local"),
         )
 
     outcome = run_session(client, config, args.mode, task, pr, os.environ["REPO_READ_TOKEN"],
@@ -869,7 +1090,8 @@ def cmd_run(args) -> int:
 
 
 def cmd_check_fix(args) -> int:
-    tip, problems = check_fix(Path(args.repo_dir), Path(args.bundle), args.head, args.main_ref)
+    tip, problems = check_fix(Path(args.repo_dir), Path(args.bundle), args.head, args.main_ref,
+                              branch=args.branch or None)
     if problems:
         print("Not pushed:")
         for problem in problems:
@@ -878,6 +1100,20 @@ def cmd_check_fix(args) -> int:
         return 0
     print(f"ok: {args.head[:10]}..{tip[:10]} may be pushed")
     write_github_output(os.environ.get("GITHUB_OUTPUT", ""), {"push": "true", "tip": tip})
+    return 0
+
+
+def cmd_cleanup(args) -> int:
+    token = os.environ.get("PUSH_TOKEN", "")
+    if not token:
+        print("::notice::no REVIEW_BOT_PUSH_TOKEN: no temporary branches to clean up.")
+        return 0
+    if not re.fullmatch(r"[0-9]+", args.run_id):
+        print("::error::bad run id")
+        return 1
+    remote = args.remote_url or f"https://github.com/{load_config()[0]['repository']}"
+    deleted = cleanup_branches(Path(args.repo_dir), token, remote, temp_branch_prefix(args.pr, args.run_id))
+    print(f"deleted {len(deleted)} temporary branch(es)" + (": " + ", ".join(deleted) if deleted else ""))
     return 0
 
 
@@ -898,8 +1134,14 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument("--bundle", required=True)
     check.add_argument("--head", required=True, help="the PR head SHA the fix started from")
     check.add_argument("--main-ref", default="origin/main")
+    check.add_argument("--branch", default="", help="the head branch the fix would be pushed to")
+    cleanup = sub.add_parser("cleanup", help="delete this run's temporary runner branches")
+    cleanup.add_argument("--repo-dir", default=".")
+    cleanup.add_argument("--pr", type=int, required=True)
+    cleanup.add_argument("--run-id", required=True)
+    cleanup.add_argument("--remote-url", default="")
     args = parser.parse_args(argv)
-    handlers = {"sync": cmd_sync, "run": cmd_run, "check-fix": cmd_check_fix}
+    handlers = {"sync": cmd_sync, "run": cmd_run, "check-fix": cmd_check_fix, "cleanup": cmd_cleanup}
     return handlers[args.command](args)
 
 

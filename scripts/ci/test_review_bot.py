@@ -1,4 +1,9 @@
-"""Tests for scripts/ci/review_bot.py. No network, no API key, no anthropic package."""
+"""Tests for scripts/ci/review_bot.py. No network, no API key.
+
+The anthropic package is optional: with it installed, the reconnect tests use
+its real exception classes; without it, a stand-in module with the same class
+shape is put in sys.modules for those tests.
+"""
 
 from __future__ import annotations
 
@@ -8,8 +13,10 @@ import os
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import mock
@@ -116,6 +123,20 @@ class SkipTest(unittest.TestCase):
         self.assertTrue(bot.skip_reasons(pr(state="MERGED"), "sjkim1127", ""))
         self.assertTrue(bot.skip_reasons(pr(), "sjkim1127", "b" * 40))
 
+    def test_pr_must_target_main(self):
+        for mode in bot.MODES:
+            reasons = bot.skip_reasons(pr(base_ref="release/1.0"), "sjkim1127", "", mode)
+            self.assertTrue(any("not main" in r for r in reasons), (mode, reasons))
+
+    def test_fix_is_never_pushed_to_a_protected_looking_branch(self):
+        for branch in ["main", "master", "release/1.2", "release-1.2", "gh-pages", "remote/abc-1",
+                       "v1.0", "a..b", "-x", "x:y", "x y", "x.lock"]:
+            reasons = bot.skip_reasons(pr(head_ref=branch), "sjkim1127", "", "fix")
+            self.assertTrue(any("head branch" in r for r in reasons), branch)
+        self.assertEqual(bot.skip_reasons(pr(head_ref="fix/thing-2"), "sjkim1127", "", "fix"), [])
+        # A review pushes nothing to the head branch.
+        self.assertEqual(bot.skip_reasons(pr(head_ref="release/1.2"), "sjkim1127", "", "review"), [])
+
 
 class CommentTest(unittest.TestCase):
     def outcome(self, **overrides):
@@ -173,16 +194,95 @@ class FakeClient:
                 raise item
             return FakeStream(item)
 
+        self.list_kwargs = []
+
+        def list_events(session_id, **kwargs):
+            self.list_kwargs.append(kwargs)
+            return list(history)
+
         events_api = NS(
             stream=stream,
             send=lambda session_id, events: self.sent.extend(events),
-            list=lambda session_id: list(history),
+            list=list_events,
         )
         self.beta = NS(sessions=NS(events=events_api))
 
 
-def idle(reason):
-    return NS(type="session.status_idle", stop_reason=NS(type=reason))
+def idle(reason, event_ids=(), event_id=None):
+    event = NS(type="session.status_idle", stop_reason=NS(type=reason, event_ids=list(event_ids)))
+    if event_id:
+        event.id = event_id
+    return event
+
+
+def stand_in_anthropic() -> types.ModuleType:
+    """The exception classes drive() resolves, shaped like anthropic 2.18.0's."""
+    module = types.ModuleType("anthropic")
+
+    class APIError(Exception):
+        pass
+
+    class APIConnectionError(APIError):
+        pass
+
+    class APITimeoutError(APIConnectionError):
+        pass
+
+    class APIStatusError(APIError):
+        pass
+
+    class InternalServerError(APIStatusError):
+        pass
+
+    class BadRequestError(APIStatusError):
+        pass
+
+    for cls in (APIError, APIConnectionError, APITimeoutError, APIStatusError, InternalServerError, BadRequestError):
+        setattr(module, cls.__name__, cls)
+    return module
+
+
+def anthropic_module() -> types.ModuleType:
+    try:
+        import anthropic
+    except ImportError:
+        return stand_in_anthropic()
+    return anthropic
+
+
+def api_error(name: str, status: int | None = None) -> BaseException:
+    """An instance of anthropic.<name> without a real HTTP request behind it."""
+    cls = getattr(sys.modules["anthropic"], name)
+    error = cls.__new__(cls)
+    if status is not None:
+        error.status_code = status
+    return error
+
+
+class WithAnthropic(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.dict(sys.modules, {"anthropic": anthropic_module()})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def conn(self):
+        return api_error("APIConnectionError")
+
+
+def flaky(client, kind, failures=1, error=None):
+    """Make the first `failures` sends of events of `kind` raise; returns the attempts list."""
+    attempts = []
+    real = client.beta.sessions.events.send
+
+    def send(session_id, events):
+        if events[0]["type"] == kind:
+            attempts.append(events)
+            if len(attempts) <= failures:
+                raise error or api_error("APIConnectionError")
+        real(session_id=session_id, events=events)
+
+    client.beta.sessions.events.send = send
+    return attempts
 
 
 class DriveTest(unittest.TestCase):
@@ -220,9 +320,13 @@ class DriveTest(unittest.TestCase):
         self.assertEqual(bot.drive(FakeClient([]), "s", None, deadline=1e18)[0], "stream_closed")
 
 
-class ReconnectTest(unittest.TestCase):
+class ReconnectTest(WithAnthropic):
+    def tool(self):
+        return NS(type="agent.custom_tool_use", id="sevt_t", name=bot.RUNNER_TOOL,
+                  input={"target": "head", "args": "check"})
+
     def test_drop_then_history_catches_up_without_double_handling(self):
-        tool = NS(type="agent.custom_tool_use", id="sevt_t", name=bot.RUNNER_TOOL, input={"target": "head", "args": "check"})
+        tool = self.tool()
         calls = []
 
         def handler(name, tool_input):
@@ -231,27 +335,8 @@ class ReconnectTest(unittest.TestCase):
 
         # First stream delivers the tool call, then drops; the history after
         # the reconnect repeats it, and the second stream ends the turn.
-        client = FakeClient(None, streams=[[tool, ConnectionError("drop")], [idle("end_turn")]],
-                            history=[tool, idle("requires_action")])
-
-        def stream_with_drop(session_id):
-            client.opens += 1
-            item = client.streams.pop(0)
-
-            class Dropping:
-                def __enter__(self_inner):
-                    def gen():
-                        for ev in item:
-                            if isinstance(ev, BaseException):
-                                raise ev
-                            yield ev
-                    return gen()
-
-                def __exit__(self_inner, *exc):
-                    return False
-            return Dropping()
-
-        client.beta.sessions.events.stream = stream_with_drop
+        client = FakeClient(None, streams=[[tool, self.conn()], [idle("end_turn")]],
+                            history=[tool, idle("requires_action", ["sevt_t"])])
         stop, _, _ = bot.drive(client, "s", {"type": "user.message"}, deadline=1e18, tool_handler=handler)
         self.assertEqual(stop, "end_turn")
         self.assertEqual(calls, [bot.RUNNER_TOOL])
@@ -260,43 +345,149 @@ class ReconnectTest(unittest.TestCase):
         self.assertEqual(results[0]["custom_tool_use_id"], "sevt_t")
         self.assertEqual(client.sent[0], {"type": "user.message"})
         self.assertEqual(client.opens, 2)
+        # History is read oldest first.
+        self.assertEqual(client.list_kwargs, [{"order": "asc"}])
+
+    def test_timeout_and_5xx_reconnect(self):
+        for error in (api_error("APITimeoutError"), api_error("InternalServerError", 503)):
+            client = FakeClient(None, streams=[error, [idle("end_turn")]])
+            self.assertEqual(bot.drive(client, "s", None, deadline=1e18)[0], "end_turn", type(error))
+
+    def test_client_errors_are_not_swallowed(self):
+        client = FakeClient(None, streams=[api_error("APIStatusError", 400), [idle("end_turn")]])
+        with self.assertRaises(Exception) as caught:
+            bot.drive(client, "s", None, deadline=1e18)
+        self.assertEqual(caught.exception.status_code, 400)
 
     def test_kickoff_is_sent_once_across_reconnects(self):
         # The stream opens, the kickoff goes out, then the connection drops.
-        client = FakeClient(None, streams=[[ConnectionError("x")], [idle("end_turn")]])
+        client = FakeClient(None, streams=[[self.conn()], [idle("end_turn")]])
         bot.drive(client, "s", {"type": "user.message"}, deadline=1e18)
         self.assertEqual([e for e in client.sent if e["type"] == "user.message"], [{"type": "user.message"}])
 
     def test_kickoff_is_retried_when_the_stream_never_opened(self):
-        client = FakeClient(None, streams=[ConnectionError("x"), [idle("end_turn")]])
+        client = FakeClient(None, streams=[self.conn(), [idle("end_turn")]])
         bot.drive(client, "s", {"type": "user.message"}, deadline=1e18)
         self.assertEqual([e for e in client.sent if e["type"] == "user.message"], [{"type": "user.message"}])
 
     def test_kickoff_is_retried_when_its_send_failed(self):
         client = FakeClient(None, streams=[[idle("end_turn")], [idle("end_turn")]])
-        sent, attempts = client.sent, []
-
-        def flaky_send(session_id, events):
-            attempts.append(events)
-            if len(attempts) == 1:
-                raise ConnectionError("send failed")
-            sent.extend(events)
-
-        client.beta.sessions.events.send = flaky_send
+        attempts = flaky(client, "user.message")
         stop, _, _ = bot.drive(client, "s", {"type": "user.message"}, deadline=1e18)
         self.assertEqual(stop, "end_turn")
-        self.assertEqual(sent, [{"type": "user.message"}])
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(client.sent, [{"type": "user.message"}])
 
     def test_gives_up_after_max_reconnects(self):
-        client = FakeClient(None, streams=[ConnectionError("x")] * 5)
+        client = FakeClient(None, streams=[self.conn() for _ in range(5)])
         stop, _, _ = bot.drive(client, "s", None, deadline=1e18, max_reconnects=3)
         self.assertEqual(stop, "stream_closed")
 
-    def test_custom_tool_without_handler_gets_an_answer(self):
+    def test_custom_tool_without_handler_gets_an_error_answer(self):
         tool = NS(type="agent.custom_tool_use", id="sevt_t", name="x", input={})
         client = FakeClient([tool, idle("end_turn")])
         bot.drive(client, "s", None, deadline=1e18)
         self.assertIn("not available", client.sent[0]["content"][0]["text"])
+        self.assertIs(client.sent[0]["is_error"], True)
+
+    def test_refusal_is_sent_as_an_error_result(self):
+        client = FakeClient([self.tool(), idle("end_turn")])
+        bot.drive(client, "s", None, deadline=1e18,
+                  tool_handler=lambda name, tool_input: bot.ToolResult("refused: no", True))
+        self.assertIs(client.sent[0]["is_error"], True)
+        client = FakeClient([self.tool(), idle("end_turn")])
+        bot.drive(client, "s", None, deadline=1e18, tool_handler=lambda name, tool_input: "fine")
+        self.assertIs(client.sent[0]["is_error"], False)
+
+
+class AnswerRetryTest(WithAnthropic):
+    """A tool call counts as answered only once its answer reached the server."""
+
+    def tool(self):
+        return NS(type="agent.custom_tool_use", id="sevt_t", name=bot.RUNNER_TOOL, input={})
+
+    def test_failed_result_send_is_retried_with_the_cached_result(self):
+        tool = self.tool()
+        calls = []
+        client = FakeClient(None, streams=[[tool], [idle("end_turn")]],
+                            history=[tool, idle("requires_action", ["sevt_t"], "sevt_i")])
+        attempts = flaky(client, "user.custom_tool_result")
+
+        def handler(name, tool_input):
+            calls.append(name)
+            return "ok"
+
+        stop, _, _ = bot.drive(client, "s", None, deadline=1e18, tool_handler=handler)
+        self.assertEqual(stop, "end_turn")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual([e["custom_tool_use_id"] for e in client.sent], ["sevt_t"])
+        # The runner ran once; the retry resent its cached result.
+        self.assertEqual(calls, [bot.RUNNER_TOOL])
+
+    def test_requires_action_reanswers_a_call_the_history_missed(self):
+        client = FakeClient(None, streams=[[self.tool()],
+                                           [idle("requires_action", ["sevt_t"], "sevt_i"), idle("end_turn")]])
+        attempts = flaky(client, "user.custom_tool_result")
+        stop, _, _ = bot.drive(client, "s", None, deadline=1e18, tool_handler=lambda name, tool_input: "ok")
+        self.assertEqual(stop, "end_turn")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual([e["custom_tool_use_id"] for e in client.sent], ["sevt_t"])
+
+    def test_answer_already_in_history_is_not_sent_twice(self):
+        # The send reached the server, but the connection dropped before the reply.
+        tool = self.tool()
+        answered = NS(type="user.custom_tool_result", id="sevt_r", custom_tool_use_id="sevt_t")
+        client = FakeClient(None, streams=[[tool], [idle("end_turn")]], history=[tool, answered])
+        attempts = flaky(client, "user.custom_tool_result")
+        stop, _, _ = bot.drive(client, "s", None, deadline=1e18, tool_handler=lambda name, tool_input: "ok")
+        self.assertEqual(stop, "end_turn")
+        self.assertEqual(len(attempts), 1)
+
+    def test_failed_denial_is_retried(self):
+        ask = NS(type="agent.tool_use", id="sevt_a", evaluated_permission="ask")
+        client = FakeClient(None, streams=[[ask], [idle("end_turn")]],
+                            history=[ask, idle("requires_action", ["sevt_a"], "sevt_i")])
+        attempts = flaky(client, "user.tool_confirmation")
+        stop, _, denied = bot.drive(client, "s", None, deadline=1e18)
+        self.assertEqual((stop, denied), ("end_turn", 1))
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(client.sent, [{"type": "user.tool_confirmation", "tool_use_id": "sevt_a", "result": "deny"}])
+
+
+class OutputFilesTest(unittest.TestCase):
+    """The files listing pages: all pages are read and the newest copy wins."""
+
+    @staticmethod
+    def at(day):
+        return datetime(2026, 12, day, tzinfo=timezone.utc)
+
+    def client(self, pages, contents):
+        class Listing:
+            # Like the SDK's SyncPageCursor: `.data` is the first page only,
+            # iterating walks every page.
+            def __init__(self):
+                self.data = pages[0]
+
+            def __iter__(self):
+                for page in pages:
+                    yield from page
+
+        return NS(beta=NS(files=NS(
+            list=lambda scope_id, betas: Listing(),
+            download=lambda file_id: NS(read=lambda: contents[file_id]),
+        )))
+
+    def test_newest_copy_on_a_later_page_wins(self):
+        pages = [
+            [NS(id="r1", filename=bot.REPORT_NAME, created_at=self.at(1)),
+             NS(id="b1", filename=bot.BUNDLE_NAME, created_at=self.at(2))],
+            [NS(id="b3", filename=bot.BUNDLE_NAME, created_at=self.at(5)),
+             NS(id="r2", filename=bot.REPORT_NAME, created_at=self.at(4)),
+             NS(id="x", filename="other", created_at=self.at(9))],
+        ]
+        client = self.client(pages, {"r1": b"old report", "r2": b"new report", "b1": b"old", "b3": b"new"})
+        found = bot.fetch_outputs(client, "s", (bot.REPORT_NAME, bot.BUNDLE_NAME), sleep=lambda secs: None)
+        self.assertEqual(found, {bot.REPORT_NAME: b"new report", bot.BUNDLE_NAME: b"new"})
 
 
 class CargoArgsTest(unittest.TestCase):
@@ -314,18 +505,21 @@ class CargoArgsTest(unittest.TestCase):
 
 
 class FakeGh:
-    def __init__(self, conclusion="success", appear_after=0, status="0", log="test result: ok"):
+    def __init__(self, conclusion="success", appear_after=0, status="0", log="test result: ok", on_dispatch=None):
         self.calls = []
         self.conclusion = conclusion
         self.appear_after = appear_after
         self.status = status
         self.log = log
         self.request_id = None
+        self.on_dispatch = on_dispatch
 
     def __call__(self, args):
         self.calls.append(args)
         if args[:2] == ["workflow", "run"]:
             self.request_id = next(a.split("=", 1)[1] for a in args if a.startswith("request_id="))
+            if self.on_dispatch:
+                self.on_dispatch(args[args.index("--ref") + 1])
             return ""
         if args[:2] == ["run", "list"]:
             if self.appear_after > 0:
@@ -348,85 +542,205 @@ class FakeGh:
         raise AssertionError(args)
 
 
-class RunnerToolTest(unittest.TestCase):
+GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+TOKEN = "github_pat_11TESTONLY0" + "x" * 70
+
+
+class GitRepos(unittest.TestCase):
+    """Helpers for tests on real (temporary) git repositories."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.now = [0.0]
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        # git_with_token() runs git with os.environ: keep the user's config out.
+        patcher = mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-    def tearDown(self):
-        self.tmp.cleanup()
+    def git(self, repo, *args, cwd=None):
+        base = ["git"] if cwd else ["git", "-C", str(repo)]
+        result = subprocess.run(base + list(args), cwd=cwd, env=GIT_ENV, check=True, capture_output=True, text=True)
+        return result.stdout.strip()
+
+    def commit(self, repo, path, content, message):
+        target = Path(repo, path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+        self.git(repo, "add", path)
+        self.git(repo, "commit", "-q", "-m", message)
+
+    def bare(self, name="remote.git"):
+        remote = self.root / name
+        if not remote.exists():
+            self.git(self.root, "init", "-q", "--bare", str(remote), cwd=self.root)
+        return remote
+
+    def heads(self, remote):
+        return self.git(remote, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/")
+
+
+class RunnerToolTest(GitRepos):
+    def setUp(self):
+        super().setUp()
+        self.now = [0.0]
+        self.repo = self.root / "repo"
+        self.git(self.root, "init", "-q", "-b", "main", str(self.repo), cwd=self.root)
+        self.commit(self.repo, "a.txt", "1", "base")
+        self.head = self.git(self.repo, "rev-parse", "HEAD")
+        self.remote = self.bare()
 
     def tool(self, gh, **overrides):
-        base = dict(repo="o/r", pr=pr(), repo_dir=Path(self.tmp.name), workdir=Path(self.tmp.name),
-                    max_runs=2, timeout_minutes=60, deadline=10_000, gh=gh,
+        base = dict(repo="o/r", pr=pr(head_sha=self.head), repo_dir=self.repo, workdir=self.root,
+                    max_runs=2, timeout_minutes=60, deadline=10_000, gh=gh, push_token=TOKEN, run_id="777",
+                    remote_url=str(self.remote),
                     clock=lambda: self.now[0], sleep=lambda secs: self.now.__setitem__(0, self.now[0] + secs))
         base.update(overrides)
         return bot.RunnerTool(**base)
 
-    def test_head_run_dispatches_main_workflow_on_the_head_sha(self):
-        gh = FakeGh()
+    def test_head_run_dispatches_on_a_temporary_branch_never_main(self):
+        seen = {}
+        gh = FakeGh(on_dispatch=lambda ref: seen.update(ref=ref, heads=self.heads(self.remote)))
         result = self.tool(gh)(bot.RUNNER_TOOL, {"target": "head", "args": "nextest run -p fission-core"})
         dispatch = gh.calls[0]
         self.assertEqual(dispatch[:3], ["workflow", "run", "remote.yml"])
-        self.assertIn("--ref", dispatch)
-        self.assertEqual(dispatch[dispatch.index("--ref") + 1], "main")
-        self.assertIn(f"sha={'a' * 40}", dispatch)
+        ref = dispatch[dispatch.index("--ref") + 1]
+        self.assertTrue(ref.startswith(bot.temp_branch_prefix(42, "777")), ref)
+        self.assertFalse(any(a.startswith("sha=") for a in dispatch))
+        # The branch held the PR head while the run was dispatched, and is gone after.
+        self.assertEqual(seen["heads"], f"{ref} {self.head}")
+        self.assertEqual(self.heads(self.remote), "")
+        self.assertIn("--branch", gh.calls[1])
         self.assertIn("command=nextest run -p fission-core", dispatch)
         self.assertIn("os=ubuntu-24.04", dispatch)
-        self.assertIn("conclusion success, cargo exit status 0", result)
-        self.assertIn("test result: ok", result)
-        self.assertIn("actions/runs/7", result)
+        self.assertFalse(result.is_error)
+        self.assertIn("conclusion success, cargo exit status 0", result.text)
+        self.assertIn("test result: ok", result.text)
+        self.assertIn("actions/runs/7", result.text)
+
+    def test_without_push_token_the_tool_is_unavailable(self):
+        gh = FakeGh()
+        tool = self.tool(gh, push_token="")
+        for target in ("head", "fix"):
+            result = tool(bot.RUNNER_TOOL, {"target": target, "args": "check"})
+            self.assertTrue(result.is_error)
+            self.assertIn("not available", result.text)
+            self.assertIn("REVIEW_BOT_PUSH_TOKEN", result.text)
+        self.assertEqual(gh.calls, [])
+        self.assertEqual(tool.runs, 0)
+
+    def test_failed_push_leaks_no_credential_to_the_session(self):
+        gh = FakeGh()
+        tool = self.tool(gh, remote_url=str(self.root / "missing.git"))
+        result = tool(bot.RUNNER_TOOL, {"target": "head", "args": "check"})
+        self.assertNotIn(TOKEN, result.text)
+        self.assertNotIn(bot.basic_auth(TOKEN), result.text)
+        self.assertTrue(result.is_error)
+        self.assertIn("could not push", result.text)
+        self.assertEqual(gh.calls, [])
+
+    def test_credential_never_on_a_command_line(self):
+        gh = FakeGh()
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.tool(gh)(bot.RUNNER_TOOL, {"target": "head", "args": "check"})
+            self.tool(gh, remote_url=str(self.root / "missing.git"))(
+                bot.RUNNER_TOOL, {"target": "head", "args": "check"})
+        argvs = [" ".join(map(str, call.args[0])) for call in run.call_args_list]
+        self.assertTrue(any(" push " in argv for argv in argvs))
+        for argv in argvs:
+            self.assertNotIn(TOKEN, argv)
+            self.assertNotIn(bot.basic_auth(TOKEN), argv)
+
+    def test_credential_env_gives_git_the_header(self):
+        env = bot.git_credential_env(TOKEN, base=GIT_ENV)
+        header = subprocess.run(["git", "-C", str(self.repo), "config", "--get", "http.https://github.com/.extraheader"],
+                                env=env, check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual(header, f"AUTHORIZATION: basic {bot.basic_auth(TOKEN)}")
+
+    def test_failed_command_reports_no_command_line(self):
+        def broken(args):
+            raise subprocess.CalledProcessError(1, ["gh", *args, f"--token={TOKEN}"], stderr=TOKEN)
+        result = self.tool(broken)(bot.RUNNER_TOOL, {"target": "head", "args": "check"})
+        self.assertTrue(result.is_error)
+        self.assertIn("a gh command failed (exit status 1)", result.text)
+        self.assertNotIn(TOKEN, result.text)
+
+    def test_other_errors_are_redacted(self):
+        def broken(args):
+            raise RuntimeError(f"boom {bot.basic_auth(TOKEN)} {TOKEN}")
+        result = self.tool(broken)(bot.RUNNER_TOOL, {"target": "head", "args": "check"})
+        self.assertIn("runner error: RuntimeError: boom [redacted] [redacted]", result.text)
 
     def test_run_limit(self):
         gh = FakeGh()
         tool = self.tool(gh, max_runs=1)
         tool(bot.RUNNER_TOOL, {"target": "head", "args": "check"})
-        self.assertIn("already used its 1", tool(bot.RUNNER_TOOL, {"target": "head", "args": "check"}))
+        self.assertIn("already used its 1", tool(bot.RUNNER_TOOL, {"target": "head", "args": "check"}).text)
 
     def test_refused_args_never_dispatch(self):
         gh = FakeGh()
         result = self.tool(gh)(bot.RUNNER_TOOL, {"target": "head", "args": "+nightly build"})
-        self.assertTrue(result.startswith("refused"))
+        self.assertTrue(result.text.startswith("refused"))
+        self.assertTrue(result.is_error)
         self.assertEqual(gh.calls, [])
 
     def test_bad_os_and_target(self):
         gh = FakeGh()
         tool = self.tool(gh)
-        self.assertTrue(tool(bot.RUNNER_TOOL, {"target": "head", "args": "check", "os": "beos"}).startswith("refused"))
-        self.assertTrue(tool(bot.RUNNER_TOOL, {"target": "main", "args": "check"}).startswith("refused"))
-        self.assertEqual(gh.calls, [])
-
-    def test_fix_target_without_push_token_is_refused(self):
-        gh = FakeGh()
-        result = self.tool(gh)(bot.RUNNER_TOOL, {"target": "fix", "args": "check"})
-        self.assertIn("REVIEW_BOT_PUSH_TOKEN", result)
+        self.assertTrue(tool(bot.RUNNER_TOOL, {"target": "head", "args": "check", "os": "beos"}).text.startswith("refused"))
+        self.assertTrue(tool(bot.RUNNER_TOOL, {"target": "main", "args": "check"}).text.startswith("refused"))
         self.assertEqual(gh.calls, [])
 
     def test_timeout_cancels_the_run(self):
         gh = FakeGh(conclusion=None)
         result = self.tool(gh, timeout_minutes=5)(bot.RUNNER_TOOL, {"target": "head", "args": "check"})
-        self.assertIn("timed out", result)
+        self.assertIn("timed out", result.text)
+        self.assertTrue(result.is_error)
         self.assertEqual(gh.calls[-1][:2], ["run", "cancel"])
+        self.assertEqual(self.heads(self.remote), "")
 
     def test_too_close_to_the_deadline(self):
         gh = FakeGh()
         result = self.tool(gh, deadline=200)(bot.RUNNER_TOOL, {"target": "head", "args": "check"})
-        self.assertIn("too little time", result)
+        self.assertIn("too little time", result.text)
         self.assertEqual(gh.calls, [])
 
     def test_long_log_keeps_the_tail(self):
         gh = FakeGh(log="x" * 50_000 + "END", status="101", conclusion="failure")
         result = self.tool(gh)(bot.RUNNER_TOOL, {"target": "head", "args": "check"})
-        self.assertIn("cargo exit status 101", result)
-        self.assertTrue(result.endswith("END"))
-        self.assertLess(len(result), bot.RUNNER_LOG_TAIL + 500)
+        self.assertIn("cargo exit status 101", result.text)
+        self.assertFalse(result.is_error)
+        self.assertTrue(result.text.endswith("END"))
+        self.assertLess(len(result.text), bot.RUNNER_LOG_TAIL + 500)
 
     def test_unknown_tool_and_internal_error(self):
         def broken(args):
             raise RuntimeError("gh exploded")
         tool = self.tool(broken)
-        self.assertIn("unknown tool", tool("other", {}))
-        self.assertIn("runner error: RuntimeError", tool(bot.RUNNER_TOOL, {"target": "head", "args": "check"}))
+        self.assertIn("unknown tool", tool("other", {}).text)
+        self.assertIn("runner error: RuntimeError", tool(bot.RUNNER_TOOL, {"target": "head", "args": "check"}).text)
+
+
+class CleanupTest(GitRepos):
+    def test_deletes_only_this_runs_branches(self):
+        repo = self.root / "repo"
+        self.git(self.root, "init", "-q", "-b", "main", str(repo), cwd=self.root)
+        self.commit(repo, "a.txt", "1", "base")
+        remote = self.bare()
+        names = ["remote/bot42-123-1-aa", "remote/bot42-123-2-bb", "remote/bot42-1234-1-cc",
+                 "remote/bot4-123-1-dd", "remote/bot43-123-1-ee", "feature"]
+        for name in names:
+            self.git(repo, "push", "-q", str(remote), f"HEAD:refs/heads/{name}")
+        deleted = bot.cleanup_branches(repo, TOKEN, str(remote), bot.temp_branch_prefix(42, "123"))
+        self.assertEqual(sorted(deleted), ["remote/bot42-123-1-aa", "remote/bot42-123-2-bb"])
+        left = sorted(line.split()[0] for line in self.heads(remote).splitlines())
+        self.assertEqual(left, sorted(names[2:]))
+
+    def test_cleanup_without_token_is_a_notice(self):
+        with mock.patch.dict(os.environ, {"PUSH_TOKEN": ""}), redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(bot.main(["cleanup", "--pr", "1", "--run-id", "2"]), 0)
+        self.assertIn("no temporary branches", out.getvalue())
 
 
 class SyncTest(unittest.TestCase):
@@ -479,18 +793,19 @@ class CredentialsTest(unittest.TestCase):
         self.assertIn("nothing synced", out.getvalue())
 
 
-class CheckFixTest(unittest.TestCase):
+class CheckFixTest(GitRepos):
     """Real git repositories: an upstream with main and a PR branch, and the
     agent's clone that makes commits and a bundle."""
 
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
+    def setUp(self, main_touches_github=False):
+        super().setUp()
+        root = self.root
         self.up = root / "up"
         self.agent = root / "agent"
         self.bundle = root / "fix.bundle"
         self.git(self.up, "init", "-q", "-b", "main", str(self.up), cwd=root)
         self.commit(self.up, "a.txt", "1", "base")
+        self.commit(self.up, ".github/workflows/ci.yml", "on: push\n", "base CI")
         self.git(self.up, "switch", "-q", "-c", "pr")
         self.commit(self.up, "a.txt", "2", "pr change")
         self.head = self.git(self.up, "rev-parse", "HEAD")
@@ -499,28 +814,11 @@ class CheckFixTest(unittest.TestCase):
         self.git(root, "clone", "-q", str(self.up), str(self.agent), cwd=root)
         self.git(self.agent, "switch", "-q", "-c", "work", self.head)
 
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def git(self, repo, *args, cwd=None):
-        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
-                   GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
-        base = ["git"] if cwd else ["git", "-C", str(repo)]
-        result = subprocess.run(base + list(args), cwd=cwd, env=env, check=True, capture_output=True, text=True)
-        return result.stdout.strip()
-
-    def commit(self, repo, path, content, message):
-        target = Path(repo, path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content)
-        self.git(repo, "add", path)
-        self.git(repo, "commit", "-q", "-m", message)
-
     def make_bundle(self):
         self.git(self.agent, "bundle", "create", str(self.bundle), "work", f"^{self.head}")
 
-    def check(self):
-        return bot.check_fix(self.up, self.bundle, self.head, "main")
+    def check(self, **kwargs):
+        return bot.check_fix(self.up, self.bundle, self.head, "main", **kwargs)
 
     def test_fast_forward_fix_passes(self):
         self.commit(self.agent, "a.txt", "3", "fix")
@@ -537,12 +835,71 @@ class CheckFixTest(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertIsNotNone(tip)
 
+    def test_merge_of_main_that_changed_github_passes(self):
+        # main itself edits CI after the PR branched; merging main brings that in.
+        self.commit(self.up, ".github/workflows/ci.yml", "on: [push, pull_request]\n", "main edits CI")
+        self.commit(self.up, ".github/workflows/new.yml", "on: push\n", "main adds a workflow")
+        self.git(self.agent, "fetch", "-q", "origin")
+        self.commit(self.agent, "a.txt", "3", "fix")
+        self.git(self.agent, "merge", "-q", "--no-edit", "origin/main")
+        self.make_bundle()
+        tip, problems = self.check()
+        self.assertEqual(problems, [])
+        self.assertIsNotNone(tip)
+
     def test_workflow_change_is_refused(self):
         self.commit(self.agent, ".github/workflows/x.yml", "on: push", "sneaky")
         self.make_bundle()
         tip, problems = self.check()
         self.assertIsNone(tip)
         self.assertIn(".github/workflows/x.yml", problems[0])
+
+    def test_evil_merge_is_refused(self):
+        # A merge of main whose merge commit also adds a workflow.
+        self.git(self.agent, "merge", "-q", "--no-commit", "origin/main")
+        evil = Path(self.agent, ".github/workflows/evil.yml")
+        evil.write_text("on: push\njobs: {}\n")
+        self.git(self.agent, "add", ".github/workflows/evil.yml")
+        self.git(self.agent, "commit", "-q", "-m", "Merge main")
+        self.make_bundle()
+        tip, problems = self.check()
+        self.assertIsNone(tip)
+        self.assertIn(".github/workflows/evil.yml", " ".join(problems))
+
+    def test_evil_merge_editing_an_existing_workflow_is_refused(self):
+        self.git(self.agent, "merge", "-q", "--no-commit", "origin/main")
+        Path(self.agent, ".github/workflows/ci.yml").write_text("on: push\njobs: {evil: {}}\n")
+        self.git(self.agent, "add", ".github/workflows/ci.yml")
+        self.git(self.agent, "commit", "-q", "-m", "Merge main")
+        self.make_bundle()
+        tip, problems = self.check()
+        self.assertIsNone(tip)
+        self.assertIn(".github/workflows/ci.yml", " ".join(problems))
+
+    def test_non_ascii_workflow_path_is_refused(self):
+        self.commit(self.agent, ".github/workflows/\u00fc.yml", "on: push", "sneaky")
+        self.make_bundle()
+        tip, problems = self.check()
+        self.assertIsNone(tip)
+        self.assertIn(".github/workflows/\u00fc.yml", " ".join(problems))
+
+    def test_mode_change_is_refused(self):
+        os.chmod(Path(self.agent, ".github/workflows/ci.yml"), 0o755)
+        self.git(self.agent, "add", ".github/workflows/ci.yml")
+        self.git(self.agent, "commit", "-q", "-m", "chmod")
+        self.make_bundle()
+        tip, problems = self.check()
+        self.assertIsNone(tip)
+
+    def test_protected_branch_is_refused(self):
+        self.commit(self.agent, "a.txt", "3", "fix")
+        self.make_bundle()
+        for branch in ("main", "release/2.0"):
+            tip, problems = self.check(branch=branch)
+            self.assertIsNone(tip)
+            self.assertIn("protected", problems[0])
+        tip, problems = self.check(branch="fix/thing")
+        self.assertEqual(problems, [])
 
     def test_rewritten_history_is_refused(self):
         self.git(self.agent, "reset", "-q", "--hard", f"{self.head}~1")
@@ -568,18 +925,31 @@ class CheckFixTest(unittest.TestCase):
         tip, problems = bot.check_fix(self.up, self.bundle, self.git(self.agent, "rev-parse", "work"), "main")
         self.assertIsNone(tip)
 
-    def runner(self, gh, bundle_bytes):
-        files = [NS(id="file_1", filename=bot.BUNDLE_NAME, created_at="2026-12-09T00:00:00Z")]
+    def runner(self, gh, pages):
+        contents = {}
+        listing = []
+        for page in pages:
+            listing.append([])
+            for file_id, day, data in page:
+                contents[file_id] = data
+                listing[-1].append(NS(id=file_id, filename=bot.BUNDLE_NAME,
+                                      created_at=datetime(2026, 12, day, tzinfo=timezone.utc)))
+
+        class Listing:
+            data = listing[0]
+
+            def __iter__(self):
+                for page in listing:
+                    yield from page
+
         client = NS(beta=NS(files=NS(
-            list=lambda scope_id, betas: NS(data=files),
-            download=lambda file_id: NS(read=lambda: bundle_bytes),
+            list=lambda scope_id, betas: Listing(),
+            download=lambda file_id: NS(read=lambda: contents[file_id]),
         )))
-        remote = Path(self.tmp.name) / "remote.git"
-        if not remote.exists():
-            self.git(Path(self.tmp.name), "init", "-q", "--bare", str(remote), cwd=Path(self.tmp.name))
-        tool = bot.RunnerTool(repo="o/r", pr=pr(head_sha=self.head), repo_dir=self.up, workdir=Path(self.tmp.name),
+        remote = self.bare()
+        tool = bot.RunnerTool(repo="o/r", pr=pr(head_sha=self.head), repo_dir=self.up, workdir=self.root,
                               max_runs=3, timeout_minutes=60, deadline=1e9, client=client, session_id="s",
-                              push_token="t", main_ref="main", gh=gh, remote_url=str(remote),
+                              push_token=TOKEN, run_id="9", main_ref="main", gh=gh, remote_url=str(remote),
                               clock=lambda: 0.0, sleep=lambda secs: None)
         return tool, remote
 
@@ -587,24 +957,41 @@ class CheckFixTest(unittest.TestCase):
         self.commit(self.agent, "a.txt", "3", "fix")
         self.make_bundle()
         tip = self.git(self.agent, "rev-parse", "work")
-        gh = FakeGh()
-        tool, remote = self.runner(gh, self.bundle.read_bytes())
+        seen = {}
+        gh = FakeGh(on_dispatch=lambda ref: seen.update(ref=ref, heads=self.heads(remote)))
+        tool, remote = self.runner(gh, [[("f1", 1, self.bundle.read_bytes())]])
         result = tool(bot.RUNNER_TOOL, {"target": "fix", "args": "nextest run -p x"})
-        self.assertIn("conclusion success", result)
-        self.assertIn(f"sha={tip}", gh.calls[0])
+        self.assertIn("conclusion success", result.text)
+        self.assertEqual(seen["heads"], f"{seen['ref']} {tip}")
+        self.assertTrue(seen["ref"].startswith(bot.temp_branch_prefix(42, "9")))
         # The temporary branch existed for the run and is gone afterwards.
-        self.assertEqual(self.git(remote, "for-each-ref", "refs/heads/"), "")
+        self.assertEqual(self.heads(remote), "")
         self.assertEqual(self.git(remote, "cat-file", "-t", tip), "commit")
+
+    def test_runner_uses_the_newest_bundle_on_any_page(self):
+        self.commit(self.agent, ".github/workflows/x.yml", "on: push", "sneaky")
+        self.make_bundle()
+        bad = self.bundle.read_bytes()
+        self.git(self.agent, "reset", "-q", "--hard", self.head)
+        self.commit(self.agent, "a.txt", "3", "fix")
+        self.make_bundle()
+        good = self.bundle.read_bytes()
+        gh = FakeGh()
+        tool, _ = self.runner(gh, [[("old", 1, bad)], [("new", 2, good)]])
+        result = tool(bot.RUNNER_TOOL, {"target": "fix", "args": "check"})
+        self.assertIn("conclusion success", result.text)
 
     def test_runner_on_fix_commits_refuses_a_workflow_change(self):
         self.commit(self.agent, ".github/workflows/x.yml", "on: push", "sneaky")
         self.make_bundle()
         gh = FakeGh()
-        tool, remote = self.runner(gh, self.bundle.read_bytes())
+        tool, remote = self.runner(gh, [[("f1", 1, self.bundle.read_bytes())]])
         result = tool(bot.RUNNER_TOOL, {"target": "fix", "args": "check"})
-        self.assertTrue(result.startswith("refused"))
-        self.assertIn(".github/workflows/x.yml", result)
+        self.assertTrue(result.text.startswith("refused"))
+        self.assertTrue(result.is_error)
+        self.assertIn(".github/workflows/x.yml", result.text)
         self.assertEqual(gh.calls, [])
+        self.assertEqual(self.heads(remote), "")
 
     def test_garbage_bundle_is_refused(self):
         self.bundle.write_bytes(b"not a bundle")

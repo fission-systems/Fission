@@ -17,7 +17,11 @@ name: PR bot
 #   variable REVIEW_BOT_AUTO is `true` (off by default: every run costs money).
 #
 # Guardrails:
-# - The workflow and the script always come from main, never from the PR.
+# - The script, prompt and config always come from main: both jobs check out
+#   the default branch. This workflow file itself is read from the ref a
+#   dispatch names (`gh workflow run` defaults to main), and for a
+#   pull_request event from the PR's merge commit; only the owner's own PRs
+#   from this repository get that far.
 # - The session mounts main; the agent fetches the PR head and reads it as
 #   data. Root .claude/skills of the mounted checkout load at session start,
 #   so mounting the PR head would let a PR inject instructions.
@@ -28,15 +32,20 @@ name: PR bot
 #   job, which sends nothing to Anthropic.
 # - Runner runs (`run_cargo_on_runner`, the `cargo xtask remote` path): the
 #   agent asks, this job answers. It refuses anything but allow-listed cargo
-#   subcommands and toolchain/config overrides, dispatches main's remote.yml
-#   (read-only token, no secrets) on the PR head, or on the agent's fix
-#   commits after check-fix and a push to a temporary remote/* branch, and
-#   returns the log tail. At most `runner.max_runs` runs per session.
+#   subcommands and toolchain/config overrides, pushes the commit (the PR
+#   head, or the agent's fix commits after check-fix) to a temporary
+#   remote/bot<pr>-<run id>-* branch with REVIEW_BOT_PUSH_TOKEN, dispatches
+#   remote.yml (read-only token, no secrets) on that branch, never on main,
+#   returns the log tail and deletes the branch. Without the push token the
+#   tool refuses every call. At most `runner.max_runs` runs per session; an
+#   always() step deletes this run's leftover branches.
 # - A fix comes back as a git bundle. The `post` job pushes it to the PR's
 #   head branch only if it is a fast-forward of the head the fix started
-#   from, its merges bring in only main, and none of its own commits touch
-#   .github/ (scripts/ci/review_bot.py check-fix). The push uses the
-#   REVIEW_BOT_PUSH_TOKEN secret so CI runs on the new head; without it the
+#   from, its merges bring in only main, every .github/ path it changes ends
+#   up at main's own version, the PR targets main and the head branch is not
+#   a protected-looking name (scripts/ci/review_bot.py check-fix). The push
+#   uses the REVIEW_BOT_PUSH_TOKEN secret, passed to git in the environment,
+#   never on the command line, so CI runs on the new head; without it the
 #   bundle stays in the run's artifacts.
 # - Every session has a hard list-cost budget and a deadline
 #   (.github/review-bot/config.json). A cancelled run would leave its session
@@ -79,13 +88,13 @@ jobs:
         && github.event.pull_request.user.login == 'sjkim1127'
         && github.event.pull_request.head.repo.full_name == github.repository
         && !github.event.pull_request.draft)
-      || (github.event_name == 'workflow_dispatch' && github.actor == 'sjkim1127')
+      || (github.event_name == 'workflow_dispatch' && github.triggering_actor == 'sjkim1127')
     runs-on: ubuntu-24.04
     # Fix deadline 150 minutes (config.json) plus setup.
     timeout-minutes: 170
     permissions:
       contents: read
-      # Dispatch remote.yml and read its runs, for runner runs.
+      # Dispatch remote.yml on a temporary branch and read its runs, for runner runs.
       actions: write
     outputs:
       mode: ${{ steps.decide.outputs.mode }}
@@ -132,7 +141,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the Anthropic SDK
-        run: python -m pip install -r scripts/ci/review-bot-requirements.txt
+        run: python -m pip install --require-hashes -r scripts/ci/review-bot-requirements.txt
       - name: Run the session
         id: run
         env:
@@ -149,6 +158,13 @@ jobs:
           python scripts/ci/review_bot.py run --mode "$MODE" --pr "$PR" \
             --author sjkim1127 --expect-head "$EXPECT_HEAD" \
             --out "$RUNNER_TEMP/bot/comment.md" --bundle "$RUNNER_TEMP/bot/fix.bundle" --repo-dir .
+      - name: Delete this run's temporary runner branches
+        # Also after a cancel or a timeout, which skip the run's own cleanup.
+        if: always() && steps.decide.outputs.pr != ''
+        env:
+          PUSH_TOKEN: ${{ secrets.REVIEW_BOT_PUSH_TOKEN }}
+          PR: ${{ steps.decide.outputs.pr }}
+        run: python3 scripts/ci/review_bot.py cleanup --repo-dir . --pr "$PR" --run-id "$GITHUB_RUN_ID"
       - name: Keep the comment and the bundle
         if: steps.run.outputs.posted == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -190,7 +206,7 @@ jobs:
           git fetch --no-tags origin "+refs/pull/$PR/head:refs/bot/head"
           python3 scripts/ci/review_bot.py check-fix --repo-dir . \
             --bundle "$RUNNER_TEMP/bot/fix.bundle" --head "$HEAD_SHA" \
-            --main-ref "origin/$MAIN" | tee "$RUNNER_TEMP/bot/check.txt"
+            --main-ref "origin/$MAIN" --branch "$BRANCH" | tee "$RUNNER_TEMP/bot/check.txt"
       - name: Push to the PR branch
         id: push
         if: steps.check.outputs.push == 'true'
@@ -203,9 +219,13 @@ jobs:
             echo "REVIEW_BOT_PUSH_TOKEN is not set: not pushed; the bundle is in this run's artifacts." > "$RUNNER_TEMP/bot/push.txt"
             exit 0
           fi
+          # The credential goes to git through the environment, never argv.
+          basic=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
+          echo "::add-mask::$basic"
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic" GIT_TERMINAL_PROMPT=0
           # A plain push: GitHub refuses it unless it fast-forwards the branch.
-          if git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)" \
-              push origin "$TIP:refs/heads/$BRANCH" 2> "$RUNNER_TEMP/bot/push.err"; then
+          if git push origin "$TIP:refs/heads/$BRANCH"; then
             echo "Pushed \`${TIP:0:10}\` to \`$BRANCH\`." > "$RUNNER_TEMP/bot/push.txt"
           else
             echo "Push refused (the branch moved, or the token cannot push these files); the bundle is in this run's artifacts." > "$RUNNER_TEMP/bot/push.txt"

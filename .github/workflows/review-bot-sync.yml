@@ -34,7 +34,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install the Anthropic SDK
-        run: python -m pip install -r scripts/ci/review-bot-requirements.txt
+        run: python -m pip install --require-hashes -r scripts/ci/review-bot-requirements.txt
       - name: Sync
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
