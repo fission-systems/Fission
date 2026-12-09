@@ -8,13 +8,25 @@ use super::*;
 /// parameter of this very function, the second operand of a binary operation,
 /// whose expected type is the first operand's, the common type of a select),
 /// the value is cast to that type. Types and casts
-/// only: no effect changes. A call to another function is not covered (its
-/// prototype is derived from the calls, see `collect_called_externs`).
-pub(super) fn insert_variant_casts(hir: &mut HirFunction, layouts: &AggregateLayouts) {
+/// only: no effect changes.
+///
+/// A call to another function has no declared parameter types; its prototype
+/// is derived from the calls (see `collect_called_externs`) and only when the
+/// arguments of one slot all print as one type. Where one slot of such a callee
+/// receives pointers to several layouts of one size, the slot takes the lowest
+/// layout among them and the others are cast to it, so the prototype is typed
+/// rather than lost. `prototype_is_inferred(target, sites)` says whether the
+/// callee's prototype would be derived from `sites`; a declared, variadic or
+/// modeled callee keeps its own parameter types and gets no cast.
+pub(super) fn insert_variant_casts(
+    hir: &mut HirFunction,
+    layouts: &AggregateLayouts,
+    prototype_is_inferred: &dyn Fn(&str, &[&[HirExpr]]) -> bool,
+) {
     if !layouts.has_conflicting_layouts() {
         return;
     }
-    let ctx = VariantCasts {
+    let mut ctx = VariantCasts {
         vars: hir
             .params
             .iter()
@@ -28,8 +40,10 @@ pub(super) fn insert_variant_casts(hir: &mut HirFunction, layouts: &AggregateLay
             .iter()
             .map(|binding| binding.ty.clone())
             .collect(),
+        callee_slots: BTreeMap::new(),
         layouts,
     };
+    ctx.callee_slots = ctx.callee_slot_types(hir, prototype_is_inferred);
     for binding in &mut hir.locals {
         let ty = binding.ty.clone();
         if let Some(initializer) = binding.initializer.as_mut() {
@@ -47,6 +61,9 @@ pub(super) struct VariantCasts<'a> {
     /// expected type for every argument.
     name: String,
     params: Vec<NirType>,
+    /// Per callee other than this function, the layout each argument slot is
+    /// cast to (`None`: the slot needs no cast).
+    callee_slots: BTreeMap<String, Vec<Option<NirType>>>,
     layouts: &'a AggregateLayouts,
 }
 
@@ -68,6 +85,53 @@ impl VariantCasts<'_> {
         }
     }
 
+    /// The layout each slot of each inferred-prototype callee is cast to: a
+    /// slot whose arguments are all pointers to layouts of one size and depth,
+    /// at least two of them different, takes the lowest layout (the first such
+    /// argument in statement order among equals).
+    fn callee_slot_types(
+        &self,
+        hir: &HirFunction,
+        prototype_is_inferred: &dyn Fn(&str, &[&[HirExpr]]) -> bool,
+    ) -> BTreeMap<String, Vec<Option<NirType>>> {
+        let mut plan = BTreeMap::new();
+        for (target, call) in collect_called_externs(hir) {
+            let sites = &call.arguments;
+            let Some(first) = sites.first() else {
+                continue;
+            };
+            // Different arities have no prototype at all.
+            if sites.iter().any(|args| args.len() != first.len())
+                || !prototype_is_inferred(&target, sites)
+            {
+                continue;
+            }
+            let slots = (0..first.len())
+                .map(|index| {
+                    let mut chosen: Option<(u32, NirType)> = None;
+                    let mut kinds = BTreeSet::new();
+                    let mut shape = None;
+                    for args in sites {
+                        let ty = self.type_of(&args[index]);
+                        let (depth, size, variant) = self.variant_of(&ty)?;
+                        if *shape.get_or_insert((depth, size)) != (depth, size) {
+                            return None;
+                        }
+                        kinds.insert(variant);
+                        if chosen.as_ref().is_none_or(|(best, _)| variant < *best) {
+                            chosen = Some((variant, ty));
+                        }
+                    }
+                    chosen.filter(|_| kinds.len() > 1).map(|(_, ty)| ty)
+                })
+                .collect::<Vec<_>>();
+            if slots.iter().any(Option::is_some) {
+                plan.insert(target, slots);
+            }
+        }
+        plan
+    }
+
     fn type_of(&self, expr: &HirExpr) -> NirType {
         match expr {
             HirExpr::Var(name) => self.vars.get(name).cloned().unwrap_or(NirType::Unknown),
@@ -78,6 +142,21 @@ impl VariantCasts<'_> {
     /// Cast `expr` to `dest` when both are pointers to different layouts of
     /// one size.
     fn coerce(&self, dest: &NirType, expr: &mut HirExpr) {
+        // A select that names no type of its own is as typed as its arms: the
+        // arms are what meets the destination.
+        if let HirExpr::Select {
+            then_expr,
+            else_expr,
+            ty,
+            ..
+        } = expr
+            && self.variant_of(ty).is_none()
+            && self.variant_of(dest).is_some()
+        {
+            self.coerce(dest, then_expr);
+            self.coerce(dest, else_expr);
+            return;
+        }
         let (Some(to), Some(from)) = (self.variant_of(dest), self.variant_of(&self.type_of(expr)))
         else {
             return;
@@ -199,6 +278,12 @@ impl VariantCasts<'_> {
                 if *target == self.name {
                     for (arg, param) in args.iter_mut().zip(&self.params) {
                         self.coerce(param, arg);
+                    }
+                } else if let Some(slots) = self.callee_slots.get(target.as_str()) {
+                    for (arg, slot) in args.iter_mut().zip(slots) {
+                        if let Some(slot) = slot {
+                            self.coerce(slot, arg);
+                        }
                     }
                 }
                 for arg in args {

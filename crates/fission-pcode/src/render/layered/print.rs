@@ -72,7 +72,15 @@ pub(crate) fn render_hir_function_with_provenance(
         aggregate_typedefs,
     } = prepare_print(hir, options);
     adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
-    insert_variant_casts(&mut printable, &aggregate_typedefs);
+    insert_variant_casts(&mut printable, &aggregate_typedefs, &|target, sites| {
+        !decls.contains_key(target)
+            && callee_prototype_is_inferred(
+                target,
+                sites,
+                options.declared_signatures.get(target),
+                type_context.and_then(|context| context.call_prototype_summaries.get(target)),
+            )
+    });
     // Layouts of one size that disagree about a member print under distinct
     // names for as long as this function is being printed. Always entered,
     // so a table from an enclosing print can never apply to this one.

@@ -60,6 +60,34 @@ pub(super) fn declare_internal_sentinels_as_printed(
     }
 }
 
+/// Whether `render_called_extern` derives the prototype of `target` from its
+/// call sites (and not from a declaration, a modeled variadic API or the
+/// unknown-arity fallback for a variadic or arity-locked callee).
+pub(super) fn callee_prototype_is_inferred(
+    target: &str,
+    sites: &[&[HirExpr]],
+    declared: Option<&String>,
+    callee: Option<&NirCallPrototypeSummary>,
+) -> bool {
+    use fission_midend_core::labels::{
+        OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT, is_indirect_jump,
+    };
+    declared.is_none()
+        && is_c_identifier(target)
+        && target != OPAQUE_INDIRECT_CALL
+        && target != UNRECOVERED_ARGUMENT
+        && !is_indirect_jump(target)
+        && !is_stdio_declared_symbol(target)
+        && known_variadic_api_signature(target).is_none()
+        && !is_known_variadic_runtime_symbol(target)
+        && callee.is_none_or(|summary| {
+            summary.variadic_fixed_arity.is_none()
+                && summary
+                    .locked_exact_arity
+                    .is_none_or(|arity| sites.iter().all(|args| args.len() == arity))
+        })
+}
+
 pub(super) fn collect_called_externs(hir: &HirFunction) -> BTreeMap<String, CalledExtern<'_>> {
     let mut calls = BTreeMap::new();
     collect_called_externs_from_stmts(&hir.body, &mut calls);
