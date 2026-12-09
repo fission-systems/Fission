@@ -141,6 +141,11 @@ x86_64 rejects movb 6749b46141315b3410df549c25365d REX.W on MOV r8, imm8 is vali
 # aarch64 accepts: FEAT_MOPS CPY* with overlapping or reserved registers (CONSTRAINED UNPREDICTABLE or UNDEFINED); the spec accepts them. Candidate spec bug
 aarch64 accepts cpy* 93c49459 FEAT_MOPS CPY* with overlapping or reserved registers (CONSTRAINED UNPREDICTABLE or UNDEFINED)
 
+# aarch64 accepts: SVE CPY (immediate) with byte elements and sh=1 (size=00, sh=1)
+# is UNDEFINED; the spec accepts it. Candidate spec bug. (The cpy* line above also
+# matches this mnemonic; this line names the SVE case.)
+aarch64 accepts cpy b5701d05 SVE CPY (immediate) with size=00 and sh=1 is UNDEFINED; candidate spec bug
+
 # aarch64 accepts: FEAT_MOPS SET* with overlapping or reserved registers; the spec accepts them. Candidate spec bug
 aarch64 accepts set* 8897ce59 FEAT_MOPS SET* with overlapping or reserved registers
 
