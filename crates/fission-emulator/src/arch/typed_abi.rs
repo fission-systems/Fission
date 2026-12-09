@@ -1,9 +1,9 @@
-//! Fixed-prototype call layout for the little-endian 64-bit ABIs.
+//! Typed call layout for the little-endian 64-bit ABIs.
 //!
 //! Values are raw bits, not host floating-point values. The caller must supply
 //! an independently known prototype; this module does not infer one from a
-//! decompiled tree. Aggregates, x87 and AVX-width vectors are
-//! not represented here.
+//! decompiled tree. Aggregates and x87 remain unmodeled. Fixed-prototype
+//! SysV AMD64 additionally accepts 256/512-bit raw vector arguments.
 
 use super::CallingConvention;
 
@@ -26,6 +26,8 @@ pub enum AbiType {
     F64,
     Vector64,
     Vector128,
+    Vector256,
+    Vector512,
 }
 
 impl AbiType {
@@ -36,12 +38,14 @@ impl AbiType {
             Self::I32 | Self::F32 => 4,
             Self::I64 | Self::F64 | Self::Vector64 => 8,
             Self::Vector128 => 16,
+            Self::Vector256 => 32,
+            Self::Vector512 => 64,
         }
     }
 
     fn uses_vector_register(self, abi: TypedAbi) -> bool {
         match self {
-            Self::F32 | Self::F64 | Self::Vector128 => true,
+            Self::F32 | Self::F64 | Self::Vector128 | Self::Vector256 | Self::Vector512 => true,
             // Win64 passes __m64 in integer slots.
             Self::Vector64 => abi != TypedAbi::Win64,
             _ => false,
@@ -59,10 +63,30 @@ pub struct AbiValue {
 impl AbiValue {
     pub fn new(ty: AbiType, bits: u128) -> Option<Self> {
         let width = ty.bytes() * 8;
-        if width < 128 && bits >> width != 0 {
+        if width > 128 || (width < 128 && bits >> width != 0) {
             return None;
         }
         Some(Self { ty, bits })
+    }
+}
+
+/// An exact-width little-endian ABI value, including AVX/AVX-512 vectors.
+/// Bytes are in ascending guest address order; no host FP or lane casting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbiBytes {
+    ty: AbiType,
+    bytes: Vec<u8>,
+}
+
+impl AbiBytes {
+    pub fn new(ty: AbiType, bytes: Vec<u8>) -> Option<Self> {
+        (bytes.len() == ty.bytes()).then_some(Self { ty, bytes })
+    }
+    pub fn ty(&self) -> AbiType {
+        self.ty
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 }
 
@@ -92,6 +116,19 @@ pub struct TypedCallLayout {
     pub stack_bytes: u64,
     /// Required SP modulo 16 at callee entry (8 after x86 CALL, 0 on AArch64).
     pub entry_sp_mod16: u64,
+    /// Required alignment of the caller's SP before the call. Only spilled
+    /// SysV wide vectors increase this beyond 16.
+    pub entry_sp_alignment: u64,
+}
+
+impl TypedCallLayout {
+    pub fn entry_sp_remainder(&self) -> u64 {
+        if self.entry_sp_mod16 == 0 {
+            0
+        } else {
+            self.entry_sp_alignment - 8
+        }
+    }
 }
 
 /// Variadic calling metadata additional to the ordinary register/stack slots.
@@ -123,6 +160,12 @@ const ARM_PRESERVED: &[&str] = &["q8", "q9", "q10", "q11", "q12", "q13", "q14", 
 
 const XMM: &[&str] = &[
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+];
+const YMM: &[&str] = &[
+    "ymm0", "ymm1", "ymm2", "ymm3", "ymm4", "ymm5", "ymm6", "ymm7",
+];
+const ZMM: &[&str] = &[
+    "zmm0", "zmm1", "zmm2", "zmm3", "zmm4", "zmm5", "zmm6", "zmm7",
 ];
 const Q: &[&str] = &["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7"];
 
@@ -161,9 +204,13 @@ impl TypedAbi {
         regs
     }
 
-    fn vector_registers(self) -> &'static [&'static str] {
+    fn vector_registers(self, ty: AbiType) -> &'static [&'static str] {
         match self {
-            Self::SysV64 => XMM,
+            Self::SysV64 => match ty {
+                AbiType::Vector256 => YMM,
+                AbiType::Vector512 => ZMM,
+                _ => XMM,
+            },
             Self::Win64 => &XMM[..4],
             Self::Aapcs64 => Q,
         }
@@ -173,9 +220,9 @@ impl TypedAbi {
     /// counters are independent on SysV/AAPCS64, positional on Win64.
     pub(crate) fn layout(self, cc: &dyn CallingConvention, types: &[AbiType]) -> TypedCallLayout {
         let gprs = cc.arg_regs();
-        let vector = self.vector_registers();
         let entry_bias = if self == Self::Aapcs64 { 0 } else { 8 };
         let mut stack = cc.stack_arg_offset(0);
+        let mut alignment = 16;
         let mut int_index = 0;
         let mut fp_index = 0;
         let mut direct = Vec::with_capacity(types.len());
@@ -183,7 +230,7 @@ impl TypedAbi {
         for (position, &ty) in types.iter().enumerate() {
             let indirect = self == Self::Win64 && ty == AbiType::Vector128;
             let fp = !indirect && ty.uses_vector_register(self);
-            let bank = if fp { vector } else { gprs };
+            let bank = if fp { self.vector_registers(ty) } else { gprs };
             let index = if self == Self::Win64 {
                 position
             } else if fp {
@@ -199,7 +246,16 @@ impl TypedAbi {
                 AbiLocation::Register(reg)
             } else {
                 let size = if indirect { 8 } else { ty.bytes() as u64 };
-                stack = align_offset(stack, size.max(8), entry_bias);
+                alignment = alignment.max(size);
+                // Before CALL the outgoing stack is aligned to the largest
+                // spilled vector. At callee entry RSP = alignment - 8
+                // modulo alignment. Narrow slot offsets are unchanged.
+                let slot_bias = if entry_bias == 8 && size > 16 {
+                    size - 8
+                } else {
+                    entry_bias
+                };
+                stack = align_offset(stack, size.max(8), slot_bias);
                 let offset = stack;
                 stack += size.max(8);
                 AbiLocation::Stack(offset)
@@ -229,6 +285,7 @@ impl TypedAbi {
             arguments,
             stack_bytes: stack,
             entry_sp_mod16: entry_bias,
+            entry_sp_alignment: alignment,
         }
     }
 
@@ -240,6 +297,9 @@ impl TypedAbi {
         types: &[AbiType],
         fixed_count: usize,
     ) -> Option<VariadicCallLayout> {
+        if types.iter().any(|ty| ty.bytes() > 16) {
+            return None;
+        }
         let tail = types.get(fixed_count..)?;
         if tail
             .iter()
@@ -278,7 +338,7 @@ impl TypedAbi {
 
     pub(crate) fn return_location(self, cc: &dyn CallingConvention, ty: AbiType) -> AbiLocation {
         AbiLocation::Register(if ty.uses_vector_register(self) {
-            self.vector_registers()[0]
+            self.vector_registers(ty)[0]
         } else {
             cc.return_reg()
         })
@@ -450,6 +510,45 @@ mod tests {
             }
         );
         assert_eq!(arm[7].name, "q15");
+    }
+
+    #[test]
+    fn sysv_wide_vectors_share_bank_and_raise_stack_alignment_only_when_spilled() {
+        use AbiType::*;
+        let direct = TypedAbi::SysV64.layout(&SysV64Cc, &[F64, Vector256, Vector512, Vector128]);
+        assert_eq!(
+            direct.arguments,
+            [reg("xmm0"), reg("ymm1"), reg("zmm2"), reg("xmm3")]
+        );
+        assert_eq!(direct.entry_sp_alignment, 16);
+        let mut types = vec![F64; 9];
+        types.extend([Vector256, F64, Vector512, Vector128]);
+        let spill = TypedAbi::SysV64.layout(&SysV64Cc, &types);
+        assert_eq!(
+            &spill.arguments[8..],
+            &[stack(8), stack(40), stack(72), stack(136), stack(200)]
+        );
+        assert_eq!(spill.entry_sp_alignment, 64);
+        assert_eq!(spill.entry_sp_remainder(), 56);
+        for (ty, loc) in types.iter().zip(&spill.arguments) {
+            if let ArgumentLocation::Direct(AbiLocation::Stack(offset)) = loc {
+                assert_eq!(
+                    (spill.entry_sp_remainder() + offset) % ty.bytes().max(8) as u64,
+                    0
+                );
+            }
+        }
+        assert_eq!(
+            TypedAbi::SysV64.return_location(&SysV64Cc, Vector512),
+            AbiLocation::Register("zmm0")
+        );
+        assert!(AbiValue::new(Vector512, 0).is_none());
+        assert!(AbiBytes::new(Vector512, vec![0; 32]).is_none());
+        assert!(
+            TypedAbi::SysV64
+                .variadic_layout(&SysV64Cc, &[Vector256], 1)
+                .is_none()
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@
 
 use anyhow::{Context, Result, bail};
 use fission_emulator::arch::Endianness;
-use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+use fission_emulator::arch::typed_abi::{AbiBytes, AbiType, AbiValue, TypedCallLayout};
 use fission_emulator::pcode::page_map::{AccessKind, PageFault, prot};
 use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
@@ -54,6 +54,13 @@ pub enum CallOutcome {
 #[derive(Debug)]
 pub enum TypedCallOutcome {
     Returned(Option<AbiValue>),
+    Other(RunOutcome),
+}
+
+/// A byte-exact fixed-prototype machine return, including wide SIMD values.
+#[derive(Debug)]
+pub enum TypedByteCallOutcome {
+    Returned(Option<AbiBytes>),
     Other(RunOutcome),
 }
 
@@ -1251,21 +1258,67 @@ impl EmulatorHarness {
             Some(count) => self.emu.typed_variadic_call_layout(&types, count)?.frame,
             None => self.emu.typed_call_layout(&types)?,
         };
-        let sp_reg = self.emu.arch.sp_reg;
-        let sp = self.emu.read_register_u64(sp_reg)?;
-        let bias = layout.entry_sp_mod16;
-        let entry = sp
-            .checked_sub(layout.stack_bytes)
-            .and_then(|top| top.checked_sub(bias))
-            .context("typed call stack reservation underflow")?
-            & !15;
-        self.emu.write_register_u64(sp_reg, entry + bias)?;
+        if let Some(ty) = return_type {
+            self.emu.typed_call_layout(&[ty])?;
+        }
+        self.reserve_typed_stack(&layout)?;
         match fixed_count {
             Some(count) => self
                 .emu
                 .set_typed_variadic_call_frame(args, count, SENTINEL_RET)?,
             None => self.emu.set_typed_call_frame(args, SENTINEL_RET)?,
         }
+        let outcome = self.run_typed_machine(address)?;
+        match outcome {
+            RunOutcome::Returned => Ok(TypedCallOutcome::Returned(
+                return_type
+                    .map(|ty| self.emu.read_typed_return(ty))
+                    .transpose()?,
+            )),
+            outcome => Ok(TypedCallOutcome::Other(outcome)),
+        }
+    }
+
+    /// Byte-exact machine-side call for a trusted fixed prototype. This also
+    /// supports the SysV AMD64 wide vector carriers without truncation.
+    pub fn call_typed_bytes(
+        &mut self,
+        address: u64,
+        args: &[AbiBytes],
+        return_type: Option<AbiType>,
+    ) -> Result<TypedByteCallOutcome> {
+        self.emu.clear_all_breakpoints();
+        self.restore_baseline();
+        let types: Vec<_> = args.iter().map(AbiBytes::ty).collect();
+        let layout = self.emu.typed_byte_call_layout(&types)?;
+        if let Some(ty) = return_type {
+            self.emu.typed_byte_call_layout(&[ty])?;
+        }
+        self.reserve_typed_stack(&layout)?;
+        self.emu.set_typed_byte_call_frame(args, SENTINEL_RET)?;
+        match self.run_typed_machine(address)? {
+            RunOutcome::Returned => Ok(TypedByteCallOutcome::Returned(
+                return_type
+                    .map(|ty| self.emu.read_typed_byte_return(ty))
+                    .transpose()?,
+            )),
+            other => Ok(TypedByteCallOutcome::Other(other)),
+        }
+    }
+
+    fn reserve_typed_stack(&mut self, layout: &TypedCallLayout) -> Result<()> {
+        let sp_reg = self.emu.arch.sp_reg;
+        let sp = self.emu.read_register_u64(sp_reg)?;
+        let bias = layout.entry_sp_remainder();
+        let entry = sp
+            .checked_sub(layout.stack_bytes)
+            .and_then(|top| top.checked_sub(bias))
+            .context("typed call stack reservation underflow")?
+            & !(layout.entry_sp_alignment - 1);
+        self.emu.write_register_u64(sp_reg, entry + bias)
+    }
+
+    fn run_typed_machine(&mut self, address: u64) -> Result<RunOutcome> {
         // The typed harness constructs an ordinary ABI caller. Seed saved
         // SIMD slices so a callee clearing a previously zero register cannot
         // accidentally pass the preservation check.
@@ -1284,14 +1337,7 @@ impl EmulatorHarness {
                 bail!("typed ordinary call changed preserved FP/SIMD state: {changed:?}");
             }
         }
-        match outcome {
-            RunOutcome::Returned => Ok(TypedCallOutcome::Returned(
-                return_type
-                    .map(|ty| self.emu.read_typed_return(ty))
-                    .transpose()?,
-            )),
-            outcome => Ok(TypedCallOutcome::Other(outcome)),
-        }
+        Ok(outcome)
     }
 
     /// Read `len` bytes of RAM as the last [`Self::call`] left them -- the

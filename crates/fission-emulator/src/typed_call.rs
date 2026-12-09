@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::Emulator;
 use crate::arch::typed_abi::{
-    AbiLocation, AbiType, AbiValue, ArgumentLocation, PreservedFpRegister, TypedAbi,
+    AbiBytes, AbiLocation, AbiType, AbiValue, ArgumentLocation, PreservedFpRegister, TypedAbi,
     TypedCallLayout, VariadicCallLayout,
 };
 
@@ -97,7 +97,22 @@ impl Emulator {
     /// Plan a non-variadic call before reserving its caller-owned stack area.
     /// The supplied types must come from a trusted, complete prototype.
     pub fn typed_call_layout(&self, types: &[AbiType]) -> Result<TypedCallLayout> {
-        Ok(self.typed_abi()?.layout(self.arch.cc.as_ref(), types))
+        ensure!(
+            types.iter().all(|ty| ty.bytes() <= 16),
+            "wide vectors require byte ABI values"
+        );
+        self.typed_byte_call_layout(types)
+    }
+
+    /// Fixed-prototype raw-byte ABI. Wide vectors are supported only for
+    /// SysV AMD64, not Win64 vectorcall or AAPCS64 SVE.
+    pub fn typed_byte_call_layout(&self, types: &[AbiType]) -> Result<TypedCallLayout> {
+        let abi = self.typed_abi()?;
+        ensure!(
+            abi == TypedAbi::SysV64 || types.iter().all(|ty| ty.bytes() <= 16),
+            "wide vector ABI requires SysV AMD64"
+        );
+        Ok(abi.layout(self.arch.cc.as_ref(), types))
     }
 
     /// Plan an explicitly variadic call whose unnamed values are already
@@ -134,6 +149,10 @@ impl Emulator {
 
     fn write_typed_location(&mut self, loc: AbiLocation, value: AbiValue, sp: u64) -> Result<()> {
         let len = value.ty.bytes();
+        ensure!(
+            AbiValue::new(value.ty, value.bits).is_some(),
+            "invalid scalar ABI value"
+        );
         let (space, offset) = self.typed_location(loc, len, sp)?;
         // Preserve unspecified upper register bits. The ABI only promises
         // the low bytes, not a particular upper-lane fill.
@@ -143,6 +162,7 @@ impl Emulator {
 
     fn read_typed_location(&mut self, loc: AbiLocation, ty: AbiType, sp: u64) -> Result<AbiValue> {
         let len = ty.bytes();
+        ensure!(len <= 16, "wide vector requires byte ABI return");
         let (space, offset) = self.typed_location(loc, len, sp)?;
         let raw = self.state.read_space(space, offset, len)?;
         let mut bytes = [0; 16];
@@ -215,21 +235,45 @@ impl Emulator {
         return_to: u64,
         layout: &TypedCallLayout,
     ) -> Result<()> {
+        let bytes: Result<Vec<_>> = args
+            .iter()
+            .map(|arg| {
+                ensure!(
+                    AbiValue::new(arg.ty, arg.bits).is_some(),
+                    "argument bits exceed declared ABI width"
+                );
+                AbiBytes::new(arg.ty, arg.bits.to_le_bytes()[..arg.ty.bytes()].to_vec())
+                    .context("invalid scalar ABI value")
+            })
+            .collect();
+        self.write_byte_frame(&bytes?, return_to, layout)
+    }
+
+    /// Set a fixed-prototype call from exact-width bytes. The supplied entry
+    /// SP must meet the full alignment in typed_byte_call_layout.
+    pub fn set_typed_byte_call_frame(&mut self, args: &[AbiBytes], return_to: u64) -> Result<()> {
+        let types: Vec<_> = args.iter().map(AbiBytes::ty).collect();
+        let layout = self.typed_byte_call_layout(&types)?;
+        self.write_byte_frame(args, return_to, &layout)
+    }
+
+    fn write_byte_frame(
+        &mut self,
+        args: &[AbiBytes],
+        return_to: u64,
+        layout: &TypedCallLayout,
+    ) -> Result<()> {
         let sp = self.read_register_u64(self.arch.sp_reg)?;
         ensure!(
-            sp % 16 == layout.entry_sp_mod16,
+            sp % layout.entry_sp_alignment == layout.entry_sp_remainder(),
             "misaligned typed call entry SP"
         );
         sp.checked_add(layout.stack_bytes)
             .context("typed call frame overflows address space")?;
-        for (&arg, &loc) in args.iter().zip(&layout.arguments) {
-            ensure!(
-                AbiValue::new(arg.ty, arg.bits).is_some(),
-                "argument bits exceed declared ABI width"
-            );
+        for (arg, &loc) in args.iter().zip(&layout.arguments) {
             match loc {
                 ArgumentLocation::Direct(loc) => {
-                    self.typed_location(loc, arg.ty.bytes(), sp)?;
+                    self.typed_location(loc, arg.bytes().len(), sp)?;
                 }
                 ArgumentLocation::Indirect { pointer, .. } => {
                     self.typed_location(pointer, 8, sp)?;
@@ -237,27 +281,78 @@ impl Emulator {
             }
         }
         self.set_call_frame(&[], return_to)?;
-        for (&arg, &loc) in args.iter().zip(&layout.arguments) {
-            match loc {
-                ArgumentLocation::Direct(loc) => self.write_typed_location(loc, arg, sp)?,
-                ArgumentLocation::Indirect {
+        for (arg, &loc) in args.iter().zip(&layout.arguments) {
+            let destination = match loc {
+                ArgumentLocation::Direct(loc) => loc,
+                ArgumentLocation::Indirect { copy_offset, .. } => AbiLocation::Stack(copy_offset),
+            };
+            let (space, offset) = self.typed_location(destination, arg.bytes().len(), sp)?;
+            self.state.write_space(space, offset, arg.bytes())?;
+            if let ArgumentLocation::Indirect {
+                pointer,
+                copy_offset,
+            } = loc
+            {
+                self.write_typed_location(
                     pointer,
-                    copy_offset,
-                } => {
-                    self.write_typed_location(AbiLocation::Stack(copy_offset), arg, sp)?;
-                    let address = sp + copy_offset;
-                    self.write_typed_location(
-                        pointer,
-                        AbiValue {
-                            ty: AbiType::I64,
-                            bits: address.into(),
-                        },
-                        sp,
-                    )?;
-                }
+                    AbiValue {
+                        ty: AbiType::I64,
+                        bits: (sp + copy_offset).into(),
+                    },
+                    sp,
+                )?;
             }
         }
         Ok(())
+    }
+
+    /// Read fixed-prototype arguments without truncating wide vector values.
+    pub fn read_typed_byte_args(&mut self, types: &[AbiType]) -> Result<Vec<AbiBytes>> {
+        let layout = self.typed_byte_call_layout(types)?;
+        let sp = self.read_register_u64(self.arch.sp_reg)?;
+        ensure!(
+            sp % layout.entry_sp_alignment == layout.entry_sp_remainder(),
+            "misaligned typed call entry SP"
+        );
+        types
+            .iter()
+            .zip(layout.arguments)
+            .map(|(&ty, loc)| {
+                let (loc, base) = match loc {
+                    ArgumentLocation::Direct(loc) => (loc, sp),
+                    ArgumentLocation::Indirect { pointer, .. } => {
+                        let address =
+                            self.read_typed_location(pointer, AbiType::I64, sp)?.bits as u64;
+                        ensure!(
+                            address % 16 == 0,
+                            "misaligned Win64 indirect vector argument"
+                        );
+                        (AbiLocation::Stack(0), address)
+                    }
+                };
+                let (space, offset) = self.typed_location(loc, ty.bytes(), base)?;
+                AbiBytes::new(ty, self.state.read_space(space, offset, ty.bytes())?)
+                    .context("invalid byte ABI value")
+            })
+            .collect()
+    }
+
+    /// Read/write fixed-prototype return carriers at their complete width.
+    pub fn read_typed_byte_return(&mut self, ty: AbiType) -> Result<AbiBytes> {
+        self.typed_byte_call_layout(&[ty])?;
+        let loc = self.typed_abi()?.return_location(self.arch.cc.as_ref(), ty);
+        let (space, offset) = self.typed_location(loc, ty.bytes(), 0)?;
+        AbiBytes::new(ty, self.state.read_space(space, offset, ty.bytes())?)
+            .context("invalid byte ABI return")
+    }
+
+    pub fn write_typed_byte_return(&mut self, value: &AbiBytes) -> Result<()> {
+        self.typed_byte_call_layout(&[value.ty()])?;
+        let loc = self
+            .typed_abi()?
+            .return_location(self.arch.cc.as_ref(), value.ty());
+        let (space, offset) = self.typed_location(loc, value.bytes().len(), 0)?;
+        self.state.write_space(space, offset, value.bytes())
     }
 
     /// Observe fixed-prototype arguments at callee entry, using the actual

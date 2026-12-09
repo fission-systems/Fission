@@ -731,3 +731,44 @@ fn aapcs64_saved_vector_slice_excludes_volatile_upper_half() {
         ["q8"]
     );
 }
+
+#[test]
+fn sysv_wide_vector_spills_require_full_entry_alignment_and_round_trip() {
+    use fission_emulator::arch::{
+        SysV64Cc, Win64Cc,
+        typed_abi::{AbiBytes, AbiType},
+    };
+    let mut emu = x64_machine(&[0xc3], 16);
+    emu.arch.cc = Box::new(SysV64Cc);
+    let mut types = vec![AbiType::Vector512; 9];
+    types.push(AbiType::Vector256);
+    let args = types
+        .iter()
+        .enumerate()
+        .map(|(n, &ty)| {
+            AbiBytes::new(
+                ty,
+                (0..ty.bytes())
+                    .map(|i| (n as u8).wrapping_mul(17) ^ i as u8)
+                    .collect(),
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let layout = emu.typed_byte_call_layout(&types).unwrap();
+    assert_eq!(layout.entry_sp_alignment, 64);
+    let sp = ((emu.read_register_u64("rsp").unwrap() - 512) & !63) + 56;
+    emu.write_register_u64("rsp", sp - 16).unwrap();
+    assert!(emu.set_typed_byte_call_frame(&args, 0).is_err());
+    emu.write_register_u64("rsp", sp).unwrap();
+    emu.set_typed_byte_call_frame(&args, 0).unwrap();
+    assert_eq!(emu.read_typed_byte_args(&types).unwrap(), args);
+    emu.write_typed_byte_return(&args[8]).unwrap();
+    assert_eq!(
+        emu.read_typed_byte_return(AbiType::Vector512).unwrap(),
+        args[8]
+    );
+    assert!(emu.read_typed_return(AbiType::Vector512).is_err());
+    emu.arch.cc = Box::new(Win64Cc);
+    assert!(emu.typed_byte_call_layout(&types).is_err());
+}
