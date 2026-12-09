@@ -1,3 +1,6 @@
+use super::calls::call_recovery::is_callee_saved_register;
+use super::calls::callee_return_stack_delta;
+use super::memory::signed_const_displacement;
 use super::*;
 use crate::midend::cspec::RegisterNamer;
 use std::collections::VecDeque;
@@ -66,38 +69,22 @@ fn const_address(vn: &Varnode) -> u64 {
     }
 }
 
+///
+/// With `stack_pointer_walk_gated` ([`unproven_call_pop_reaches_stack_pointer`])
+/// the entry block's table is the old reading, which counts only the stack
+/// pointer's moves down and has every callee pop nothing beyond its return
+/// address; otherwise it is the walk's ([`BlockStackWalker`]).
 pub(super) fn infer_entry_stack_layout(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
     type_context: Option<&PreviewTypeContext>,
+    stack_pointer_walk_gated: bool,
 ) -> (i64, bool, i64, HashMap<LoweringSite, i64>) {
     let Some(entry) = pcode.blocks.first() else {
         return (0, false, 0, HashMap::default());
     };
 
-    // Per-op-site cumulative `rsp_delta` (bytes subtracted from entry-rsp,
-    // negative once anything has pushed/subtracted), recorded at the START
-    // of every entry-block op -- i.e. reflecting every *prior* op's effect
-    // but not this op's own. This is the value the bare RSP register-space
-    // varnode actually holds if read as an operand at that exact op (e.g.
-    // a `push reg`'s `Store` half, which reads `rsp` *after* that same
-    // push's own `IntSub` already ran, since the two ops share this loop's
-    // ordinary forward iteration order).
-    //
-    // Exists to fix a real collapse bug: `resolve_stack_address_inner`'s
-    // register-space branch previously returned a single hardcoded
-    // `(StackBase::Rsp, 0)` for *every* occurrence of the bare RSP varnode,
-    // since p-code doesn't SSA-rename registers -- so a `push r14; push
-    // r13; push r12; push rbp; push rbx` sequence (5 distinct `Store`s, all
-    // through the same unchanged `VarnodeKey`) resolved to the exact same
-    // stack-slot offset 5 times, and `ensure_stack_slot_binding` (keyed by
-    // resolved offset) silently reused one local for all 5, losing 4 of the
-    // 5 stores. Consumed by `resolve_stack_address_inner` via
-    // `self.current_lowering_site` -- a lookup miss (any op site outside
-    // the scanned entry-block prologue range, i.e. essentially every access
-    // *after* the prologue) falls back to the prior static `0` behavior
-    // unchanged, so straight-line/simple functions are unaffected.
-    let mut rsp_prologue_delta_table: HashMap<LoweringSite, i64> = HashMap::default();
+    let probe_calls = alloca_probe_call_addresses(pcode, options, type_context);
 
     let mut frame_pointer_established = false;
     let mut frame_pointer_bias = 0_i64;
@@ -119,81 +106,6 @@ pub(super) fn infer_entry_stack_layout(
     let mut rsp_delta = 0_i64;
     let mut known_consts: HashMap<VarnodeKey, i64> = HashMap::default();
 
-    // Classic MSVC 32-bit `__chkstk`/`__alloca_probe`/`__alloca_probe_8`/
-    // `__alloca_probe_16`: unlike the Windows/mingw x64 (and mingw x86)
-    // `___chkstk_ms` idiom above (probe-only, caller does an explicit
-    // `sub esp, eax` the `IntSub` tracking above already sees), this
-    // *classic* 32-bit convention has the callee itself adjust `esp` --
-    // there is no visible `sub esp, eax` in the caller's own code at all,
-    // so without this the call is invisible to `rsp_delta` entirely.
-    // Ghidra's own `x86win.cspec` `<callfixup name="alloca_probe">`
-    // (targets `__alloca_probe`/`__alloca_probe_8`/`__alloca_probe_16`/
-    // `__chkstk`) gives the net effect as `ESP = ESP + 4 - EAX` (the `+4`
-    // accounts for this convention's own internal return-address
-    // juggling, not a typo -- taken directly from that definition).
-    // NOT independently verified against real MSVC-produced bytes: no
-    // MSVC toolchain is available to this session, and mingw (both x86
-    // and x86_64) always uses the already-handled `___chkstk_ms`
-    // convention instead, never this one -- ported directly from Ghidra's
-    // own cspec rather than a fixture-verified derivation like every
-    // other rule in this file. Gated to 32-bit only, matching that this
-    // callfixup exists solely in `x86win.cspec`, not `x86-64-win.cspec`.
-    let resolve_call_target_name = |op: &PcodeOp| -> Option<String> {
-        if let Some(name) = options
-            .relocation_names
-            .get(&op.address)
-            .filter(|name| !name.is_empty())
-        {
-            return Some(name.clone());
-        }
-        let target = op.inputs.first()?;
-        if !target.is_constant {
-            return None;
-        }
-        let addr = if target.offset != 0 {
-            target.offset
-        } else if target.constant_val >= 0 {
-            target.constant_val as u64
-        } else {
-            return None;
-        };
-        type_context?
-            .call_target_refs
-            .get(&addr)
-            .map(|r| r.symbol.clone())
-    };
-    // Exact core names only (leading underscores stripped) -- deliberately
-    // *not* a substring match: mingw's `___chkstk_ms` contains `__chkstk`
-    // as a literal substring, which would otherwise also match here and
-    // double-count its effect on top of the `IntSub`-based tracking above
-    // that already handles it correctly (confirmed the hard way: this
-    // exact collision hung a real `i686-w64-mingw32-gcc`-compiled 8KB-
-    // local-array fixture using `___chkstk_ms` until this was tightened
-    // to exact-name matching).
-    //
-    // Sourced from `options.cspec_alloca_probe_targets` -- the real
-    // x86win.cspec `<callfixup name="alloca_probe">` target list, parsed by
-    // `fission-pcode`'s cspec loader -- rather than a hand-transcribed copy
-    // of it, so this automatically tracks whatever that file actually lists.
-    // `FALLBACK_CHKSTK32_TARGETS` only matters when cspec wasn't resolved
-    // (e.g. a synthetic `MlilPreviewOptions`/`NirRenderOptions` built
-    // directly in a unit test, never routed through `apply_spec_overrides`)
-    // -- keeps those tests behavior-identical without needing cspec loading.
-    const FALLBACK_CHKSTK32_TARGETS: &[&str] = &[
-        "chkstk",
-        "alloca_probe",
-        "alloca_probe_8",
-        "alloca_probe_16",
-    ];
-    let chkstk32_targets: Vec<&str> = if options.cspec_alloca_probe_targets.is_empty() {
-        FALLBACK_CHKSTK32_TARGETS.to_vec()
-    } else {
-        options
-            .cspec_alloca_probe_targets
-            .iter()
-            .map(String::as_str)
-            .collect()
-    };
     // `lea rbp, [rsp+K]` for a nonzero compile-time-constant K: MSVC/mingw
     // sometimes position the frame pointer partway into a large frame
     // (rather than at its base, `mov rbp, rsp`'s implicit K=0) so both
@@ -228,15 +140,16 @@ pub(super) fn infer_entry_stack_layout(
     // The constant the previous op stored, and its width: for a call that
     // pushes its return address, the address and size of the pushed word.
     let mut pushed_return_address: Option<(u64, i64)> = None;
+    // The old reading of the stack pointer at each op, `rsp_delta` before it.
+    let mut unwalked_deltas: HashMap<LoweringSite, i64> = HashMap::default();
     for (op_idx, op) in entry.ops.iter().enumerate() {
-        rsp_prologue_delta_table.insert(
+        unwalked_deltas.insert(
             LoweringSite {
                 block_idx: 0,
                 op_idx,
             },
             rsp_delta,
         );
-
         if matches!(op.opcode, PcodeOpcode::Copy)
             && let (Some(output), Some(input)) = (op.output.as_ref(), op.inputs.first())
         {
@@ -300,8 +213,7 @@ pub(super) fn infer_entry_stack_layout(
             // instruction names.
             let probe_size = (!options.is_64bit
                 && matches!(op.opcode, PcodeOpcode::Call)
-                && resolve_call_target_name(op)
-                    .is_some_and(|name| chkstk32_targets.contains(&name.trim_start_matches('_'))))
+                && probe_calls.contains(&op.address))
             .then(|| {
                 let eax = Varnode {
                     space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
@@ -379,12 +291,420 @@ pub(super) fn infer_entry_stack_layout(
     let (frame_size, pcode_frame_pointer) =
         scan_prologue_from_pcode(&entry.ops, &register_namer, pointer_size);
     frame_pointer_established |= pcode_frame_pointer;
+
+    // The stack pointer each entry-block op reads, from entry-rsp: what the
+    // bare stack-pointer varnode holds there, since p-code does not rename
+    // registers. Without it a `push r14; push r13; push r12` chain's stores
+    // all resolved to one slot, and `ensure_stack_slot_binding` (keyed by
+    // offset) kept one local for all of them.
+    //
+    // This walked the block on its own and counted only subtractions, so
+    // every call left its return-address push behind and every `add esp` or
+    // `pop` went unseen: past the first call, `[esp+k]` named a slot four
+    // bytes per call too low, and a load after `push ebx; ...; pop ebx` read
+    // a slot nothing had stored to. It now takes the same walk as every
+    // other block, from entry-rsp ([`infer_block_stack_pointer_table`]
+    // starts the rest where this block ends), except in a function where a
+    // call whose pop is not proven reaches a stack-pointer read: there it
+    // keeps the old reading, as every other block does.
+    if stack_pointer_walk_gated {
+        return (
+            frame_size,
+            frame_pointer_established,
+            frame_pointer_bias,
+            unwalked_deltas,
+        );
+    }
+    let mut rsp_prologue_delta_table = HashMap::default();
+    if let Some(walker) = BlockStackWalker::new(
+        pcode,
+        options,
+        type_context,
+        &probe_calls,
+        frame_size,
+        frame_pointer_established.then_some(frame_pointer_bias),
+    ) {
+        for (op_idx, coordinate) in walker.walk(entry, frame_size).at_op.into_iter().enumerate() {
+            if let Some(delta) =
+                coordinate.and_then(|coordinate| coordinate.checked_sub(frame_size))
+            {
+                rsp_prologue_delta_table.insert(
+                    LoweringSite {
+                        block_idx: 0,
+                        op_idx,
+                    },
+                    delta,
+                );
+            }
+        }
+    }
     (
         frame_size,
         frame_pointer_established,
         frame_pointer_bias,
         rsp_prologue_delta_table,
     )
+}
+
+/// Classic MSVC 32-bit `__chkstk`/`__alloca_probe`/`__alloca_probe_8`/
+/// `__alloca_probe_16`: unlike the Windows/mingw x64 (and mingw x86)
+/// `___chkstk_ms` idiom (probe-only, the caller does an explicit `sub esp,
+/// eax` the stack-pointer walk already sees), this *classic* 32-bit
+/// convention has the callee itself adjust `esp` -- there is no visible
+/// `sub esp, eax` in the caller's own code at all, so without this the
+/// call is invisible to the walk entirely.
+/// Ghidra's own `x86win.cspec` `<callfixup name="alloca_probe">`
+/// (targets `__alloca_probe`/`__alloca_probe_8`/`__alloca_probe_16`/
+/// `__chkstk`) gives the net effect as `ESP = ESP + 4 - EAX` (the `+4`
+/// accounts for this convention's own internal return-address
+/// juggling, not a typo -- taken directly from that definition).
+/// NOT independently verified against real MSVC-produced bytes: no
+/// MSVC toolchain is available to this session, and mingw (both x86
+/// and x86_64) always uses the already-handled `___chkstk_ms`
+/// convention instead, never this one -- ported directly from Ghidra's
+/// own cspec rather than a fixture-verified derivation like every
+/// other rule in this file. Gated to 32-bit only, matching that this
+/// callfixup exists solely in `x86win.cspec`, not `x86-64-win.cspec`.
+fn alloca_probe_call_addresses(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+) -> HashSet<u64> {
+    if options.is_64bit {
+        return HashSet::default();
+    }
+    alloca_probe_fixup_call_addresses(pcode, options, type_context)
+}
+
+/// The calls to a target the cspec's `<callfixup name="alloca_probe">`
+/// names, at either width: `x86win.cspec`'s moving probes, and
+/// `x86-64-win.cspec`'s `__chkstk` and `___chkstk_ms`, which only take their
+/// return address back (`RSP = RSP + 8`). The fixup's body is the call's
+/// whole effect, and no body writes a register other than the stack
+/// pointer: the size in `eax` survives the call, for the `sub rsp, rax`
+/// after it.
+fn alloca_probe_fixup_call_addresses(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+) -> HashSet<u64> {
+    let resolve_call_target_name = |op: &PcodeOp| -> Option<String> {
+        if let Some(name) = options
+            .relocation_names
+            .get(&op.address)
+            .filter(|name| !name.is_empty())
+        {
+            return Some(name.clone());
+        }
+        let target = op.inputs.first()?;
+        if !target.is_constant {
+            return None;
+        }
+        let addr = if target.offset != 0 {
+            target.offset
+        } else if target.constant_val >= 0 {
+            target.constant_val as u64
+        } else {
+            return None;
+        };
+        type_context?
+            .call_target_refs
+            .get(&addr)
+            .map(|r| r.symbol.clone())
+    };
+    // Exact core names only (leading underscores stripped) -- deliberately
+    // *not* a substring match: mingw's `___chkstk_ms` contains `__chkstk`
+    // as a literal substring, which would otherwise also match here and
+    // double-count its effect on top of the `IntSub`-based tracking above
+    // that already handles it correctly (confirmed the hard way: this
+    // exact collision hung a real `i686-w64-mingw32-gcc`-compiled 8KB-
+    // local-array fixture using `___chkstk_ms` until this was tightened
+    // to exact-name matching).
+    //
+    // Sourced from `options.cspec_alloca_probe_targets` -- the real
+    // x86win.cspec `<callfixup name="alloca_probe">` target list, parsed by
+    // `fission-pcode`'s cspec loader -- rather than a hand-transcribed copy
+    // of it, so this automatically tracks whatever that file actually lists.
+    // `FALLBACK_CHKSTK32_TARGETS` only matters when cspec wasn't resolved
+    // (e.g. a synthetic `MlilPreviewOptions`/`NirRenderOptions` built
+    // directly in a unit test, never routed through `apply_spec_overrides`)
+    // -- keeps those tests behavior-identical without needing cspec loading.
+    const FALLBACK_CHKSTK32_TARGETS: &[&str] = &[
+        "chkstk",
+        "alloca_probe",
+        "alloca_probe_8",
+        "alloca_probe_16",
+    ];
+    let chkstk32_targets: Vec<&str> = if options.cspec_alloca_probe_targets.is_empty() {
+        FALLBACK_CHKSTK32_TARGETS.to_vec()
+    } else {
+        options
+            .cspec_alloca_probe_targets
+            .iter()
+            .map(String::as_str)
+            .collect()
+    };
+    pcode
+        .blocks
+        .iter()
+        .flat_map(|block| &block.ops)
+        .filter(|op| matches!(op.opcode, PcodeOpcode::Call))
+        .filter(|op| {
+            resolve_call_target_name(op)
+                .is_some_and(|name| chkstk32_targets.contains(&name.trim_start_matches('_')))
+        })
+        .map(|op| op.address)
+        .collect()
+}
+
+/// The register an alloca probe takes its size in.
+fn alloca_probe_size_register() -> Varnode {
+    Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+fn register_name(namer: &RegisterNamer, vn: &Varnode) -> Option<String> {
+    is_register_varnode(vn)
+        .then(|| namer.hw_name_at(vn.offset, vn.size))
+        .flatten()
+}
+
+fn is_stack_pointer(name: Option<&str>) -> bool {
+    matches!(name, Some("esp") | Some("rsp") | Some("sp"))
+}
+
+/// Whether the x86 frame pointer holds this function's frame wherever it is
+/// read: every write to it sets it from the stack pointer (`mov ebp, esp`,
+/// `lea ebp, [esp+k]`) or restores the saved one from the stack top (`pop
+/// ebp`, `leave`). Any other write (`mov ebp, [esp+8]`, `mov ebp, esi`, `add
+/// ebp, 4`) makes it an ordinary register, and `[ebp]` a load through
+/// whatever pointer it holds, not a frame slot. A function that never writes
+/// it keeps reading it as the frame (a split-off cold part reads its
+/// parent's).
+///
+/// Judged per instruction over the def-use inside it, since a `pop` lowers
+/// to a load into a temporary and a copy of that into the register. Only the
+/// conventions whose call pushes a return address (x86) are judged: their
+/// `pop` reads the bare stack top. Elsewhere the answer is `true`, the old
+/// reading.
+///
+/// The fact is whole-function and blind to paths, by choice: one non-frame
+/// write anywhere makes every `[ebp+k]` a load through `ebp`, even in a
+/// frame-pointer function whose other reads see the frame. That output is
+/// raw but never wrong; a slot name on a read that sees another value is.
+/// The precise answer is per read (every write reaching it is a frame
+/// write) and is not attempted here. `enter n, k` with a nesting level `k`
+/// of 2 or more steps `ebp` down past the copied frame pointers before it
+/// sets it, and so reads as a non-frame write; compilers do not emit it.
+pub(super) fn frame_pointer_holds_frame(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> bool {
+    if !options.calling_convention.call_pushes_return_address() {
+        return true;
+    }
+    let namer = RegisterNamer::from_options(options);
+    let named = |vn: &Varnode| register_name(&namer, vn);
+    let is_frame_pointer = |vn: &Varnode| {
+        named(vn).is_some_and(|name| matches!(name.as_str(), "rbp" | "ebp" | "bp" | "bpl"))
+    };
+    let is_bare_stack_pointer = |vn: &Varnode| is_stack_pointer(named(vn).as_deref());
+    // A value the stack pointer gives the frame pointer: the pointer itself,
+    // the pointer moved by a constant, or the word a `pop` takes off the
+    // stack top. A load from the stack top that leaves the stack pointer
+    // where it was (`mov ebp, [esp]`) reads a word the function may have
+    // put there itself, and is a write like any other.
+    let from_stack_pointer = |block: &crate::pcode::PcodeBasicBlock, op_idx: usize| {
+        let op = &block.ops[op_idx];
+        match op.opcode {
+            PcodeOpcode::Copy => op.inputs.first().is_some_and(is_bare_stack_pointer),
+            PcodeOpcode::IntAdd
+            | PcodeOpcode::IntSub
+            | PcodeOpcode::PtrAdd
+            | PcodeOpcode::PtrSub => {
+                op.inputs.first().is_some_and(is_bare_stack_pointer)
+                    && op.inputs.get(1).is_some_and(|amount| amount.is_constant)
+            }
+            PcodeOpcode::Load => {
+                op.inputs.get(1).is_some_and(is_bare_stack_pointer)
+                    && block.ops.iter().any(|other| {
+                        other.address == op.address
+                            && other.opcode == PcodeOpcode::IntAdd
+                            && other.output.as_ref().is_some_and(is_bare_stack_pointer)
+                            && other.inputs.first().is_some_and(is_bare_stack_pointer)
+                            && other
+                                .inputs
+                                .get(1)
+                                .is_some_and(|amount| amount.is_constant && amount.constant_val > 0)
+                    })
+            }
+            _ => false,
+        }
+    };
+    pcode.blocks.iter().all(|block| {
+        block.ops.iter().enumerate().all(|(op_idx, op)| {
+            if !op.output.as_ref().is_some_and(is_frame_pointer) {
+                return true;
+            }
+            if from_stack_pointer(block, op_idx) {
+                return true;
+            }
+            // `pop ebp`: the load lands in a temporary this instruction
+            // computed just before, and a copy moves it into the register.
+            let (PcodeOpcode::Copy, Some(source)) = (op.opcode, op.inputs.first()) else {
+                return false;
+            };
+            (0..op_idx)
+                .rev()
+                .take_while(|&earlier| block.ops[earlier].address == op.address)
+                .find(|&earlier| {
+                    block.ops[earlier].output.as_ref().is_some_and(|output| {
+                        output.space_id == source.space_id
+                            && output.offset == source.offset
+                            && output.size == source.size
+                    })
+                })
+                .is_some_and(|definition| {
+                    !is_register_varnode(source) && from_stack_pointer(block, definition)
+                })
+        })
+    })
+}
+
+/// What one source instruction does to the stack pointer as a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CallStackEffect {
+    /// Nothing beyond the instruction's own ops: they already moved the
+    /// stack pointer as far as it goes. A plain instruction, or `call next`
+    /// (the get-pc idiom), whose pushed word nothing returns to pop.
+    None,
+    /// A call whose only stack write is its own return-address push, which
+    /// the callee's return takes back. `callee_may_pop` says the ABI lets the
+    /// callee also release its stack arguments (`ret n`), so the pointer
+    /// after the call is the incoming one plus up to the bytes pushed for it.
+    ReturnAddress { callee_may_pop: bool },
+}
+
+/// Classify the stack effect encoded for one source CALL instruction, or
+/// `None` when the p-code shows a stack-changing call whose effect is not
+/// recognised here.
+fn call_instruction_stack_effect(
+    instruction_ops: &[PcodeOp],
+    namer: &RegisterNamer,
+    options: &MlilPreviewOptions,
+) -> Option<CallStackEffect> {
+    let call_count = instruction_ops
+        .iter()
+        .filter(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))
+        .count();
+    let has_other_call = instruction_ops
+        .iter()
+        .any(|op| matches!(op.opcode, PcodeOpcode::CallOther));
+    let stack_pointer_writes = instruction_ops
+        .iter()
+        .filter(|op| {
+            op.output.as_ref().is_some_and(|output| {
+                register_name(namer, output)
+                    .as_deref()
+                    .is_some_and(|name| is_stack_pointer(Some(name)))
+            })
+        })
+        .count();
+    if call_count == 0 && !has_other_call || stack_pointer_writes == 0 {
+        return Some(CallStackEffect::None);
+    }
+    if call_count != 1 || has_other_call || stack_pointer_writes != 1 {
+        return None;
+    }
+
+    let pointer_size = i64::from(options.pointer_size);
+    let return_address_pushes = instruction_ops
+        .iter()
+        .filter(|op| {
+            matches!(op.opcode, PcodeOpcode::IntSub)
+                && op.output.as_ref().is_some_and(|output| {
+                    output.size == options.pointer_size
+                        && register_name(namer, output)
+                            .as_deref()
+                            .is_some_and(|name| is_stack_pointer(Some(name)))
+                })
+                && op.inputs.first().is_some_and(|input| {
+                    input.size == options.pointer_size
+                        && register_name(namer, input)
+                            .as_deref()
+                            .is_some_and(|name| is_stack_pointer(Some(name)))
+                })
+                && op
+                    .inputs
+                    .get(1)
+                    .and_then(const_offset)
+                    .is_some_and(|amount| amount == pointer_size)
+        })
+        .count();
+    let return_address_stores = instruction_ops
+        .iter()
+        .filter(|op| {
+            if !matches!(op.opcode, PcodeOpcode::Store) || op.inputs.len() < 3 {
+                return false;
+            }
+            let pointer = &op.inputs[1];
+            let value = &op.inputs[2];
+            pointer.size == options.pointer_size
+                && register_name(namer, pointer)
+                    .as_deref()
+                    .is_some_and(|name| is_stack_pointer(Some(name)))
+                && value.is_constant
+                && {
+                    let return_address = value.offset;
+                    return_address > op.address
+                        && op
+                            .address
+                            .checked_add(15)
+                            .is_some_and(|limit| return_address <= limit)
+                }
+        })
+        .count();
+
+    if return_address_pushes != 1 || return_address_stores != 1 {
+        return None;
+    }
+
+    // `call next` (the get-pc idiom) targets the very address it pushed, so
+    // nothing `ret`s to pop that word: it stays on the stack.
+    let pushed_return_address = instruction_ops
+        .iter()
+        .find(|op| {
+            op.opcode == PcodeOpcode::Store && op.inputs.last().is_some_and(|v| v.is_constant)
+        })
+        .and_then(|op| op.inputs.last().map(const_address));
+    let call_target = instruction_ops
+        .iter()
+        .find(|op| matches!(op.opcode, PcodeOpcode::Call))
+        .and_then(|op| op.inputs.first())
+        .map(const_address);
+    if pushed_return_address.is_some() && pushed_return_address == call_target {
+        return Some(CallStackEffect::None);
+    }
+
+    // X64 Windows and System V both return with the caller's stack
+    // pointer restored. For 32-bit or other ABIs, the callee may clean
+    // arguments as part of RET; without a typed call-site cleanup fact,
+    // that part of the post-call coordinate is not known here.
+    let caller_clean = options.is_64bit
+        && options.pointer_size == 8
+        && matches!(
+            options.calling_convention,
+            crate::midend::support::CallingConvention::WindowsX64
+                | crate::midend::support::CallingConvention::SystemVAmd64
+        );
+    Some(CallStackEffect::ReturnAddress {
+        callee_may_pop: !caller_clean,
+    })
 }
 
 /// Propagate the run-time stack pointer's byte coordinate from the entry of a
@@ -425,16 +745,6 @@ pub(super) fn infer_frame_relative_rsp_offsets(
             (OffsetState::Unknown, _) | (_, OffsetState::Unknown) => OffsetState::Unknown,
             _ => OffsetState::Unknown,
         }
-    }
-
-    fn register_name(namer: &RegisterNamer, vn: &Varnode) -> Option<String> {
-        is_register_varnode(vn)
-            .then(|| namer.hw_name_at(vn.offset, vn.size))
-            .flatten()
-    }
-
-    fn is_stack_pointer(name: Option<&str>) -> bool {
-        matches!(name, Some("esp") | Some("rsp") | Some("sp"))
     }
 
     fn is_frame_pointer(name: Option<&str>) -> bool {
@@ -503,106 +813,19 @@ pub(super) fn infer_frame_relative_rsp_offsets(
         }
     }
 
-    /// Classify the stack effect encoded for one source CALL instruction.
-    /// `Some(true)` means the same-instruction stack write is the return
-    /// address push of a call on a caller-clean ABI, so RSP returns to the
-    /// instruction's incoming coordinate after the call. `Some(false)` means
-    /// the instruction does not change RSP. `None` means the p-code shows a
-    /// stack-changing call whose post-call effect is not proven here.
+    /// `Some(true)` when RSP returns to the instruction's incoming
+    /// coordinate after it (a caller-clean call), `Some(false)` when the
+    /// instruction does not change RSP, `None` when its post-call effect is
+    /// not proven here.
     fn caller_clean_call_stack_effect(
         instruction_ops: &[PcodeOp],
         namer: &RegisterNamer,
         options: &MlilPreviewOptions,
     ) -> Option<bool> {
-        let call_count = instruction_ops
-            .iter()
-            .filter(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))
-            .count();
-        let has_other_call = instruction_ops
-            .iter()
-            .any(|op| matches!(op.opcode, PcodeOpcode::CallOther));
-        let stack_pointer_writes = instruction_ops
-            .iter()
-            .filter(|op| {
-                op.output.as_ref().is_some_and(|output| {
-                    register_name(namer, output)
-                        .as_deref()
-                        .is_some_and(|name| is_stack_pointer(Some(name)))
-                })
-            })
-            .count();
-        if call_count == 0 && !has_other_call || stack_pointer_writes == 0 {
-            return Some(false);
+        match call_instruction_stack_effect(instruction_ops, namer, options)? {
+            CallStackEffect::None => Some(false),
+            CallStackEffect::ReturnAddress { callee_may_pop } => (!callee_may_pop).then_some(true),
         }
-        if call_count != 1 || has_other_call || stack_pointer_writes != 1 {
-            return None;
-        }
-
-        let pointer_size = i64::from(options.pointer_size);
-        let return_address_pushes = instruction_ops
-            .iter()
-            .filter(|op| {
-                matches!(op.opcode, PcodeOpcode::IntSub)
-                    && op.output.as_ref().is_some_and(|output| {
-                        output.size == options.pointer_size
-                            && register_name(namer, output)
-                                .as_deref()
-                                .is_some_and(|name| is_stack_pointer(Some(name)))
-                    })
-                    && op.inputs.first().is_some_and(|input| {
-                        input.size == options.pointer_size
-                            && register_name(namer, input)
-                                .as_deref()
-                                .is_some_and(|name| is_stack_pointer(Some(name)))
-                    })
-                    && op
-                        .inputs
-                        .get(1)
-                        .and_then(const_offset)
-                        .is_some_and(|amount| amount == pointer_size)
-            })
-            .count();
-        let return_address_stores = instruction_ops
-            .iter()
-            .filter(|op| {
-                if !matches!(op.opcode, PcodeOpcode::Store) || op.inputs.len() < 3 {
-                    return false;
-                }
-                let pointer = &op.inputs[1];
-                let value = &op.inputs[2];
-                pointer.size == options.pointer_size
-                    && register_name(namer, pointer)
-                        .as_deref()
-                        .is_some_and(|name| is_stack_pointer(Some(name)))
-                    && value.is_constant
-                    && {
-                        let return_address = value.offset;
-                        return_address > op.address
-                            && op
-                                .address
-                                .checked_add(15)
-                                .is_some_and(|limit| return_address <= limit)
-                    }
-            })
-            .count();
-
-        if return_address_pushes != 1 || return_address_stores != 1 {
-            return None;
-        }
-
-        // X64 Windows and System V both return with the caller's stack
-        // pointer restored. For 32-bit or other ABIs, the callee may clean
-        // arguments as part of RET; without a typed call-site cleanup fact,
-        // the post-call coordinate is unknown and this frame map must fail
-        // closed.
-        (options.is_64bit
-            && options.pointer_size == 8
-            && matches!(
-                options.calling_convention,
-                crate::midend::support::CallingConvention::WindowsX64
-                    | crate::midend::support::CallingConvention::SystemVAmd64
-            ))
-        .then_some(true)
     }
 
     if pcode.blocks.is_empty()
@@ -728,6 +951,669 @@ pub(super) fn infer_frame_relative_rsp_offsets(
     Some(offsets)
 }
 
+/// [`infer_block_stack_pointer_table`]'s coordinates alone.
+#[cfg(test)]
+pub(super) fn infer_block_stack_pointer_deltas(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+    successors: &[Vec<usize>],
+    stack_frame_size: i64,
+    frame_pointer_bias: Option<i64>,
+) -> HashMap<LoweringSite, i64> {
+    infer_block_stack_pointer_table(
+        pcode,
+        options,
+        type_context,
+        successors,
+        stack_frame_size,
+        frame_pointer_bias,
+        unproven_call_pop_reaches_stack_pointer(pcode, options, type_context, successors),
+    )
+    .deltas
+}
+
+/// The block stack-pointer walk's result: the coordinates, and the blocks
+/// that have no one coordinate because two of their predecessors disagree.
+#[derive(Default)]
+pub(super) struct BlockStackPointerTable {
+    /// See [`infer_block_stack_pointer_table`]: every coordinate the walk
+    /// proves past the entry block (the prologue table holds the entry
+    /// block's).
+    pub(super) deltas: HashMap<LoweringSite, i64>,
+    /// Blocks two predecessors reach with the stack pointer proven at
+    /// different depths, and every block one of those reaches before the
+    /// stack pointer is known again: a site there has no one coordinate,
+    /// and the block's start is not one of them. A block unproven for
+    /// another reason (an `esp` write the walk does not read) is not here.
+    pub(super) join_conflicts: HashSet<usize>,
+    /// Whether the walk lost the stack pointer at an op it does not read
+    /// (`sub esp, edx`, `mov esp, [ebp-k]`) in any block, the entry block
+    /// included, and an op after it reads the stack pointer. The table is then empty, and the
+    /// function keeps the old reading everywhere, as a gated one does.
+    pub(super) lost_before_a_read: bool,
+}
+
+/// Whether a call whose pop is not proven reaches a read of the stack
+/// pointer: some op past the call reads it, in the call's block or in a
+/// block the call's block reaches. A function where one does keeps the old
+/// reading of the stack pointer everywhere
+/// ([`infer_block_stack_pointer_table`]).
+///
+/// A call's pop -- the bytes its callee releases beyond the return address
+/// -- is proven only by the callee's own analysed body
+/// (`callee_return_stack_delta`), or by a convention whose callee releases
+/// nothing (x86-64). An import, an indirect target or a body not decoded
+/// pops what the cspec's default prototype says only by default: under
+/// `x86gcc.cspec` the return address alone, yet an i386 SysV callee
+/// returning an aggregate in memory pops its hidden pointer too (`div`
+/// through the PLT ends in `ret 4`). Nothing in the caller's own code proves
+/// it either way: a release after the call can be the arguments', a pad's,
+/// or a later call's, and GCC keeps the stack pointer where the callee left
+/// it across a branch. Read wrong, every slot past the call moves, and the
+/// walk names a slot written before the call and read after it two ways.
+/// So past such a call the walk stops, and a site after it would take the
+/// old reading while one before it took the walk's: the same slot two names.
+/// The whole function keeps the old reading instead. A call whose effect on
+/// the stack pointer is not recognised at all counts the same; an alloca
+/// probe moves it by the cspec's own call fixup and does not count.
+pub(super) fn unproven_call_pop_reaches_stack_pointer(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+    successors: &[Vec<usize>],
+) -> bool {
+    if !options.calling_convention.call_pushes_return_address()
+        || successors.len() != pcode.blocks.len()
+    {
+        return false;
+    }
+    let probe_calls = alloca_probe_call_addresses(pcode, options, type_context);
+    let Some(walker) = BlockStackWalker::new(pcode, options, type_context, &probe_calls, 0, None)
+    else {
+        return false;
+    };
+    // The blocks from which a read of the stack pointer is reachable,
+    // themselves included.
+    let mut reaches_read: Vec<bool> = pcode
+        .blocks
+        .iter()
+        .map(|block| block.ops.iter().any(|op| walker.reads_stack_pointer(op)))
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for block_idx in 0..pcode.blocks.len() {
+            if !reaches_read[block_idx]
+                && successors[block_idx]
+                    .iter()
+                    .any(|&successor| reaches_read.get(successor).copied().unwrap_or(false))
+            {
+                reaches_read[block_idx] = true;
+                changed = true;
+            }
+        }
+    }
+    pcode.blocks.iter().enumerate().any(|(block_idx, block)| {
+        let mut first = 0;
+        while first < block.ops.len() {
+            let address = block.ops[first].address;
+            let end = first
+                + block.ops[first..]
+                    .iter()
+                    .take_while(|op| op.address == address)
+                    .count();
+            let instruction = &block.ops[first..end];
+            first = end;
+            if !instruction
+                .iter()
+                .any(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))
+                || probe_calls.contains(&address)
+            {
+                continue;
+            }
+            let proven = match call_instruction_stack_effect(instruction, &walker.namer, options) {
+                Some(CallStackEffect::None) => true,
+                Some(CallStackEffect::ReturnAddress { callee_may_pop }) => walker
+                    .callee_released_bytes(instruction, callee_may_pop)
+                    .is_some(),
+                None => false,
+            };
+            if proven {
+                continue;
+            }
+            if block.ops[end..]
+                .iter()
+                .any(|op| walker.reads_stack_pointer(op))
+                || successors[block_idx]
+                    .iter()
+                    .any(|&successor| reaches_read.get(successor).copied().unwrap_or(false))
+            {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+/// The stack pointer's coordinate -- bytes above the post-prologue depth --
+/// at each op of every block past the entry block where it is proven; the
+/// coordinate an op reads, as for the prologue table.
+///
+/// Stack accesses past the entry block used to be named as if the stack
+/// pointer stood at its post-prologue depth when the block began, and held
+/// still inside it. Neither holds: a `push` moves it, so after one push
+/// `[esp+8]` is the slot that was `[esp+4]` before it, and an optimizing
+/// compiler lets arguments accumulate across a branch.
+///
+/// The block's starting coordinate is the one its predecessors hand on:
+/// every block is walked ([`BlockStackWalker`]) from where the entry block
+/// ends, over the CFG, and a block whose predecessors disagree or lose the
+/// stack pointer starts unproven. A site missing from the table has an
+/// unproven coordinate and keeps the old reading.
+///
+/// A call's return-address push comes back at the callee's return; what the
+/// callee releases beyond it is read only where proven
+/// ([`unproven_call_pop_reaches_stack_pointer`]). In a function where a call
+/// whose pop is not proven reaches a stack-pointer read
+/// (`stack_pointer_walk_gated`, computed once by the caller) the table is
+/// empty, and every site keeps the old reading; so it is where the walk loses
+/// the stack pointer before a read in any block
+/// ([`BlockStackPointerTable::lost_before_a_read`]).
+///
+/// The joins whose predecessors disagree, and the blocks past them, are
+/// returned beside the coordinates
+/// ([`BlockStackPointerTable::join_conflicts`]).
+pub(super) fn infer_block_stack_pointer_table(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+    successors: &[Vec<usize>],
+    stack_frame_size: i64,
+    frame_pointer_bias: Option<i64>,
+    stack_pointer_walk_gated: bool,
+) -> BlockStackPointerTable {
+    let mut table = BlockStackPointerTable::default();
+    // The walk models the x86 call (a return-address push the callee's
+    // `ret` takes back) and the x86 entry table beside it. Where that table
+    // is not built the entry block keeps the old reading, and a table for
+    // the blocks after it would name one slot two ways: measured on an
+    // AArch64 binary, where the same `[sp+0x48]` was `local_48` in the entry
+    // block and `local_18` after it.
+    //
+    // A function of one block is walked too: the table past the entry is
+    // empty, but the entry block can lose the stack pointer before a read
+    // (`lost_before_a_read`).
+    if !options.calling_convention.call_pushes_return_address()
+        || pcode.blocks.is_empty()
+        || successors.len() != pcode.blocks.len()
+        || stack_pointer_walk_gated
+    {
+        return table;
+    }
+    let probe_calls = alloca_probe_call_addresses(pcode, options, type_context);
+    let Some(walker) = BlockStackWalker::new(
+        pcode,
+        options,
+        type_context,
+        &probe_calls,
+        stack_frame_size,
+        frame_pointer_bias,
+    ) else {
+        return table;
+    };
+    // Each block's start only moves up this order, so the walk ends:
+    // unreached, at one coordinate, unproven, and in conflict.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Start {
+        Unreached,
+        At(i64),
+        Unproven,
+        Conflict,
+    }
+    let mut start = vec![Start::Unreached; pcode.blocks.len()];
+    start[0] = Start::At(stack_frame_size);
+    let mut worklist = VecDeque::from([0usize]);
+    while let Some(block_idx) = worklist.pop_front() {
+        let Some(block) = pcode.blocks.get(block_idx) else {
+            continue;
+        };
+        // What the block hands on: a block in conflict hands on the
+        // conflict, so its pushes past the join do not take one guessed
+        // coordinate either, unless the block sets the stack pointer again
+        // whatever it began at (`mov esp, ebp`).
+        let exit = match start[block_idx] {
+            Start::At(at) => walker
+                .walk(block, at)
+                .exit
+                .map_or(Start::Unproven, Start::At),
+            Start::Conflict => walker
+                .walk_from_anywhere(block)
+                .exit
+                .map_or(Start::Conflict, Start::At),
+            _ => Start::Unproven,
+        };
+        for &successor in &successors[block_idx] {
+            // The entry block begins at entry-rsp; an edge back to it does
+            // not move that.
+            let Some(slot) = start.get_mut(successor).filter(|_| successor != 0) else {
+                continue;
+            };
+            let joined = match (*slot, exit) {
+                (Start::Conflict, _) | (_, Start::Conflict) => Start::Conflict,
+                (Start::Unreached, flow) => flow,
+                (Start::At(seen), Start::At(at)) if seen == at => Start::At(seen),
+                // Two proven depths: no one coordinate.
+                (Start::At(_), Start::At(_)) => Start::Conflict,
+                _ => Start::Unproven,
+            };
+            if joined != *slot {
+                *slot = joined;
+                worklist.push_back(successor);
+            }
+        }
+    }
+    // A site past a lost stack pointer has no walked coordinate, beside
+    // walked sites before it: `push eax; mov [esp+8], ecx; ...; sub esp,
+    // edx; ...; mov esp, [ebp-0x1c]; mov ecx, [esp+8]` wrote one slot by one
+    // name and read it back by another. Past the entry block the read took
+    // the block's start; in the entry block, whose walked table holds only
+    // proven sites, it took no move at all. A function with such a read, the
+    // entry block included, keeps the old reading everywhere, as one with an
+    // unproven pop does. Filling only the lost sites from the old table
+    // would not do: that table counts only moves down, so a site past a
+    // `pop` or `add esp` would still name its slot apart from the walked
+    // sites before it.
+    let reads_without_coordinate = |block: &crate::pcode::PcodeBasicBlock,
+                                    at_op: &[Option<i64>]| {
+        block.ops.iter().enumerate().any(|(op_idx, op)| {
+            at_op.get(op_idx).copied().flatten().is_none() && walker.reads_stack_pointer(op)
+        })
+    };
+    let lost_before_a_read = pcode
+        .blocks
+        .iter()
+        .enumerate()
+        .any(|(block_idx, block)| match start[block_idx] {
+            Start::At(at) => reads_without_coordinate(block, &walker.walk(block, at).at_op),
+            Start::Unproven => reads_without_coordinate(block, &[]),
+            Start::Unreached | Start::Conflict => false,
+        });
+    if lost_before_a_read {
+        return BlockStackPointerTable {
+            lost_before_a_read,
+            ..BlockStackPointerTable::default()
+        };
+    }
+    for (block_idx, block) in pcode.blocks.iter().enumerate().skip(1) {
+        let walk = match start[block_idx] {
+            Start::At(at) => walker.walk(block, at),
+            Start::Conflict => {
+                table.join_conflicts.insert(block_idx);
+                walker.walk_from_anywhere(block)
+            }
+            _ => continue,
+        };
+        for (op_idx, coordinate) in walk.at_op.into_iter().enumerate() {
+            if let Some(coordinate) = coordinate {
+                table
+                    .deltas
+                    .insert(LoweringSite { block_idx, op_idx }, coordinate);
+            }
+        }
+    }
+    table
+}
+
+/// Walks one block's stack-pointer moves; see
+/// [`infer_block_stack_pointer_table`].
+struct BlockStackWalker<'a> {
+    namer: RegisterNamer,
+    options: &'a MlilPreviewOptions,
+    type_context: Option<&'a PreviewTypeContext>,
+    stack_pointer: u64,
+    /// Calls to an alloca probe, which moves the stack pointer down by the
+    /// size it is handed ([`alloca_probe_call_addresses`]).
+    probe_calls: &'a HashSet<u64>,
+    /// Calls to any stack probe the cspec names, which write no register
+    /// but the stack pointer ([`alloca_probe_fixup_call_addresses`]).
+    register_preserving_calls: HashSet<u64>,
+    /// The frame pointer's coordinate, when the prologue established one and
+    /// nothing past the prologue rewrites it, for `mov esp, ebp`.
+    frame_pointer: Option<i64>,
+}
+
+struct BlockStackWalk {
+    /// The coordinate each op reads, `None` once it is unproven.
+    at_op: Vec<Option<i64>>,
+    /// The coordinate the block ends with, the same way.
+    exit: Option<i64>,
+}
+
+impl<'a> BlockStackWalker<'a> {
+    fn new(
+        pcode: &PcodeFunction,
+        options: &'a MlilPreviewOptions,
+        type_context: Option<&'a PreviewTypeContext>,
+        probe_calls: &'a HashSet<u64>,
+        frame_size: i64,
+        frame_pointer_bias: Option<i64>,
+    ) -> Option<Self> {
+        let stack_pointer = options.cspec_stack_pointer_offset.or_else(|| {
+            options
+                .calling_convention
+                .native_stack_pointer_register_offset(options.is_64bit)
+        })?;
+        let pointer_size = i64::from(options.pointer_size);
+        if pointer_size <= 0 {
+            return None;
+        }
+        let namer = RegisterNamer::from_options(options);
+        // `mov esp, ebp` returns to where the prologue set `ebp` only while
+        // `ebp` still holds it: the same fact that makes `[ebp+k]` a frame
+        // slot ([`frame_pointer_holds_frame`]). Inside one block, a restore
+        // (`pop ebp`, `leave`) ends it for the rest of the block
+        // ([`Self::walk`]).
+        let frame_pointer_rewritten = !frame_pointer_holds_frame(pcode, options);
+        Some(Self {
+            namer,
+            options,
+            type_context,
+            stack_pointer,
+            probe_calls,
+            register_preserving_calls: alloca_probe_fixup_call_addresses(
+                pcode,
+                options,
+                type_context,
+            ),
+            frame_pointer: frame_pointer_bias
+                .filter(|_| !frame_pointer_rewritten)
+                .and_then(|bias| frame_size.checked_add(bias)?.checked_sub(pointer_size)),
+        })
+    }
+
+    /// The coordinates of `block` that do not depend on where it begins:
+    /// those past a move that sets the stack pointer from something the walk
+    /// knows (`mov esp, ebp`), for a block whose start has no one
+    /// coordinate. Read as the ones two walks from different starts agree on.
+    fn walk_from_anywhere(&self, block: &crate::pcode::PcodeBasicBlock) -> BlockStackWalk {
+        // Starts far below any frame, and apart.
+        let low = self.walk(block, -(1 << 40));
+        let high = self.walk(block, -(1 << 41));
+        let agree = |a: Option<i64>, b: Option<i64>| a.filter(|&a| Some(a) == b);
+        BlockStackWalk {
+            at_op: low
+                .at_op
+                .iter()
+                .zip(&high.at_op)
+                .map(|(&a, &b)| agree(a, b))
+                .collect(),
+            exit: agree(low.exit, high.exit),
+        }
+    }
+
+    /// Whether `vn` is any byte of the stack pointer register.
+    fn overlaps_stack_pointer(&self, vn: &Varnode) -> bool {
+        let pointer_size = u64::from(self.options.pointer_size);
+        is_register_varnode(vn)
+            && vn.offset < self.stack_pointer + pointer_size
+            && self.stack_pointer < vn.offset + u64::from(vn.size)
+    }
+
+    /// Whether `op` reads any byte of the stack pointer register.
+    fn reads_stack_pointer(&self, op: &PcodeOp) -> bool {
+        op.inputs
+            .iter()
+            .any(|input| self.overlaps_stack_pointer(input))
+    }
+
+    /// The bytes the callee of the call in `instruction` releases beyond its
+    /// own return address, where proven: by the convention (nothing, where
+    /// the callee may pop nothing) or by the callee's own body.
+    fn callee_released_bytes(&self, instruction: &[PcodeOp], callee_may_pop: bool) -> Option<i64> {
+        if !callee_may_pop {
+            return Some(0);
+        }
+        let call = instruction
+            .iter()
+            .find(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))?;
+        // The delta counts the popped return address too.
+        callee_return_stack_delta(self.type_context, call)?
+            .checked_sub(i64::from(self.options.pointer_size))
+            .filter(|&bytes| bytes >= 0)
+    }
+
+    /// Walk `block` from coordinate `start`. Past a call whose pop is not
+    /// proven the coordinate is lost ([`unproven_call_pop_reaches_stack_pointer`]).
+    fn walk(&self, block: &crate::pcode::PcodeBasicBlock, start: i64) -> BlockStackWalk {
+        let mut at_op = Vec::with_capacity(block.ops.len());
+        // Registers holding a constant (`mov eax, 0x2000`), for a `sub esp,
+        // eax` or an alloca probe's size.
+        let mut known_consts: HashMap<VarnodeKey, i64> = HashMap::default();
+        let mut state = Some(start);
+        // Where `ebp` stands: the function-wide reading at the block's start,
+        // then whatever this block sets it to.
+        let mut frame_pointer = self.frame_pointer;
+        let mut first = 0;
+        while first < block.ops.len() {
+            let address = block.ops[first].address;
+            let end = first
+                + block.ops[first..]
+                    .iter()
+                    .take_while(|op| op.address == address)
+                    .count();
+            let instruction = &block.ops[first..end];
+            let entry = state;
+            let effect = call_instruction_stack_effect(instruction, &self.namer, self.options);
+            let probe_size = self
+                .probe_calls
+                .contains(&address)
+                .then(|| {
+                    known_consts
+                        .get(&VarnodeKey::from(&alloca_probe_size_register()))
+                        .copied()
+                })
+                .flatten();
+            // Temporaries this instruction computed from the stack pointer
+            // (`lea ebp, [esp+8]` adds into one, then copies it).
+            let mut stack_addresses: HashMap<VarnodeKey, i64> = HashMap::default();
+            for op in instruction {
+                // The call op itself reads the stack pointer the callee is
+                // entered with: its return address already pushed.
+                at_op.push(state);
+                let before = state;
+                state = state.and_then(|delta| {
+                    self.transfer(op, delta, frame_pointer, &known_consts, &stack_addresses)
+                });
+                if let Some(output) = op.output.as_ref() {
+                    let set_to = before
+                        .and_then(|delta| self.stack_address_set_by(op, delta, &stack_addresses));
+                    if self.overlaps_frame_pointer(output) {
+                        frame_pointer = set_to.filter(|_| output.size == self.options.pointer_size);
+                    } else if !is_register_varnode(output) {
+                        match set_to {
+                            Some(at) => {
+                                stack_addresses.insert(VarnodeKey::from(output), at);
+                            }
+                            None => {
+                                stack_addresses.remove(&VarnodeKey::from(output));
+                            }
+                        }
+                    }
+                }
+                if let Some(output) = op.output.as_ref() {
+                    let key = VarnodeKey::from(output);
+                    match (
+                        op.opcode,
+                        op.inputs.first().and_then(signed_const_displacement),
+                    ) {
+                        (PcodeOpcode::Copy, Some(value)) => {
+                            known_consts.insert(key, value);
+                        }
+                        _ => {
+                            known_consts.remove(&key);
+                        }
+                    }
+                }
+            }
+            // A call writes the registers it clobbers without saying so in
+            // p-code: its op has no output. `mov eax, 0x10; call f; sub esp,
+            // eax` subtracts what `f` returned, not 0x10. Only the registers
+            // the convention leaves unaffected keep their constant. A stack
+            // probe the cspec names writes none: the size it is handed stays
+            // in `eax` for the `sub rsp, rax` after `__chkstk`.
+            if !self.register_preserving_calls.contains(&address)
+                && instruction
+                    .iter()
+                    .any(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))
+            {
+                known_consts.retain(|key, _| {
+                    let register = Varnode {
+                        space_id: key.space_id,
+                        offset: key.offset,
+                        size: key.size,
+                        is_constant: key.is_constant,
+                        constant_val: key.constant_val,
+                    };
+                    is_callee_saved_register(self.options, &self.namer, &register)
+                });
+            }
+            state = match effect {
+                Some(CallStackEffect::None) => state,
+                Some(CallStackEffect::ReturnAddress { .. })
+                    if self.probe_calls.contains(&address) =>
+                {
+                    // The probe itself moves the stack pointer down by the
+                    // size it was handed (x86win.cspec's `alloca_probe`
+                    // callfixup).
+                    match (entry, probe_size) {
+                        (Some(delta), Some(size)) => delta.checked_sub(size),
+                        _ => None,
+                    }
+                }
+                // The callee's `ret` takes back the return address, and
+                // releases what its pop proves beyond it.
+                Some(CallStackEffect::ReturnAddress { callee_may_pop }) => entry
+                    .zip(self.callee_released_bytes(instruction, callee_may_pop))
+                    .and_then(|(coordinate, released)| coordinate.checked_add(released)),
+                None => None,
+            };
+            first = end;
+        }
+        BlockStackWalk { at_op, exit: state }
+    }
+
+    /// Whether `vn` is any part of the frame pointer register.
+    fn overlaps_frame_pointer(&self, vn: &Varnode) -> bool {
+        is_register_varnode(vn)
+            && register_name(&self.namer, vn)
+                .is_some_and(|name| matches!(name.as_str(), "ebp" | "rbp" | "bp" | "bpl"))
+    }
+
+    /// The stack address `op` computes, given the stack pointer's coordinate
+    /// `delta` before it: the stack pointer itself, or it moved by a
+    /// constant, directly or through a temporary `stack_addresses` holds.
+    /// `None` for anything else (`pop ebp`, `leave`'s reload, `mov ebp,
+    /// eax`).
+    ///
+    /// A constant is read at its own width: the lifter stores `lea esp,
+    /// [esp-0x42c]`'s displacement as the four-byte `0xfffffbd4`, and read as
+    /// unsigned it put the stack pointer four gigabytes above the entry.
+    fn stack_address_set_by(
+        &self,
+        op: &PcodeOp,
+        delta: i64,
+        stack_addresses: &HashMap<VarnodeKey, i64>,
+    ) -> Option<i64> {
+        let pointer_size = self.options.pointer_size;
+        let address_of = |vn: &Varnode| {
+            if is_register_varnode(vn) {
+                (vn.offset == self.stack_pointer && vn.size == pointer_size).then_some(delta)
+            } else {
+                stack_addresses.get(&VarnodeKey::from(vn)).copied()
+            }
+        };
+        match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::Copy, [input]) => address_of(input),
+            (PcodeOpcode::PtrAdd, [base, amount]) => {
+                address_of(base)?.checked_add(signed_const_displacement(amount)?)
+            }
+            // SLEIGH's x86 effective address puts the displacement first:
+            // `lea esp, [esp-0x5c]` and `[esp+0x4c]` lift as `tmp = 0x..a4 +
+            // ESP`. Addition commutes; `PtrAdd`'s operands do not.
+            (PcodeOpcode::IntAdd, [left, right]) => address_of(left)
+                .zip(signed_const_displacement(right))
+                .or_else(|| address_of(right).zip(signed_const_displacement(left)))
+                .and_then(|(address, amount)| address.checked_add(amount)),
+            (PcodeOpcode::IntSub | PcodeOpcode::PtrSub, [base, amount]) => {
+                address_of(base)?.checked_sub(signed_const_displacement(amount)?)
+            }
+            _ => None,
+        }
+    }
+
+    /// The displacement after `op`, given the one before it and where the
+    /// frame pointer stands.
+    fn transfer(
+        &self,
+        op: &PcodeOp,
+        delta: i64,
+        frame_pointer: Option<i64>,
+        known_consts: &HashMap<VarnodeKey, i64>,
+        stack_addresses: &HashMap<VarnodeKey, i64>,
+    ) -> Option<i64> {
+        let pointer_size = self.options.pointer_size;
+        let is_stack_pointer = |vn: &Varnode| {
+            is_register_varnode(vn) && vn.offset == self.stack_pointer && vn.size == pointer_size
+        };
+        let constant = |vn: &Varnode| {
+            signed_const_displacement(vn)
+                .or_else(|| known_consts.get(&VarnodeKey::from(vn)).copied())
+        };
+        let Some(output) = op.output.as_ref() else {
+            return Some(delta);
+        };
+        let overlaps = is_register_varnode(output)
+            && output.offset < self.stack_pointer + u64::from(pointer_size)
+            && self.stack_pointer < output.offset + u64::from(output.size);
+        if !overlaps {
+            return Some(delta);
+        }
+        if !is_stack_pointer(output) {
+            return None;
+        }
+        let is_frame_pointer = |vn: &Varnode| {
+            is_register_varnode(vn)
+                && vn.size == pointer_size
+                && register_name(&self.namer, vn)
+                    .is_some_and(|name| matches!(name.as_str(), "ebp" | "rbp"))
+        };
+        match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::Copy, [input]) if is_stack_pointer(input) => Some(delta),
+            // `mov esp, ebp` (`leave`): back to where the prologue set the
+            // frame pointer.
+            (PcodeOpcode::Copy, [input]) if is_frame_pointer(input) => frame_pointer,
+            // `lea esp, [esp-0x5c]`: the stack pointer set from a temporary
+            // this instruction computed from it (GCC's frame allocation at
+            // `-O1` and up). Unread, every later site of the function was
+            // unproven.
+            (PcodeOpcode::Copy, [input]) if !is_register_varnode(input) => {
+                stack_addresses.get(&VarnodeKey::from(input)).copied()
+            }
+            (PcodeOpcode::IntAdd, [left, right]) if is_stack_pointer(left) => {
+                delta.checked_add(constant(right)?)
+            }
+            (PcodeOpcode::IntAdd, [left, right]) if is_stack_pointer(right) => {
+                delta.checked_add(constant(left)?)
+            }
+            (PcodeOpcode::IntSub, [left, right]) if is_stack_pointer(left) => {
+                delta.checked_sub(constant(right)?)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The frame the entry prologue establishes, read from p-code.
 ///
 /// This used to read `asm_mnemonic` and look for `"PUSH "`, `"SUB RSP,"` and
@@ -847,6 +1733,98 @@ fn parse_signed_asm_immediate(text: &str) -> Option<i64> {
     } else {
         text.parse().ok()
     }
+}
+
+/// `sp = sp ± c`: the signed change `op` makes to the stack pointer, if it
+/// is one (`is_stack_pointer` names the register). SLEIGH's x86 effective
+/// address puts the displacement first (`[esp+0x4c]` lifts as `tmp = 0x4c
+/// + ESP`); addition commutes.
+pub(super) fn stack_pointer_constant_adjustment(
+    op: &PcodeOp,
+    is_stack_pointer: impl Fn(&Varnode) -> bool,
+) -> Option<i64> {
+    if op.inputs.len() != 2 {
+        return None;
+    }
+    let constant = if is_stack_pointer(&op.inputs[0]) {
+        &op.inputs[1]
+    } else if op.opcode == PcodeOpcode::IntAdd && is_stack_pointer(&op.inputs[1]) {
+        &op.inputs[0]
+    } else {
+        return None;
+    };
+    if !constant.is_constant {
+        return None;
+    }
+    let bits = u32::from(constant.size).saturating_mul(8);
+    let raw = constant.constant_val;
+    let value = if (1..64).contains(&bits) {
+        let shift = 64 - bits;
+        (raw << shift) >> shift
+    } else {
+        raw
+    };
+    match op.opcode {
+        PcodeOpcode::IntAdd => Some(value),
+        PcodeOpcode::IntSub => value.checked_neg(),
+        _ => None,
+    }
+}
+
+/// The bytes the caller releases for the call at `call_idx`, read off its
+/// own code, and the op that releases them.
+///
+/// `k` when the first stack-pointer write past that call instruction,
+/// before any call or other control flow, is `add esp, k` with `k > 0`, the
+/// caller cleaning up the arguments it pushed. A `pop` also raises the stack
+/// pointer, but it restores a register as often as it discards an argument,
+/// so it is not counted; a push or `sub esp` is no release. A user-defined
+/// op (`CallOther`) ends the scan: what it does to the stack is not known.
+pub(super) fn x86_caller_cleanup_after(
+    block: &crate::pcode::PcodeBasicBlock,
+    call_idx: usize,
+    is_stack_pointer: impl Fn(&Varnode) -> bool,
+) -> Option<(i64, usize)> {
+    let call = block.ops.get(call_idx)?;
+    let mut first = call_idx + 1;
+    while block
+        .ops
+        .get(first)
+        .is_some_and(|op| op.address == call.address)
+    {
+        first += 1;
+    }
+    while first < block.ops.len() {
+        let address = block.ops[first].address;
+        let end = first
+            + block.ops[first..]
+                .iter()
+                .take_while(|op| op.address == address)
+                .count();
+        let instruction = &block.ops[first..end];
+        first = end;
+        if instruction.iter().any(|op| {
+            op.opcode == PcodeOpcode::CallOther
+                || op.opcode.is_call()
+                || op.opcode.is_control_flow()
+        }) {
+            return None;
+        }
+        let Some(write) = instruction
+            .iter()
+            .position(|op| op.output.as_ref().is_some_and(&is_stack_pointer))
+        else {
+            continue;
+        };
+        let index = end - instruction.len() + write;
+        let adjustment = stack_pointer_constant_adjustment(&block.ops[index], &is_stack_pointer)?;
+        let is_pop = instruction.iter().any(|op| op.opcode == PcodeOpcode::Load);
+        if adjustment <= 0 || is_pop {
+            return None;
+        }
+        return Some((adjustment, index));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1297,7 +2275,8 @@ mod tests {
             op(6, PcodeOpcode::Copy, Some(rbp), vec![lea_temp]),
         ];
 
-        let (_, established, bias, _) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
+        let (_, established, bias, _) =
+            infer_entry_stack_layout(&pcode(ops), &x64_options(), None, false);
         assert!(established);
         let rsp_delta = -(8 + probe_size);
         assert_eq!(bias, rsp_delta + k + 8);
@@ -1320,7 +2299,8 @@ mod tests {
             ),
             op(1, PcodeOpcode::Copy, Some(rbp), vec![rsp]),
         ];
-        let (_, established, bias, _) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
+        let (_, established, bias, _) =
+            infer_entry_stack_layout(&pcode(ops), &x64_options(), None, false);
         assert!(established);
         assert_eq!(bias, 0);
     }
@@ -1337,7 +2317,8 @@ mod tests {
         let rsp = reg(0x20, 8);
         let rbp = reg(0x28, 8);
         let ops = vec![op(0, PcodeOpcode::Copy, Some(rbp), vec![rsp])];
-        let (_, established, bias, _) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
+        let (_, established, bias, _) =
+            infer_entry_stack_layout(&pcode(ops), &x64_options(), None, false);
         assert!(established);
         assert_eq!(bias, 8);
     }
@@ -1431,7 +2412,7 @@ mod tests {
         );
 
         let (_, established, bias, _) =
-            infer_entry_stack_layout(&pcode(ops), &x86_32_options(), Some(&type_context));
+            infer_entry_stack_layout(&pcode(ops), &x86_32_options(), Some(&type_context), false);
         assert!(established);
         // rsp_delta = -4 (push ebp) - 4 (the call's push) + (pointer_size(4)
         // - probe_size) = -4 - probe_size; bias = rsp_delta + pointer_size
@@ -1493,7 +2474,7 @@ mod tests {
                 6,
                 PcodeOpcode::Store,
                 None,
-                vec![imm(3, 8), rsp.clone(), imm(0x1020, 8)],
+                vec![imm(3, 8), rsp.clone(), imm(0x100a, 8)],
             ),
             op(7, PcodeOpcode::CallInd, None, vec![tmp(0x9000, 8)]),
             op(
@@ -1503,7 +2484,16 @@ mod tests {
                 vec![imm(4, 8), rsp],
             ),
         ];
-        let (_, _, _, table) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
+        // A call is one instruction: its push, the return-address store and
+        // the call share an address, as the lifter emits them.
+        let mut ops = ops;
+        for call in [[1, 2, 3], [5, 6, 7]] {
+            let address = ops[call[0]].address;
+            for index in call {
+                ops[index].address = address;
+            }
+        }
+        let (_, _, _, table) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None, false);
         let at = |op_idx| {
             table[&LoweringSite {
                 block_idx: 0,
@@ -1563,7 +2553,7 @@ mod tests {
                 vec![imm(4, 8), rsp],
             ),
         ];
-        let (_, _, _, table) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
+        let (_, _, _, table) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None, false);
         assert_eq!(
             table[&LoweringSite {
                 block_idx: 0,
@@ -1607,7 +2597,7 @@ mod tests {
                 vec![imm(4, 8), rsp],
             ),
         ];
-        let (_, _, _, table) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
+        let (_, _, _, table) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None, false);
         assert_eq!(
             table[&LoweringSite {
                 block_idx: 0,
@@ -1615,5 +2605,860 @@ mod tests {
             }],
             -8
         );
+    }
+
+    /// One x86-32 instruction: every op at `address`.
+    fn at_address(address: u64, mut ops: Vec<PcodeOp>) -> Vec<PcodeOp> {
+        for op in &mut ops {
+            op.address = address;
+        }
+        ops
+    }
+
+    fn esp_move(address: u64, sub: bool, bytes: i64) -> Vec<PcodeOp> {
+        let esp = reg(0x10, 4);
+        at_address(
+            address,
+            vec![op(
+                0,
+                if sub {
+                    PcodeOpcode::IntSub
+                } else {
+                    PcodeOpcode::IntAdd
+                },
+                Some(esp.clone()),
+                vec![esp, imm(bytes, 4)],
+            )],
+        )
+    }
+
+    fn push_eax(address: u64) -> Vec<PcodeOp> {
+        let esp = reg(0x10, 4);
+        at_address(
+            address,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntSub,
+                    Some(esp.clone()),
+                    vec![esp.clone(), imm(4, 4)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![imm(3, 4), esp, reg(0x0, 4)],
+                ),
+            ],
+        )
+    }
+
+    /// `call target`: push of the return address, its store, the call.
+    fn call_to(address: u64, target: u64) -> Vec<PcodeOp> {
+        call_pushing(address, target, address + 5)
+    }
+
+    fn call_pushing(address: u64, target: u64, return_address: u64) -> Vec<PcodeOp> {
+        let esp = reg(0x10, 4);
+        at_address(
+            address,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntSub,
+                    Some(esp.clone()),
+                    vec![esp.clone(), imm(4, 4)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![imm(3, 4), esp, imm(return_address as i64, 4)],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::Call,
+                    None,
+                    vec![Varnode {
+                        space_id: 3,
+                        offset: target,
+                        size: 4,
+                        is_constant: true,
+                        constant_val: target as i64,
+                    }],
+                ),
+            ],
+        )
+    }
+
+    /// A read of the bare stack pointer, to see the coordinate it has there.
+    fn probe(address: u64) -> Vec<PcodeOp> {
+        let esp = reg(0x10, 4);
+        at_address(
+            address,
+            vec![op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(tmp(0x9000, 4)),
+                vec![esp, imm(0, 4)],
+            )],
+        )
+    }
+
+    fn function(blocks: Vec<Vec<PcodeOp>>, successors: &[Vec<usize>]) -> PcodeFunction {
+        PcodeFunction {
+            blocks: blocks
+                .into_iter()
+                .enumerate()
+                .map(|(index, ops)| {
+                    block(
+                        index as u32,
+                        ops,
+                        successors[index].iter().map(|&s| s as u32).collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn coordinate(
+        table: &HashMap<LoweringSite, i64>,
+        block_idx: usize,
+        probe_idx: usize,
+    ) -> Option<i64> {
+        table
+            .get(&LoweringSite {
+                block_idx,
+                op_idx: probe_idx,
+            })
+            .copied()
+    }
+
+    /// An optimizing compiler lets arguments accumulate across a branch: a
+    /// block can begin below the post-prologue depth. `push eax` in block 1
+    /// leaves the stack pointer four down, and block 2 begins there.
+    #[test]
+    fn a_block_starts_where_its_predecessor_left_the_stack_pointer() {
+        let mut block1 = push_eax(0x1100);
+        block1.extend(esp_move(0x1101, true, 0));
+        let func = function(
+            vec![esp_move(0x1000, true, 0x10), block1, probe(0x1200)],
+            &[vec![1], vec![2], vec![]],
+        );
+        let table = infer_block_stack_pointer_deltas(
+            &func,
+            &x86_32_options(),
+            None,
+            &[vec![1], vec![2], vec![]],
+            0x10,
+            None,
+        );
+        assert_eq!(coordinate(&table, 1, 0), Some(0));
+        assert_eq!(coordinate(&table, 2, 0), Some(-4));
+    }
+
+    /// The walk is the x86 one: where the entry table is not built for the
+    /// ISA, a table for the blocks after it would name one slot two ways
+    /// (`[sp+0x48]` as `local_48` in the entry block and `local_18` after it,
+    /// on an AArch64 binary). The same fixture under another convention
+    /// proves nothing.
+    #[test]
+    fn a_non_x86_function_gets_no_block_table() {
+        let mut block1 = push_eax(0x1100);
+        block1.extend(esp_move(0x1101, true, 0));
+        let successors = vec![vec![1], vec![2], vec![]];
+        let func = function(
+            vec![esp_move(0x1000, true, 0x10), block1, probe(0x1200)],
+            &successors,
+        );
+        let mut options = x86_32_options();
+        assert!(
+            !infer_block_stack_pointer_deltas(&func, &options, None, &successors, 0x10, None)
+                .is_empty(),
+            "the x86 fixture proves coordinates"
+        );
+        options.calling_convention = CallingConvention::AArch64;
+        assert!(
+            infer_block_stack_pointer_deltas(&func, &options, None, &successors, 0x10, None)
+                .is_empty()
+        );
+    }
+
+    /// Two paths that reach a block with the stack pointer at different
+    /// depths leave it unproven there, not at either.
+    #[test]
+    fn a_join_whose_predecessors_disagree_is_unproven() {
+        let successors = vec![vec![1, 2], vec![3], vec![3], vec![]];
+        let func = function(
+            vec![
+                esp_move(0x1000, true, 0x10),
+                push_eax(0x1100),
+                probe(0x1180),
+                probe(0x1200),
+            ],
+            &successors,
+        );
+        let table = infer_block_stack_pointer_deltas(
+            &func,
+            &x86_32_options(),
+            None,
+            &successors,
+            0x10,
+            None,
+        );
+        assert_eq!(coordinate(&table, 2, 0), Some(0));
+        assert_eq!(coordinate(&table, 3, 0), None);
+    }
+
+    /// `lea esp, [esp-0x5c]` as the lifter hands it over: the displacement
+    /// first, and stored as the four-byte unsigned `0xffffffa4`. Read without
+    /// its width, the stack pointer stood four gigabytes above the entry, and
+    /// every slot named from there was sized to match.
+    #[test]
+    fn a_lea_frame_displacement_is_read_at_its_own_width() {
+        let esp = reg(0x10, 4);
+        let mut lea = at_address(
+            0x1100,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp(0x7600, 4)),
+                    vec![imm(0xffff_ffa4, 4), esp.clone()],
+                ),
+                op(1, PcodeOpcode::Copy, Some(esp), vec![tmp(0x7600, 4)]),
+            ],
+        );
+        lea.extend(probe(0x1108));
+        let successors = vec![vec![1], vec![]];
+        let func = function(vec![esp_move(0x1000, true, 0x10), lea], &successors);
+        let table = infer_block_stack_pointer_deltas(
+            &func,
+            &x86_32_options(),
+            None,
+            &successors,
+            0x10,
+            None,
+        );
+        assert_eq!(coordinate(&table, 1, 2), Some(-0x5c));
+    }
+
+    /// A join whose predecessors disagree hands its conflict on: the block
+    /// after it begins at no one coordinate either. Until `mov esp, ebp`:
+    /// from there the stack pointer is where the frame pointer is, whatever
+    /// the join began at, and so is the next block.
+    #[test]
+    fn a_join_conflict_reaches_on_until_the_stack_pointer_is_set_again() {
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let mut join = probe(0x1300);
+        join.extend(at_address(
+            0x1301,
+            vec![op(0, PcodeOpcode::Copy, Some(esp), vec![ebp])],
+        ));
+        join.extend(probe(0x1303));
+        let successors = vec![vec![1, 2], vec![3], vec![3], vec![4], vec![5], vec![]];
+        let func = function(
+            vec![
+                esp_move(0x1000, true, 0x10),
+                push_eax(0x1100),
+                probe(0x1200),
+                probe(0x1280),
+                join,
+                probe(0x1400),
+            ],
+            &successors,
+        );
+        let table = infer_block_stack_pointer_table(
+            &func,
+            &x86_32_options(),
+            None,
+            &successors,
+            0x10,
+            Some(0),
+            false,
+        );
+        let site = |block_idx, op_idx| {
+            table
+                .deltas
+                .get(&LoweringSite { block_idx, op_idx })
+                .copied()
+        };
+        assert!(table.join_conflicts.contains(&3));
+        assert!(table.join_conflicts.contains(&4), "the conflict reaches on");
+        assert_eq!(site(4, 0), None);
+        // The frame pointer stands at `frame_size + bias - pointer_size`.
+        assert_eq!(site(4, 2), Some(0xc));
+        assert!(!table.join_conflicts.contains(&5));
+        assert_eq!(site(5, 0), Some(0xc));
+    }
+
+    /// What a call takes off the stack beyond its return address is proven
+    /// by the callee's own body alone. The cspec's default prototype is no
+    /// proof: under it the walk has no coordinate anywhere in a function
+    /// where such a call reaches a stack-pointer read, the blocks before the
+    /// call included.
+    #[test]
+    fn a_calls_release_comes_from_the_callee_body_alone() {
+        let successors = vec![vec![1], vec![]];
+        let build = || {
+            let mut body = probe(0x10f0);
+            body.extend(push_eax(0x1100));
+            body.extend(push_eax(0x1101));
+            body.extend(call_to(0x1102, 0x2000));
+            body.extend(probe(0x1110));
+            function(vec![esp_move(0x1000, true, 0x10), body], &successors)
+        };
+        let probe_idx = 8;
+        let table_for = |options: &MlilPreviewOptions, frame: Option<(i64, u64)>| {
+            let mut context = NirTypeContext::default();
+            if let Some((delta, extent)) = frame {
+                context.callee_stack_frames.insert(
+                    0x2000,
+                    fission_midend_core::ir::NirCalleeStackFrame {
+                        return_stack_delta: Some(delta),
+                        incoming_stack_extent: Some(extent),
+                    },
+                );
+            }
+            infer_block_stack_pointer_deltas(
+                &build(),
+                options,
+                Some(&context),
+                &successors,
+                0x10,
+                None,
+            )
+        };
+        // Two pushes, then the call: -8 at the call, the return address
+        // back and the callee's `ret 8` too.
+        let windows = x86_32_options();
+        assert_eq!(
+            coordinate(&table_for(&windows, Some((12, 12))), 1, probe_idx),
+            Some(0),
+            "the body proves a `ret 8`"
+        );
+        assert_eq!(
+            coordinate(&table_for(&windows, Some((4, 8))), 1, probe_idx),
+            Some(-8),
+            "the body proves a plain `ret`"
+        );
+        let mut cdecl = x86_32_options();
+        cdecl.cspec_extrapop = Some(4);
+        assert_eq!(
+            coordinate(&table_for(&cdecl, Some((12, 12))), 1, probe_idx),
+            Some(0),
+            "a body that proves a `ret 8` outranks the default"
+        );
+        for options in [&windows, &cdecl] {
+            let table = table_for(options, None);
+            assert_eq!(
+                coordinate(&table, 1, probe_idx),
+                None,
+                "no body: nothing is proven past the call"
+            );
+            assert_eq!(
+                coordinate(&table, 1, 0),
+                None,
+                "nor before it, in a function the call's pop reaches a read in"
+            );
+        }
+    }
+
+    /// A call whose pop is not proven and past which nothing reads the stack
+    /// pointer (`call abort` ending the function) leaves the rest of the
+    /// function's coordinates: no slot is named on its far side.
+    #[test]
+    fn an_unproven_pop_nothing_reads_past_keeps_the_walk() {
+        let successors = vec![vec![1, 2], vec![], vec![]];
+        let mut tail = push_eax(0x1200);
+        tail.extend(call_to(0x1201, 0x2000));
+        let func = function(
+            vec![
+                esp_move(0x1000, true, 0x10),
+                [push_eax(0x1100), probe(0x1101)].concat(),
+                tail,
+            ],
+            &successors,
+        );
+        let options = x86_32_options();
+        assert!(!unproven_call_pop_reaches_stack_pointer(
+            &func,
+            &options,
+            None,
+            &successors
+        ));
+        let table =
+            infer_block_stack_pointer_deltas(&func, &options, None, &successors, 0x10, None);
+        assert_eq!(coordinate(&table, 1, 2), Some(-4));
+        // The same call with a read past it, in the block it falls into.
+        let successors = vec![vec![1, 2], vec![], vec![3], vec![]];
+        let mut tail = push_eax(0x1200);
+        tail.extend(call_to(0x1201, 0x2000));
+        let func = function(
+            vec![
+                esp_move(0x1000, true, 0x10),
+                [push_eax(0x1100), probe(0x1101)].concat(),
+                tail,
+                probe(0x1300),
+            ],
+            &successors,
+        );
+        assert!(unproven_call_pop_reaches_stack_pointer(
+            &func,
+            &options,
+            None,
+            &successors
+        ));
+        let table =
+            infer_block_stack_pointer_deltas(&func, &options, None, &successors, 0x10, None);
+        assert_eq!(coordinate(&table, 1, 2), None);
+    }
+
+    /// `call next` targets the address it pushes, so nothing returns to pop
+    /// the word.
+    #[test]
+    fn a_call_to_its_own_return_address_keeps_its_pushed_word() {
+        let successors = vec![vec![1], vec![]];
+        let mut body = call_pushing(0x1100, 0x1105, 0x1105);
+        body.extend(probe(0x1105));
+        let func = function(vec![esp_move(0x1000, true, 0x10), body], &successors);
+        let table = infer_block_stack_pointer_deltas(
+            &func,
+            &x86_32_options(),
+            None,
+            &successors,
+            0x10,
+            None,
+        );
+        assert_eq!(coordinate(&table, 1, 3), Some(-4));
+    }
+
+    /// `mov esp, ebp` returns to where the prologue set `ebp`, while `ebp`
+    /// still holds it.
+    #[test]
+    fn mov_esp_ebp_needs_a_frame_pointer_nothing_rewrote() {
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let build = |rewrite: bool| {
+            let mut leave = at_address(
+                0x1100,
+                vec![op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(esp.clone()),
+                    vec![ebp.clone()],
+                )],
+            );
+            leave.extend(probe(0x1102));
+            let mut other = at_address(
+                0x1200,
+                vec![op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(if rewrite { ebp.clone() } else { reg(0x0, 4) }),
+                    vec![imm(1, 4)],
+                )],
+            );
+            other.extend(probe(0x1202));
+            function(
+                vec![esp_move(0x1000, true, 0x10), leave, other],
+                &[vec![1, 2], vec![], vec![]],
+            )
+        };
+        let run = |rewrite| {
+            infer_block_stack_pointer_deltas(
+                &build(rewrite),
+                &x86_32_options(),
+                None,
+                &[vec![1, 2], vec![], vec![]],
+                0x10,
+                Some(0),
+            )
+        };
+        // The frame pointer stands at `frame_size + bias - pointer_size`.
+        assert_eq!(coordinate(&run(false), 1, 1), Some(0xc));
+        assert_eq!(coordinate(&run(true), 1, 1), None);
+    }
+
+    /// `pop ebp` restores the caller's frame pointer, a frame write: a
+    /// function whose epilogue pops it in its own block still returns to the
+    /// frame through `mov esp, ebp` in another. Inside one block the walk
+    /// follows `ebp` itself: after a `pop ebp` there, `mov esp, ebp` reads the
+    /// caller's frame, which has no coordinate here, and after `mov ebp, esp`
+    /// there it returns to where that set it.
+    ///
+    /// The probe past the lost stack pointer reads it, so a function with
+    /// that block keeps the old reading everywhere
+    /// ([`BlockStackPointerTable::lost_before_a_read`]); the walk's own
+    /// coordinates are read from a function without it.
+    #[test]
+    fn mov_esp_ebp_follows_the_frame_pointer_through_its_block() {
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let leave_at = |address: u64| {
+            at_address(
+                address,
+                vec![op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(esp.clone()),
+                    vec![ebp.clone()],
+                )],
+            )
+        };
+        let pop_ebp = |address: u64| {
+            at_address(
+                address,
+                vec![
+                    op(
+                        0,
+                        PcodeOpcode::Load,
+                        Some(tmp(0x300, 4)),
+                        vec![imm(3, 4), esp.clone()],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::IntAdd,
+                        Some(esp.clone()),
+                        vec![esp.clone(), imm(4, 4)],
+                    ),
+                    op(2, PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x300, 4)]),
+                ],
+            )
+        };
+        // Block 1: `mov esp, ebp`, probe. Block 2: `pop ebp`, `mov esp,
+        // ebp`, probe. Block 3: `lea ebp, [esp+8]`, `sub esp, 0x20`, `mov
+        // esp, ebp`, probe.
+        let mut block1 = leave_at(0x1100);
+        block1.extend(probe(0x1102));
+        let mut block2 = pop_ebp(0x1200);
+        block2.extend(leave_at(0x1201));
+        block2.extend(probe(0x1203));
+        let mut block3 = at_address(
+            0x1300,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp(0x400, 4)),
+                    vec![esp.clone(), imm(8, 4)],
+                ),
+                op(1, PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x400, 4)]),
+            ],
+        );
+        block3.extend(esp_move(0x1304, true, 0x20));
+        block3.extend(leave_at(0x1307));
+        block3.extend(probe(0x1309));
+        // The entry block, then `blocks`, each a successor of the entry.
+        let walk = |blocks: Vec<Vec<PcodeOp>>| {
+            let mut successors = vec![(1..=blocks.len()).collect::<Vec<_>>()];
+            successors.extend(blocks.iter().map(|_| Vec::new()));
+            let mut all = vec![esp_move(0x1000, true, 0x10)];
+            all.extend(blocks);
+            infer_block_stack_pointer_table(
+                &function(all, &successors),
+                &x86_32_options(),
+                None,
+                &successors,
+                0x10,
+                Some(0),
+                false,
+            )
+        };
+        let kept = walk(vec![block1, block3]);
+        assert!(!kept.lost_before_a_read);
+        // The frame pointer stands at `frame_size + bias - pointer_size`.
+        assert_eq!(coordinate(&kept.deltas, 1, 1), Some(0xc));
+        // Block 3 begins at 0 (the entry block's `sub esp, 0x10` from 0x10).
+        assert_eq!(coordinate(&kept.deltas, 2, 4), Some(8));
+        let lost = walk(vec![block2]);
+        assert!(
+            lost.lost_before_a_read && lost.deltas.is_empty(),
+            "a probe past `pop ebp; mov esp, ebp` keeps the walk"
+        );
+    }
+
+    /// `mov eax, 0x1000; call target; sub rsp, rax; probe` past an x86-64
+    /// entry block that reserves 0x28. A call writes every register the
+    /// convention does not leave unaffected, and its op says so by no
+    /// output: past a call to `f`, `rax` holds `f`'s result, `sub rsp, rax`
+    /// moves the stack pointer by it, and the walk loses the stack pointer
+    /// before the probe reads it. A stack probe the cspec names (`__chkstk`)
+    /// writes nothing but the stack pointer: the size stays in `rax`, and
+    /// the probe stands 0x1000 below the block's start.
+    #[test]
+    fn a_register_constant_survives_a_stack_probe_but_not_another_call() {
+        let rsp = reg(0x20, 8);
+        let rax = reg(0x0, 8);
+        let callee = 0x1400_5000_u64;
+        let walk = |symbol: &str| {
+            let mut block1 = at_address(
+                0x1100,
+                vec![op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(rax.clone()),
+                    vec![imm(0x1000, 8)],
+                )],
+            );
+            block1.extend(at_address(
+                0x1105,
+                vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntSub,
+                        Some(rsp.clone()),
+                        vec![rsp.clone(), imm(8, 8)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::Store,
+                        None,
+                        vec![imm(3, 8), rsp.clone(), imm(0x110a, 8)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::Call,
+                        None,
+                        vec![Varnode {
+                            space_id: 3,
+                            offset: callee,
+                            size: 8,
+                            is_constant: true,
+                            constant_val: callee as i64,
+                        }],
+                    ),
+                ],
+            ));
+            block1.extend(at_address(
+                0x110a,
+                vec![op(
+                    0,
+                    PcodeOpcode::IntSub,
+                    Some(rsp.clone()),
+                    vec![rsp.clone(), rax.clone()],
+                )],
+            ));
+            block1.extend(at_address(
+                0x110d,
+                vec![op(
+                    0,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp(0x9000, 8)),
+                    vec![rsp.clone(), imm(0, 8)],
+                )],
+            ));
+            let entry = at_address(
+                0x1000,
+                vec![op(
+                    0,
+                    PcodeOpcode::IntSub,
+                    Some(rsp.clone()),
+                    vec![rsp.clone(), imm(0x28, 8)],
+                )],
+            );
+            let successors = vec![vec![1], vec![]];
+            let mut type_context = NirTypeContext::default();
+            type_context.call_target_refs.insert(
+                callee,
+                CallTargetRef {
+                    address: Some(callee),
+                    symbol: symbol.to_string(),
+                    provenance: CallTargetProvenance::Direct,
+                    edge_kind: CallEdgeKind::Direct,
+                    confidence: 100,
+                },
+            );
+            infer_block_stack_pointer_table(
+                &function(vec![entry, block1], &successors),
+                &x64_options(),
+                Some(&type_context),
+                &successors,
+                0x28,
+                None,
+                false,
+            )
+        };
+        let probed = walk("__chkstk");
+        assert!(
+            !probed.lost_before_a_read,
+            "the size did not survive `__chkstk`"
+        );
+        assert_eq!(coordinate(&probed.deltas, 1, 5), Some(-0x1000));
+        let called = walk("f");
+        assert!(
+            called.lost_before_a_read && called.deltas.is_empty(),
+            "`sub rsp, rax` past a call to `f` read the constant from before it"
+        );
+    }
+
+    /// `ebp` holds the frame only while every write to it is a frame write:
+    /// set from `esp` or restored from the stack top. The shapes of a
+    /// frame-pointer function hold it; an optimized function that loads a
+    /// pointer into `ebp` (`mov ebp, [esp+8]`), copies one in, or steps it
+    /// does not, and `[ebp]` there is no frame slot.
+    ///
+    /// Each non-frame write below is added to a function that has all the
+    /// frame writes: a frame-pointer function with one stray write. It loses
+    /// the frame everywhere, the decision [`frame_pointer_holds_frame`]
+    /// documents.
+    #[test]
+    fn the_frame_pointer_holds_the_frame_only_without_a_non_frame_write() {
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let esi = reg(0x18, 4);
+        let one = |address: u64, ops: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>| {
+            at_address(
+                address,
+                ops.into_iter()
+                    .map(|(opcode, output, inputs)| op(0, opcode, output, inputs))
+                    .collect(),
+            )
+        };
+        // push ebp; mov ebp, esp; lea ebp, [esp+8]; leave; pop ebp
+        let frame_writes = vec![
+            one(
+                0x1000,
+                vec![
+                    (PcodeOpcode::Copy, Some(tmp(0x100, 4)), vec![ebp.clone()]),
+                    (
+                        PcodeOpcode::IntSub,
+                        Some(esp.clone()),
+                        vec![esp.clone(), imm(4, 4)],
+                    ),
+                    (
+                        PcodeOpcode::Store,
+                        None,
+                        vec![imm(3, 4), esp.clone(), tmp(0x100, 4)],
+                    ),
+                ],
+            ),
+            one(
+                0x1001,
+                vec![(PcodeOpcode::Copy, Some(ebp.clone()), vec![esp.clone()])],
+            ),
+            one(
+                0x1003,
+                vec![
+                    (
+                        PcodeOpcode::IntAdd,
+                        Some(tmp(0x200, 4)),
+                        vec![esp.clone(), imm(8, 4)],
+                    ),
+                    (PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x200, 4)]),
+                ],
+            ),
+            one(
+                0x1007,
+                vec![
+                    (PcodeOpcode::Copy, Some(esp.clone()), vec![ebp.clone()]),
+                    (
+                        PcodeOpcode::Load,
+                        Some(ebp.clone()),
+                        vec![imm(3, 4), esp.clone()],
+                    ),
+                    (
+                        PcodeOpcode::IntAdd,
+                        Some(esp.clone()),
+                        vec![esp.clone(), imm(4, 4)],
+                    ),
+                ],
+            ),
+            one(
+                0x1008,
+                vec![
+                    (PcodeOpcode::Copy, Some(tmp(0x300, 4)), vec![imm(0, 4)]),
+                    (
+                        PcodeOpcode::Load,
+                        Some(tmp(0x300, 4)),
+                        vec![imm(3, 4), esp.clone()],
+                    ),
+                    (
+                        PcodeOpcode::IntAdd,
+                        Some(esp.clone()),
+                        vec![esp.clone(), imm(4, 4)],
+                    ),
+                    (PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x300, 4)]),
+                ],
+            ),
+        ];
+        let with = |extra: Option<Vec<PcodeOp>>| {
+            let mut ops: Vec<PcodeOp> = frame_writes.iter().flatten().cloned().collect();
+            ops.extend(extra.into_iter().flatten());
+            function(vec![ops], &[vec![]])
+        };
+        let options = x86_32_options();
+        assert!(frame_pointer_holds_frame(&with(None), &options));
+
+        let non_frame_writes = [
+            (
+                "mov ebp, [esp+8]",
+                one(
+                    0x1100,
+                    vec![
+                        (
+                            PcodeOpcode::IntAdd,
+                            Some(tmp(0x400, 4)),
+                            vec![esp.clone(), imm(8, 4)],
+                        ),
+                        (
+                            PcodeOpcode::Load,
+                            Some(tmp(0x500, 4)),
+                            vec![imm(3, 4), tmp(0x400, 4)],
+                        ),
+                        (PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x500, 4)]),
+                    ],
+                ),
+            ),
+            // A stack-top load with no pop: the word stays where it is, and
+            // may be one the function stored there.
+            (
+                "mov ebp, [esp]",
+                one(
+                    0x1100,
+                    vec![(
+                        PcodeOpcode::Load,
+                        Some(ebp.clone()),
+                        vec![imm(3, 4), esp.clone()],
+                    )],
+                ),
+            ),
+            (
+                "mov ebp, esi",
+                one(
+                    0x1100,
+                    vec![(PcodeOpcode::Copy, Some(ebp.clone()), vec![esi.clone()])],
+                ),
+            ),
+            (
+                "add ebp, 4",
+                one(
+                    0x1100,
+                    vec![(
+                        PcodeOpcode::IntAdd,
+                        Some(ebp.clone()),
+                        vec![ebp.clone(), imm(4, 4)],
+                    )],
+                ),
+            ),
+            // The stack-top load belongs to the instruction before: this
+            // copy moves whatever the temporary holds, not a restore.
+            (
+                "pop's temporary copied by a later instruction",
+                one(
+                    0x1100,
+                    vec![(PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x300, 4)])],
+                ),
+            ),
+        ];
+        for (shape, write) in non_frame_writes {
+            let func = with(Some(write));
+            assert!(!frame_pointer_holds_frame(&func, &options), "{shape}");
+            // The judgment is the x86 one: elsewhere the old reading stands.
+            let mut other = options.clone();
+            other.calling_convention = CallingConvention::AArch64;
+            assert!(frame_pointer_holds_frame(&func, &other), "{shape}");
+        }
     }
 }
