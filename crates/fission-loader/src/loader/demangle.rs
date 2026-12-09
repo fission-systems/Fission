@@ -6,13 +6,20 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 const SWIFT_BATCH_SIZE: usize = 256;
 const SWIFT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_SWIFT_SYMBOL_BYTES: usize = 4096;
 const MAX_SWIFT_OUTPUT_BYTES: usize = 1024 * 1024;
+/// The probe may hit a cold `xcrun` shim, so it gets a longer deadline than a
+/// warm per-batch call.
+const SWIFT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_SWIFT_PROBE_TIMEOUTS: u32 = 3;
+/// Set only by a definite probe answer; never by a timeout.
 static SWIFT_AVAILABLE: OnceLock<bool> = OnceLock::new();
+static SWIFT_PROBE_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
 
 /// Demangles a symbol name if possible.
 /// Supports Rust, C++ (Itanium/GNU), MSVC, and Swift.
@@ -135,22 +142,105 @@ fn is_swift_symbol(name: &str) -> bool {
             && matches!(bytes.get(1), Some(b'C' | b'P' | b'V' | b'O' | b'S')))
 }
 
+/// Result of running the external tool. A timeout is not a statement about the
+/// tool: on a loaded machine a cold `xcrun` shim can exceed any deadline.
+#[derive(Debug, PartialEq, Eq)]
+enum SwiftRun {
+    Output(Vec<u8>),
+    /// Spawn failure, non-zero exit, or output over the cap.
+    Failed,
+    TimedOut,
+}
+
+/// Outcome of the availability probe.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Probe {
+    Available,
+    Unavailable,
+    TimedOut,
+}
+
+fn probe_swift(program: &str, timeout: Duration) -> Probe {
+    probe_command(
+        Command::new(program).args(["demangle", "--version"]),
+        timeout,
+    )
+}
+
+#[cfg(all(test, unix))]
+fn probe_swift_with(sh_args: &[&str], timeout: Duration) -> Probe {
+    probe_command(Command::new("sh").args(sh_args), timeout)
+}
+
+fn probe_command(command: &mut Command, timeout: Duration) -> Probe {
+    // The tool prints its own banner (`LLVM version ...`). Left attached to
+    // this process it lands on our stdout, in the middle of whatever JSON
+    // the command is writing.
+    match run_swift_command(command, timeout) {
+        SwiftRun::Output(_) => Probe::Available,
+        SwiftRun::Failed => Probe::Unavailable,
+        SwiftRun::TimedOut => Probe::TimedOut,
+    }
+}
+
+/// Only a definite answer is cached for the process. A timed-out probe is
+/// retried (a bounded number of times), so output does not depend on whether
+/// the machine happened to be busy at the first call.
 fn swift_available() -> bool {
-    *SWIFT_AVAILABLE.get_or_init(|| {
-        // The tool prints its own banner (`LLVM version ...`). Left attached to
-        // this process it lands on our stdout, in the middle of whatever JSON
-        // the command is writing.
-        run_swift_command(
-            Command::new("swift").args(["demangle", "--version"]),
-            SWIFT_TIMEOUT,
-        )
-        .is_some()
-    })
+    if let Some(known) = SWIFT_AVAILABLE.get() {
+        return *known;
+    }
+    if SWIFT_PROBE_TIMEOUTS.load(Ordering::Relaxed) >= MAX_SWIFT_PROBE_TIMEOUTS {
+        return false;
+    }
+    record_probe(
+        &SWIFT_AVAILABLE,
+        &SWIFT_PROBE_TIMEOUTS,
+        probe_swift("swift", SWIFT_PROBE_TIMEOUT),
+    )
+}
+
+/// Cache a definite probe answer; a timeout is counted and warned about but
+/// never cached.
+fn record_probe(cache: &OnceLock<bool>, timeouts: &AtomicU32, probe: Probe) -> bool {
+    match probe {
+        Probe::Available => *cache.get_or_init(|| true),
+        Probe::Unavailable => *cache.get_or_init(|| false),
+        Probe::TimedOut => {
+            let n = timeouts.fetch_add(1, Ordering::Relaxed) + 1;
+            tracing::warn!(
+                "`swift demangle --version` timed out after {:?} (attempt {n}/{MAX_SWIFT_PROBE_TIMEOUTS}); \
+                 Swift symbols are left mangled for now",
+                SWIFT_PROBE_TIMEOUT
+            );
+            false
+        }
+    }
 }
 
 /// Helper to demangle one Swift symbol using the system `swift` tool.
 fn swift_demangle(name: &str) -> Option<String> {
     swift_demangle_batch(&[name]).into_iter().next().flatten()
+}
+
+/// Split the tool's output into one entry per input symbol. A missing or
+/// extra line makes positional matching unsafe, so the whole batch is dropped.
+fn parse_swift_batch_output(output: &[u8], batch: &[&str]) -> Option<Vec<Option<String>>> {
+    let text = std::str::from_utf8(output).ok()?;
+    let lines: Vec<_> = text.lines().collect();
+    if lines.len() != batch.len() {
+        return None;
+    }
+    Some(
+        lines
+            .into_iter()
+            .zip(batch)
+            .map(|(line, name)| {
+                let demangled = line.trim();
+                (!demangled.is_empty() && demangled != *name).then(|| demangled.to_string())
+            })
+            .collect(),
+    )
 }
 
 /// Run Swift's demangler over a bounded batch so argv size stays predictable.
@@ -164,30 +254,30 @@ fn swift_demangle_batch(names: &[&str]) -> Vec<Option<String>> {
 
     let mut results = vec![None; names.len()];
     for (batch_index, batch) in names.chunks(SWIFT_BATCH_SIZE).enumerate() {
-        let Some(output) = run_swift_command(
+        let output = match run_swift_command(
             Command::new("swift")
                 .args(["demangle", "--compact", "--simplified"])
                 .args(batch),
             SWIFT_TIMEOUT,
-        ) else {
-            // An unavailable, hung or failing tool should not cost another
-            // deadline for every remaining batch in a large symbol table.
-            break;
-        };
-        let Ok(text) = std::str::from_utf8(&output) else {
-            continue;
-        };
-        let lines: Vec<_> = text.lines().collect();
-        if lines.len() != batch.len() {
-            // A missing or extra output line makes positional matching unsafe.
-            continue;
-        }
-        let start = batch_index * SWIFT_BATCH_SIZE;
-        for (offset, (line, name)) in lines.into_iter().zip(batch).enumerate() {
-            let demangled = line.trim();
-            if !demangled.is_empty() && demangled != *name {
-                results[start + offset] = Some(demangled.to_string());
+        ) {
+            SwiftRun::Output(output) => output,
+            SwiftRun::TimedOut => {
+                tracing::warn!(
+                    "`swift demangle` timed out after {:?}; leaving the remaining Swift symbols mangled",
+                    SWIFT_TIMEOUT
+                );
+                break;
             }
+            // A failing tool should not cost another deadline for every
+            // remaining batch in a large symbol table.
+            SwiftRun::Failed => break,
+        };
+        let Some(parsed) = parse_swift_batch_output(&output, batch) else {
+            continue;
+        };
+        let start = batch_index * SWIFT_BATCH_SIZE;
+        for (offset, demangled) in parsed.into_iter().enumerate() {
+            results[start + offset] = demangled;
         }
     }
     results
@@ -196,17 +286,19 @@ fn swift_demangle_batch(names: &[&str]) -> Vec<Option<String>> {
 /// Drain stdout concurrently (a full pipe must not deadlock the child) with a
 /// size and time bound. On failure kill and reap the direct child; do not join
 /// a reader which could still be waiting for a descendant's inherited pipe.
-fn run_swift_command(command: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
-    let mut child = command
+fn run_swift_command(command: &mut Command, timeout: Duration) -> SwiftRun {
+    let Ok(mut child) = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
+    else {
+        return SwiftRun::Failed;
+    };
     let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
-        return None;
+        return SwiftRun::Failed;
     };
     let Ok(reader) = std::thread::Builder::new().spawn(move || {
         let mut bytes = Vec::new();
@@ -217,26 +309,35 @@ fn run_swift_command(command: &mut Command, timeout: Duration) -> Option<Vec<u8>
     }) else {
         let _ = child.kill();
         let _ = child.wait();
-        return None;
+        return SwiftRun::Failed;
     };
     let start = Instant::now();
     while start.elapsed() < timeout {
         if reader.is_finished() {
             match child.try_wait() {
                 Ok(Some(status)) => {
-                    let bytes = reader.join().ok()?.ok()?;
-                    return (status.success() && bytes.len() <= MAX_SWIFT_OUTPUT_BYTES)
-                        .then_some(bytes);
+                    let Some(bytes) = reader.join().ok().and_then(Result::ok) else {
+                        return SwiftRun::Failed;
+                    };
+                    return if status.success() && bytes.len() <= MAX_SWIFT_OUTPUT_BYTES {
+                        SwiftRun::Output(bytes)
+                    } else {
+                        SwiftRun::Failed
+                    };
                 }
                 Ok(None) => {}
-                Err(_) => break,
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return SwiftRun::Failed;
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     let _ = child.kill();
     let _ = child.wait();
-    None
+    SwiftRun::TimedOut
 }
 
 #[cfg(test)]
@@ -261,8 +362,81 @@ mod tests {
             Command::new("sh").args(["-c", "exec sleep 30"]),
             Duration::from_millis(100),
         );
-        assert!(result.is_none());
+        assert_eq!(result, SwiftRun::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn slow_probe_is_a_timeout_not_unavailable() {
+        assert_eq!(
+            probe_swift_with(&["-c", "exec sleep 30"], Duration::from_millis(100)),
+            Probe::TimedOut
+        );
+        assert_eq!(
+            probe_swift_with(&["-c", "exit 0"], Duration::from_secs(5)),
+            Probe::Available
+        );
+        assert_eq!(
+            probe_swift_with(&["-c", "exit 3"], Duration::from_secs(5)),
+            Probe::Unavailable
+        );
+        assert_eq!(
+            probe_swift("/nonexistent/fission-test-swift", Duration::from_secs(1)),
+            Probe::Unavailable
+        );
+    }
+
+    #[test]
+    fn a_timed_out_probe_is_not_cached_as_unavailable() {
+        let cache = OnceLock::new();
+        let timeouts = AtomicU32::new(0);
+        assert!(!record_probe(&cache, &timeouts, Probe::TimedOut));
+        assert_eq!(cache.get(), None);
+        assert_eq!(timeouts.load(Ordering::Relaxed), 1);
+        // A later definite answer is still honoured.
+        assert!(record_probe(&cache, &timeouts, Probe::Available));
+        assert_eq!(cache.get(), Some(&true));
+
+        let cache = OnceLock::new();
+        assert!(!record_probe(&cache, &timeouts, Probe::Unavailable));
+        assert_eq!(cache.get(), Some(&false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_over_the_cap_is_rejected() {
+        let over = format!("head -c {} /dev/zero", MAX_SWIFT_OUTPUT_BYTES + 10);
+        assert_eq!(
+            run_swift_command(
+                Command::new("sh").args(["-c", &over]),
+                Duration::from_secs(10)
+            ),
+            SwiftRun::Failed
+        );
+        let exact = format!("head -c {} /dev/zero", MAX_SWIFT_OUTPUT_BYTES);
+        assert!(matches!(
+            run_swift_command(
+                Command::new("sh").args(["-c", &exact]),
+                Duration::from_secs(10)
+            ),
+            SwiftRun::Output(_)
+        ));
+    }
+
+    #[test]
+    fn line_count_mismatch_drops_the_whole_batch() {
+        let batch = ["$s1a", "$s1b"];
+        assert_eq!(parse_swift_batch_output(b"only one\n", &batch), None);
+        assert_eq!(parse_swift_batch_output(b"a\nb\nextra\n", &batch), None);
+        assert_eq!(
+            parse_swift_batch_output(&[0xff, 0xfe, b'\n', b'x'], &batch),
+            None
+        );
+        assert_eq!(
+            parse_swift_batch_output(b"A.a\n$s1b\n", &batch),
+            Some(vec![Some("A.a".to_string()), None])
+        );
     }
 
     /// A symbol that merely starts with `_T` is C, not Swift.
