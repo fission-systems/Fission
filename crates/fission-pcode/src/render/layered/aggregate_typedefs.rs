@@ -48,7 +48,11 @@ pub(super) fn collect_aggregate_typedefs_from_type(ty: &NirType, aggs: &mut Aggr
                 }
             }
         }
-        NirType::Unknown | NirType::Bool | NirType::Int { .. } | NirType::Float { .. } => {}
+        NirType::Unknown
+        | NirType::Bool
+        | NirType::Int { .. }
+        | NirType::Float { .. }
+        | NirType::Vector(_) => {}
     }
 }
 

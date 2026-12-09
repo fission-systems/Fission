@@ -110,7 +110,7 @@ pub(super) fn surface_type_definition_rank(ty: &NirType) -> u8 {
             }
         }
         NirType::Ptr(inner) => 1 + surface_type_definition_rank(inner),
-        NirType::Int { .. } | NirType::Float { .. } | NirType::Bool => 1,
+        NirType::Int { .. } | NirType::Float { .. } | NirType::Bool | NirType::Vector(_) => 1,
         NirType::Unknown => 0,
     }
 }

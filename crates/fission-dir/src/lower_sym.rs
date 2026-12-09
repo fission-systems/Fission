@@ -138,6 +138,7 @@ pub(crate) fn checked_scalar_type(
         NirType::Int { bits: 0, .. } => Err("symbolic tier rejects 0-bit integer type"),
         NirType::Int { .. } => Err("symbolic tier supports 1..=64-bit integers only"),
         NirType::Float { .. } => Err("symbolic tier does not model floating-point types"),
+        NirType::Vector(_) => Err("symbolic tier does not model vector types"),
         NirType::Aggregate { .. } => Err("symbolic tier does not model aggregate types"),
         NirType::Ptr(_) => match pointer_bits {
             Some(bits) if SUPPORTED_POINTER_BITS.contains(&bits) => Ok((bits, false)),

@@ -191,9 +191,15 @@ impl Rule for RuleFoldConstants {
     fn apply_expr(&self, expr: &mut PreHirExpr) -> bool {
         match expr {
             PreHirExpr::Binary { op, lhs, rhs, ty } => {
-                if matches!(ty, NirType::Float { .. })
-                    || matches!(lhs.as_ref(), PreHirExpr::Const(_, NirType::Float { .. }))
-                    || matches!(rhs.as_ref(), PreHirExpr::Const(_, NirType::Float { .. }))
+                if matches!(ty, NirType::Float { .. } | NirType::Vector(_))
+                    || matches!(
+                        lhs.as_ref(),
+                        PreHirExpr::Const(_, NirType::Float { .. } | NirType::Vector(_))
+                    )
+                    || matches!(
+                        rhs.as_ref(),
+                        PreHirExpr::Const(_, NirType::Float { .. } | NirType::Vector(_))
+                    )
                 {
                     return false;
                 }
@@ -260,11 +266,11 @@ impl Rule for RuleFoldConstants {
                 expr: inner,
                 ty,
             } => {
-                if matches!(ty, NirType::Float { .. }) {
+                if matches!(ty, NirType::Float { .. } | NirType::Vector(_)) {
                     return false;
                 }
                 if let PreHirExpr::Const(c, inner_ty) = inner.as_ref()
-                    && !matches!(inner_ty, NirType::Float { .. })
+                    && !matches!(inner_ty, NirType::Float { .. } | NirType::Vector(_))
                 {
                     *expr = PreHirExpr::Const(c.wrapping_neg(), ty.clone());
                     return true;

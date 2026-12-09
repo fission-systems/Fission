@@ -528,8 +528,10 @@ fn collect_address_provenance_vars(expr: &PreHirExpr, out: &mut HashSet<String>)
             out.insert(name.clone());
         }
         PreHirExpr::Cast { ty, expr } => {
-            if !matches!(ty, NirType::Bool | NirType::Float { .. })
-                && !matches!(ty, NirType::Int { bits, .. } if *bits < 32)
+            if !matches!(
+                ty,
+                NirType::Bool | NirType::Float { .. } | NirType::Vector(_)
+            ) && !matches!(ty, NirType::Int { bits, .. } if *bits < 32)
             {
                 collect_address_provenance_vars(expr, out);
             }
@@ -1447,7 +1449,7 @@ fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
         NirType::Int { .. } | NirType::Bool | NirType::Ptr(_) | NirType::Unknown => {
             Some(mask_to_bits(a, dst_bits))
         }
-        NirType::Float { .. } | NirType::Aggregate { .. } => None,
+        NirType::Float { .. } | NirType::Vector(_) | NirType::Aggregate { .. } => None,
     }
 }
 

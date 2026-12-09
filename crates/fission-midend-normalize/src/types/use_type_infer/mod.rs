@@ -109,6 +109,11 @@ impl TypeStateHasher {
                     self.write_str(&field.name);
                 }
             }
+            NirType::Vector(shape) => {
+                self.write_u64(6);
+                self.write_u64(u64::from(shape.lane().tag()));
+                self.write_u64(shape.lanes() as u64);
+            }
             NirType::Float { bits } => {
                 self.write_u64(5);
                 self.write_u64(u64::from(*bits));

@@ -1,5 +1,5 @@
-//! Shared, explicitly shaped vector metadata for future typed HIR/PreHIR
-//! lowering. A vector's lane domain is independent of its byte carrier.
+//! Shared, explicitly shaped vector metadata for HIR/PreHIR
+//! types. A vector's lane domain is independent of its byte carrier.
 //! Nothing here classifies an arbitrary 128-bit integer or aggregate as a
 //! vector; the caller must have recovered actual lane evidence first.
 
@@ -14,6 +14,27 @@ pub enum LaneType {
 }
 
 impl LaneType {
+    /// Stable lane-domain identifier for semantic fingerprints and diagnostics.
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::I8 => 0,
+            Self::I16 => 1,
+            Self::I32 => 2,
+            Self::I64 => 3,
+            Self::F32 => 4,
+            Self::F64 => 5,
+        }
+    }
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+        }
+    }
     pub const fn bytes(self) -> usize {
         match self {
             Self::I8 => 1,

@@ -324,7 +324,7 @@ fn canonicalize_cast_expr(expr: &PreHirExpr) -> Option<PreHirExpr> {
 fn should_preserve_non_scalar_cast(ty: &NirType) -> bool {
     matches!(
         ty,
-        NirType::Ptr(_) | NirType::Aggregate { .. } | NirType::Float { .. }
+        NirType::Ptr(_) | NirType::Aggregate { .. } | NirType::Float { .. } | NirType::Vector(_)
     )
 }
 

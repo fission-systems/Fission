@@ -251,24 +251,34 @@ pub fn diff_prehir_hir_declared(
         // to compare: the machine's return register is whatever the last
         // instruction left in it, and PreHIR, built before that declaration
         // applied, still returns it.
-        let (prehir_r, hir_r) = if declared_void(hir, debug_info_declares_void) {
-            (
-                interpret_prehir_discarding_return(
-                    &prehir.body,
-                    &prehir.params,
-                    &prehir.locals,
-                    args,
-                ),
-                interpret_hir_discarding_return(&hir.body, &hir.params, &hir.locals, args),
-            )
-        } else {
-            (
-                interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
-                    .map(|v| normalize_return_value(v, &prehir.return_type)),
-                interpret_hir(&hir.body, &hir.params, &hir.locals, args)
-                    .map(|v| normalize_return_value(v, &hir.return_type)),
-            )
-        };
+        let (prehir_r, hir_r) =
+            if prehir.return_type.contains_vector() || hir.return_type.contains_vector() {
+                (
+                    Err(anyhow::anyhow!(
+                        "unsupported vector return in scalar differential tier"
+                    )),
+                    Err(anyhow::anyhow!(
+                        "unsupported vector return in scalar differential tier"
+                    )),
+                )
+            } else if declared_void(hir, debug_info_declares_void) {
+                (
+                    interpret_prehir_discarding_return(
+                        &prehir.body,
+                        &prehir.params,
+                        &prehir.locals,
+                        args,
+                    ),
+                    interpret_hir_discarding_return(&hir.body, &hir.params, &hir.locals, args),
+                )
+            } else {
+                (
+                    interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
+                        .map(|v| normalize_return_value(v, &prehir.return_type)),
+                    interpret_hir(&hir.body, &hir.params, &hir.locals, args)
+                        .map(|v| normalize_return_value(v, &hir.return_type)),
+                )
+            };
 
         match (prehir_r, hir_r) {
             (Ok(prehir_result), Ok(hir_result)) => {

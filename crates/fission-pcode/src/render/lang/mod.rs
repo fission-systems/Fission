@@ -86,6 +86,11 @@ pub(crate) fn render_final_surface(
     type_context: Option<&NirTypeContext>,
     definitions: &HashMap<String, u64>,
 ) -> Result<(String, Vec<RecoveredLineMapping>), UnsupportedOutputLanguage> {
+    if options.output_language != OutputLanguage::C && common::function_has_vector_types(hir_tree) {
+        // The scalar emitters do not implement lane semantics. Do not silently
+        // print an opaque byte array, scalar or a different language.
+        return Err(UnsupportedOutputLanguage(options.output_language));
+    }
     match options.output_language {
         OutputLanguage::C => Ok(c::render(hir_tree, options, type_context, definitions)),
         OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),

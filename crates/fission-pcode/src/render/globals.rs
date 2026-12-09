@@ -201,7 +201,7 @@ pub(crate) fn address_names(
     let width_of = |ty: &NirType| -> Option<u64> {
         match ty {
             NirType::Ptr(_) => Some(pointer_size),
-            NirType::Bool | NirType::Int { .. } | NirType::Float { .. } => {
+            NirType::Bool | NirType::Int { .. } | NirType::Float { .. } | NirType::Vector(_) => {
                 super::printer::type_byte_size(ty).map(u64::from)
             }
             NirType::Aggregate { .. } | NirType::Unknown => None,

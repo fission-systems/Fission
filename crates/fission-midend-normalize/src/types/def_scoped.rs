@@ -126,6 +126,7 @@ fn type_bits(ty: &NirType, pointer_bits: u32) -> Option<u32> {
         NirType::Int { bits, .. } | NirType::Float { bits } => Some(*bits),
         NirType::Ptr(_) => Some(pointer_bits),
         NirType::Aggregate { size, .. } => Some(size.saturating_mul(8)),
+        NirType::Vector(shape) => Some((shape.bytes() * 8) as u32),
         NirType::Unknown => None,
     }
 }

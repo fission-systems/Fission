@@ -190,6 +190,10 @@ impl TypeEnv {
                 stride: self.size_of(pointee).unwrap_or(1).max(1),
             },
             NirType::Aggregate { size, .. } => Scalar::Agg { size: *size },
+            // The final-language admission rejects vectors for non-C emitters.
+            NirType::Vector(shape) => Scalar::Agg {
+                size: shape.bytes() as u32,
+            },
         }
     }
 

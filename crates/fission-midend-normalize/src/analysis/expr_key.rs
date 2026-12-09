@@ -60,6 +60,7 @@ pub fn type_key(ty: &NirType) -> String {
         NirType::Ptr(inner) => format!("p({})", type_key(inner)),
         NirType::Aggregate { size, .. } => format!("a{}", size),
         NirType::Float { bits } => format!("f{}", bits),
+        NirType::Vector(shape) => format!("v{}x{}", shape.lanes(), shape.lane().name()),
     }
 }
 
@@ -129,5 +130,27 @@ mod tests {
             ty: ptr_u64,
         };
         assert_ne!(pure_expr_key(&expr_u8), pure_expr_key(&expr_u64));
+    }
+}
+
+#[cfg(test)]
+mod vector_type_key_tests {
+    use super::*;
+    use fission_midend_core::vector::{LaneType, VectorType};
+
+    #[test]
+    fn equal_byte_width_does_not_collapse_vector_lane_domains() {
+        let ty = |lane, lanes| NirType::Vector(VectorType::new(lane, lanes).unwrap());
+        let shapes = [
+            ty(LaneType::F32, 4),
+            ty(LaneType::I32, 4),
+            ty(LaneType::I16, 8),
+            ty(LaneType::F64, 2),
+        ];
+        let keys = shapes
+            .iter()
+            .map(type_key)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(keys.len(), shapes.len());
     }
 }

@@ -139,8 +139,10 @@ fn collect_value_provenance_vars(expr: &PreHirExpr, out: &mut HashSet<String>) {
             out.insert(name.clone());
         }
         PreHirExpr::Cast { ty, expr } => {
-            if !matches!(ty, NirType::Bool | NirType::Float { .. })
-                && !matches!(ty, NirType::Int { bits, .. } if *bits < 32)
+            if !matches!(
+                ty,
+                NirType::Bool | NirType::Float { .. } | NirType::Vector(_)
+            ) && !matches!(ty, NirType::Int { bits, .. } if *bits < 32)
             {
                 collect_value_provenance_vars(expr, out);
             }
