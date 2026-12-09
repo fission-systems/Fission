@@ -668,3 +668,66 @@ fn typed_variadic_win64_duplicates_fp_bits_in_positional_integer_registers() {
         args[1].bits
     );
 }
+
+#[test]
+fn ordinary_win64_call_detects_xmm6_clobber_and_ignores_mxcsr_status() {
+    use fission_emulator::arch::Win64Cc;
+    // pxor xmm6,xmm6; ret
+    let mut emu = x64_machine(&[0x66, 0x0f, 0xef, 0xf6, 0xc3], 16);
+    emu.arch.cc = Box::new(Win64Cc);
+    let sp = ((emu.read_register_u64("rsp").unwrap() - 256) & !15) + 8;
+    emu.write_register_u64("rsp", sp).unwrap();
+    emu.set_typed_call_frame(&[], 0).unwrap();
+    emu.seed_preserved_simd().unwrap();
+    let entry = emu.snapshot_preserved_fp().unwrap();
+    let mxcsr = emu.read_register_u64("MXCSR").unwrap();
+    emu.write_register_u64("MXCSR", mxcsr ^ 0x3f).unwrap();
+    assert!(
+        entry
+            .changed(&emu.snapshot_preserved_fp().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    emu.write_register_u64("MXCSR", mxcsr ^ (1 << 13)).unwrap();
+    assert_eq!(
+        entry
+            .changed(&emu.snapshot_preserved_fp().unwrap())
+            .unwrap(),
+        ["MXCSR"]
+    );
+    emu.write_register_u64("MXCSR", mxcsr).unwrap();
+    assert!(matches!(
+        emu.run_until_pc(0).unwrap(),
+        fission_emulator::RunOutcome::Returned
+    ));
+    assert_eq!(
+        entry
+            .changed(&emu.snapshot_preserved_fp().unwrap())
+            .unwrap(),
+        ["xmm6"]
+    );
+}
+
+#[test]
+fn aapcs64_saved_vector_slice_excludes_volatile_upper_half() {
+    let mut emu = aarch64_machine(&[], 16);
+    emu.seed_preserved_simd().unwrap();
+    let entry = emu.snapshot_preserved_fp().unwrap();
+    let mut q8 = read_reg(&mut emu, "q8", 16);
+    q8[15] ^= 0xff;
+    write_reg(&mut emu, "q8", &q8);
+    assert!(
+        entry
+            .changed(&emu.snapshot_preserved_fp().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    q8[7] ^= 0xff;
+    write_reg(&mut emu, "q8", &q8);
+    assert_eq!(
+        entry
+            .changed(&emu.snapshot_preserved_fp().unwrap())
+            .unwrap(),
+        ["q8"]
+    );
+}
