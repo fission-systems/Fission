@@ -13,6 +13,7 @@
 
 use anyhow::{Context, Result, bail};
 use fission_emulator::arch::Endianness;
+use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
 use fission_emulator::pcode::page_map::{AccessKind, PageFault, prot};
 use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
@@ -44,6 +45,15 @@ pub enum CallOutcome {
     ProcessExited,
     /// Execution stopped for a reason that isn't a normal return (fault,
     /// unsupported instruction, symbolic gate, interrupt, etc).
+    Other(RunOutcome),
+}
+
+/// Outcome of executing a real guest call using a trusted fixed prototype.
+/// Unlike the integer call path, the returned value retains its ABI class
+/// and full width. A non-returning run has no value at all.
+#[derive(Debug)]
+pub enum TypedCallOutcome {
+    Returned(Option<AbiValue>),
     Other(RunOutcome),
 }
 
@@ -1202,6 +1212,41 @@ impl EmulatorHarness {
         self.finish_outcome(outcome)
     }
 
+    /// Execute a call with an independently known fixed prototype.
+    /// This is a machine-side primitive, not an equivalence judgment: the
+    /// HIR interpreter and machine-derived signature evidence must also
+    /// model the same typed values before ground truth can use it.
+    pub fn call_typed(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        return_type: Option<AbiType>,
+    ) -> Result<TypedCallOutcome> {
+        self.emu.clear_all_breakpoints();
+        self.restore_baseline();
+        let types: Vec<_> = args.iter().map(|arg| arg.ty).collect();
+        let layout = self.emu.typed_call_layout(&types)?;
+        let sp_reg = self.emu.arch.sp_reg;
+        let sp = self.emu.read_register_u64(sp_reg)?;
+        let bias = layout.entry_sp_mod16;
+        let entry = sp
+            .checked_sub(layout.stack_bytes)
+            .and_then(|top| top.checked_sub(bias))
+            .context("typed call stack reservation underflow")?
+            & !15;
+        self.emu.write_register_u64(sp_reg, entry + bias)?;
+        self.emu.set_typed_call_frame(args, SENTINEL_RET)?;
+        self.emu.pc = address;
+        match self.emu.run_until_pc(SENTINEL_RET)? {
+            RunOutcome::Returned => Ok(TypedCallOutcome::Returned(
+                return_type
+                    .map(|ty| self.emu.read_typed_return(ty))
+                    .transpose()?,
+            )),
+            outcome => Ok(TypedCallOutcome::Other(outcome)),
+        }
+    }
+
     /// Read `len` bytes of RAM as the last [`Self::call`] left them -- the
     /// state a caller sees after the function returns, before the next call
     /// restores the baseline.
@@ -2007,6 +2052,7 @@ mod tests {
         link_reg_call_frame_sp, read_pointer, read_written_spans,
     };
     use fission_emulator::arch::Endianness;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
     use fission_emulator::os::vfs::HostFiles;
     use std::collections::BTreeMap;
 
