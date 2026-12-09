@@ -9,6 +9,8 @@ use crate::softfloat::{FpContext, FpFlags, RoundingMode};
 pub(crate) enum FpRegisters {
     Mxcsr,
     Arm,
+    /// Narrowing an ext80 register value into an IEEE memory format.
+    X87Store,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -29,6 +31,18 @@ impl FpEnvironment {
                     "MXCSR DAZ/FTZ not implemented"
                 );
                 match (control >> 13) & 3 {
+                    0 => RoundingMode::NearestEven,
+                    1 => RoundingMode::TowardNegative,
+                    2 => RoundingMode::TowardPositive,
+                    _ => RoundingMode::TowardZero,
+                }
+            }
+            FpRegisters::X87Store => {
+                ensure!(control & !0xffff == 0, "invalid x87 control-word width");
+                ensure!(status & (1 << 7) == 0, "pending x87 exception not implemented");
+                // Precision control is not the destination precision of FST:
+                // a memory store rounds to the width of its memory operand.
+                match (control >> 10) & 3 {
                     0 => RoundingMode::NearestEven,
                     1 => RoundingMode::TowardNegative,
                     2 => RoundingMode::TowardPositive,
@@ -83,6 +97,21 @@ impl FpEnvironment {
                     "unmasked MXCSR exception delivery not implemented"
                 );
                 Ok(self.status | raised)
+            }
+            FpRegisters::X87Store => {
+                let raised = bit(flags.invalid, 0)
+                    | bit(denormal_operand, 1)
+                    | bit(flags.divide_by_zero, 2)
+                    | bit(flags.overflow, 3)
+                    | bit(flags.underflow, 4)
+                    | bit(flags.inexact, 5);
+                ensure!(
+                    raised & !self.control == 0,
+                    "unmasked x87 store exception delivery not implemented"
+                );
+                // Preserve sticky flags and TOP, but replace C1 for the
+                // current store. The caller sets it if magnitude rounded up.
+                Ok((self.status & !(1 << 9)) | raised)
             }
             FpRegisters::Arm => {
                 let raised = bit(flags.invalid, 0)

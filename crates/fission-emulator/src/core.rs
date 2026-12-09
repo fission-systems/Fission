@@ -1228,6 +1228,11 @@ impl Emulator {
     /// fault inside the instruction can put them back.
     pub(crate) fn checkpoint_instruction(&mut self, writes: &[(u64, u32)]) {
         self.insn_checkpoint.clear();
+        self.extend_instruction_checkpoint(writes);
+    }
+
+    /// Save interpreter-side register effects not present in lifted p-code.
+    pub(crate) fn extend_instruction_checkpoint(&mut self, writes: &[(u64, u32)]) {
         let reg = self.state.register_space();
         for &(offset, size) in writes {
             let size = size.min(8);
