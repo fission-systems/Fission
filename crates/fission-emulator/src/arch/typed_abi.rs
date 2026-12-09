@@ -107,6 +107,20 @@ pub struct VariadicCallLayout {
     pub integer_copies: Vec<(usize, &'static str)>,
 }
 
+/// Register bits that must survive an ordinary call. Floating-point
+/// environment setters need a separate explicit contract, not this one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreservedFpRegister {
+    pub name: &'static str,
+    pub ty: AbiType,
+    pub mask: u128,
+}
+
+const WIN_PRESERVED: &[&str] = &[
+    "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
+];
+const ARM_PRESERVED: &[&str] = &["q8", "q9", "q10", "q11", "q12", "q13", "q14", "q15"];
+
 const XMM: &[&str] = &[
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
 ];
@@ -118,6 +132,35 @@ fn align_offset(offset: u64, alignment: u64, entry_bias: u64) -> u64 {
 }
 
 impl TypedAbi {
+    /// Preserved SIMD register slices and ordinary x86 FP control bits.
+    /// SysV: all vector registers volatile. Win64: low 128 bits of XMM6–15.
+    /// AAPCS64: only low 64 bits of V8–15. FPSR is volatile; FPCR has a
+    /// separate platform/global-state contract and is not classified here.
+    pub fn preserved_fp_registers(self) -> Vec<PreservedFpRegister> {
+        let (names, ty, mask) = match self {
+            Self::SysV64 => (&[][..], AbiType::Vector128, 0),
+            Self::Win64 => (WIN_PRESERVED, AbiType::Vector128, u128::MAX),
+            Self::Aapcs64 => (ARM_PRESERVED, AbiType::Vector64, u64::MAX.into()),
+        };
+        let mut regs: Vec<_> = names
+            .iter()
+            .map(|&name| PreservedFpRegister { name, ty, mask })
+            .collect();
+        if self != Self::Aapcs64 {
+            regs.push(PreservedFpRegister {
+                name: "MXCSR",
+                ty: AbiType::I32,
+                mask: 0xffc0,
+            });
+            regs.push(PreservedFpRegister {
+                name: "FPUControlWord",
+                ty: AbiType::I16,
+                mask: 0x1f3f,
+            });
+        }
+        regs
+    }
+
     fn vector_registers(self) -> &'static [&'static str] {
         match self {
             Self::SysV64 => XMM,
@@ -378,6 +421,35 @@ mod tests {
                 .variadic_layout(&Aarch64Cc, &[I64], 2)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn preserved_fp_carriers_have_abi_specific_masks() {
+        let sysv = TypedAbi::SysV64.preserved_fp_registers();
+        assert_eq!(sysv.len(), 2);
+        assert_eq!(sysv[0].mask, 0xffc0);
+        let win = TypedAbi::Win64.preserved_fp_registers();
+        assert_eq!(win.len(), 12);
+        assert_eq!(
+            win[0],
+            PreservedFpRegister {
+                name: "xmm6",
+                ty: AbiType::Vector128,
+                mask: u128::MAX
+            }
+        );
+        assert_eq!(win[9].name, "xmm15");
+        let arm = TypedAbi::Aapcs64.preserved_fp_registers();
+        assert_eq!(arm.len(), 8);
+        assert_eq!(
+            arm[0],
+            PreservedFpRegister {
+                name: "q8",
+                ty: AbiType::Vector64,
+                mask: u64::MAX.into()
+            }
+        );
+        assert_eq!(arm[7].name, "q15");
     }
 
     #[test]
