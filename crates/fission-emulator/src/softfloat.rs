@@ -587,6 +587,44 @@ pub fn int_to_float(fmt: Format, value: i64) -> u128 {
     round_pack(fmt, value < 0, 0, u128::from(value.unsigned_abs()))
 }
 
+/// An unsigned integer converted directly at the destination precision.
+/// Going through i64 or binary64 would lose the high bit or double-round a
+/// conversion to binary32.
+pub fn uint_to_float(fmt: Format, value: u64) -> u128 {
+    round_pack(fmt, false, 0, u128::from(value))
+}
+
+/// Truncate towards zero to an unsigned integer. Refuse NaN, infinity and
+/// values outside the destination range rather than saturating or wrapping.
+/// A negative fraction with an integer part of zero is representable.
+pub fn float_to_uint(fmt: Format, bits: u128, width: u32) -> Option<u64> {
+    if !(1..=64).contains(&width) {
+        return None;
+    }
+    let u = unpack(fmt, bits);
+    match u.class {
+        Class::Zero => Some(0),
+        Class::Finite { e, m } => {
+            let mag = if e >= 0 {
+                if bit_len(m) + e > width as i32 {
+                    return None;
+                }
+                m << e as u32
+            } else if (-e) as u32 >= 128 {
+                0
+            } else {
+                m >> (-e) as u32
+            };
+            if (u.sign && mag != 0) || mag > low_mask(width) {
+                None
+            } else {
+                Some(mag as u64)
+            }
+        }
+        _ => None,
+    }
+}
+
 /// What truncating a float toward zero to a signed integer gave.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Truncated {

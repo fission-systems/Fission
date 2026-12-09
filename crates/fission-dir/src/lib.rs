@@ -50,6 +50,7 @@ pub mod product;
 pub mod report;
 pub(crate) mod scalar_semantics;
 pub mod symbolic;
+pub mod typed_scalar;
 
 #[cfg(test)]
 mod scalar_contract_tests;

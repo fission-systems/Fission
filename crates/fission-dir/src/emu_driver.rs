@@ -1237,7 +1237,13 @@ impl EmulatorHarness {
         self.emu.write_register_u64(sp_reg, entry + bias)?;
         self.emu.set_typed_call_frame(args, SENTINEL_RET)?;
         self.emu.pc = address;
-        match self.emu.run_until_pc(SENTINEL_RET)? {
+        let before = unanswered_counts(&self.emu.metrics);
+        let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
+        let unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        if !unanswered.is_empty() {
+            bail!("typed call reached unanswered guest operations: {unanswered:?}");
+        }
+        match outcome {
             RunOutcome::Returned => Ok(TypedCallOutcome::Returned(
                 return_type
                     .map(|ty| self.emu.read_typed_return(ty))
