@@ -338,17 +338,38 @@ class LcovConsistencyTests(unittest.TestCase):
         self.assertEqual((report.target_hit, report.target_total), (4, 4))
         # An oversized summary must not inflate the unique-line coverage.
         report = self._eval_text(
-            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:1,1\nDA:2,0\nLF:3\nLH:2\nend_of_record\n"
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:1,g\n"
+            "DA:1,1\nDA:1,1\nDA:2,0\nLF:3\nLH:2\nend_of_record\n"
         )
         self.assertEqual((report.target_hit, report.target_total), (1, 2))
         self.assertMalformed(
-            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,0\nLF:3\nLH:3\nend_of_record\n",
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:1,g\nDA:1,1\nDA:2,0\nLF:3\nLH:3\nend_of_record\n",
             "LH:3",
         )
         self.assertMalformed(
-            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,1\nLF:3\nLH:1\nend_of_record\n",
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:1,g\nDA:1,1\nDA:2,1\nLF:3\nLH:1\nend_of_record\n",
             "LH:1",
         )
+
+    def test_lf_above_da_without_function_overlap_is_rejected(self) -> None:
+        # DA lines cut off while LF stayed intact: no FN records explain the
+        # excess, so the record is truncated evidence, not LLVM overlap.
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,0\nLF:5\nLH:1\nend_of_record\n",
+            "LF:5",
+        )
+        # FN records exist but, with end lines, cover only two DA lines.
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nDA:1,1\nDA:2,0\nLF:5\nLH:1\n"
+            "end_of_record\n",
+            "LF:5",
+        )
+        # A real overlap with end lines (closure inside its parent) passes.
+        report = self._eval_text(
+            "SF:crates/fission-pcode/src/a.rs\nFN:2,2,closure\nFN:1,4,main\n"
+            "DA:1,1\nDA:2,4\nDA:3,1\nDA:4,1\nLF:5\nLH:5\nend_of_record\n"
+        )
+        self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
 
     def test_repeated_source_file_records_merge_by_line(self) -> None:
         # Two records for one file (e.g. two TN sections) describe the same
