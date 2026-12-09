@@ -331,23 +331,23 @@ class LcovConsistencyTests(unittest.TestCase):
         # llvm-cov export: a closure and its enclosing main share line 2.
         report = self._eval_text(
             "SF:crates/fission-pcode/src/a.rs\n"
-            "FN:2,main_closure\nFN:1,main\n"
+            "FN:2,2,main_closure\nFN:1,4,main\n"
             "DA:1,1\nDA:2,4\nDA:3,1\nDA:4,1\nLF:5\nLH:5\nend_of_record\n"
         )
         self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
         self.assertEqual((report.target_hit, report.target_total), (4, 4))
         # An oversized summary must not inflate the unique-line coverage.
         report = self._eval_text(
-            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:1,g\n"
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,1,g\n"
             "DA:1,1\nDA:1,1\nDA:2,0\nLF:3\nLH:2\nend_of_record\n"
         )
         self.assertEqual((report.target_hit, report.target_total), (1, 2))
         self.assertMalformed(
-            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:1,g\nDA:1,1\nDA:2,0\nLF:3\nLH:3\nend_of_record\n",
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,1,g\nDA:1,1\nDA:2,0\nLF:3\nLH:3\nend_of_record\n",
             "LH:3",
         )
         self.assertMalformed(
-            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:1,g\nDA:1,1\nDA:2,1\nLF:3\nLH:1\nend_of_record\n",
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,1,g\nDA:1,1\nDA:2,1\nLF:3\nLH:1\nend_of_record\n",
             "LH:1",
         )
 
@@ -363,6 +363,23 @@ class LcovConsistencyTests(unittest.TestCase):
             "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nDA:1,1\nDA:2,0\nLF:5\nLH:1\n"
             "end_of_record\n",
             "LF:5",
+        )
+        # The same FN repeated does not multiply the capacity.
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,2,f\nFN:1,2,f\n"
+            "DA:1,1\nDA:2,0\nLF:6\nLH:1\nend_of_record\n",
+            "LF:6",
+        )
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:1,f\nDA:1,1\nDA:2,0\nLF:4\nLH:1\n"
+            "end_of_record\n",
+            "LF:4",
+        )
+        # An FN with no end line vouches only for its own start line.
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:2,g\nFN:3,h\n"
+            "DA:1,1\nDA:2,1\nDA:3,1\nLF:6\nLH:3\nend_of_record\n",
+            "LF:6",
         )
         # A real overlap with end lines (closure inside its parent) passes.
         report = self._eval_text(

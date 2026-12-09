@@ -11,7 +11,8 @@ its enclosing function's source line), while ``DA`` lists unique lines.
   or more hits than its own total allows. ``LF`` above the unique ``DA``
   lines is accepted only when the record's ``FN`` ranges can account for it
   (functions overlap, e.g. a closure on its parent's lines); it is never used
-  to calculate coverage.
+  to calculate coverage. Repeated ``FN`` lines count once and an ``FN`` without
+  an end line covers only its start line.
 * Repeated ``DA`` entries for one line (within a record, or across records
   for the same ``SF`` path) are one line whose counts are summed -- the
   merge rule ``lcov`` itself uses -- so a line is hit if any entry hit it.
@@ -201,7 +202,7 @@ def _close_record(
     da: dict[int, int],
     lf: int | None,
     lh: int | None,
-    fn_ranges: list[tuple[int, int | None]] | None = None,
+    fn_ranges: list[tuple[int, int | None, str]] | None = None,
 ) -> None:
     """Check summary bounds without assuming LLVM counts unique lines."""
     if da:
@@ -214,13 +215,14 @@ def _close_record(
         if lf is not None and lf > unique_found:
             # LLVM sums per-function line counts, so LF may exceed the unique
             # DA lines only by lines that several functions share. Each
-            # function can contribute at most the DA lines inside its range
-            # (to the end line when FN carries one, else to the last line);
-            # with no FN records nothing explains the excess, and a record
-            # whose DA lines were cut off must not pass.
+            # distinct function (FN repeated verbatim counts once) can add at
+            # most the DA lines inside its start..end range; an FN without an
+            # end line (older producers) can vouch only for its own start
+            # line. With no FN records nothing explains the excess, and a
+            # record whose DA lines were cut off must not pass.
             capacity = sum(
-                sum(1 for n in da if n >= start and (end is None or n <= end))
-                for start, end in (fn_ranges or [])
+                (sum(1 for n in da if start <= n <= end) if end is not None else int(start in da))
+                for start, end, _name in set(fn_ranges or [])
             )
             if lf > capacity:
                 raise MalformedLcovError(
@@ -258,7 +260,7 @@ def parse_lcov_summary(text: str) -> LcovSummary:
     da: dict[int, int] = {}
     lf: int | None = None
     lh: int | None = None
-    fn_ranges: list[tuple[int, int | None]] = []
+    fn_ranges: list[tuple[int, int | None, str]] = []
 
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
@@ -311,7 +313,7 @@ def parse_lcov_summary(text: str) -> LcovSummary:
                 raise MalformedLcovError(f"line {line_no}: malformed FN directive: {line!r}")
             start = int(parts[0])
             end = int(parts[1]) if len(parts) == 3 and parts[1].strip().isdigit() else None
-            fn_ranges.append((start, end))
+            fn_ranges.append((start, end, parts[-1].strip()))
         elif tag == "LF":
             if lf is not None:
                 raise MalformedLcovError(f"line {line_no}: duplicate LF entry inside record")
