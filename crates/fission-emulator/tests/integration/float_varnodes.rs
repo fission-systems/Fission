@@ -1808,3 +1808,58 @@ fn e500_unsigned_and_vector_conversions_keep_their_own_clip() {
         assert_eq!(got >> 32, want_hi, "evfsctsiz high {hi:e}");
     }
 }
+
+#[test]
+fn x86_scalar_conversions_use_mxcsr_rounding_and_sticky_status() {
+    // CVTSI2SS of 2^24+1 and CVTSD2SS of 1+2^-24 are exact halfway cases.
+    for (rc, integer, narrow) in [
+        (0u64, 0x4b80_0000, 0x3f80_0000),
+        (1, 0x4b80_0000, 0x3f80_0000),
+        (2, 0x4b80_0001, 0x3f80_0001),
+        (3, 0x4b80_0000, 0x3f80_0000),
+    ] {
+        let initial = (0x1f80 | (rc << 13)) | 4;
+        let mut emu = setup_machine(
+            X64_FIXTURE,
+            &[0xf3, 0x0f, 0x2a, 0xc0],
+            &[0x90],
+            1,
+        );
+        emu.write_register_u64("MXCSR", initial).unwrap();
+        emu.write_register_u64("EAX", (1 << 24) + 1).unwrap();
+        write_xmm_lanes(&mut emu, "XMM0", [0, 11, 22, 33]);
+        emu.run().expect("cvtsi2ss");
+        assert_eq!(read_xmm_lanes(&mut emu, "XMM0"), [integer, 11, 22, 33]);
+        assert_eq!(emu.read_register_u64("MXCSR").unwrap(), initial | 0x20);
+
+        let mut emu = setup_machine(
+            X64_FIXTURE,
+            &[0xf2, 0x0f, 0x5a, 0xc1],
+            &[0x90],
+            1,
+        );
+        emu.write_register_u64("MXCSR", initial).unwrap();
+        emu.write_register_u64("XMM1_Qa", 0x3ff0_0000_1000_0000).unwrap();
+        write_xmm_lanes(&mut emu, "XMM0", [0, 11, 22, 33]);
+        emu.run().expect("cvtsd2ss");
+        assert_eq!(read_xmm_lanes(&mut emu, "XMM0"), [narrow, 11, 22, 33]);
+        assert_eq!(emu.read_register_u64("MXCSR").unwrap(), initial | 0x20);
+    }
+}
+
+#[test]
+fn aarch64_generic_conversions_use_fpcr_and_fpsr() {
+    // SCVTF H5,W0: 2049 is halfway between two adjacent half values.
+    // FCVT H4,D3: 1 + 2^-11 is the analogous halfway point.
+    for (rc, integer, narrow) in [(0u64, 0x6800, 0x3c00), (1, 0x6801, 0x3c01)] {
+        let mut emu = aarch64_machine(&[0x1ee2_0005, 0x1e63_c064]);
+        emu.write_register_u64("FPCR", rc << 22).unwrap();
+        emu.write_register_u64("FPSR", 1 << 27).unwrap();
+        emu.write_register_u64("w0", 2049).unwrap();
+        emu.write_register_u64("d3", 0x3ff0_0200_0000_0000).unwrap();
+        emu.run().expect("scvtf/fcvt");
+        assert_eq!(emu.read_register_u64("h5").unwrap(), integer);
+        assert_eq!(emu.read_register_u64("h4").unwrap(), narrow);
+        assert_eq!(emu.read_register_u64("FPSR").unwrap(), (1 << 27) | (1 << 4));
+    }
+}

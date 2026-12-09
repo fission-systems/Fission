@@ -372,6 +372,8 @@ pub(crate) fn dead_value_ops(
                 | PcodeOpcode::FloatMult
                 | PcodeOpcode::FloatDiv
                 | PcodeOpcode::FloatSqrt
+                | PcodeOpcode::FloatInt2Float
+                | PcodeOpcode::FloatFloat2Float
         ) || op.output.iter().any(memory)
             || op.inputs.iter().any(memory)
     };
@@ -425,31 +427,38 @@ pub(crate) fn pcode_budget(max_inst: u64) -> u64 {
 
 impl Emulator {
     fn ieee_fp_environment(&mut self, op: &PcodeOp) -> anyhow::Result<Option<FpEnvironment>> {
-        if !matches!(
-            op.opcode,
-            PcodeOpcode::FloatAdd
-                | PcodeOpcode::FloatSub
-                | PcodeOpcode::FloatMult
-                | PcodeOpcode::FloatDiv
-                | PcodeOpcode::FloatSqrt
-        ) {
-            return Ok(None);
-        }
         let Some(out) = &op.output else {
             return Ok(None);
         };
-        if !matches!(out.size, 2 | 4 | 8) || !op.inputs.iter().all(|input| input.size == out.size) {
+        let x86 = self.arch.name.starts_with("x86:");
+        let arm = self.arch.name.starts_with("AARCH64");
+        let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
+        if !(x86 || arm) || !ieee_size(out.size) {
             return Ok(None);
         }
-        let env = if self.arch.name.starts_with("x86:") && matches!(out.size, 4 | 8) {
+        let admitted = match (op.opcode, op.inputs.as_slice()) {
+            (
+                PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv,
+                [a, b],
+            ) => a.size == out.size && b.size == out.size,
+            (PcodeOpcode::FloatSqrt, [a]) => a.size == out.size,
+            (PcodeOpcode::FloatFloat2Float, [a]) => ieee_size(a.size),
+            (PcodeOpcode::FloatInt2Float, [a]) => matches!(a.size, 1 | 2 | 4 | 8),
+            _ => false,
+        };
+        if !admitted {
+            return Ok(None);
+        }
+        let env = if x86 {
             let mxcsr = self.read_register_u64("MXCSR")?;
             FpEnvironment::new(FpRegisters::Mxcsr, mxcsr, mxcsr)?
-        } else if self.arch.name.starts_with("AARCH64") {
+        } else {
             let fpcr = self.read_register_u64("FPCR")?;
             let fpsr = self.read_register_u64("FPSR")?;
             FpEnvironment::new(FpRegisters::Arm, fpcr, fpsr)?
-        } else {
-            return Ok(None);
         };
         // The existing symbolic arithmetic uses nearest-even. Never claim
         // a result from it under a different dynamic rounding direction.
@@ -701,8 +710,9 @@ impl Emulator {
             };
 
             // IEEE arithmetic on x86 SSE and AArch64 reads live guest
-            // control/status registers. P-code with other widths or explicit
-            // conversion/rounding opcodes retains its separate behavior.
+            // control/status registers, including generic signed-integer and
+            // IEEE format conversions. Explicit rounding instructions and
+            // x87-width conversions retain their separate behavior.
             let fp_env = self.ieee_fp_environment(op)?;
             let (step, unimplemented, fp_status) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
@@ -1638,6 +1648,26 @@ mod tests {
             dead_value_ops(&[arithmetic, overwrite], REG, UNIQ, &[]),
             [false, false]
         );
+    }
+
+    #[test]
+    fn floating_conversions_are_status_barriers_even_when_overwritten() {
+        let output = Varnode {
+            space_id: REG,
+            offset: 0x200,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        for opcode in [PcodeOpcode::FloatInt2Float, PcodeOpcode::FloatFloat2Float] {
+            let conversion = value_op(opcode, output.clone(), vec![constant(0, 8)]);
+            let overwrite = value_op(PcodeOpcode::Copy, output.clone(), vec![constant(0, 4)]);
+            assert_eq!(
+                dead_value_ops(&[conversion, overwrite], REG, UNIQ, &[]),
+                [false, false],
+                "{opcode:?}"
+            );
+        }
     }
 
     /// The liveness pass itself: a userop instruction's end is a barrier.
