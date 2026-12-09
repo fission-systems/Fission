@@ -20,6 +20,7 @@
 //! a *signed* op distance, so reading it as an unsigned index would send a
 //! backward branch off the end.
 
+use crate::fp_environment::{FpEnvironment, FpRegisters};
 use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
@@ -366,6 +367,11 @@ pub(crate) fn dead_value_ops(
                 | PcodeOpcode::Load
                 | PcodeOpcode::Store
                 | PcodeOpcode::Unknown
+                | PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv
+                | PcodeOpcode::FloatSqrt
         ) || op.output.iter().any(memory)
             || op.inputs.iter().any(memory)
     };
@@ -418,6 +424,43 @@ pub(crate) fn pcode_budget(max_inst: u64) -> u64 {
 }
 
 impl Emulator {
+    fn ieee_fp_environment(&mut self, op: &PcodeOp) -> anyhow::Result<Option<FpEnvironment>> {
+        if !matches!(
+            op.opcode,
+            PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv
+                | PcodeOpcode::FloatSqrt
+        ) {
+            return Ok(None);
+        }
+        let Some(out) = &op.output else {
+            return Ok(None);
+        };
+        if !matches!(out.size, 2 | 4 | 8) || !op.inputs.iter().all(|input| input.size == out.size) {
+            return Ok(None);
+        }
+        let env = if self.arch.name.starts_with("x86:") && matches!(out.size, 4 | 8) {
+            let mxcsr = self.read_register_u64("MXCSR")?;
+            FpEnvironment::new(FpRegisters::Mxcsr, mxcsr, mxcsr)?
+        } else if self.arch.name.starts_with("AARCH64") {
+            let fpcr = self.read_register_u64("FPCR")?;
+            let fpsr = self.read_register_u64("FPSR")?;
+            FpEnvironment::new(FpRegisters::Arm, fpcr, fpsr)?
+        } else {
+            return Ok(None);
+        };
+        // The existing symbolic arithmetic uses nearest-even. Never claim
+        // a result from it under a different dynamic rounding direction.
+        anyhow::ensure!(
+            !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic)
+                || env.rounding == crate::softfloat::RoundingMode::NearestEven,
+            "symbolic FP dynamic rounding not implemented"
+        );
+        Ok(Some(env))
+    }
+
     /// Run one translation block by interpreting its p-code.
     ///
     /// Advances `inst_count` at each guest-instruction boundary and notifies
@@ -657,19 +700,33 @@ impl Emulator {
                 None
             };
 
-            let (step, unimplemented) = {
+            // IEEE arithmetic on x86 SSE and AArch64 reads live guest
+            // control/status registers. P-code with other widths or explicit
+            // conversion/rounding opcodes retains its separate behavior.
+            let fp_env = self.ieee_fp_environment(op)?;
+            let (step, unimplemented, fp_status) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy)
                     .with_default_nan(self.arch.default_nan)
                     .with_trunc_overflow(self.arch.trunc_overflow)
                     .with_float_arithmetic(self.arch.float_arithmetic);
+                evaluator.fp_environment = fp_env;
                 let step = if facts.wide {
                     evaluator.step(op)?
                 } else {
                     evaluator.step_narrow(op)?
                 };
-                (step, evaluator.unimplemented)
+                (step, evaluator.unimplemented, evaluator.fp_status)
             };
+            if let (Some(env), Some(status)) = (fp_env, fp_status) {
+                if status != env.status {
+                    let name = match env.registers {
+                        FpRegisters::Mxcsr => "MXCSR",
+                        FpRegisters::Arm => "FPSR",
+                    };
+                    self.write_register_u64(name, status)?;
+                }
+            }
             if let Some(opcode) = unimplemented {
                 self.metrics.note_unimplemented(opcode);
             }
@@ -1560,6 +1617,27 @@ mod tests {
             .read_space(emu.state.register_space(), 0x210, 1)
             .expect("read counter");
         assert_eq!(counter, vec![2], "the loop ran to its end");
+    }
+
+    #[test]
+    fn floating_arithmetic_is_not_dead_when_its_value_is_overwritten() {
+        let output = Varnode {
+            space_id: REG,
+            offset: 0x200,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let arithmetic = value_op(
+            PcodeOpcode::FloatAdd,
+            output.clone(),
+            vec![constant(0x3f800000, 4), constant(1, 4)],
+        );
+        let overwrite = value_op(PcodeOpcode::Copy, output, vec![constant(0, 4)]);
+        assert_eq!(
+            dead_value_ops(&[arithmetic, overwrite], REG, UNIQ, &[]),
+            [false, false]
+        );
     }
 
     /// The liveness pass itself: a userop instruction's end is a barrier.
