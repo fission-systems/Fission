@@ -2458,3 +2458,46 @@ fn typed_machine_call_places_the_ninth_float_on_the_stack() {
         TypedCallOutcome::Returned(Some(v)) if v == args[8]
     ));
 }
+
+#[test]
+fn trusted_scalar_fp_prototype_compares_real_return_and_rejects_wrong_tree() {
+    use fission_dir::typed_scalar::observe_typed_scalar_return;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+
+    // addsd xmm0,xmm1; ret
+    let elf = build_x86_64_elf("typed_fp_observation", &[0xf2, 0x0f, 0x58, 0xc1, 0xc3]);
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let ty = NirType::Float { bits: 64 };
+    let mut hir = make_hir(
+        "fp_add",
+        vec![binding("a", ty.clone()), binding("b", ty.clone())],
+        Vec::new(),
+        ty.clone(),
+        vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Add,
+                lhs: Box::new(HirExpr::Var("a".into())),
+                rhs: Box::new(HirExpr::Var("b".into())),
+                ty: ty.clone(),
+            }),
+            Default::default(),
+        )],
+    );
+    let args = [
+        AbiValue::new(AbiType::F64, 2.0f64.to_bits().into()).unwrap(),
+        AbiValue::new(AbiType::F64, 3.5f64.to_bits().into()).unwrap(),
+    ];
+    let prehir = to_prehir(&hir);
+    let observe = |harness: &mut EmulatorHarness, hir: &HirFunction| {
+        observe_typed_scalar_return(harness, TEST_CODE_VADDR, &prehir, hir, &args, AbiType::F64)
+    };
+    assert!(observe(&mut harness, &hir).unwrap().return_agrees());
+    let HirStmt::Return(Some(HirExpr::Binary { op, .. }), _) = &mut hir.body[0] else {
+        unreachable!()
+    };
+    *op = HirBinaryOp::Sub;
+    assert!(!observe(&mut harness, &hir).unwrap().return_agrees());
+    // A missing FP argument must not be reconstructed from this wrong tree.
+    hir.params.pop();
+    assert!(observe(&mut harness, &hir).is_err());
+}
