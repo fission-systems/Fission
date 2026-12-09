@@ -1578,8 +1578,11 @@ impl<'a> PreviewBuilder<'a> {
         // isn't recognized as `Ptr` until later type inference), leaving the
         // loop's induction variable never reassigned -- an infinite loop at
         // runtime, not merely a readability regression.
+        let role_site = self
+            .block_position(block)
+            .map(|position| (self.pcode_block_idx(position), op_idx));
         if !lhs_name_is_proven_loop_carried
-            && self.materialized_lhs_conflicts_with_load_address_role(&lhs_name, &rhs)
+            && self.materialized_lhs_conflicts_with_load_address_role(&lhs_name, &rhs, role_site)
         {
             lhs_name = self.bind_materialized_output_to_fresh_temp(
                 op,
@@ -1589,6 +1592,7 @@ impl<'a> PreviewBuilder<'a> {
             );
         }
         self.record_load_value_roles(&lhs_name, &rhs);
+        self.record_load_derived_definition(role_site, &rhs);
         if self.emit_ready_trace_enabled_for_current_fn() {
             self.emit_ready_trace(format!(
                 "materialized-output-binding block=0x{:x} op_seq={} output=space:{} off:0x{:x} size:{} lhs={} rhs={:?}",

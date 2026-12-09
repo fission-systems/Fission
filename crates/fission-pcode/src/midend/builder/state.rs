@@ -162,6 +162,16 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) sized_global_index: std::sync::OnceLock<std::sync::Arc<[(u64, u64, String)]>>,
     pub(crate) load_address_bindings: HashSet<String>,
     pub(crate) load_value_bindings: HashSet<String>,
+    /// Definitions (by SSA operation site) whose lowered right-hand side was
+    /// load-derived when they were materialized, and every definition that
+    /// went through that check. The name sets above cannot tell two
+    /// definitions that share a variable name apart; these can.
+    pub(crate) load_derived_defs: HashSet<SsaOpSite>,
+    pub(crate) load_role_evaluated_defs: HashSet<SsaOpSite>,
+    /// SSA values read as a `Load` address, closed backwards over phi
+    /// operands: a phi read as an address makes each incoming definition an
+    /// address-role definition. Built on first use.
+    pub(crate) load_address_values: std::cell::OnceCell<HashSet<SsaValueId>>,
     pub(crate) explicit_merge_bindings: HashMap<(usize, VarnodeKey), String>,
     /// Writes that reach an exact call's argument register together with
     /// other writes, to be emitted under one variable. See

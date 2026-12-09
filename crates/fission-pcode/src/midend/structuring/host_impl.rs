@@ -39,6 +39,10 @@ fn commit_isolated_semantic_identities<'a>(
     target
         .load_value_bindings
         .extend(isolated.load_value_bindings);
+    target.load_derived_defs.extend(isolated.load_derived_defs);
+    target
+        .load_role_evaluated_defs
+        .extend(isolated.load_role_evaluated_defs);
     for (key, name) in isolated.explicit_merge_bindings {
         target.explicit_merge_bindings.entry(key).or_insert(name);
     }
