@@ -1959,8 +1959,6 @@ fn a_prototype_that_reads_bytes_gets_the_byte_string() {
     assert!(code.contains("GetEnvironmentVariableW(L\"AB\""), "{code}");
 }
 
-/// One x86-32 instruction's p-code, as Rust-Sleigh lifts it, tagged with its
-/// address.
 /// `ret` as SLEIGH lifts it: `tmp = *esp; esp += 4; return tmp`. Like the
 /// real one, it reads the stack pointer, so a call whose pop nothing proves
 /// before it gates the function (`unproven_call_pop_reaches_stack_pointer`).
@@ -1978,6 +1976,8 @@ fn x86_32_lifted_ret() -> Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)> {
     ]
 }
 
+/// One x86-32 instruction's p-code, as Rust-Sleigh lifts it, tagged with its
+/// address.
 fn x86_32_ops(
     address: u64,
     ops: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>,
@@ -5176,6 +5176,178 @@ fn x86_32_arguments_staged_past_a_call_whose_pop_is_unknown_stay_arguments() {
     );
 }
 
+/// `push ebp; mov ebp, esp; sub esp, 0x80; mov eax, ebx; push eax; mov
+/// [esp+8], ecx; mov [ebp-0x1c], esp; sub esp, edx; mov esp, [ebp-0x1c];
+/// mov esi, [esp+8]; mov [g], esi`, all in the entry block, then `tail`.
+/// The walk loses the stack pointer at `sub esp, edx`.
+fn x86_32_entry_block_losing_the_stack_pointer(tail: Vec<PcodeOp>) -> Vec<PcodeOp> {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let ebx = reg(0xc, 4);
+    let esp = reg(0x10, 4);
+    let ebp = reg(0x14, 4);
+    let esi = reg(0x18, 4);
+    [
+        x86_32_push(0x401000, ebp.clone(), 0x41500),
+        x86_32_set_register(0x401001, ebp.clone(), esp.clone()),
+        x86_32_reserve_stack(0x401003, 0x80),
+        x86_32_set_register(0x401009, eax.clone(), ebx),
+        x86_32_push(0x40100b, eax, 0x41600),
+        x86_32_store_esp_as_lifted(0x40100c, 8, ecx),
+        x86_32_ops(
+            0x401010,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x6600, 4)),
+                    vec![ebp, cst(-0x1c, 4)],
+                ),
+                (
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 4), uniq(0x6600, 4), esp.clone()],
+                ),
+            ],
+        ),
+        x86_32_ops(
+            0x401013,
+            vec![(
+                PcodeOpcode::IntSub,
+                Some(esp.clone()),
+                vec![esp.clone(), edx],
+            )],
+        ),
+        x86_32_load_frame(0x401015, esp, -0x1c),
+        x86_32_load_esp_as_lifted(0x401018, esi.clone(), 8),
+        x86_32_store_global(0x40101c, 0x404000, esi),
+        tail,
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// [`x86_32_entry_block_losing_the_stack_pointer`] then `ret`: a function of
+/// one block. Its walked table holds only the sites the walk proves, and a
+/// site past the loss read no move at all: the store wrote `local_80` and
+/// the read named `local_7c`, which nothing writes. The lost walk keeps the
+/// old reading in the entry block too, which reads `ecx` back, as base did.
+#[test]
+fn x86_32_slot_written_before_and_read_after_a_lost_stack_pointer_in_one_block_has_one_name() {
+    let func = x86_32_blocks(vec![(
+        0x401000,
+        x86_32_entry_block_losing_the_stack_pointer(x86_32_ret(0x401022)),
+        vec![],
+    )]);
+
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    assert!(
+        global_reads_back(&rendered, 0x404000, "ecx"),
+        "`[esp+8]` read past the loss is not the slot written before it:\n{rendered}"
+    );
+}
+
+/// [`x86_32_slot_written_before_and_read_after_a_lost_stack_pointer_in_one_block_has_one_name`]
+/// with the entry block jumping on to a block that reads no stack pointer
+/// (`mov [g2], ebx; jmp [0x405000]`, a tail jump): the loss and the read are
+/// both in the entry block, and nothing past it reads `esp`.
+#[test]
+fn x86_32_slot_read_after_a_lost_stack_pointer_in_the_entry_block_has_one_name_before_a_tail_jump()
+{
+    let entry = x86_32_entry_block_losing_the_stack_pointer(x86_32_ops(
+        0x401022,
+        vec![(PcodeOpcode::Branch, None, vec![cst(0x401030, 4)])],
+    ));
+    let tail = [
+        x86_32_store_global(0x401030, 0x404004, reg(0xc, 4)),
+        x86_32_ops(
+            0x401036,
+            vec![
+                (
+                    PcodeOpcode::Load,
+                    Some(uniq(0x7700, 4)),
+                    vec![cst(3, 4), cst(0x405000, 4)],
+                ),
+                (PcodeOpcode::BranchInd, None, vec![uniq(0x7700, 4)]),
+            ],
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![(0x401000, entry, vec![1]), (0x401030, tail, vec![])]);
+
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    assert!(
+        global_reads_back(&rendered, 0x404000, "ecx"),
+        "`[esp+8]` read past the loss is not the slot written before it:\n{rendered}"
+    );
+}
+
+/// `sub esp, 0x10; jmp`, then `mov ebx, ecx; mov esi, edx; push ebx; push
+/// esi; add eax, edi; push eax; call three_params; add esp, 0xc; ret` with
+/// no frame pointer, `three_params`'s body proving it pops only its return
+/// address. The three pushes are the call's arguments, and nothing else
+/// prints them: with no `ebp` frame, only the rule that drops a store the
+/// call reads decides (in a function whose prologue sets `ebp`, every push
+/// that reaches the call is dropped as well).
+#[test]
+fn x86_32_pushes_read_as_arguments_without_a_frame_pointer_are_not_also_stores() {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let ebx = reg(0xc, 4);
+    let esi = reg(0x18, 4);
+    let edi = reg(0x1c, 4);
+    let mut entry = x86_32_reserve_stack(0x401000, 0x10);
+    entry.extend(x86_32_ops(
+        0x401003,
+        vec![(PcodeOpcode::Branch, None, vec![cst(0x401010, 4)])],
+    ));
+    let body = [
+        x86_32_set_register(0x401010, ebx.clone(), ecx),
+        x86_32_set_register(0x401012, esi.clone(), edx),
+        x86_32_push(0x401014, ebx, 0x41600),
+        x86_32_push(0x401015, esi, 0x41700),
+        x86_32_ops(
+            0x401016,
+            vec![
+                (
+                    PcodeOpcode::IntCarry,
+                    Some(reg(0x200, 1)),
+                    vec![eax.clone(), edi.clone()],
+                ),
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(eax.clone()),
+                    vec![eax.clone(), edi],
+                ),
+            ],
+        ),
+        x86_32_push(0x401018, eax, 0x41800),
+        x86_32_call(0x401019, 5, Some(0x401100), None),
+        x86_32_release_stack(0x40101e, 0xc),
+        x86_32_ret(0x401021),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![(0x401000, entry, vec![1]), (0x401010, body, vec![])]);
+    let context = with_proven_pop(exact_import_context(0x401100, "three_params", 3), 0x401100);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    assert_eq!(
+        call_line(&rendered, "three_params").matches(", ").count(),
+        2,
+        "the call does not read the three pushes:\n{rendered}"
+    );
+    assert!(
+        local_assignments(&rendered).is_empty(),
+        "a push the call reads is also printed as a store:\n{rendered}"
+    );
+}
+
 /// `push eax; mov [esp+8], ecx; mov [ebp-0x1c], esp; sub esp, edx; mov
 /// esp, [ebp-0x1c]; mov ecx, [esp+8]; mov [g], ecx` past the entry block (a
 /// variable-length array, its pointer saved in the frame), with no call:
@@ -6047,4 +6219,214 @@ fn x86_32_long_chain_without_the_stack_pointer_is_a_held_argument() {
         call.contains(", "),
         "a value read from no esp is no argument:\n{rendered}"
     );
+}
+
+fn zz3_ins(address: u64, ops: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>) -> Vec<PcodeOp> {
+    ops.into_iter()
+        .map(|(opcode, output, inputs)| PcodeOp {
+            seq_num: 0,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        })
+        .collect()
+}
+
+fn zz3_entry(tail: Vec<PcodeOp>) -> Vec<PcodeOp> {
+    let (eax, ecx, edx, ebx, esp, ebp, esi) = (
+        reg(0x0, 4),
+        reg(0x4, 4),
+        reg(0x8, 4),
+        reg(0xc, 4),
+        reg(0x10, 4),
+        reg(0x14, 4),
+        reg(0x18, 4),
+    );
+    let push = |a: u64, v: Varnode, t: u64| {
+        zz3_ins(
+            a,
+            vec![
+                (PcodeOpcode::Copy, Some(uniq(t, 4)), vec![v]),
+                (
+                    PcodeOpcode::IntSub,
+                    Some(reg(0x10, 4)),
+                    vec![reg(0x10, 4), cst(4, 4)],
+                ),
+                (
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 4), reg(0x10, 4), uniq(t, 4)],
+                ),
+            ],
+        )
+    };
+    let mut v = vec![
+        push(0x401000, ebp.clone(), 0x41500),
+        zz3_ins(
+            0x401001,
+            vec![(PcodeOpcode::Copy, Some(ebp.clone()), vec![esp.clone()])],
+        ),
+        zz3_ins(
+            0x401003,
+            vec![(
+                PcodeOpcode::IntSub,
+                Some(esp.clone()),
+                vec![esp.clone(), cst(0x80, 4)],
+            )],
+        ),
+        zz3_ins(
+            0x401009,
+            vec![(PcodeOpcode::Copy, Some(eax.clone()), vec![ebx])],
+        ),
+        push(0x40100b, eax, 0x41600),
+        zz3_ins(
+            0x40100c,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x7600, 4)),
+                    vec![cst(8, 4), esp.clone()],
+                ),
+                (
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 4), uniq(0x7600, 4), ecx],
+                ),
+            ],
+        ),
+        zz3_ins(
+            0x401010,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x6600, 4)),
+                    vec![ebp.clone(), cst(-0x1c, 4)],
+                ),
+                (
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 4), uniq(0x6600, 4), esp.clone()],
+                ),
+            ],
+        ),
+        zz3_ins(
+            0x401013,
+            vec![(
+                PcodeOpcode::IntSub,
+                Some(esp.clone()),
+                vec![esp.clone(), edx],
+            )],
+        ),
+        zz3_ins(
+            0x401015,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x6600, 4)),
+                    vec![ebp, cst(-0x1c, 4)],
+                ),
+                (
+                    PcodeOpcode::Load,
+                    Some(uniq(0x17300, 4)),
+                    vec![cst(3, 4), uniq(0x6600, 4)],
+                ),
+                (PcodeOpcode::Copy, Some(esp.clone()), vec![uniq(0x17300, 4)]),
+            ],
+        ),
+        zz3_ins(
+            0x401018,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x7600, 4)),
+                    vec![cst(8, 4), esp],
+                ),
+                (
+                    PcodeOpcode::Load,
+                    Some(uniq(0x17300, 4)),
+                    vec![cst(3, 4), uniq(0x7600, 4)],
+                ),
+                (PcodeOpcode::Copy, Some(esi.clone()), vec![uniq(0x17300, 4)]),
+            ],
+        ),
+        zz3_ins(
+            0x40101c,
+            vec![(
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3, 4), cst(0x404000, 4), esi],
+            )],
+        ),
+    ];
+    v.push(tail);
+    v.into_iter().flatten().collect()
+}
+
+fn zz3_func(blocks: Vec<(u64, Vec<PcodeOp>, Vec<u32>)>) -> PcodeFunction {
+    let mut seq = 0;
+    PcodeFunction {
+        blocks: blocks
+            .into_iter()
+            .enumerate()
+            .map(|(i, (start_address, mut ops, successors))| {
+                for op in ops.iter_mut() {
+                    op.seq_num = seq;
+                    seq += 1;
+                }
+                PcodeBasicBlock {
+                    index: i as u32,
+                    start_address,
+                    successors,
+                    ops,
+                }
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn zz3_dump_entry_loss() {
+    let esp = reg(0x10, 4);
+    let ret = zz3_ins(
+        0x401022,
+        vec![
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x7f000, 4)),
+                vec![cst(3, 4), esp.clone()],
+            ),
+            (PcodeOpcode::IntAdd, Some(esp.clone()), vec![esp, cst(4, 4)]),
+            (PcodeOpcode::Return, None, vec![uniq(0x7f000, 4)]),
+        ],
+    );
+    let one = zz3_func(vec![(0x401000, zz3_entry(ret), vec![])]);
+    let entry = zz3_entry(zz3_ins(
+        0x401022,
+        vec![(PcodeOpcode::Branch, None, vec![cst(0x401030, 4)])],
+    ));
+    let mut tail = zz3_ins(
+        0x401030,
+        vec![(
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 4), cst(0x404004, 4), reg(0xc, 4)],
+        )],
+    );
+    tail.extend(zz3_ins(
+        0x401036,
+        vec![
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x7700, 4)),
+                vec![cst(3, 4), cst(0x405000, 4)],
+            ),
+            (PcodeOpcode::BranchInd, None, vec![uniq(0x7700, 4)]),
+        ],
+    ));
+    let two = zz3_func(vec![(0x401000, entry, vec![1]), (0x401030, tail, vec![])]);
+    let a = render_x86_32_import_caller(&one, &PreviewTypeContext::default());
+    let b = render_x86_32_import_caller(&two, &PreviewTypeContext::default());
+    panic!("DUMP-BEGIN\n== one block\n{a}\n== tail jump\n{b}\nDUMP-END");
 }
