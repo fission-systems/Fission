@@ -303,7 +303,9 @@ pub(super) fn print_expr_prec_ctx(
             ..
         } => {
             let prec = 20;
-            let cond = print_expr_prec_ctx(cond, prec, depth + 1, ctx);
+            // The conditional operator is right-associative: its condition
+            // cannot itself be an unparenthesized conditional expression.
+            let cond = print_expr_prec_ctx(cond, prec + 1, depth + 1, ctx);
             let then_expr = print_expr_prec_ctx(then_expr, prec, depth + 1, ctx);
             let else_expr = print_expr_prec_ctx(else_expr, prec, depth + 1, ctx);
             (format!("{cond} ? {then_expr} : {else_expr}"), prec)

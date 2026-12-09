@@ -388,7 +388,9 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
             ..
         } => {
             let prec = 20;
-            let cond = print_expr_prec(cond, prec, depth + 1);
+            // The conditional operator is right-associative: its condition
+            // cannot itself be an unparenthesized conditional expression.
+            let cond = print_expr_prec(cond, prec + 1, depth + 1);
             let then_expr = print_expr_prec(then_expr, prec, depth + 1);
             let else_expr = print_expr_prec(else_expr, prec, depth + 1);
             (format!("{cond} ? {then_expr} : {else_expr}"), prec)
