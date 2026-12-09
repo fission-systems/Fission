@@ -128,10 +128,15 @@ i386 rejects vpshld 8f89a8967c2629fef9857b9d6e34b8 AVX-512 (EVEX), AMD XOP, or a
 i386 rejects pf* 0f0f3a9098c565b2a5267954e7e777 3DNow! is not in the spec. Extension gap
 
 # i386 rejects: SYSCALL in 32-bit mode (AMD only; #UD on Intel); the spec rejects it
-i386 rejects syscall 0f05d6e482342b744579ab74ec7658 SYSCALL in 32-bit mode (AMD only
+i386 rejects syscall 0f05d6e482342b744579ab74ec7658 SYSCALL in 32-bit mode is AMD only (#UD on Intel)
 
 # x86_64 rejects: x86 encoding both oracles decode and Fission rejects; not triaged per encoding
 x86_64 rejects movslq 6763531f3cc81969a0aac537cd7742 x86 encoding both oracles decode and Fission rejects
+
+# x86_64 rejects: REX.W on the 8-bit MOV r8, imm8 (B0+r) form has no effect, so the
+# encoding is valid (SDM Vol. 2B, MOV); the spec rejects it. Candidate spec bug.
+# (Found at 100,000 cases once the family key came from the bytes.)
+x86_64 rejects movb 6749b46141315b3410df549c25365d REX.W on MOV r8, imm8 is valid; candidate spec bug
 
 # aarch64 accepts: FEAT_MOPS CPY* with overlapping or reserved registers (CONSTRAINED UNPREDICTABLE or UNDEFINED); the spec accepts them. Candidate spec bug
 aarch64 accepts cpy* 93c49459 FEAT_MOPS CPY* with overlapping or reserved registers (CONSTRAINED UNPREDICTABLE or UNDEFINED)
