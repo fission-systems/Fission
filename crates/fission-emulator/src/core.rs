@@ -682,6 +682,16 @@ impl Emulator {
         let sp_init = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
+        // Architectural reset values for ordinary x86 floating-point state.
+        // Some minimal language variants do not expose these registers.
+        if emu.arch.name.starts_with("x86:") {
+            if emu.register_location("MXCSR").is_ok() {
+                emu.write_register_u64("MXCSR", 0x1f80)?;
+            }
+            if emu.register_location("FPUControlWord").is_ok() {
+                emu.write_register_u64("FPUControlWord", 0x037f)?;
+            }
+        }
         if emu.arch.name.starts_with("AARCH64") {
             crate::arch::aarch64::initialize_cpu_state(&mut emu)?;
         }

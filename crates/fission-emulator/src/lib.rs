@@ -9,6 +9,7 @@ pub mod block_cache;
 mod control_flow;
 pub mod core;
 pub mod float_ops;
+mod fp_environment;
 pub mod interp;
 pub mod loader;
 pub mod metrics;
