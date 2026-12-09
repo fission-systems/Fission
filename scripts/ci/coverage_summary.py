@@ -3,15 +3,13 @@
 
 Evidence contract
 -----------------
-Line coverage is counted from ``DA`` records; ``LF``/``LH`` are summaries that
-must agree with them. The producer (``cargo llvm-cov report --lcov``, i.e.
-``llvm-cov export -format=lcov``) writes one ``DA`` per instrumented line and
-then ``LF``/``LH`` equal to the unique ``DA`` line counts, so every rule below
-holds for intact producer output:
+Line coverage is counted from ``DA`` records. LLVM's LCOV exporter can
+count a line once per function in ``LF``/``LH`` (e.g. a closure sharing
+its enclosing function's source line), while ``DA`` lists unique lines.
 
-* ``LF``/``LH`` present next to ``DA`` must equal the number of unique ``DA``
-  lines / unique ``DA`` lines with a non-zero count. Disagreement is
-  ``malformed_evidence``: the summary is never trusted over the line data.
+* A summary cannot claim fewer lines or hits than the unique ``DA`` data,
+  or more hits than its own total allows. Extra summary counts may describe
+  overlapping functions and are never used to calculate coverage.
 * Repeated ``DA`` entries for one line (within a record, or across records
   for the same ``SF`` path) are one line whose counts are summed -- the
   merge rule ``lcov`` itself uses -- so a line is hit if any entry hit it.
@@ -202,19 +200,23 @@ def _close_record(
     lf: int | None,
     lh: int | None,
 ) -> None:
-    """Check one record's LF/LH against its unique DA lines."""
+    """Check summary bounds without assuming LLVM counts unique lines."""
     if da:
         unique_found = len(da)
         unique_hit = sum(1 for hits in da.values() if hits > 0)
-        if lf is not None and lf != unique_found:
+        if lf is not None and lf < unique_found:
             raise MalformedLcovError(
-                f"line {line_no}: {source}: LF:{lf} disagrees with {unique_found} unique DA lines"
+                f"line {line_no}: {source}: LF:{lf} is smaller than {unique_found} unique DA lines"
             )
-        if lh is not None and lh != unique_hit:
-            raise MalformedLcovError(
-                f"line {line_no}: {source}: LH:{lh} disagrees with {unique_hit} unique "
-                f"executed DA lines"
-            )
+        if lh is not None:
+            # Each unique unhit line must also have at least one unhit
+            # summary entry, even if other lines occur in several functions.
+            max_hits = (lf if lf is not None else unique_found) - (unique_found - unique_hit)
+            if not unique_hit <= lh <= max_hits:
+                raise MalformedLcovError(
+                    f"line {line_no}: {source}: LH:{lh} contradicts {unique_hit} unique "
+                    f"executed DA lines (maximum {max_hits} with LF:{lf})"
+                )
         return
     if (lf or 0) != 0 or (lh or 0) != 0:
         raise MalformedLcovError(

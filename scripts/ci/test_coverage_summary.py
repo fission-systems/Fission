@@ -298,12 +298,7 @@ class LcovConsistencyTests(unittest.TestCase):
         )
 
     def test_lf_contradicting_da_is_rejected(self) -> None:
-        # LF counts more lines than DA lists (also what a truncated `LF:12`
-        # -> `LF:1` looks like when DA was intact, in the other direction).
-        self.assertMalformed(
-            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,0\nLF:5\nLH:1\nend_of_record\n",
-            "LF:5",
-        )
+        # LF smaller than the distinct DA entries is impossible.
         self.assertMalformed(
             "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,1\nDA:3,0\nLF:1\nend_of_record\n",
             "LF:1",
@@ -332,12 +327,27 @@ class LcovConsistencyTests(unittest.TestCase):
         self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
         self.assertEqual((report.target_hit, report.target_total), (2, 2))
 
-    def test_lf_counting_duplicate_da_entries_is_rejected(self) -> None:
-        # LF/LH describe unique lines; a summary that counted the duplicate
-        # entry disagrees with the line data.
+    def test_llvm_summary_counts_overlapping_functions_not_unique_lines(self) -> None:
+        # llvm-cov export: a closure and its enclosing main share line 2.
+        report = self._eval_text(
+            "SF:crates/fission-pcode/src/a.rs\n"
+            "FN:2,main_closure\nFN:1,main\n"
+            "DA:1,1\nDA:2,4\nDA:3,1\nDA:4,1\nLF:5\nLH:5\nend_of_record\n"
+        )
+        self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
+        self.assertEqual((report.target_hit, report.target_total), (4, 4))
+        # An oversized summary must not inflate the unique-line coverage.
+        report = self._eval_text(
+            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:1,1\nDA:2,0\nLF:3\nLH:2\nend_of_record\n"
+        )
+        self.assertEqual((report.target_hit, report.target_total), (1, 2))
         self.assertMalformed(
-            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:1,1\nDA:2,0\nLF:3\nLH:2\nend_of_record\n",
-            "LF:3",
+            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,0\nLF:3\nLH:3\nend_of_record\n",
+            "LH:3",
+        )
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,1\nLF:3\nLH:1\nend_of_record\n",
+            "LH:1",
         )
 
     def test_repeated_source_file_records_merge_by_line(self) -> None:
