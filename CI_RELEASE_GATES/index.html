@@ -1049,6 +1049,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#toolchain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Toolchain
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#toolchain-canary" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1967,6 +1978,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#toolchain" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Toolchain
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#toolchain-canary" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2109,7 +2131,7 @@
 <tr>
 <td>Heavy</td>
 <td>Nightly or workflow dispatch</td>
-<td>Linux workspace tests, Windows and macOS coverage, MSRV, compile surface and the RustSec advisory check</td>
+<td>Linux workspace tests, Windows tests and native debugger, macOS build, compile surface and the RustSec advisory check; coverage is advisory</td>
 </tr>
 <tr>
 <td>FreshBench full sweep</td>
@@ -2416,6 +2438,16 @@ register, flag, vector register and a 16 KiB scratch buffer.</p>
 <p>The PR and nightly runs share the seed, so every PR case is also a nightly case.
 A divergence only the nightly finds gets a curated case before it is added to
 the baseline, so the PR run reproduces every entry.</p>
+<h2 id="toolchain">Toolchain<a class="headerlink" href="#toolchain" title="Permanent link">&para;</a></h2>
+<p>Fission promises no minimum supported Rust version (MSRV); the owner decided
+this on 2026-12-09 (#1178). No manifest declares <code>rust-version</code>, and CI is the only
+toolchain contract: it runs <code>stable</code>. The practical floor is at least Rust 1.88
+(1.89 with the <code>sentry</code> feature), set by let-chains and locked dependencies, and
+nothing checks it. An MSRV check was removed (#1178) because, without a declared
+<code>rust-version</code>, it skipped every checking step (checkout, setup, reading the
+value and the summary still ran) and reported success. To promise an MSRV,
+declare <code>rust-version</code> in the workspace and add a lane that compiles on that
+toolchain and fails when it cannot read the value.</p>
 <h2 id="toolchain-canary">Toolchain canary<a class="headerlink" href="#toolchain-canary" title="Permanent link">&para;</a></h2>
 <p>CI floats on <code>stable</code>, so a new rustc or LLVM reaches main the day it ships.
 <a href="https://github.com/fission-systems/Fission/blob/main/.github/workflows/toolchain-canary.yml"><code>toolchain-canary.yml</code></a>

@@ -3182,7 +3182,16 @@ call and is stubbed the same way, then returns. A call statically proven not
 to return ends both runs there; stores made before it are still compared. A
 callee's own effects -- an out-parameter it would have written -- are absent
 on both sides. Globals are the ones the pseudocode declares, read and written
-at their declared width in the program image.</p>
+at their declared width in the program image. Writable zero-initialized image
+memory (<code>.bss</code>, up to 256 KiB) starts as zeros in even-numbered runs and as
+the run's synthetic bytes in odd-numbered ones: a program has usually written
+its globals by the time a function is called, and over zeros a store wider
+than the machine's changes nothing a comparison could see. A run that reads or
+writes those bytes is counted as a synthetic-model run, not native-admissible.
+Not seeded, so a store wider than the machine's there still goes unseen:
+images without section headers, bytes past the 256 KiB cap (taken in section
+order), TLS and heap zeros, and zero bytes inside file-backed data such as an
+initialized <code>.data</code> array. A single run (<code>--runs 1</code>) never seeds.</p>
 <p>Refused rather than guessed: a function whose decode is incomplete (cut off at
 its instruction limit, or a call whose continuation was not decoded and is not
 proven no-return) gets no call stubs; a sample in which the machine runs code
@@ -3284,9 +3293,11 @@ whether each return path can be reached. Both cost solver time per path.</p>
 <p><code>--mutate</code> measures the verifier rather than the decompiler (ADR 0021,</p>
 <h1 id="1684-for-every-tier-that-calls-a-function-equivalent-it-re-runs-that">1684). For every tier that calls a function <code>equivalent</code>, it re-runs that<a class="headerlink" href="#1684-for-every-tier-that-calls-a-function-equivalent-it-re-runs-that" title="Permanent link">&para;</a></h1>
 <p>tier on deliberately broken copies of the printed tree and counts how many it
-catches. There are six operators: <code>flip_comparison</code> (<code>&lt;</code> and <code>&lt;=</code>, <code>==</code> and
+catches. There are seven operators: <code>flip_comparison</code> (<code>&lt;</code> and <code>&lt;=</code>, <code>==</code> and
 <code>!=</code>), <code>const_off_by_one</code>, <code>drop_store</code>, <code>swap_call_args</code>, <code>swap_extension</code>
-(zero- and sign-extension) and <code>remove_mask</code>. <code>--mutate-sites</code> (default 2)
+(zero- and sign-extension), <code>remove_mask</code> and <code>widen_store</code> (a store,
+through a pointer or to a named global, writes twice its width: the value
+converted to the wider unsigned type, so zero or sign-copy bytes follow it). <code>--mutate-sites</code> (default 2)
 caps the mutants per operator per function; they are spread evenly over the
 body. Each function's JSON gains <code>mutation.tiers.&lt;tier&gt;.&lt;operator&gt;</code>, with
 <code>sites</code>, <code>mutants</code>, <code>killed</code>, <code>survived</code> and <code>inconclusive</code>, and
