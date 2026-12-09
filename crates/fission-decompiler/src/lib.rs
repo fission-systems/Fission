@@ -1,7 +1,7 @@
 //! Fission Decompiler — orchestration layer (`fission-decompiler`) over canonical IR (`fission-pcode`).
 //!
 //! Downstream crates should prefer **`fission_decompiler::`** for IR types and pipelines; this crate
-//! re-exports the full [`fission_pcode`] surface alongside routing, workers, and Rust-Sleigh glue.
+//! re-exports the [`fission_pcode`] surface explicitly alongside routing, workers, and Rust-Sleigh glue.
 //!
 //! # Module hierarchy
 //!
@@ -14,7 +14,50 @@
 
 #![allow(clippy::all)]
 
-pub use fission_pcode::*;
+// Explicit re-exports from `fission_pcode` (replacing `pub use fission_pcode::*;`;
+// `fission_pcode::render` is intentionally omitted because `rendering::render` is
+// exported below).
+pub use fission_pcode::{arch, cfg, graph, intrinsic, ir, midend, optimizer, prelude};
+pub use fission_pcode::{
+    BackendIntrinsicCapabilities, CheckedIntrinsicCall, CheckedIntrinsicOutcome, ContractViolation,
+    ImplementationAvailability, IntrinsicControlEffect, IntrinsicDeclaration, IntrinsicEffects,
+    IntrinsicEnvironmentEffect, IntrinsicIdentity, IntrinsicMemoryEffect, IntrinsicOrderingEffect,
+    IntrinsicRegisterEffect, IntrinsicRegistry, IntrinsicScope, IntrinsicSignature,
+    IntrinsicValueKind, IntrinsicWidthConstraint, OperandDecl, SemanticProvenance, language_family,
+};
+pub use fission_pcode::{
+    FlatFormatError, PcodeBasicBlock, PcodeFunction, PcodeInputContract, PcodeOp, PcodeOpCategory,
+    PcodeOpcode, PcodeOptimizer, PcodeOptimizerConfig, PcodeOutputContract, PcodeShapeContract,
+    PcodeValidationError, ValidatedPcodeFunction, Varnode, pcode_has_indirect_control_flow,
+};
+pub use fission_pcode::{
+    AdmissionClass, ArgumentTransfer, CallEdgeKind, CallEffectSummarySource, CallSummary,
+    CallTargetProvenance, CallTargetRef, CallingConvention, EntryRegisterParamUse, FormatFamily,
+    ForwardedArgumentSlots, HirExpr, HirFunction, HirStmt, IndirectControlClassification,
+    MlilPreviewError, MlilPreviewOptions, NirAdmissionFacts, NirBindingOrigin, NirBlock,
+    NirBuildStats, NirCallEffectSummary, NirCallParamRule, NirCallPointerPointee,
+    NirCallPrototypeSummary, NirCalleeStackFrame, NirDecompileOutput, NirFunction,
+    NirFunctionHints, NirFunctionType, NirHintStats, NirPointerTypeAlias, NirRenderOptions,
+    NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirTerminator, NirType,
+    NirTypeContext, NirValueId, PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats,
+    PreviewCallParamRule, PreviewFunctionHints, PreviewHintStats, PreviewTypeContext, PrintProfile,
+    ProcedureSummary, RecoveryMode, RegisterNamer, StackSlotId, StructuringBudgetClass,
+    StructuringEngineKind, StructuringFailureKind, StructuringOutcome, StructuringReasonFamily,
+    TargetProfile, WrapperClass, build_raw_hir, infer_entry_register_param_arity,
+    infer_entry_register_param_use, nir_admission_facts_from_pcode, parse_call_target_address,
+    print_prehir_function, render_contracted_wrapper_summary, render_mlil_preview,
+    render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
+    render_nir_with_binary_and_context, render_nir_with_binary_and_context_output,
+    render_nir_with_context, render_nir_with_context_output, seed_nir_render_options,
+    structuring_cfg_edges, structuring_outcome_for_signature, summarize_callee_stack_frame,
+    summarize_direct_tail_wrapper_from_ops, summarize_direct_tail_wrapper_from_pcode,
+};
+pub use fission_pcode::{
+    INFERRED_PROTOTYPE_MARKER, OutputLanguage, PrintedGlobal, RecoveredLineMapping,
+    RecoveredVariable, UnsupportedOutputLanguage, aggregate_type_name, is_aggregate_type_name,
+    output_language_available, print_inferred_extern, print_unknown_arity_extern,
+    recovered_variables,
+};
 
 /// Prefer midend facades for shared IR and owner entrypoints (ADR 0012).
 pub use fission_midend_core as midend_core;
