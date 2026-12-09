@@ -1043,3 +1043,56 @@ fn avx_variable_shifts_saturate_per_lane_and_preserve_evex_mask() {
         qwords(&[u64::MAX, 0, u64::MAX, 0, 4, 0, 0xc000000000000000, 0])
     );
 }
+
+
+#[test]
+fn vex_packed_fp_uses_guest_rounding_and_combines_lane_flags() {
+    let dwords = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+
+    // vsubps ymm0,ymm1,ymm2: 1 - (-2^-24) rounds upward.
+    let mut emu = x64_machine(&[0xc5, 0xf4, 0x5c, 0xc2], 1);
+    emu.write_register_u64("MXCSR", 0x5f81).unwrap();
+    write_reg(&mut emu, "zmm0", &[0x5a; 64]);
+    write_reg(
+        &mut emu,
+        "ymm1",
+        &dwords(&[0x3f800000, 0x40000000, 0, 0x3f800000].repeat(2)),
+    );
+    write_reg(
+        &mut emu,
+        "ymm2",
+        &dwords(&[0xb3800000, 0x3f800000, 0, 0x3f800000].repeat(2)),
+    );
+    emu.run().unwrap();
+    let mut expected = dwords(&[0x3f800001, 0x3f800000, 0, 0].repeat(2));
+    expected.resize(64, 0);
+    assert_eq!(read_reg(&mut emu, "zmm0", 64), expected);
+    assert_eq!(emu.read_register_u64("MXCSR").unwrap(), 0x5fa1);
+
+    // vdivpd xmm0,xmm1,xmm2: one divide-by-zero and one inexact lane.
+    let mut emu = x64_machine(&[0xc5, 0xf1, 0x5e, 0xc2], 1);
+    emu.write_register_u64("MXCSR", 0x5f81).unwrap();
+    write_reg(&mut emu, "zmm0", &[0x5a; 64]);
+    write_reg(&mut emu, "xmm1", &qwords(&[0x3ff0000000000000; 2]));
+    write_reg(&mut emu, "xmm2", &qwords(&[0, 0x4008000000000000]));
+    emu.run().unwrap();
+    let mut expected = qwords(&[0x7ff0000000000000, 0x3fd5555555555556]);
+    expected.resize(64, 0);
+    assert_eq!(read_reg(&mut emu, "zmm0", 64), expected);
+    assert_eq!(emu.read_register_u64("MXCSR").unwrap(), 0x5fa5);
+}
+
+#[test]
+fn vex_packed_fp_refuses_unmodeled_trap_without_register_write() {
+    // vdivpd xmm0,xmm1,xmm2: last lane would raise an enabled divide-by-zero.
+    let mut emu = x64_machine(&[0xc5, 0xf1, 0x5e, 0xc2], 1);
+    emu.write_register_u64("MXCSR", 0x1d80).unwrap();
+    write_reg(&mut emu, "zmm0", &[0x5a; 64]);
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    write_reg(&mut emu, "xmm1", &qwords(&[0x3ff0000000000000; 2]));
+    write_reg(&mut emu, "xmm2", &qwords(&[0x3ff0000000000000, 0]));
+    assert!(emu.run().is_err());
+    assert_eq!(read_reg(&mut emu, "zmm0", 64), vec![0x5a; 64]);
+    assert_eq!(emu.read_register_u64("MXCSR").unwrap(), 0x1d80);
+}
