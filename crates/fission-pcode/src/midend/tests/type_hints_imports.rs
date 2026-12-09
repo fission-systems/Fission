@@ -5355,6 +5355,110 @@ fn x86_32_pushes_read_as_arguments_without_a_frame_pointer_are_not_also_stores()
     );
 }
 
+/// `mov [esp+0x10], ecx; mov eax, 0x10; call f; sub esp, eax; mov esi,
+/// [esp+0x20]; mov [g], esi; add esp, eax; add esp, 0x20; pop ebp; ret`,
+/// `f`'s body proving it pops only its return address. `f` returns in `eax`,
+/// so `sub esp, eax` moves the stack pointer by `f`'s result, and nothing
+/// says `[esp+0x20]` past it is the slot `ecx` went to.
+fn x86_32_constant_register_across_a_call(address: u64) -> Vec<PcodeOp> {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let esp = reg(0x10, 4);
+    let ebp = reg(0x14, 4);
+    let esi = reg(0x18, 4);
+    [
+        x86_32_store_esp_as_lifted(address, 0x10, ecx),
+        x86_32_set_register(address + 4, eax.clone(), cst(0x10, 4)),
+        x86_32_call(address + 9, 5, Some(0x401100), None),
+        x86_32_ops(
+            address + 14,
+            vec![(
+                PcodeOpcode::IntSub,
+                Some(esp.clone()),
+                vec![esp.clone(), eax.clone()],
+            )],
+        ),
+        x86_32_load_esp_as_lifted(address + 16, esi.clone(), 0x20),
+        x86_32_store_global(address + 20, 0x404000, esi),
+        x86_32_ops(
+            address + 26,
+            vec![(
+                PcodeOpcode::IntAdd,
+                Some(esp.clone()),
+                vec![esp.clone(), eax],
+            )],
+        ),
+        x86_32_release_stack(address + 28, 0x20),
+        x86_32_pop(address + 31, ebp),
+        x86_32_ret(address + 32),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// `push ebp; mov ebp, esp; sub esp, 0x20`.
+fn x86_32_frame_of_0x20(address: u64) -> Vec<PcodeOp> {
+    let esp = reg(0x10, 4);
+    let ebp = reg(0x14, 4);
+    [
+        x86_32_push(address, ebp.clone(), 0x41500),
+        x86_32_set_register(address + 1, ebp, esp),
+        x86_32_reserve_stack(address + 3, 0x20),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// [`x86_32_constant_register_across_a_call`] past the entry block. The walk
+/// kept `eax`'s 0x10 across the call, whose op has no output, so `sub esp,
+/// eax` moved the stack pointer by 0x10, and `[esp+0x20]` read back the
+/// `ecx` stored at `[esp+0x10]`: `g = ecx`, a dataflow claim nothing
+/// supports. A call clobbers every register the convention does not leave
+/// unaffected.
+#[test]
+fn x86_32_register_constant_does_not_survive_a_call_past_the_entry_block() {
+    let mut entry = x86_32_frame_of_0x20(0x401000);
+    entry.extend(x86_32_ops(
+        0x401006,
+        vec![(PcodeOpcode::Branch, None, vec![cst(0x401010, 4)])],
+    ));
+    let func = x86_32_blocks(vec![
+        (0x401000, entry, vec![1]),
+        (
+            0x401010,
+            x86_32_constant_register_across_a_call(0x401010),
+            vec![],
+        ),
+    ]);
+    let context = with_proven_pop(exact_import_context(0x401100, "f", 0), 0x401100);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    assert!(
+        !global_reads_back(&rendered, 0x404000, "ecx"),
+        "`[esp+0x20]` past `sub esp, eax` is read as the slot `ecx` went to, \
+         with `eax` holding `f`'s result:\n{rendered}"
+    );
+}
+
+/// [`x86_32_register_constant_does_not_survive_a_call_past_the_entry_block`]
+/// with all of it in the entry block.
+#[test]
+fn x86_32_register_constant_does_not_survive_a_call_in_the_entry_block() {
+    let mut entry = x86_32_frame_of_0x20(0x401000);
+    entry.extend(x86_32_constant_register_across_a_call(0x401006));
+    let func = x86_32_blocks(vec![(0x401000, entry, vec![])]);
+    let context = with_proven_pop(exact_import_context(0x401100, "f", 0), 0x401100);
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    assert!(
+        !global_reads_back(&rendered, 0x404000, "ecx"),
+        "`[esp+0x20]` past `sub esp, eax` is read as the slot `ecx` went to, \
+         with `eax` holding `f`'s result:\n{rendered}"
+    );
+}
+
 /// `push eax; mov [esp+8], ecx; mov [ebp-0x1c], esp; sub esp, edx; mov
 /// esp, [ebp-0x1c]; mov ecx, [esp+8]; mov [g], ecx` past the entry block (a
 /// variable-length array, its pointer saved in the frame), with no call:

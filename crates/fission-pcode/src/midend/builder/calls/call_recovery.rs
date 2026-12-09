@@ -106,36 +106,7 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         vn: &Varnode,
     ) -> bool {
-        if is_register_varnode(vn) && !self.options.cspec_unaffected_offsets.is_empty() {
-            if self.options.cspec_unaffected_offsets.contains(&vn.offset) {
-                return true;
-            }
-            let namer = self.register_namer();
-            let Some(vn_family) = namer.gpr_family_index_at(vn.offset, vn.size) else {
-                return false;
-            };
-            return self.options.cspec_unaffected_offsets.iter().any(|&offset| {
-                namer
-                    .gpr_family_index_at(offset, self.options.pointer_size)
-                    .is_some_and(|fam| fam == vn_family)
-            });
-        }
-        let reg_name = if is_register_varnode(vn) {
-            self.sla_hw_name(vn.offset, vn.size).unwrap_or_default()
-        } else if vn.space_id == UNIQUE_SPACE_ID {
-            crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
-                .map(str::to_string)
-                .unwrap_or_default()
-        } else {
-            return false;
-        };
-        // No cspec `<unaffected>` list was loaded: fall back to the
-        // convention's own table (ISA data lives with the convention, not in
-        // this builder).
-        self.options
-            .calling_convention
-            .callee_saved_register_names()
-            .contains(&reg_name.to_ascii_lowercase().as_str())
+        is_callee_saved_register(self.options, self.register_namer(), vn)
     }
 
     fn call_preserves_argument_register(&self, vn: &Varnode, call: &PcodeOp) -> bool {
@@ -4614,4 +4585,44 @@ impl X86BlockDefinitions {
             .is_some_and(|&call| call < reader);
         (!call_between).then_some(def)
     }
+}
+
+/// Whether a call leaves `vn` as it found it: a register the cspec's
+/// `<unaffected>` list names (at any width of the same general-purpose
+/// register), or, where no list was loaded, one the convention's own table
+/// names callee-saved. A call may clobber every other register.
+pub(in crate::midend::builder) fn is_callee_saved_register(
+    options: &MlilPreviewOptions,
+    namer: &crate::midend::cspec::RegisterNamer,
+    vn: &Varnode,
+) -> bool {
+    if is_register_varnode(vn) && !options.cspec_unaffected_offsets.is_empty() {
+        if options.cspec_unaffected_offsets.contains(&vn.offset) {
+            return true;
+        }
+        let Some(vn_family) = namer.gpr_family_index_at(vn.offset, vn.size) else {
+            return false;
+        };
+        return options.cspec_unaffected_offsets.iter().any(|&offset| {
+            namer
+                .gpr_family_index_at(offset, options.pointer_size)
+                .is_some_and(|fam| fam == vn_family)
+        });
+    }
+    let reg_name = if is_register_varnode(vn) {
+        namer.hw_name_at(vn.offset, vn.size).unwrap_or_default()
+    } else if vn.space_id == UNIQUE_SPACE_ID {
+        crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+            .map(str::to_string)
+            .unwrap_or_default()
+    } else {
+        return false;
+    };
+    // No cspec `<unaffected>` list was loaded: fall back to the
+    // convention's own table (ISA data lives with the convention, not in
+    // this builder).
+    options
+        .calling_convention
+        .callee_saved_register_names()
+        .contains(&reg_name.to_ascii_lowercase().as_str())
 }

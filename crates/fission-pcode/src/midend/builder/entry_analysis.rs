@@ -1,3 +1,4 @@
+use super::calls::call_recovery::is_callee_saved_register;
 use super::calls::callee_return_stack_delta;
 use super::memory::signed_const_displacement;
 use super::*;
@@ -372,6 +373,21 @@ fn alloca_probe_call_addresses(
     if options.is_64bit {
         return HashSet::default();
     }
+    alloca_probe_fixup_call_addresses(pcode, options, type_context)
+}
+
+/// The calls to a target the cspec's `<callfixup name="alloca_probe">`
+/// names, at either width: `x86win.cspec`'s moving probes, and
+/// `x86-64-win.cspec`'s `__chkstk` and `___chkstk_ms`, which only take their
+/// return address back (`RSP = RSP + 8`). The fixup's body is the call's
+/// whole effect, and no body writes a register other than the stack
+/// pointer: the size in `eax` survives the call, for the `sub rsp, rax`
+/// after it.
+fn alloca_probe_fixup_call_addresses(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+) -> HashSet<u64> {
     let resolve_call_target_name = |op: &PcodeOp| -> Option<String> {
         if let Some(name) = options
             .relocation_names
@@ -1259,6 +1275,9 @@ struct BlockStackWalker<'a> {
     /// Calls to an alloca probe, which moves the stack pointer down by the
     /// size it is handed ([`alloca_probe_call_addresses`]).
     probe_calls: &'a HashSet<u64>,
+    /// Calls to any stack probe the cspec names, which write no register
+    /// but the stack pointer ([`alloca_probe_fixup_call_addresses`]).
+    register_preserving_calls: HashSet<u64>,
     /// The frame pointer's coordinate, when the prologue established one and
     /// nothing past the prologue rewrites it, for `mov esp, ebp`.
     frame_pointer: Option<i64>,
@@ -1302,6 +1321,11 @@ impl<'a> BlockStackWalker<'a> {
             type_context,
             stack_pointer,
             probe_calls,
+            register_preserving_calls: alloca_probe_fixup_call_addresses(
+                pcode,
+                options,
+                type_context,
+            ),
             frame_pointer: frame_pointer_bias
                 .filter(|_| !frame_pointer_rewritten)
                 .and_then(|bias| frame_size.checked_add(bias)?.checked_sub(pointer_size)),
@@ -1431,6 +1455,28 @@ impl<'a> BlockStackWalker<'a> {
                         }
                     }
                 }
+            }
+            // A call writes the registers it clobbers without saying so in
+            // p-code: its op has no output. `mov eax, 0x10; call f; sub esp,
+            // eax` subtracts what `f` returned, not 0x10. Only the registers
+            // the convention leaves unaffected keep their constant. A stack
+            // probe the cspec names writes none: the size it is handed stays
+            // in `eax` for the `sub rsp, rax` after `__chkstk`.
+            if !self.register_preserving_calls.contains(&address)
+                && instruction
+                    .iter()
+                    .any(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))
+            {
+                known_consts.retain(|key, _| {
+                    let register = Varnode {
+                        space_id: key.space_id,
+                        offset: key.offset,
+                        size: key.size,
+                        is_constant: key.is_constant,
+                        constant_val: key.constant_val,
+                    };
+                    is_callee_saved_register(self.options, &self.namer, &register)
+                });
             }
             state = match effect {
                 Some(CallStackEffect::None) => state,
@@ -3130,6 +3176,120 @@ mod tests {
         assert!(
             lost.lost_before_a_read && lost.deltas.is_empty(),
             "a probe past `pop ebp; mov esp, ebp` keeps the walk"
+        );
+    }
+
+    /// `mov eax, 0x1000; call target; sub rsp, rax; probe` past an x86-64
+    /// entry block that reserves 0x28. A call writes every register the
+    /// convention does not leave unaffected, and its op says so by no
+    /// output: past a call to `f`, `rax` holds `f`'s result, `sub rsp, rax`
+    /// moves the stack pointer by it, and the walk loses the stack pointer
+    /// before the probe reads it. A stack probe the cspec names (`__chkstk`)
+    /// writes nothing but the stack pointer: the size stays in `rax`, and
+    /// the probe stands 0x1000 below the block's start.
+    #[test]
+    fn a_register_constant_survives_a_stack_probe_but_not_another_call() {
+        let rsp = reg(0x20, 8);
+        let rax = reg(0x0, 8);
+        let callee = 0x1400_5000_u64;
+        let walk = |symbol: &str| {
+            let mut block1 = at_address(
+                0x1100,
+                vec![op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(rax.clone()),
+                    vec![imm(0x1000, 8)],
+                )],
+            );
+            block1.extend(at_address(
+                0x1105,
+                vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntSub,
+                        Some(rsp.clone()),
+                        vec![rsp.clone(), imm(8, 8)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::Store,
+                        None,
+                        vec![imm(3, 8), rsp.clone(), imm(0x110a, 8)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::Call,
+                        None,
+                        vec![Varnode {
+                            space_id: 3,
+                            offset: callee,
+                            size: 8,
+                            is_constant: true,
+                            constant_val: callee as i64,
+                        }],
+                    ),
+                ],
+            ));
+            block1.extend(at_address(
+                0x110a,
+                vec![op(
+                    0,
+                    PcodeOpcode::IntSub,
+                    Some(rsp.clone()),
+                    vec![rsp.clone(), rax.clone()],
+                )],
+            ));
+            block1.extend(at_address(
+                0x110d,
+                vec![op(
+                    0,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp(0x9000, 8)),
+                    vec![rsp.clone(), imm(0, 8)],
+                )],
+            ));
+            let entry = at_address(
+                0x1000,
+                vec![op(
+                    0,
+                    PcodeOpcode::IntSub,
+                    Some(rsp.clone()),
+                    vec![rsp.clone(), imm(0x28, 8)],
+                )],
+            );
+            let successors = vec![vec![1], vec![]];
+            let mut type_context = NirTypeContext::default();
+            type_context.call_target_refs.insert(
+                callee,
+                CallTargetRef {
+                    address: Some(callee),
+                    symbol: symbol.to_string(),
+                    provenance: CallTargetProvenance::Direct,
+                    edge_kind: CallEdgeKind::Direct,
+                    confidence: 100,
+                },
+            );
+            infer_block_stack_pointer_table(
+                &function(vec![entry, block1], &successors),
+                &x64_options(),
+                Some(&type_context),
+                &successors,
+                0x28,
+                None,
+                false,
+            )
+        };
+        let probed = walk("__chkstk");
+        assert!(
+            !probed.lost_before_a_read,
+            "the size did not survive `__chkstk`"
+        );
+        assert_eq!(coordinate(&probed.deltas, 1, 5), Some(-0x1000));
+        let called = walk("f");
+        assert!(
+            called.lost_before_a_read && called.deltas.is_empty(),
+            "`sub rsp, rax` past a call to `f` read the constant from before it"
         );
     }
 
