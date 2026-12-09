@@ -141,6 +141,22 @@ pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) 
             };
             mask_int(v, out_size)
         }
+        TruncOverflow::SaturateSigned | TruncOverflow::SignedMaximum => {
+            let min = 1u64 << (out_size.clamp(1, 8) * 8 - 1);
+            let max = min - 1;
+            let v = match softfloat::float_to_int(fmt, bits, out_size) {
+                Truncated::Value(v) => v as u64,
+                Truncated::Nan | Truncated::OutOfRange { .. }
+                    if rule == TruncOverflow::SignedMaximum =>
+                {
+                    max
+                }
+                Truncated::Nan => 0,
+                Truncated::OutOfRange { negative: true } => min,
+                Truncated::OutOfRange { negative: false } => max,
+            };
+            mask_int(v, out_size)
+        }
         TruncOverflow::Indefinite => {
             let min = 1u64 << (out_size.clamp(1, 8) * 8 - 1);
             let v = match softfloat::float_to_int(fmt, bits, out_size) {
@@ -565,6 +581,53 @@ mod tests {
     /// modulo, or, by default, what the evaluator did before the rule existed:
     /// saturate to `i64`, keep the low bytes (3e9 is 0xB2D05E00), which the e500
     /// SPE lifts rely on after their own clip.
+    /// MIPS32/64 manuals, TRUNC.W: invalid operation disabled.
+    #[test]
+    fn mips_fcsr_modes_select_distinct_default_conversion_results() {
+        use crate::arch::MipsNanMode;
+        let legacy = MipsNanMode::from_fcsr(0);
+        let nan2008 = MipsNanMode::from_fcsr(1 << 18);
+        assert_eq!(legacy.default_nan(), DefaultNan::LegacyMips);
+        assert_eq!(nan2008.default_nan(), DefaultNan::Positive);
+        for (value, modern) in [
+            (f64::NAN, 0),
+            (f64::INFINITY, 0x7fff_ffff),
+            (f64::NEG_INFINITY, 0x8000_0000),
+            (3e9, 0x7fff_ffff),
+            (-3e9, 0x8000_0000),
+        ] {
+            let bits = u128::from(value.to_bits());
+            assert_eq!(
+                float_trunc(Format::Double, bits, 4, legacy.trunc_overflow()),
+                0x7fff_ffff
+            );
+            assert_eq!(
+                float_trunc(Format::Double, bits, 4, nan2008.trunc_overflow()),
+                modern
+            );
+        }
+        for mode in [legacy, nan2008] {
+            assert_eq!(
+                float_trunc(
+                    Format::Double,
+                    u128::from((-2.9f64).to_bits()),
+                    4,
+                    mode.trunc_overflow()
+                ),
+                0xffff_fffe
+            );
+            assert_eq!(
+                float_trunc(
+                    Format::Double,
+                    u128::from((2147483647.9f64).to_bits()),
+                    4,
+                    mode.trunc_overflow()
+                ),
+                0x7fff_ffff
+            );
+        }
+    }
+
     #[test]
     fn trunc_out_of_range_is_the_guest_rule_at_the_output_width() {
         use TruncOverflow::{Indefinite, Modulo, SaturateI64Mask as I64};

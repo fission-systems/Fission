@@ -48,11 +48,12 @@ pub enum DefaultNan {
     /// Sign bit clear: AArch64/ARM `FPDefaultNaN`, PowerPC, RISC-V's
     /// canonical NaN, and MIPS with `NaN2008` (all `0x7FC00000` for binary32).
     ///
-    /// Not modelled: pre-NaN2008 MIPS (MIPS32 before Release 6 by default)
-    /// returns `0x7FBFFFFF`, the quiet bit inverted. The MIPS entries below
-    /// take this variant, so a legacy-NaN MIPS guest gets the wrong default
-    /// NaN until a variant for it exists.
+    /// MIPS entries below still use this until live FCSR mode and ELF
+    /// initialization are integrated.
     Positive,
+    /// Legacy MIPS quiet NaN has its quiet bit clear and all lower payload
+    /// bits set (binary32 0x7fbfffff; binary64 0x7ff7ffffffffffff).
+    LegacyMips,
     /// Not yet checked against the architecture's manual. Some ISAs use
     /// neither pattern above (a legacy-MIPS-style `0x7FBFFFFF`, with the
     /// quiet bit clear, cannot be written as a sign), so a guess could be
@@ -93,11 +94,52 @@ pub enum TruncOverflow {
     /// NaN, an infinity and an out-of-range value alike. x86 `CVTT*2SI` and
     /// x87 `FIST*` (Intel SDM Vol. 2A, Vol. 1 §8.2.2).
     Indefinite,
+    /// Saturate at the destination signed width; NaN maps to zero.
+    /// MIPS FCSR.NAN2008=1, with Invalid Operation disabled.
+    SaturateSigned,
+    /// Every invalid conversion yields the destination signed maximum.
+    /// MIPS FCSR.NAN2008=0, with Invalid Operation disabled.
+    SignedMaximum,
     /// The low bits of the exact truncated integer, modulo 2^width; a NaN and
     /// an infinity are 0. AArch64 `FJCVTZS` (JavaScript `ToInt32`, Arm ARM
     /// `FPToFixedJS`), the one A64 conversion the SLEIGH spec leaves to a raw
     /// `FLOAT_TRUNC`.
     Modulo,
+}
+
+/// MIPS floating-point default-result mode (FCSR.NAN2008, bit 18).
+///
+/// MIPS Architecture for Programmers Vol. I-A / I-B, "Default Result for
+/// IEEE Invalid Operation Exception", and Volume II-A TRUNC.W. These are
+/// the nontrapping result rules, not exception-enable or FCSR flag semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MipsNanMode {
+    Legacy,
+    Nan2008,
+}
+
+impl MipsNanMode {
+    pub fn from_fcsr(fcsr: u32) -> Self {
+        if fcsr & (1 << 18) != 0 {
+            Self::Nan2008
+        } else {
+            Self::Legacy
+        }
+    }
+
+    pub fn default_nan(self) -> DefaultNan {
+        match self {
+            Self::Legacy => DefaultNan::LegacyMips,
+            Self::Nan2008 => DefaultNan::Positive,
+        }
+    }
+
+    pub fn trunc_overflow(self) -> TruncOverflow {
+        match self {
+            Self::Legacy => TruncOverflow::SignedMaximum,
+            Self::Nan2008 => TruncOverflow::SaturateSigned,
+        }
+    }
 }
 
 /// Whether the guest's floating point is the IEEE 754 arithmetic the
