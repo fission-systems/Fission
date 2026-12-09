@@ -538,7 +538,7 @@ pub(super) fn extent_kept(
     // The store has to stay a bit copy: a float member would turn it into a
     // conversion, an aggregate with members into something else again.
     match other {
-        NirType::Float { .. } => false,
+        NirType::Float { .. } | NirType::Vector(_) => false,
         NirType::Aggregate { fields, .. } if !fields.is_empty() => false,
         _ => size_only_extent_of(other).or_else(|| type_byte_size(other)) == Some(extent),
     }
@@ -680,7 +680,8 @@ pub(super) fn adopt_aggregate_layout_in_type(ty: &mut NirType, layouts: &Aggrega
         | NirType::Unknown
         | NirType::Bool
         | NirType::Int { .. }
-        | NirType::Float { .. } => {}
+        | NirType::Float { .. }
+        | NirType::Vector(_) => {}
     }
 }
 

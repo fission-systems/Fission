@@ -582,6 +582,7 @@ pub fn nir_byte_size(ty: &NirType) -> u32 {
         NirType::Int { bits, .. } => bits.div_ceil(8),
         NirType::Ptr(_) => 8,
         NirType::Aggregate { size, .. } => *size,
+        NirType::Vector(shape) => shape.bytes() as u32,
         NirType::Float { bits } => bits.div_ceil(8),
         NirType::Unknown => 8,
     }

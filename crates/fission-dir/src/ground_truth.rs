@@ -898,6 +898,21 @@ fn run_ground_truth_suite(
         }
     };
 
+    if hir.return_type.contains_vector()
+        || prehir.return_type.contains_vector()
+        || hir.params.iter().any(|p| p.ty.contains_vector())
+        || prehir.params.iter().any(|p| p.ty.contains_vector())
+    {
+        return early_unsupported(
+            UnsupportedReason::Construct("vector ABI in scalar ground-truth"),
+            Some(UnresolvedEffect {
+                kind: UnresolvedEffectKind::UnsupportedOpcode,
+                description: "vector parameter or return ABI requires a lane-typed verifier"
+                    .to_string(),
+            }),
+        );
+    }
+
     if is_floating_abi_type(&hir.return_type, hir.surface_return_type_name.as_deref())
         || hir
             .params

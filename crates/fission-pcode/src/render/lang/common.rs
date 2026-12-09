@@ -262,6 +262,64 @@ pub(crate) fn c_type_name_scalar(name: &str, env: &TypeEnv) -> Option<Scalar> {
     }
 }
 
+/// Non-C emitters are scalar-only. Include typed lvalues, not just reads,
+/// since a vector store may have no typed expression on its address path.
+pub(super) fn function_has_vector_types(function: &HirFunction) -> bool {
+    fn lvalue_has_vector(lhs: &HirLValue) -> bool {
+        match lhs {
+            HirLValue::Var(_) => false,
+            HirLValue::Deref { ty, .. }
+            | HirLValue::FieldAccess { ty, .. }
+            | HirLValue::Index { elem_ty: ty, .. } => ty.contains_vector(),
+        }
+    }
+    fn stmts_have_vector_lvalue(stmts: &[HirStmt]) -> bool {
+        stmts.iter().any(|stmt| match stmt {
+            HirStmt::Assign { lhs, .. } => lvalue_has_vector(lhs),
+            HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
+                stmts_have_vector_lvalue(body)
+            }
+            HirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => stmts_have_vector_lvalue(then_body) || stmts_have_vector_lvalue(else_body),
+            HirStmt::Switch { cases, default, .. } => {
+                cases
+                    .iter()
+                    .any(|case| stmts_have_vector_lvalue(&case.body))
+                    || stmts_have_vector_lvalue(default)
+            }
+            HirStmt::For {
+                init, update, body, ..
+            } => {
+                init.as_ref()
+                    .is_some_and(|s| stmts_have_vector_lvalue(std::slice::from_ref(&**s)))
+                    || update
+                        .as_ref()
+                        .is_some_and(|s| stmts_have_vector_lvalue(std::slice::from_ref(&**s)))
+                    || stmts_have_vector_lvalue(body)
+            }
+            _ => false,
+        })
+    }
+    if function.return_type.contains_vector()
+        || function
+            .params
+            .iter()
+            .chain(&function.locals)
+            .any(|b| b.ty.contains_vector())
+        || stmts_have_vector_lvalue(&function.body)
+    {
+        return true;
+    }
+    let mut vector = false;
+    for_each_expr_in_function(function, &mut |expr| {
+        vector |= fission_midend_core::expr_type(expr).contains_vector();
+    });
+    vector
+}
+
 /// Visit every expression in the body and the local initializers, outer
 /// before inner, in source order.
 pub(crate) fn for_each_expr_in_function(function: &HirFunction, visit: &mut impl FnMut(&HirExpr)) {

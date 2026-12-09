@@ -1515,6 +1515,7 @@ pub(crate) fn access_type_byte_size(ty: &NirType, pointer_bytes: u32) -> Option<
         }
         NirType::Ptr(_) => Some(pointer_bytes),
         NirType::Aggregate { size, .. } => (*size > 0).then_some(*size),
+        NirType::Vector(shape) => Some(shape.bytes() as u32),
         NirType::Unknown => None,
     }
 }
@@ -1523,9 +1524,11 @@ fn cast_preserves_pointer_width(ty: &NirType, pointer_bytes: u32) -> bool {
     match ty {
         NirType::Ptr(_) => true,
         NirType::Int { bits, .. } => *bits >= pointer_bytes * 8,
-        NirType::Bool | NirType::Float { .. } | NirType::Aggregate { .. } | NirType::Unknown => {
-            false
-        }
+        NirType::Bool
+        | NirType::Float { .. }
+        | NirType::Vector(_)
+        | NirType::Aggregate { .. }
+        | NirType::Unknown => false,
     }
 }
 
@@ -2112,6 +2115,11 @@ fn hash_type(h: &mut Fnv1a64, ty: &NirType) {
             h.write_u8(2);
             h.write_u32(*bits);
             h.write_u8(u8::from(*signed));
+        }
+        NirType::Vector(shape) => {
+            h.write_u8(6);
+            h.write_u8(shape.lane().tag());
+            h.write_u32(shape.lanes() as u32);
         }
         NirType::Float { bits } => {
             h.write_u8(3);

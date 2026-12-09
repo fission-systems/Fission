@@ -114,6 +114,7 @@ pub(super) fn type_size_bytes(ty: &NirType) -> u32 {
         NirType::Int { bits, .. } | NirType::Float { bits } => (*bits / 8).max(1),
         NirType::Ptr(_) => 8,
         NirType::Aggregate { size, .. } => *size,
+        NirType::Vector(shape) => shape.bytes() as u32,
         NirType::Unknown => 1,
     }
 }

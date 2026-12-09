@@ -58,6 +58,7 @@ pub fn width_of(ty: &NirType) -> u32 {
         NirType::Bool => 1,
         NirType::Int { bits, .. } | NirType::Float { bits } => *bits,
         NirType::Ptr(_) => 64,
+        NirType::Vector(shape) => (shape.bytes() * 8) as u32,
         // Aggregate carrier values are not supported by this scalar tier.
         NirType::Aggregate { .. } | NirType::Unknown => 64,
     }
@@ -557,6 +558,7 @@ macro_rules! define_interp {
             }
 
             fn ensure_float_enabled(ty: &NirType, env: &Env) -> Result<()> {
+                anyhow::ensure!(!matches!(ty, NirType::Vector(_)), "interp: vector requires a lane-typed evaluator");
                 if fp::is_float(ty) {
                     anyhow::ensure!(env.typed_return.is_some(), "interp: FP requires explicit typed evaluation");
                     fp::format(ty)?;
@@ -1742,6 +1744,7 @@ macro_rules! define_interp {
                 func: &$Function,
                 args: &[i64],
             ) -> Result<Option<Value>> {
+                anyhow::ensure!(!func.return_type.contains_vector(), "unsupported vector return in scalar evaluator");
                 interpret(&func.body, &func.params, &func.locals, args)
             }
         }
@@ -3095,5 +3098,27 @@ mod typed_fp_expression_tests {
                 .ret,
             Some(2)
         );
+    }
+}
+
+#[cfg(test)]
+mod explicit_vector_admission_tests {
+    use super::*;
+    use fission_midend_core::ir::{HirExpr, HirFunction, HirStmt};
+    use fission_midend_core::vector::{LaneType, VectorType};
+
+    #[test]
+    fn scalar_evaluator_refuses_vector_type_even_if_it_fits_in_i64() {
+        let ty = NirType::Vector(VectorType::new(LaneType::I8, 8).unwrap());
+        let function = HirFunction {
+            return_type: ty.clone(),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, ty)),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        assert!(hir::run_typed_scalar(&function, &[], &World::default()).is_err());
+        assert!(hir::interpret_function(&function, &[]).is_err());
     }
 }

@@ -89,6 +89,11 @@ pub enum RecoveredTypeShape {
     Float {
         bits: u32,
     },
+    Vector {
+        lane_type: &'static str,
+        lanes: u32,
+        byte_size: u32,
+    },
     Pointer {
         pointee: Box<RecoveredTypeShape>,
     },
@@ -118,6 +123,11 @@ fn type_shape(ty: &NirType, depth: usize) -> RecoveredTypeShape {
             signed: *signed,
         },
         NirType::Float { bits } => RecoveredTypeShape::Float { bits: *bits },
+        NirType::Vector(shape) => RecoveredTypeShape::Vector {
+            lane_type: shape.lane().name(),
+            lanes: shape.lanes() as u32,
+            byte_size: shape.bytes() as u32,
+        },
         NirType::Ptr(pointee) => RecoveredTypeShape::Pointer {
             pointee: Box::new(type_shape(pointee, depth + 1)),
         },
@@ -145,6 +155,7 @@ fn byte_size(ty: &NirType, pointer_size: u32) -> Option<u32> {
         }
         NirType::Ptr(_) => Some(pointer_size),
         NirType::Aggregate { size, .. } => Some(*size),
+        NirType::Vector(shape) => Some(shape.bytes() as u32),
         _ => None,
     }
 }

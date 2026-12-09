@@ -1295,9 +1295,11 @@ fn try_strip_outer_cast_for_target(
     let preserved = match resolved_expr_type(inner, binding_types) {
         NirType::Bool => true,
         NirType::Int { bits, .. } => bits == target_bits,
-        NirType::Unknown | NirType::Float { .. } | NirType::Ptr(_) | NirType::Aggregate { .. } => {
-            false
-        }
+        NirType::Unknown
+        | NirType::Float { .. }
+        | NirType::Vector(_)
+        | NirType::Ptr(_)
+        | NirType::Aggregate { .. } => false,
     };
     preserved.then(|| (**inner).clone())
 }

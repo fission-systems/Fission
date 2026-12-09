@@ -408,6 +408,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             NirType::Ptr(_) => Some(u64::from(self.options.pointer_size)),
             NirType::Aggregate { size, .. } => Some(u64::from(*size)),
+            NirType::Vector(shape) => Some(shape.bytes() as u64),
             NirType::Unknown => None,
         }
     }
@@ -2495,6 +2496,7 @@ fn stack_slot_byte_size(ty: &NirType) -> Option<u32> {
         NirType::Int { bits, .. } | NirType::Float { bits } => Some(bits / 8),
         NirType::Ptr(_) => Some(8),
         NirType::Aggregate { size, .. } => Some(*size),
+        NirType::Vector(shape) => Some(shape.bytes() as u32),
         NirType::Unknown => None,
     }
 }

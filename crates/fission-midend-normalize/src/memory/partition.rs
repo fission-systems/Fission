@@ -127,6 +127,7 @@ pub(super) fn type_byte_size_with_pointer_bytes(ty: &NirType, pointer_bytes: u32
         NirType::Int { bits, .. } => Some(bits / 8),
         NirType::Ptr(_) => Some(pointer_bytes),
         NirType::Aggregate { size, .. } => Some(*size),
+        NirType::Vector(shape) => Some(shape.bytes() as u32),
         NirType::Float { bits } => Some(bits / 8),
         NirType::Unknown => None,
     }

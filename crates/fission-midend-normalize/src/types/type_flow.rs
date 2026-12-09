@@ -742,6 +742,7 @@ fn type_bits(ty: &NirType, pointer_bits: u32) -> Option<u32> {
         NirType::Int { bits, .. } | NirType::Float { bits } => Some(*bits),
         NirType::Ptr(_) => Some(pointer_bits),
         NirType::Aggregate { size, .. } => Some(size.saturating_mul(8)),
+        NirType::Vector(shape) => Some((shape.bytes() * 8) as u32),
         NirType::Unknown => None,
     }
 }
@@ -755,7 +756,7 @@ fn type_specificity(ty: &NirType) -> u8 {
         // Saturating: candidates are capped at MAX_PTR_NESTING_DEPTH, but a
         // seeded binding type comes from other passes and is not.
         NirType::Ptr(pointee) => type_specificity(pointee).saturating_add(4),
-        NirType::Aggregate { .. } => 8,
+        NirType::Aggregate { .. } | NirType::Vector(_) => 8,
     }
 }
 
@@ -808,6 +809,11 @@ fn refine_fact(current: &TypeFact, candidate: &TypeFact, pointer_bits: u32) -> O
             strength: candidate.strength,
             locked: false,
         });
+    }
+    // Distinct vector shapes (or scalar/vector) are not interchangeable
+    // merely because their storage widths happen to agree.
+    if current.ty.contains_vector() || candidate.ty.contains_vector() {
+        return None;
     }
     if !compatible_width(&current.ty, &candidate.ty, pointer_bits) {
         return None;

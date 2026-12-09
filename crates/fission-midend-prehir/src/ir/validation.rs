@@ -4,7 +4,7 @@
 use super::{PreHirExpr, PreHirFunction, PreHirLValue, PreHirStmt};
 use fission_midend_core::SWITCH_FALLTHROUGH_SENTINEL;
 use fission_midend_core::ir::{
-    IrInvariant, IrInvariantSet, IrStage, StructuralValidationReport, StructuralViolation,
+    IrInvariant, IrInvariantSet, IrStage, NirType, StructuralValidationReport, StructuralViolation,
     ValidationSite, validate_callee_summaries, validate_nir_type,
 };
 use std::collections::BTreeSet;
@@ -958,6 +958,17 @@ fn validate_prehir_expr(
         PreHirExpr::Const(_, ty) => {
             if invariants.contains(IrInvariant::EffectRepresentation) {
                 validate_nir_type(ty, stage, pass, revision, site, violations);
+                if matches!(ty, NirType::Vector(_)) {
+                    violations.push(StructuralViolation::new(
+                        stage,
+                        pass,
+                        revision,
+                        IrInvariant::EffectRepresentation,
+                        site.clone(),
+                        "a scalar constant cannot encode explicit vector lanes",
+                        &format!("{ty:?}"),
+                    ));
+                }
             }
         }
         PreHirExpr::Cast { ty, expr } => {
