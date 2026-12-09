@@ -4347,7 +4347,13 @@ a <code>skill_differs</code> warning reaches the envelope's <code>warnings</code
 <code>--dry-run</code>, each status is what a real run would do and nothing is written.
 The <code>--json</code> payload is <code>{dry_run, force, skill, bytes, targets: [{agent,
 path, previous, status}], warnings}</code>; <code>agent</code> is <code>claude-code</code>, <code>codex</code>,
-<code>opencode</code>, or null for <code>--dir</code>. Schema: <code>fission_cli schema skill</code>
+<code>opencode</code>, or null for <code>--dir</code>. Failed targets have <code>status: "failed"</code>
+and an <code>error</code> string, with <code>previous: "unknown"</code> if the original content
+could not be read. The installer continues through every target and reports
+all outcomes. It exits 1 outside contract mode; contract mode returns
+<code>partial_failure</code> (exit 4) for mixed success/failure or <code>all_items_failed</code>
+(exit 1) when every target fails, with the complete report in <code>data</code>.
+Schema: <code>fission_cli schema skill</code>
 (<a href="../schemas/cli-skill-data.v1.schema.json"><code>cli-skill-data.v1.schema.json</code></a>).</p>
 <h2 id="mcp-server-mcp">MCP server (<code>mcp</code>)<a class="headerlink" href="#mcp-server-mcp" title="Permanent link">&para;</a></h2>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-84-1"><a id="__codelineno-84-1" name="__codelineno-84-1" href="#__codelineno-84-1"></a>fission_cli<span class="w"> </span>mcp
