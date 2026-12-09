@@ -145,6 +145,8 @@ pub struct Run {
     pub calls: Vec<CallEvent>,
     /// Every byte the body stored to memory, with its final value.
     pub writes: std::collections::BTreeMap<u64, u8>,
+    /// Distinct bytes read by the typed scalar interpreter (empty in legacy modes).
+    pub reads: std::collections::BTreeSet<u64>,
 }
 
 /// Unwinds a run that reached a call which does not return.
@@ -267,6 +269,7 @@ macro_rules! define_interp {
                 /// The function's own frame below its entry stack pointer: a
                 /// byte there nothing here placed is undefined, not backed.
                 undefined: Option<std::ops::Range<u64>>,
+                reads: RefCell<Option<std::collections::BTreeSet<u64>>>,
             }
 
             impl Memory<'_> {
@@ -298,6 +301,7 @@ macro_rules! define_interp {
                 /// verifies against.
                 fn read(&self, addr: u64, bits: u32) -> Result<Value> {
                     let n = bytes_for(bits);
+                    let end = addr.checked_add(u64::from(n)).ok_or_else(|| anyhow::anyhow!("interp: memory read wraps address space"))?;
                     // `None` when the access spans pages: each byte then
                     // finds its own.
                     let page = Self::one_page(addr, n).then(|| self.pages.get(&(addr / PAGE)));
@@ -331,6 +335,9 @@ macro_rules! define_interp {
                             }
                         };
                         raw |= (b as u64) << (8 * i);
+                    }
+                    if let Some(reads) = self.reads.borrow_mut().as_mut() {
+                        reads.extend(addr..end);
                     }
                     Ok(raw as i64)
                 }
@@ -1643,6 +1650,7 @@ macro_rules! define_interp {
                 let mut mem = Memory {
                     backing: world.backing,
                     undefined: world.undefined_frame.cloned(),
+                    reads: RefCell::new(typed_return.is_some().then(std::collections::BTreeSet::new)),
                     ..Memory::default()
                 };
                 for (addr, byte) in image {
@@ -1713,11 +1721,13 @@ macro_rules! define_interp {
                     Err(err) => return Err(err),
                 };
                 let writes = env.mem.borrow().stores();
+                let reads = env.mem.into_inner().reads.into_inner().unwrap_or_default();
                 Ok(Run {
                     ret,
                     ended_in_no_return,
                     calls: env.calls.into_inner(),
                     writes,
+                    reads,
                 })
             }
 
@@ -3021,6 +3031,42 @@ mod typed_fp_expression_tests {
         );
         assert!(run_hir(&hir.body, &hir.params, &hir.locals, &[-300], &world).is_err());
         assert!(run_prehir(&pre.body, &pre.params, &pre.locals, &[-300], &world).is_err());
+    }
+
+    #[test]
+    fn typed_tree_records_zero_valued_load_bytes_without_writes() {
+        let fp = NirType::Float { bits: 32 };
+        let ptr = NirType::Ptr(Box::new(fp.clone()));
+        let hir = HirFunction {
+            return_type: fp.clone(),
+            params: vec![NirBinding {
+                name: "p".into(),
+                ty: ptr,
+                surface_type_name: None,
+                origin: None,
+                initializer: None,
+            }],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("p".into())),
+                    ty: fp,
+                }),
+                Default::default(),
+            )],
+            ..HirFunction::default()
+        };
+        let image = [(0x1000, 0), (0x1001, 0), (0x1002, 0), (0x1003, 0)];
+        let world = World {
+            image: &image,
+            ..World::default()
+        };
+        let run = hir::run_typed_scalar(&hir, &[0x1000], &world).unwrap();
+        assert_eq!(run.ret, Some(0));
+        assert!(run.writes.is_empty());
+        assert_eq!(
+            run.reads.into_iter().collect::<Vec<_>>(),
+            [0x1000, 0x1001, 0x1002, 0x1003]
+        );
     }
 
     #[test]
