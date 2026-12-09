@@ -21,9 +21,17 @@ name: PR bot
 # - The session mounts main; the agent fetches the PR head and reads it as
 #   data. Root .claude/skills of the mounted checkout load at session start,
 #   so mounting the PR head would let a PR inject instructions.
-# - The token the session gets is this job's own, with `contents: read` only.
-#   Commenting and pushing happen in the `post` job, which sends nothing to
-#   Anthropic.
+# - The token the session gets is REVIEW_BOT_READ_TOKEN, a PAT with
+#   Contents: read only. Not the job token: the job token can dispatch
+#   workflows here, and the git proxy forwards REST calls with whatever token
+#   the session holds. Commenting and the final push happen in the `post`
+#   job, which sends nothing to Anthropic.
+# - Runner runs (`run_cargo_on_runner`, the `cargo xtask remote` path): the
+#   agent asks, this job answers. It refuses anything but allow-listed cargo
+#   subcommands and toolchain/config overrides, dispatches main's remote.yml
+#   (read-only token, no secrets) on the PR head, or on the agent's fix
+#   commits after check-fix and a push to a temporary remote/* branch, and
+#   returns the log tail. At most `runner.max_runs` runs per session.
 # - A fix comes back as a git bundle. The `post` job pushes it to the PR's
 #   head branch only if it is a fast-forward of the head the fix started
 #   from, its merges bring in only main, and none of its own commits touch
@@ -73,10 +81,12 @@ jobs:
         && !github.event.pull_request.draft)
       || (github.event_name == 'workflow_dispatch' && github.actor == 'sjkim1127')
     runs-on: ubuntu-24.04
-    # Fix deadline 110 minutes (config.json) plus setup.
-    timeout-minutes: 125
+    # Fix deadline 150 minutes (config.json) plus setup.
+    timeout-minutes: 170
     permissions:
       contents: read
+      # Dispatch remote.yml and read its runs, for runner runs.
+      actions: write
     outputs:
       mode: ${{ steps.decide.outputs.mode }}
       pr: ${{ steps.decide.outputs.pr }}
@@ -88,6 +98,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
+          # check-fix needs main's history before a runner run on fix commits.
+          fetch-depth: 0
           persist-credentials: false
       - name: Decide mode and PR
         id: decide
@@ -112,6 +124,10 @@ jobs:
             echo "mode=$mode"; echo "pr=$pr"; echo "head=$head"
             echo "request<<$delim"; printf '%s\n' "$request"; echo "$delim"
           } >> "$GITHUB_OUTPUT"
+      - name: Fetch the PR head
+        env:
+          PR: ${{ steps.decide.outputs.pr }}
+        run: git fetch --no-tags origin "+refs/pull/$PR/head:refs/bot/head"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -121,8 +137,9 @@ jobs:
         id: run
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          REPO_READ_TOKEN: ${{ github.token }}
+          REPO_READ_TOKEN: ${{ secrets.REVIEW_BOT_READ_TOKEN }}
           GH_TOKEN: ${{ github.token }}
+          PUSH_TOKEN: ${{ secrets.REVIEW_BOT_PUSH_TOKEN }}
           MODE: ${{ steps.decide.outputs.mode }}
           PR: ${{ steps.decide.outputs.pr }}
           EXPECT_HEAD: ${{ steps.decide.outputs.head }}
@@ -131,7 +148,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bot"
           python scripts/ci/review_bot.py run --mode "$MODE" --pr "$PR" \
             --author sjkim1127 --expect-head "$EXPECT_HEAD" \
-            --out "$RUNNER_TEMP/bot/comment.md" --bundle "$RUNNER_TEMP/bot/fix.bundle"
+            --out "$RUNNER_TEMP/bot/comment.md" --bundle "$RUNNER_TEMP/bot/fix.bundle" --repo-dir .
       - name: Keep the comment and the bundle
         if: steps.run.outputs.posted == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

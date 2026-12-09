@@ -9,8 +9,8 @@
     "fix": 800
   },
   "deadline_minutes": {
-    "review": 40,
-    "fix": 110
+    "review": 90,
+    "fix": 150
   },
   "allowed_hosts": [
     "static.rust-lang.org",
@@ -18,5 +18,9 @@
     "static.crates.io",
     "crates.io"
   ],
-  "console_workspace": "default"
+  "console_workspace": "default",
+  "runner": {
+    "max_runs": 6,
+    "timeout_minutes": 60
+  }
 }

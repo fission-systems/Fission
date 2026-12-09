@@ -32,8 +32,24 @@ secrets to a run that whoever can comment starts.
 - The repository is mounted at `main`. The agent fetches the PR head and reads
   it as data. A mounted repository's root `.claude/skills` load when the
   session starts, so mounting the PR head would let the PR inject instructions.
-- Its git token is the session job's own token, `contents: read` only. It
-  cannot push, comment, approve or merge.
+- Its git token is `REVIEW_BOT_READ_TOKEN`, a PAT with Contents: read only.
+  It cannot push, comment, approve or merge. The job token is not used for
+  this: it can dispatch workflows, and the git proxy forwards REST calls with
+  the session's token.
+- Heavy builds and tests go to a GitHub runner via the custom tool
+  `run_cargo_on_runner`, the `cargo xtask remote` path:
+  - The agent asks; the workflow job answers.
+  - Only `nextest`, `test`, `check`, `clippy`, `build`, `fmt` and `doc` are
+    allowed. Toolchain, `-Z`, `--config`, manifest-path and target-dir
+    overrides are refused.
+  - The job dispatches main's `remote.yml` (read-only token, no secrets) on
+    the PR head (`target: head`). For the agent's own commits
+    (`target: fix`), it first runs `check-fix` on the agent's bundle, then
+    pushes it to a temporary `remote/*` branch and deletes that branch after
+    the run.
+  - The agent gets back the exit status and the log tail.
+  - Limits: `runner.max_runs` runs per session, each at most
+    `runner.timeout_minutes`, and never past the session deadline.
 - Network: deny by default; package registries and the hosts in `config.json`
   (Rust toolchain and crates) are open. Web search and fetch are off.
 - A tool call the platform holds for approval is denied: nobody is watching.
@@ -50,7 +66,8 @@ secrets to a run that whoever can comment starts.
 ## Cost
 
 Each session has a hard list-cost cap (`budget_cents`: review $2.00, fix
-$8.00) and a deadline (review 40 min, fix 110 min). List cost is model tokens
+$8.00) and a deadline (review 90 min, fix 150 min). Runner runs add GitHub
+Actions minutes (macOS minutes cost the most), not API spend. List cost is model tokens
 at list price plus $0.08 per session-hour. A session that reaches its cap
 pauses, and the comment says so. A cancelled workflow run does not stop its
 session, so runs on one PR queue instead of cancelling.
@@ -58,9 +75,9 @@ session, so runs on one PR queue instead of cancelling.
 The cost of a typical run has not been measured yet; record it here after the
 first runs.
 
-Whether the container can build and test Fission (CPU, memory and disk are
-not documented) is also unmeasured. The prompt tells the agent to say so
-rather than claim a result it did not see.
+The container's CPU, memory and disk are not documented, so the prompt
+sends builds and test suites to `run_cargo_on_runner` rather than the
+container.
 
 ## Setup (repository owner)
 
@@ -68,15 +85,18 @@ rather than claim a result it did not see.
    limit. Store it as the repository secret `ANTHROPIC_API_KEY`:
    `gh secret set ANTHROPIC_API_KEY -R fission-systems/Fission` (it prompts
    for the value).
-2. Run the **PR bot sync** workflow once (Actions tab, or
+2. Create a fine-grained PAT for this repository only, with **Contents:
+   Read-only** and nothing else. Store it as `REVIEW_BOT_READ_TOKEN`. Without
+   it the bot skips every run.
+3. Run the **PR bot sync** workflow once (Actions tab, or
    `gh workflow run review-bot-sync.yml -R fission-systems/Fission`). It
    creates the environment and the agent, and updates them after each merged
    change to `.github/review-bot/` or the script.
-3. Optional, for `fix`: create a fine-grained PAT for this repository only,
+4. Optional, for `fix` and for runner runs on fix commits: create a fine-grained PAT for this repository only,
    with **Contents: Read and write** and nothing else (no Workflows). Store it
    as `REVIEW_BOT_PUSH_TOKEN`.
-4. Try one review: `gh workflow run review-bot.yml -R fission-systems/Fission -f pr=<n> -f mode=review`.
-5. Optional: `gh variable set REVIEW_BOT_AUTO -R fission-systems/Fission --body true`
+5. Try one review: `gh workflow run review-bot.yml -R fission-systems/Fission -f pr=<n> -f mode=review`.
+6. Optional: `gh variable set REVIEW_BOT_AUTO -R fission-systems/Fission --body true`
    turns on automatic reviews of new PRs.
 
 If the API key is in a workspace other than Default, set `console_workspace`

@@ -37,6 +37,11 @@ on:
         required: false
         type: string
         default: ""
+      sha:
+        description: "Commit to run on instead of the dispatched ref. The PR bot dispatches on main, so main's copy of this workflow runs on a PR commit."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -56,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ inputs.sha }}
           persist-credentials: false
       - uses: ./.github/actions/setup-utils
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
