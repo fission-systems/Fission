@@ -1753,7 +1753,10 @@ secrets to a run that whoever can comment starts.</p>
     as <code>cargo xtask remote</code> does. Never on main: a run dispatched on main
     would put PR code in main's cache scope. The commit is the PR head
     (<code>target: head</code>), or the agent's own commits (<code>target: fix</code>) after
-    <code>check-fix</code> passes on the agent's newest bundle.</li>
+    <code>check-fix</code> passes on the agent's newest bundle. Before that check the
+    job fetches the current <code>main</code> (read token, in the environment), so a fix
+    that merged a <code>main</code> newer than the job's checkout is judged against it;
+    if the fetch fails, the run is refused with a fixed message.</li>
 <li>The branch is deleted after the run. An <code>if: always()</code> step deletes any
     of this run's branches a cancel or timeout left behind; the run id in the
     name keeps it from touching other runs' branches.</li>
@@ -1777,7 +1780,9 @@ secrets to a run that whoever can comment starts.</p>
     <code>main</code>'s own version at the tip (merges included, paths compared
     NUL-separated, so neither an evil merge nor a quoted non-ASCII path gets
     through; an honest merge of <code>main</code> that brings in <code>main</code>'s own CI
-    changes passes);</li>
+    changes passes). The top-level name is matched case-insensitively and
+    without trailing dots or spaces, so <code>.GITHUB/...</code> or <code>.github./...</code>,
+    which a macOS or Windows checkout puts under <code>.github/</code>, counts too;</li>
 <li>the PR targets <code>main</code> and its head branch is not <code>main</code>, <code>master</code>,
     <code>release*</code>, <code>hotfix*</code>, <code>gh-pages</code>, <code>remote/*</code>, <code>v&lt;digit&gt;*</code> or an unusual
     name.</li>
@@ -1795,10 +1800,15 @@ secrets to a run that whoever can comment starts.</p>
 $8.00) and a deadline (review 90 min, fix 150 min). Runner runs add GitHub
 Actions minutes (macOS minutes cost the most), not API spend. List cost is model tokens
 at list price plus $0.08 per session-hour. A session that reaches its cap
-pauses, and the comment says so. A cancelled workflow run does not stop its
-session, so runs on one PR queue instead of cancelling. The deadline is
+pauses, and the comment says so. If the event loop ends with an error (a
+4xx, an unexpected transport error) or the job is cancelled (SIGINT, then
+SIGTERM), the script sends the session a <code>user.interrupt</code> on its way out.
+That is best effort: a cancel's grace period may end before the call does,
+so runs on one PR still queue instead of cancelling. The deadline is
 checked whenever an event arrives or the stream drops, not on a timer: a
-session that goes silent is bounded by the job's <code>timeout-minutes</code> instead.</p>
+session that goes silent is bounded by the job's <code>timeout-minutes</code> instead.
+A read timeout would not help, because the server's SSE pings keep the
+connection busy (the SDK drops them after they arrive).</p>
 <p>The cost of a typical run has not been measured yet; record it here after the
 first runs.</p>
 <p>The container's CPU, memory and disk are not documented, so the prompt
