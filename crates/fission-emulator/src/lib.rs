@@ -23,6 +23,7 @@ pub mod sym;
 pub mod taint;
 pub mod trace;
 mod typed_call;
+pub use typed_call::PreservedFpState;
 
 /// Convert a byte-oriented emulator size to the solver's bit-width unit.
 pub(crate) const fn bit_width_from_byte_size(byte_size: u32) -> u32 {
