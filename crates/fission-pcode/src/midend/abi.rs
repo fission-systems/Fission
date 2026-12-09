@@ -4,6 +4,10 @@ use crate::midend::cspec::{RegisterNamer, register_namer_for_abi};
 use super::support::{StackBase, is_register_varnode};
 use super::{CallingConvention, NirBindingOrigin, UNIQUE_SPACE_ID, Varnode};
 
+/// Defensive ceiling on recovered, contiguous formal parameter slots.
+/// Large aligned stack accesses alone are not evidence of thousands of formals.
+pub(crate) const MAX_RECOVERED_STACK_PARAMS: usize = 1024;
+
 fn param_namer(abi: CallingConvention, int_param_offsets: &[u64]) -> RegisterNamer {
     let mut namer = register_namer_for_abi(abi);
     namer.int_param_offsets = int_param_offsets.to_vec();
@@ -236,7 +240,9 @@ impl AbiState {
         if relative < 0 || relative % slot_size != 0 {
             return None;
         }
-        usize::try_from(relative / slot_size).ok()
+        usize::try_from(relative / slot_size)
+            .ok()
+            .filter(|&index| index < MAX_RECOVERED_STACK_PARAMS)
     }
 
     /// Formal-parameter index for a proven entry-stack value. The caller
@@ -260,6 +266,7 @@ impl AbiState {
         self.effective_param_offsets()
             .len()
             .checked_add(stack_index)
+            .filter(|&index| index < MAX_RECOVERED_STACK_PARAMS)
     }
 
     pub(crate) fn classify_stack_slot_origin(
@@ -399,5 +406,49 @@ impl AbiProvider for GenericAbiProvider {
         offset: i64,
     ) -> NirBindingOrigin {
         NirBindingOrigin::StackOffset(offset)
+    }
+}
+
+#[cfg(test)]
+mod stack_parameter_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn large_ebp_displacement_is_not_a_formal_parameter() {
+        let abi = AbiState::new(CallingConvention::X86_32, false, 4, 0)
+            .with_frame_pointer_established(true);
+        assert_eq!(
+            abi.incoming_stack_argument_index(StackBase::Rbp, 8),
+            Some(0)
+        );
+        let last = 8 + (MAX_RECOVERED_STACK_PARAMS as i64 - 1) * 4;
+        assert_eq!(
+            abi.incoming_stack_argument_index(StackBase::Rbp, last),
+            Some(MAX_RECOVERED_STACK_PARAMS - 1)
+        );
+        for offset in [last + 4, 0x4000_0000, 0xffff_fbd4] {
+            assert_eq!(
+                abi.incoming_stack_argument_index(StackBase::Rbp, offset),
+                None
+            );
+            assert_eq!(
+                abi.classify_stack_slot_origin(StackBase::Rbp, offset),
+                NirBindingOrigin::StackOffset(offset)
+            );
+        }
+    }
+
+    #[test]
+    fn proven_entry_offset_is_also_bounded() {
+        let mut abi = AbiState::new(CallingConvention::X86_32, false, 4, 0);
+        abi.cspec_stack_arg_base = Some(4);
+        assert_eq!(
+            abi.incoming_stack_parameter_index_from_entry_offset(4),
+            Some(0)
+        );
+        assert_eq!(
+            abi.incoming_stack_parameter_index_from_entry_offset(0x4000_0004),
+            None
+        );
     }
 }
