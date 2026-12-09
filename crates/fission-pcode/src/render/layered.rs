@@ -5677,7 +5677,12 @@ mod global_decl_tests {
                 if let Some(result) =
                     c11_diagnostics("fieldless_reads", &format!("{C_PRELUDE}{rendered}\n"))
                 {
-                    assert!(result.is_ok(), "{}\n{rendered}", result.unwrap_err());
+                    if let Err(error) = result {
+                        undeclared.push(format!(
+                            "params_swapped={params_swapped} reads_swapped={reads_swapped}: \
+                             {error}\n{rendered}"
+                        ));
+                    }
                 }
                 // Which parameter gets which type is a function of the
                 // members, not of the order.
