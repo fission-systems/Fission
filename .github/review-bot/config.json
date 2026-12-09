@@ -2,7 +2,7 @@
   "repository": "fission-systems/Fission",
   "agent_name": "fission-pr-reviewer",
   "environment_name": "fission-pr-bot",
-  "model": "claude-opus-5-5",
+  "model": "claude-sonnet-5-5",
   "effort": "high",
   "budget_cents": {
     "review": 200,
