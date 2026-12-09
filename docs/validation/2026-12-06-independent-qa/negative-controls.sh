@@ -2,8 +2,8 @@
 # Negative controls of the 2026-12-06 independent QA pass: functions whose
 # printed output is known wrong under an open issue. Each must stay `diverged`
 # under any verifier change until its issue is fixed; a fix moves it, and the
-# PR that fixes it should say so. `store_bss` is the known blind spot (#1981):
-# it is expected `equivalent` (a false pass) until that issue is fixed.
+# PR that fixes it should say so. `store_bss` was the known blind spot (#1981),
+# a false pass until #2070; its output is right since #2067, so it is `equivalent` now.
 #
 # Usage: negative-controls.sh <fission_cli> <workdir>
 # Needs gcc 13, aarch64-linux-gnu-gcc 13, clang/ld.lld/lld-link 18 (the versions in the report). The
@@ -103,8 +103,12 @@ CTL = [
     ('w64v.exe', '@0x140001000', '#1987 (bump; PE without symbols)', 'diverged'),
     # #2071 fixed bump (an empty body became the global update; run next to the source, 0 of 64 differ).
     ('a64g', 'bump', '#1979 fixed by #2071', 'equivalent'),
-    ('a64g', 'store_data', '#1980', 'diverged'),
-    ('a64g', 'store_bss', '#1981 (blind spot: false pass)', 'equivalent'),
+    # #2067 fixed #1980: the 4-byte `str w0` prints as `*(uint *)(&g) = v` instead of a 16-byte `__int128` store
+    # (checked against the instruction stream). #2070 fixed the #1981 blind spot: with #2067 reverted in a scratch
+    # build of main 5e88293c2, verify reports both stores `diverged` (3 of 20 / 3 of 3 runs) where the pre-#2070
+    # verify had passed the same over-wide store into .bss 64/64. Diverged again means the wide store is back.
+    ('a64g', 'store_data', '#1980 fixed by #2067', 'equivalent'),
+    ('a64g', 'store_bss', '#1980 fixed by #2067; #1981 fixed by #2070', 'equivalent'),
     # #2048 fixed sdiv7 (compile-and-run 199,995/200,000 -> 0 wrong) and char_sign (128/256 -> 0);
     # diverged again means the sign of the widening multiply or of movsbl is lost again.
     ('div', 'sdiv7', '#1982 fixed by #2048', 'equivalent'),
