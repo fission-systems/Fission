@@ -604,3 +604,67 @@ fn typed_win64_indirect_vector_is_a_caller_copy_not_xmm_argument() {
     emu.write_typed_return(args[2]).unwrap();
     assert_eq!(read_reg(&mut emu, "xmm0", 16), args[2].bits.to_le_bytes());
 }
+
+#[test]
+fn typed_variadic_sysv_sets_al_without_clobbering_rax_upper_bits() {
+    use fission_emulator::arch::{
+        SysV64Cc,
+        typed_abi::{AbiType, AbiValue},
+    };
+
+    // movzx eax,al; ret -- a callee observing the hidden vector count.
+    let mut emu = x64_machine(&[0x0f, 0xb6, 0xc0, 0xc3], 16);
+    emu.arch.cc = Box::new(SysV64Cc);
+    let sp = ((emu.read_register_u64("rsp").unwrap() - 256) & !15) + 8;
+    emu.write_register_u64("rsp", sp).unwrap();
+    emu.write_register_u64("rax", 0x1234_5678_abcd_ef00)
+        .unwrap();
+    let args = [
+        AbiValue::new(AbiType::I64, 1).unwrap(),
+        AbiValue::new(AbiType::F64, 0x8000_0000_0000_0000).unwrap(),
+    ];
+    emu.set_typed_variadic_call_frame(&args, 1, 0).unwrap();
+    assert_eq!(emu.read_register_u64("rax").unwrap(), 0x1234_5678_abcd_ef01);
+    assert_eq!(
+        emu.read_typed_args(&[AbiType::I64, AbiType::F64]).unwrap(),
+        args
+    );
+    assert!(matches!(
+        emu.run_until_pc(0).unwrap(),
+        fission_emulator::RunOutcome::Returned
+    ));
+    assert_eq!(emu.read_typed_return(AbiType::I32).unwrap().bits, 1);
+}
+
+#[test]
+fn typed_variadic_win64_duplicates_fp_bits_in_positional_integer_registers() {
+    use fission_emulator::arch::{
+        Win64Cc,
+        typed_abi::{AbiType, AbiValue},
+    };
+
+    // mov rax,rdx; ret -- a variadic callee reading the duplicate.
+    let mut emu = x64_machine(&[0x48, 0x89, 0xd0, 0xc3], 16);
+    emu.arch.cc = Box::new(Win64Cc);
+    let sp = ((emu.read_register_u64("rsp").unwrap() - 256) & !15) + 8;
+    emu.write_register_u64("rsp", sp).unwrap();
+    let args = [
+        AbiValue::new(AbiType::F32, 0x8000_0000).unwrap(),
+        AbiValue::new(AbiType::F64, 0x7ff8_0000_0000_0123).unwrap(),
+    ];
+    emu.set_typed_variadic_call_frame(&args, 1, 0).unwrap();
+    assert_eq!(emu.read_register_u64("rcx").unwrap(), args[0].bits as u64);
+    assert_eq!(emu.read_register_u64("rdx").unwrap(), args[1].bits as u64);
+    assert_eq!(
+        read_reg(&mut emu, "xmm1", 8),
+        (args[1].bits as u64).to_le_bytes()
+    );
+    assert!(matches!(
+        emu.run_until_pc(0).unwrap(),
+        fission_emulator::RunOutcome::Returned
+    ));
+    assert_eq!(
+        emu.read_typed_return(AbiType::I64).unwrap().bits,
+        args[1].bits
+    );
+}
