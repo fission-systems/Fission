@@ -576,11 +576,6 @@ mod tests {
         );
     }
 
-    /// What an unrepresentable value becomes is the guest's rule: the x86
-    /// integer indefinite (Intel SDM Vol. 2A, CVTTSD2SI), AArch64 `FJCVTZS`'s
-    /// modulo, or, by default, what the evaluator did before the rule existed:
-    /// saturate to `i64`, keep the low bytes (3e9 is 0xB2D05E00), which the e500
-    /// SPE lifts rely on after their own clip.
     /// MIPS32/64 manuals, TRUNC.W: invalid operation disabled.
     #[test]
     fn mips_fcsr_modes_select_distinct_default_conversion_results() {
@@ -628,6 +623,11 @@ mod tests {
         }
     }
 
+    /// What an unrepresentable value becomes is the guest's rule: the x86
+    /// integer indefinite (Intel SDM Vol. 2A, CVTTSD2SI), AArch64 `FJCVTZS`'s
+    /// modulo, or, by default, what the evaluator did before the rule existed:
+    /// saturate to `i64`, keep the low bytes (3e9 is 0xB2D05E00), which the e500
+    /// SPE lifts rely on after their own clip.
     #[test]
     fn trunc_out_of_range_is_the_guest_rule_at_the_output_width() {
         use TruncOverflow::{Indefinite, Modulo, SaturateI64Mask as I64};
