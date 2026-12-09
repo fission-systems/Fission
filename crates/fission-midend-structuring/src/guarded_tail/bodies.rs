@@ -1370,11 +1370,10 @@ pub fn build_guarded_tail_execution_plan(
                 &replacement_source,
             );
         }
-        if rewritten_middle
-            .iter()
-            .skip(def_stmt_idx.saturating_add(1))
-            .all(|stmt| crate::guarded_tail_pure::count_var_reads_stmt(stmt, &binding_name) == 0)
-        {
+        if !crate::guarded_tail_pure::slice_reads_var(
+            &rewritten_middle[def_stmt_idx.saturating_add(1).min(rewritten_middle.len())..],
+            &binding_name,
+        ) {
             obsolete_defs.push(def_stmt_idx);
         }
 

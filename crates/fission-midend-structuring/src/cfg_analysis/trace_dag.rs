@@ -322,33 +322,44 @@ impl<'a> TraceDag<'a> {
             return None;
         }
 
-        // Sibling edges: same parent BranchPoint → less likely each is *the* bad edge.
-        for i in 0..scores.len() {
-            for j in (i + 1)..scores.len() {
-                let bi = self.traces[scores[i].trace_id].parent_bp;
-                let bj = self.traces[scores[j].trace_id].parent_bp;
-                if bi == bj {
-                    scores[i].siblingedge += 1;
-                    scores[j].siblingedge += 1;
-                }
-            }
+        // Sibling edges: same parent BranchPoint -> less likely each is *the* bad edge.
+        let mut bp_counts = vec![0usize; self.branch_points.len()];
+        for s in &scores {
+            bp_counts[self.traces[s.trace_id].parent_bp] += 1;
+        }
+        for s in &mut scores {
+            let count = bp_counts[self.traces[s.trace_id].parent_bp];
+            s.siblingedge = count.saturating_sub(1) as i32;
         }
 
-        // Distance: same exitproto → min path-depth difference as proxy for ancestor distance.
-        for i in 0..scores.len() {
-            for j in (i + 1)..scores.len() {
-                if scores[i].exitproto != scores[j].exitproto {
-                    continue;
+        // Distance: same exitproto -> min path-depth difference as proxy for ancestor distance.
+        if scores.len() > 1 {
+            let mut order: Vec<usize> = (0..scores.len()).collect();
+            order.sort_unstable_by_key(|&idx| (scores[idx].exitproto, scores[idx].depth));
+            let mut run_start = 0usize;
+            while run_start < order.len() {
+                let ep = scores[order[run_start]].exitproto;
+                let mut run_end = run_start + 1;
+                while run_end < order.len() && scores[order[run_end]].exitproto == ep {
+                    run_end += 1;
                 }
-                let di = scores[i].depth as i32;
-                let dj = scores[j].depth as i32;
-                let dist = (di - dj).abs();
-                if scores[i].distance < 0 || dist < scores[i].distance {
-                    scores[i].distance = dist;
+                if run_end - run_start > 1 {
+                    for pos in run_start..run_end {
+                        let idx = order[pos];
+                        let d = scores[idx].depth as i32;
+                        let mut min_dist = i32::MAX;
+                        if pos > run_start {
+                            let prev_d = scores[order[pos - 1]].depth as i32;
+                            min_dist = min_dist.min(d - prev_d);
+                        }
+                        if pos + 1 < run_end {
+                            let next_d = scores[order[pos + 1]].depth as i32;
+                            min_dist = min_dist.min(next_d - d);
+                        }
+                        scores[idx].distance = min_dist;
+                    }
                 }
-                if scores[j].distance < 0 || dist < scores[j].distance {
-                    scores[j].distance = dist;
-                }
+                run_start = run_end;
             }
         }
 
@@ -409,10 +420,16 @@ impl<'a> TraceDag<'a> {
         let mut steps = 0usize;
         while !self.active_traces.is_empty() && steps < 500 {
             steps += 1;
+            self.retirement_step += 1;
+            let step = self.retirement_step;
 
             if let Some(exit_opt) = self.check_retirement(root_bp) {
                 return exit_opt;
             }
+            if root_bp >= self.retirement_scratch.len() {
+                self.retirement_scratch.resize(root_bp + 1, (0, None));
+            }
+            self.retirement_scratch[root_bp] = (step, None);
 
             // Every active trace counts: a filtered count can never exceed
             // the list's length, so the larger of the two is the length.
@@ -427,8 +444,6 @@ impl<'a> TraceDag<'a> {
                 break;
             }
 
-            self.retirement_step += 1;
-            let step = self.retirement_step;
             let mut progress = false;
 
             for i in 0..self.active_traces.len() {
@@ -802,5 +817,39 @@ mod tests {
             assert_eq!(fast.find_follow_block(0), slow.find_follow_block(0));
             assert_eq!(fast.likely_gotos(), slow.likely_gotos());
         }
+    }
+
+    #[test]
+    fn select_bad_edge_equal_exitproto_and_siblings_match_reference() {
+        // Build multi-depth graph where several active traces converge on shared exitproto nodes
+        // at differing BranchPoint depths, forcing select_bad_edge_among_active distance+sibling logic.
+        let mut succs = vec![vec![]; 14];
+        succs[0] = vec![1, 2, 3];
+        succs[1] = vec![4, 5];
+        succs[2] = vec![6, 7];
+        succs[3] = vec![8, 9];
+        // Cross edges and back edges causing stuck state + shared exitproto destinations (10, 11)
+        succs[4] = vec![10, 11];
+        succs[5] = vec![10, 12];
+        succs[6] = vec![11, 13];
+        succs[7] = vec![10, 11];
+        succs[8] = vec![12, 13];
+        succs[9] = vec![10, 12];
+        succs[10] = vec![1];
+        succs[11] = vec![2];
+        succs[12] = vec![3];
+        succs[13] = vec![0];
+
+        let mut preds = vec![vec![]; succs.len()];
+        for (u, out) in succs.iter().enumerate() {
+            for &v in out {
+                preds[v].push(u);
+            }
+        }
+        let dom = DomTree::analyze(&succs, &preds);
+        let mut fast = TraceDag::new(&succs, &preds, &dom);
+        let mut slow = reference::ReferenceTraceDag::new(&succs, &preds, &dom);
+        assert_eq!(fast.find_follow_block(0), slow.find_follow_block(0));
+        assert_eq!(fast.likely_gotos(), slow.likely_gotos());
     }
 }

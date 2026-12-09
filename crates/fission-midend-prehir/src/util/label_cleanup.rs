@@ -1,7 +1,9 @@
 //! Pure HIR label cleanup shared by normalize and structuring.
 
 use crate::ir::{PreHirStmt, PreHirSwitchCase};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::rc::Rc;
 
 pub fn cleanup_redundant_labels(
@@ -11,6 +13,13 @@ pub fn cleanup_redundant_labels(
     cleanup_redundant_labels_reporting(body, global_refs).0
 }
 
+pub fn cleanup_redundant_labels_reporting(
+    body: Vec<PreHirStmt>,
+    global_refs: Option<&HashSet<String>>,
+) -> (Vec<PreHirStmt>, bool) {
+    cleanup_redundant_labels_reporting_with_hasher(body, global_refs)
+}
+
 /// As [`cleanup_redundant_labels`], and also reports whether anything changed.
 ///
 /// Callers drive a fixpoint on that answer and used to get it by cloning the
@@ -18,10 +27,13 @@ pub fn cleanup_redundant_labels(
 /// call, on every nested body, on every pass. Cleanup already knows: the only
 /// mutations it makes are rewriting a label through an alias and dropping a
 /// label statement.
-pub fn cleanup_redundant_labels_reporting(
+pub fn cleanup_redundant_labels_reporting_with_hasher<S: BuildHasher>(
     body: Vec<PreHirStmt>,
-    global_refs: Option<&HashSet<String>>,
+    global_refs: Option<&HashSet<String, S>>,
 ) -> (Vec<PreHirStmt>, bool) {
+    if !body.iter().any(|stmt| matches!(stmt, PreHirStmt::Label(_))) {
+        return (body, false);
+    }
     let mut aliases = adjacent_label_aliases(&body);
     if let Some(referenced) = global_refs {
         // Recursive callers clean one nested statement list at a time.  They
@@ -43,13 +55,14 @@ pub fn cleanup_redundant_labels_reporting(
         rewrite_stmt_labels(body, &aliases, &mut changed)
     };
     let local_refs = if global_refs.is_none() {
-        Some(collect_referenced_labels(&body))
+        Some(collect_referenced_labels_with_hasher::<
+            rustc_hash::FxBuildHasher,
+        >(&body))
     } else {
         None
     };
-    let referenced = global_refs.unwrap_or_else(|| local_refs.as_ref().unwrap());
     let mut cleaned = Vec::with_capacity(body.len());
-    let mut seen_labels = HashSet::new();
+    let mut seen_labels = FxHashSet::default();
 
     for stmt in body {
         match stmt {
@@ -58,7 +71,11 @@ pub fn cleanup_redundant_labels_reporting(
                     changed = true;
                     continue;
                 }
-                if cleaned.is_empty() || referenced.contains(&label) {
+                let is_referenced = global_refs.map_or_else(
+                    || local_refs.as_ref().unwrap().contains(&label),
+                    |refs| refs.contains(&label),
+                );
+                if cleaned.is_empty() || is_referenced {
                     cleaned.push(PreHirStmt::Label(label));
                 } else {
                     changed = true;
@@ -121,10 +138,35 @@ mod tests {
         assert_eq!(counts.get("L_direct").copied(), Some(3));
         assert_eq!(counts.get("L_leaf").copied(), Some(1 << 20));
     }
+
+    #[test]
+    fn cleanup_with_fx_hasher_and_no_label_fast_path_match_std() {
+        let no_labels = vec![PreHirStmt::Return(None, Default::default())];
+        let (out, changed) = cleanup_redundant_labels_reporting_with_hasher::<
+            rustc_hash::FxBuildHasher,
+        >(no_labels.clone(), None);
+        assert!(!changed);
+        assert_eq!(out, no_labels);
+
+        let body = vec![
+            PreHirStmt::Return(None, Default::default()),
+            PreHirStmt::Label("L1".to_string()),
+            PreHirStmt::Label("L2".to_string()),
+            PreHirStmt::Label("L3".to_string()),
+            PreHirStmt::Goto("L1".to_string()),
+        ];
+        let std_refs = HashSet::from(["L1".to_string(), "L2".to_string()]);
+        let fx_refs: FxHashSet<String> = std_refs.iter().cloned().collect();
+
+        assert_eq!(
+            cleanup_redundant_labels_reporting(body.clone(), Some(&std_refs)),
+            cleanup_redundant_labels_reporting_with_hasher(body, Some(&fx_refs))
+        );
+    }
 }
 
-fn adjacent_label_aliases(body: &[PreHirStmt]) -> HashMap<String, String> {
-    let mut aliases = HashMap::new();
+fn adjacent_label_aliases(body: &[PreHirStmt]) -> FxHashMap<String, String> {
+    let mut aliases = FxHashMap::default();
     let mut idx = 0usize;
     while idx < body.len() {
         let PreHirStmt::Label(_) = &body[idx] else {
@@ -151,9 +193,9 @@ fn adjacent_label_aliases(body: &[PreHirStmt]) -> HashMap<String, String> {
     aliases
 }
 
-fn canonicalize_label(label: &str, aliases: &HashMap<String, String>) -> String {
+fn canonicalize_label(label: &str, aliases: &FxHashMap<String, String>) -> String {
     let mut current = label.to_string();
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     while let Some(next) = aliases.get(&current) {
         if !seen.insert(current.clone()) {
             break;
@@ -165,7 +207,7 @@ fn canonicalize_label(label: &str, aliases: &HashMap<String, String>) -> String 
 
 fn rewrite_stmt_labels(
     body: Vec<PreHirStmt>,
-    aliases: &HashMap<String, String>,
+    aliases: &FxHashMap<String, String>,
     changed: &mut bool,
 ) -> Vec<PreHirStmt> {
     body.into_iter()
@@ -175,7 +217,7 @@ fn rewrite_stmt_labels(
 
 fn rewrite_stmt_label(
     stmt: PreHirStmt,
-    aliases: &HashMap<String, String>,
+    aliases: &FxHashMap<String, String>,
     changed: &mut bool,
 ) -> PreHirStmt {
     match stmt {
@@ -292,14 +334,23 @@ fn rewrite_stmt_label(
 }
 
 pub fn collect_referenced_labels(body: &[PreHirStmt]) -> HashSet<String> {
-    let mut referenced = HashSet::new();
+    collect_referenced_labels_with_hasher(body)
+}
+
+fn collect_referenced_labels_with_hasher<S: BuildHasher + Default>(
+    body: &[PreHirStmt],
+) -> HashSet<String, S> {
+    let mut referenced = HashSet::default();
     for stmt in body {
         collect_stmt_referenced_labels(stmt, &mut referenced);
     }
     referenced
 }
 
-fn collect_stmt_referenced_labels(stmt: &PreHirStmt, referenced: &mut HashSet<String>) {
+fn collect_stmt_referenced_labels<S: BuildHasher>(
+    stmt: &PreHirStmt,
+    referenced: &mut HashSet<String, S>,
+) {
     match stmt {
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }

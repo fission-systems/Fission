@@ -19,29 +19,230 @@
 //! nothing. Both start optimistic and only shrink, which is the standard
 //! greatest fixed point of a must-analysis.
 
-use crate::analysis::defuse::collect_expr_vars;
 use crate::{HashMap, HashSet};
 use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt};
 
 /// Passes over the body before giving up on a fixed point for labels.
 const MAX_LABEL_ROUNDS: usize = 16;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BitSet {
+    words: Vec<u64>,
+}
+
+impl BitSet {
+    fn new(word_len: usize) -> Self {
+        Self {
+            words: vec![0; word_len],
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, idx: u32) {
+        let idx = idx as usize;
+        self.words[idx >> 6] |= 1u64 << (idx & 63);
+    }
+
+    #[inline]
+    fn contains(&self, idx: u32) -> bool {
+        let idx = idx as usize;
+        (self.words[idx >> 6] & (1u64 << (idx & 63))) != 0
+    }
+
+    #[inline]
+    fn intersect_with(&mut self, other: &Self) {
+        for (a, b) in self.words.iter_mut().zip(&other.words) {
+            *a &= *b;
+        }
+    }
+}
+
+struct NameTable<'a> {
+    names: Vec<&'a str>,
+    ids: HashMap<&'a str, u32>,
+}
+
+impl<'a> NameTable<'a> {
+    fn collect(body: &'a [PreHirStmt]) -> Self {
+        let mut table = Self {
+            names: Vec::new(),
+            ids: HashMap::default(),
+        };
+        table.stmts(body);
+        table
+    }
+
+    #[inline]
+    fn intern(&mut self, name: &'a str) {
+        if !self.ids.contains_key(name) {
+            let id = self.names.len() as u32;
+            self.names.push(name);
+            self.ids.insert(name, id);
+        }
+    }
+
+    #[inline]
+    fn id(&self, name: &str) -> u32 {
+        self.ids[name]
+    }
+
+    #[inline]
+    fn word_len(&self) -> usize {
+        self.names.len().div_ceil(64)
+    }
+
+    fn stmts(&mut self, stmts: &'a [PreHirStmt]) {
+        for stmt in stmts {
+            self.stmt(stmt);
+        }
+    }
+
+    fn stmt(&mut self, stmt: &'a PreHirStmt) {
+        match stmt {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
+                self.expr(rhs);
+                match lhs {
+                    PreHirLValue::Var(name) => self.intern(name.as_str()),
+                    PreHirLValue::Deref { ptr, .. } => self.expr(ptr),
+                    PreHirLValue::Index { base, index, .. } => {
+                        self.expr(base);
+                        self.expr(index);
+                    }
+                    PreHirLValue::FieldAccess { base, .. } => self.expr(base),
+                }
+            }
+            PreHirStmt::Expr(expr, _)
+            | PreHirStmt::VaStart { va_list: expr, .. }
+            | PreHirStmt::Return(Some(expr), _) => self.expr(expr),
+            PreHirStmt::Block(body) => self.stmts(body),
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.expr(cond);
+                self.stmts(then_body);
+                self.stmts(else_body);
+            }
+            PreHirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                self.expr(expr);
+                for case in cases {
+                    self.stmts(&case.body);
+                }
+                self.stmts(default);
+            }
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
+                self.expr(cond);
+                self.stmts(body);
+            }
+            PreHirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init {
+                    self.stmt(init);
+                }
+                if let Some(cond) = cond {
+                    self.expr(cond);
+                }
+                if let Some(update) = update {
+                    self.stmt(update);
+                }
+                self.stmts(body);
+            }
+            PreHirStmt::Label(_)
+            | PreHirStmt::Goto(_)
+            | PreHirStmt::Return(None, _)
+            | PreHirStmt::Break
+            | PreHirStmt::Continue => {}
+        }
+    }
+
+    fn expr(&mut self, expr: &'a PreHirExpr) {
+        match expr {
+            PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => self.intern(name.as_str()),
+            PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(..) => {}
+            PreHirExpr::Cast { expr, .. }
+            | PreHirExpr::Unary { expr, .. }
+            | PreHirExpr::Load { ptr: expr, .. }
+            | PreHirExpr::PtrOffset { base: expr, .. }
+            | PreHirExpr::FieldAccess { base: expr, .. }
+            | PreHirExpr::AggregateCopy { src: expr, .. } => self.expr(expr),
+            PreHirExpr::Binary { lhs, rhs, .. } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            PreHirExpr::Call { args, .. } => {
+                for arg in args {
+                    self.expr(arg);
+                }
+            }
+            PreHirExpr::Index { base, index, .. } => {
+                self.expr(base);
+                self.expr(index);
+            }
+            PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.expr(cond);
+                self.expr(then_expr);
+                self.expr(else_expr);
+            }
+        }
+    }
+}
+
 /// Names that some read in `body` can observe holding their value from
 /// before the body ran, plus every name whose address is taken.
 pub fn names_reading_entry_values(body: &[PreHirStmt]) -> HashSet<String> {
-    let mut label_in: HashMap<String, State> = HashMap::default();
-    for _ in 0..MAX_LABEL_ROUNDS {
-        let mut walk = Walk::new(&label_in, false);
-        walk.stmts(body, State::Defined(HashSet::default()));
-        if walk.goto_out == label_in {
-            return walk.exposed;
-        }
-        label_in = walk.goto_out;
+    if body.is_empty() {
+        return HashSet::default();
     }
-    // No fixed point within the budget: every name read anywhere.
-    let mut walk = Walk::new(&label_in, true);
-    walk.stmts(body, State::Defined(HashSet::default()));
-    walk.exposed
+    let names = NameTable::collect(body);
+    let words = names.word_len();
+    if words == 0 {
+        return HashSet::default();
+    }
+    let mut label_in: HashMap<&str, State> = HashMap::default();
+    let exposed_bits = 'done: {
+        for _ in 0..MAX_LABEL_ROUNDS {
+            let (converged, goto_out, exposed) = {
+                let mut walk = Walk::new(&names, &label_in, words, false);
+                walk.stmts(body, State::Defined(BitSet::new(words)));
+                (walk.goto_out == label_in, walk.goto_out, walk.exposed)
+            };
+            if converged {
+                break 'done exposed;
+            }
+            label_in = goto_out;
+        }
+        // No fixed point within the budget: every name read anywhere.
+        let mut walk = Walk::new(&names, &label_in, words, true);
+        walk.stmts(body, State::Defined(BitSet::new(words)));
+        walk.exposed
+    };
+    let mut out = HashSet::default();
+    for (word_idx, &word) in exposed_bits.words.iter().enumerate() {
+        let mut bits = word;
+        while bits != 0 {
+            let tz = bits.trailing_zeros() as usize;
+            out.insert(names.names[(word_idx << 6) + tz].to_string());
+            bits &= bits - 1;
+        }
+    }
+    out
 }
 
 /// The names definitely assigned on every path reaching a point, or
@@ -50,7 +251,7 @@ pub fn names_reading_entry_values(body: &[PreHirStmt]) -> HashSet<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum State {
     Unreachable,
-    Defined(HashSet<String>),
+    Defined(BitSet),
 }
 
 impl State {
@@ -59,7 +260,7 @@ impl State {
             (State::Unreachable, other) => other.clone(),
             (this, State::Unreachable) => this,
             (State::Defined(mut a), State::Defined(b)) => {
-                a.retain(|name| b.contains(name));
+                a.intersect_with(b);
                 State::Defined(a)
             }
         }
@@ -73,13 +274,14 @@ struct Exits {
     is_loop: bool,
 }
 
-struct Walk<'a> {
+struct Walk<'a, 'state> {
+    names: &'a NameTable<'a>,
     /// Each label's meet over every jump to it, from the previous pass.
-    label_in: &'a HashMap<String, State>,
+    label_in: &'state HashMap<&'a str, State>,
     /// Each label's meet over the jumps seen in this pass.
-    goto_out: HashMap<String, State>,
+    goto_out: HashMap<&'a str, State>,
     exits: Vec<Exits>,
-    exposed: HashSet<String>,
+    exposed: BitSet,
     /// Report every name read, reachable or not.
     pessimistic: bool,
 }
@@ -91,31 +293,76 @@ fn meet_into(slot: &mut Option<State>, state: &State) {
     });
 }
 
-impl<'a> Walk<'a> {
-    fn new(label_in: &'a HashMap<String, State>, pessimistic: bool) -> Self {
+impl<'a, 'state> Walk<'a, 'state> {
+    fn new(
+        names: &'a NameTable<'a>,
+        label_in: &'state HashMap<&'a str, State>,
+        words: usize,
+        pessimistic: bool,
+    ) -> Self {
         Self {
+            names,
             label_in,
             goto_out: HashMap::default(),
             exits: Vec::new(),
-            exposed: HashSet::default(),
+            exposed: BitSet::new(words),
             pessimistic,
         }
     }
 
     fn read(&mut self, expr: &PreHirExpr, state: &State) {
-        collect_address_taken(expr, &mut self.exposed);
-        let defined = match state {
-            State::Defined(defined) if !self.pessimistic => defined,
-            State::Unreachable if !self.pessimistic => return,
-            _ => {
-                collect_expr_vars(expr, &mut self.exposed);
-                return;
+        self.read_expr(expr, state);
+    }
+
+    fn read_expr(&mut self, expr: &PreHirExpr, state: &State) {
+        match expr {
+            PreHirExpr::AddressOfLocal(name) => {
+                self.exposed.insert(self.names.id(name.as_str()));
             }
-        };
-        let mut names = HashSet::default();
-        collect_expr_vars(expr, &mut names);
-        self.exposed
-            .extend(names.into_iter().filter(|name| !defined.contains(name)));
+            PreHirExpr::Var(name) => {
+                let exposed = if self.pessimistic {
+                    true
+                } else {
+                    match state {
+                        State::Defined(defined) => !defined.contains(self.names.id(name.as_str())),
+                        State::Unreachable => false,
+                    }
+                };
+                if exposed {
+                    self.exposed.insert(self.names.id(name.as_str()));
+                }
+            }
+            PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(..) => {}
+            PreHirExpr::Cast { expr, .. }
+            | PreHirExpr::Unary { expr, .. }
+            | PreHirExpr::Load { ptr: expr, .. }
+            | PreHirExpr::PtrOffset { base: expr, .. }
+            | PreHirExpr::FieldAccess { base: expr, .. }
+            | PreHirExpr::AggregateCopy { src: expr, .. } => self.read_expr(expr, state),
+            PreHirExpr::Binary { lhs, rhs, .. } => {
+                self.read_expr(lhs, state);
+                self.read_expr(rhs, state);
+            }
+            PreHirExpr::Call { args, .. } => {
+                for arg in args {
+                    self.read_expr(arg, state);
+                }
+            }
+            PreHirExpr::Index { base, index, .. } => {
+                self.read_expr(base, state);
+                self.read_expr(index, state);
+            }
+            PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.read_expr(cond, state);
+                self.read_expr(then_expr, state);
+                self.read_expr(else_expr, state);
+            }
+        }
     }
 
     fn read_lvalue(&mut self, lhs: &PreHirLValue, state: &State) {
@@ -130,29 +377,26 @@ impl<'a> Walk<'a> {
         }
     }
 
-    fn stmts(&mut self, stmts: &[PreHirStmt], mut state: State) -> State {
+    fn stmts(&mut self, stmts: &'a [PreHirStmt], mut state: State) -> State {
         for stmt in stmts {
             state = self.stmt(stmt, state);
         }
         state
     }
 
-    fn jump(&mut self, label: &str, state: &State) {
-        let slot = self
-            .goto_out
-            .entry(label.to_string())
-            .or_insert(State::Unreachable);
+    fn jump(&mut self, label: &'a str, state: &State) {
+        let slot = self.goto_out.entry(label).or_insert(State::Unreachable);
         *slot = std::mem::replace(slot, State::Unreachable).meet(state);
     }
 
-    fn stmt(&mut self, stmt: &PreHirStmt, state: State) -> State {
+    fn stmt(&mut self, stmt: &'a PreHirStmt, state: State) -> State {
         match stmt {
             PreHirStmt::Assign { lhs, rhs, .. } => {
                 self.read(rhs, &state);
                 self.read_lvalue(lhs, &state);
                 match (lhs, state) {
                     (PreHirLValue::Var(name), State::Defined(mut defined)) => {
-                        defined.insert(name.clone());
+                        defined.insert(self.names.id(name.as_str()));
                         State::Defined(defined)
                     }
                     (_, state) => state,
@@ -217,16 +461,16 @@ impl<'a> Walk<'a> {
             }
             PreHirStmt::Label(label) => {
                 let mut state = state;
-                if let Some(earlier) = self.label_in.get(label) {
+                if let Some(earlier) = self.label_in.get(label.as_str()) {
                     state = state.meet(earlier);
                 }
-                if let Some(seen) = self.goto_out.get(label) {
+                if let Some(seen) = self.goto_out.get(label.as_str()) {
                     state = state.meet(seen);
                 }
                 state
             }
             PreHirStmt::Goto(label) => {
-                self.jump(label, &state);
+                self.jump(label.as_str(), &state);
                 State::Unreachable
             }
             PreHirStmt::Return(expr, _) => {
@@ -256,8 +500,8 @@ impl<'a> Walk<'a> {
         &mut self,
         before: State,
         cond: Option<&PreHirExpr>,
-        update: Option<&PreHirStmt>,
-        body: &[PreHirStmt],
+        update: Option<&'a PreHirStmt>,
+        body: &'a [PreHirStmt],
         test_first: bool,
     ) -> State {
         let mut entry = before;
@@ -297,46 +541,6 @@ impl<'a> Walk<'a> {
                 return out;
             }
             entry = next;
-        }
-    }
-}
-
-/// Every local whose address is taken: a store through that address, or a
-/// callee given it, changes the local where no assignment shows it.
-fn collect_address_taken(expr: &PreHirExpr, out: &mut HashSet<String>) {
-    match expr {
-        PreHirExpr::AddressOfLocal(name) => {
-            out.insert(name.clone());
-        }
-        PreHirExpr::Var(_) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(..) => {}
-        PreHirExpr::Cast { expr, .. }
-        | PreHirExpr::Unary { expr, .. }
-        | PreHirExpr::Load { ptr: expr, .. }
-        | PreHirExpr::PtrOffset { base: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. }
-        | PreHirExpr::AggregateCopy { src: expr, .. } => collect_address_taken(expr, out),
-        PreHirExpr::Binary { lhs, rhs, .. } => {
-            collect_address_taken(lhs, out);
-            collect_address_taken(rhs, out);
-        }
-        PreHirExpr::Call { args, .. } => {
-            for arg in args {
-                collect_address_taken(arg, out);
-            }
-        }
-        PreHirExpr::Index { base, index, .. } => {
-            collect_address_taken(base, out);
-            collect_address_taken(index, out);
-        }
-        PreHirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            collect_address_taken(cond, out);
-            collect_address_taken(then_expr, out);
-            collect_address_taken(else_expr, out);
         }
     }
 }
@@ -449,5 +653,26 @@ mod tests {
             use_of("x"),
         ];
         assert_eq!(exposed(&body), ["x"]);
+    }
+
+    #[test]
+    fn multi_word_bitset_tracks_many_variables_across_switch_and_for() {
+        let mut stmts = Vec::new();
+        for i in 0..70 {
+            stmts.push(assign(&format!("v_{i}"), one()));
+        }
+        stmts.push(PreHirStmt::For {
+            origin: Default::default(),
+            init: Some(Box::new(assign("idx", one()))),
+            cond: Some(var("cond_entry")),
+            update: Some(Box::new(assign("idx", var("step_entry")))),
+            body: Rc::new(vec![
+                use_of("v_0"),
+                use_of("v_69"),
+                use_of("idx"),
+                PreHirStmt::Continue,
+            ]),
+        });
+        assert_eq!(exposed(&stmts), ["cond_entry", "step_entry"]);
     }
 }

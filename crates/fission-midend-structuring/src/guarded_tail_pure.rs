@@ -450,6 +450,203 @@ pub fn count_var_reads_lvalue(lhs: &PreHirLValue, name: &str) -> usize {
     }
 }
 
+fn memo_shared_body_bool<'a, F>(
+    body: &'a std::rc::Rc<Vec<PreHirStmt>>,
+    memo: &mut crate::stmt_dag::StmtMemo<bool>,
+    eval_slice: F,
+) -> bool
+where
+    F: FnOnce(&'a [PreHirStmt], &mut crate::stmt_dag::StmtMemo<bool>) -> bool,
+{
+    let Some(key) = crate::stmt_dag::shared_body_key(body) else {
+        return eval_slice(body.as_slice(), memo);
+    };
+    if let Some(&cached) = memo.get(&key) {
+        return cached;
+    }
+    let answer = eval_slice(body.as_slice(), memo);
+    memo.insert(key, answer);
+    answer
+}
+
+pub fn stmt_defines_var(stmt: &PreHirStmt, target: &str) -> bool {
+    let mut memo: crate::stmt_dag::StmtMemo<bool> = Default::default();
+    stmt_defines_var_inner(stmt, target, &mut memo)
+}
+
+pub fn slice_defines_var(stmts: &[PreHirStmt], target: &str) -> bool {
+    let mut memo: crate::stmt_dag::StmtMemo<bool> = Default::default();
+    slice_defines_var_inner(stmts, target, &mut memo)
+}
+
+fn slice_defines_var_inner(
+    stmts: &[PreHirStmt],
+    target: &str,
+    memo: &mut crate::stmt_dag::StmtMemo<bool>,
+) -> bool {
+    stmts
+        .iter()
+        .any(|stmt| stmt_defines_var_inner(stmt, target, memo))
+}
+
+fn stmt_defines_var_inner(
+    stmt: &PreHirStmt,
+    target: &str,
+    memo: &mut crate::stmt_dag::StmtMemo<bool>,
+) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, .. } => {
+            matches!(lhs, PreHirLValue::Var(name) if name == target)
+        }
+        PreHirStmt::Block(stmts)
+        | PreHirStmt::While { body: stmts, .. }
+        | PreHirStmt::DoWhile { body: stmts, .. } => {
+            memo_shared_body_bool(stmts, memo, |slice, memo| {
+                slice_defines_var_inner(slice, target, memo)
+            })
+        }
+        PreHirStmt::Switch { cases, default, .. } => {
+            cases.iter().any(|case| {
+                memo_shared_body_bool(&case.body, memo, |slice, memo| {
+                    slice_defines_var_inner(slice, target, memo)
+                })
+            }) || memo_shared_body_bool(default, memo, |slice, memo| {
+                slice_defines_var_inner(slice, target, memo)
+            })
+        }
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            memo_shared_body_bool(then_body, memo, |slice, memo| {
+                slice_defines_var_inner(slice, target, memo)
+            }) || memo_shared_body_bool(else_body, memo, |slice, memo| {
+                slice_defines_var_inner(slice, target, memo)
+            })
+        }
+        PreHirStmt::For {
+            init, update, body, ..
+        } => {
+            init.iter()
+                .any(|stmt| stmt_defines_var_inner(stmt, target, memo))
+                || update
+                    .iter()
+                    .any(|stmt| stmt_defines_var_inner(stmt, target, memo))
+                || memo_shared_body_bool(body, memo, |slice, memo| {
+                    slice_defines_var_inner(slice, target, memo)
+                })
+        }
+        PreHirStmt::VaStart { .. }
+        | PreHirStmt::Expr(_, _)
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Return(_, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    }
+}
+
+pub fn stmt_reads_var(stmt: &PreHirStmt, name: &str) -> bool {
+    let mut memo: crate::stmt_dag::StmtMemo<bool> = Default::default();
+    stmt_reads_var_inner(stmt, name, &mut memo)
+}
+
+pub fn slice_reads_var(stmts: &[PreHirStmt], name: &str) -> bool {
+    let mut memo: crate::stmt_dag::StmtMemo<bool> = Default::default();
+    slice_reads_var_inner(stmts, name, &mut memo)
+}
+
+fn slice_reads_var_inner(
+    stmts: &[PreHirStmt],
+    name: &str,
+    memo: &mut crate::stmt_dag::StmtMemo<bool>,
+) -> bool {
+    stmts
+        .iter()
+        .any(|stmt| stmt_reads_var_inner(stmt, name, memo))
+}
+
+fn stmt_reads_var_inner(
+    stmt: &PreHirStmt,
+    name: &str,
+    memo: &mut crate::stmt_dag::StmtMemo<bool>,
+) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            lvalue_contains_var(lhs, name) || expr_contains_var(rhs, name)
+        }
+        PreHirStmt::VaStart { va_list, .. } => expr_contains_var(va_list, name),
+        PreHirStmt::Expr(expr, _) => expr_contains_var(expr, name),
+        PreHirStmt::Block(stmts) | PreHirStmt::While { body: stmts, .. } => {
+            memo_shared_body_bool(stmts, memo, |slice, memo| {
+                slice_reads_var_inner(slice, name, memo)
+            })
+        }
+        PreHirStmt::DoWhile { body, cond, .. } => {
+            expr_contains_var(cond, name)
+                || memo_shared_body_bool(body, memo, |slice, memo| {
+                    slice_reads_var_inner(slice, name, memo)
+                })
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            expr_contains_var(expr, name)
+                || cases.iter().any(|case| {
+                    memo_shared_body_bool(&case.body, memo, |slice, memo| {
+                        slice_reads_var_inner(slice, name, memo)
+                    })
+                })
+                || memo_shared_body_bool(default, memo, |slice, memo| {
+                    slice_reads_var_inner(slice, name, memo)
+                })
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_contains_var(cond, name)
+                || memo_shared_body_bool(then_body, memo, |slice, memo| {
+                    slice_reads_var_inner(slice, name, memo)
+                })
+                || memo_shared_body_bool(else_body, memo, |slice, memo| {
+                    slice_reads_var_inner(slice, name, memo)
+                })
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            init.iter()
+                .any(|stmt| stmt_reads_var_inner(stmt, name, memo))
+                || cond
+                    .as_ref()
+                    .is_some_and(|expr| expr_contains_var(expr, name))
+                || update
+                    .iter()
+                    .any(|stmt| stmt_reads_var_inner(stmt, name, memo))
+                || memo_shared_body_bool(body, memo, |slice, memo| {
+                    slice_reads_var_inner(slice, name, memo)
+                })
+        }
+        PreHirStmt::Return(Some(expr), _) => expr_contains_var(expr, name),
+        PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Return(None, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    }
+}
+
 /// How many times `name` is read inside `stmt`.
 ///
 /// Memoised over the statement DAG on the same terms as
@@ -635,5 +832,11 @@ mod dag_walk_tests {
         let mut defs = crate::HashMap::default();
         collect_stmt_var_defs(&root, &mut defs);
         assert_eq!(defs.get("x").copied(), Some(1 + (1 << 3) + (1 << 3)));
+        assert!(slice_defines_var(std::slice::from_ref(&root), "x"));
+        assert!(!slice_defines_var(std::slice::from_ref(&root), "y"));
+        assert!(slice_reads_var(std::slice::from_ref(&root), "y"));
+        assert!(slice_reads_var(std::slice::from_ref(&root), "z"));
+        assert!(slice_reads_var(std::slice::from_ref(&root), "g"));
+        assert!(!slice_reads_var(std::slice::from_ref(&root), "missing"));
     }
 }
