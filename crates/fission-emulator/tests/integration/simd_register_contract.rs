@@ -1004,3 +1004,42 @@ fn avx_integer_compare_and_minmax_keep_signedness_and_evex_mask() {
         bytes(&[i64::MIN, 0, -1, 0, -2, 0, 2, 0])
     );
 }
+
+#[test]
+fn avx_variable_shifts_saturate_per_lane_and_preserve_evex_mask() {
+    let dwords = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let data = dwords(&[0x80000001, 0xffffffff, 3, 7, 0x80000000, 1, 0xffffffff, 8]);
+    let counts = dwords(&[1, 31, 32, u32::MAX, 31, 0, 33, 2]);
+    for (code, expected) in [
+        (
+            &[0xc4, 0xe2, 0x71, 0x47, 0xc2][..], // vpsllvd xmm0,xmm1,xmm2
+            dwords(&[2, 0x80000000, 0, 0]),
+        ),
+        (
+            &[0xc4, 0xe2, 0x75, 0x45, 0xc2][..], // vpsrlvd ymm0,ymm1,ymm2
+            dwords(&[0x40000000, 1, 0, 0, 1, 1, 0, 2]),
+        ),
+    ] {
+        let mut emu = x64_machine(code, 1);
+        write_reg(&mut emu, "zmm0", &[0x5a; 64]);
+        write_reg(&mut emu, "ymm1", &data);
+        write_reg(&mut emu, "ymm2", &counts);
+        emu.run().unwrap();
+        let mut expected = expected;
+        expected.resize(64, 0);
+        assert_eq!(read_reg(&mut emu, "zmm0", 64), expected);
+    }
+
+    // vpsravq zmm0{k1}{z},zmm1,zmm2
+    let mut emu = x64_machine(&[0x62, 0xf2, 0xf5, 0xc9, 0x46, 0xc2], 1);
+    write_reg(&mut emu, "zmm0", &[0x5a; 64]);
+    write_reg(&mut emu, "zmm1", &qwords(&[1 << 63, 1, u64::MAX, 0, 16, 8, 1 << 63, 4]));
+    write_reg(&mut emu, "zmm2", &qwords(&[64, 0, u64::MAX, 0, 2, 1, 1, 1]));
+    emu.write_register_u64("K1", 0x55).unwrap();
+    emu.run().unwrap();
+    assert_eq!(
+        read_reg(&mut emu, "zmm0", 64),
+        qwords(&[u64::MAX, 0, u64::MAX, 0, 4, 0, 0xc000000000000000, 0])
+    );
+}

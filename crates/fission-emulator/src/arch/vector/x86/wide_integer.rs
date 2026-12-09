@@ -215,6 +215,29 @@ const SUPPORTED: &[&str] = &[
     "vpsignd_avx2",
     "vpsignw_avx",
     "vpsignw_avx2",
+    "vpsllvd_avx2",
+    "vpsllvd_avx512f",
+    "vpsllvd_avx512vl",
+    "vpsllvq_avx2",
+    "vpsllvq_avx512f",
+    "vpsllvq_avx512vl",
+    "vpsllvw_avx512bw",
+    "vpsllvw_avx512vl",
+    "vpsravd_avx2",
+    "vpsravd_avx512f",
+    "vpsravd_avx512vl",
+    "vpsravq_avx512f",
+    "vpsravq_avx512vl",
+    "vpsravw_avx512bw",
+    "vpsravw_avx512vl",
+    "vpsrlvd_avx2",
+    "vpsrlvd_avx512f",
+    "vpsrlvd_avx512vl",
+    "vpsrlvq_avx2",
+    "vpsrlvq_avx512f",
+    "vpsrlvq_avx512vl",
+    "vpsrlvw_avx512bw",
+    "vpsrlvw_avx512vl",
     "vpsubsb_avx",
     "vpsubsb_avx2",
     "vpsubsb_avx512bw",
@@ -245,6 +268,9 @@ pub(super) fn descriptor(name: &str) -> Option<(&'static str, &'static [usize], 
     let (base, family) = name.split_once('_')?;
     let widths: &[usize] = match family {
         "avx" => &[16],
+        "avx2" if matches!(base, "vpsllvd" | "vpsllvq" | "vpsrlvd" | "vpsrlvq" | "vpsravd") => {
+            &[16, 32]
+        }
         "avx2" => &[32],
         "avx512vl" => &[16, 32],
         "avx512f" | "avx512bw" => &[64],
@@ -316,6 +342,8 @@ pub(super) fn evaluate(name: &str, a: &[u8], b: Option<&[u8]>, imm: Option<u8>) 
             | "pminuq" | "pmaxsb" | "pmaxsw" | "pmaxsd" | "pmaxsq" | "pmaxub" | "pmaxuw"
             | "pmaxud" | "pmaxuq" | "pcmpeqb" | "pcmpeqw" | "pcmpeqd" | "pcmpgtb" | "pcmpgtw"
             | "pcmpgtd" | "pcmpgtq" => compare_lanes(a, b, op),
+            "psllvw" | "psllvd" | "psllvq" | "psrlvw" | "psrlvd" | "psrlvq"
+            | "psravw" | "psravd" | "psravq" => variable_shift(a, b, op),
             "pand" | "pandd" | "pandq" => Some(a.iter().zip(b).map(|(&a, &b)| a & b).collect()),
             "pandn" | "pandnd" | "pandnq" => Some(a.iter().zip(b).map(|(&a, &b)| !a & b).collect()),
             "por" | "pord" | "porq" => Some(a.iter().zip(b).map(|(&a, &b)| a | b).collect()),
@@ -327,6 +355,31 @@ pub(super) fn evaluate(name: &str, a: &[u8], b: Option<&[u8]>, imm: Option<u8>) 
         result.extend(lane);
     }
     Some(result)
+}
+
+// Each element has its own *unsigned* count. Counts at least as wide as
+// the element produce zero (logical) or sign fill (arithmetic); unlike
+// scalar x86 shifts the count is never reduced modulo the lane width.
+fn variable_shift(a: &[u8], b: &[u8], op: &str) -> Option<Vec<u8>> {
+    let width = element_width(op)?;
+    let bits = (width * 8) as u64;
+    let mut out = vec![0; a.len()];
+    for i in 0..a.len() / width {
+        let value = read_elem_u64(a, i, width);
+        let count = read_elem_u64(b, i, width);
+        let shifted = if op.starts_with("psrav") {
+            let count = count.min(bits - 1) as u32;
+            (sign_extend_esize(value, width) >> count) as u64
+        } else if count >= bits {
+            0
+        } else if op.starts_with("psllv") {
+            value << count
+        } else {
+            value >> count
+        };
+        write_elem_u64(&mut out, i, width, shifted);
+    }
+    Some(out)
 }
 
 // A VEX compare writes an all-ones or zero *vector lane*. EVEX compares
@@ -464,6 +517,52 @@ mod tests {
             evaluate("vpminub_avx", &a, Some(&b), None),
             Some([0, 0xff, 0, 0x7f].repeat(4))
         );
+    }
+
+    #[test]
+    fn variable_shifts_use_full_unsigned_counts_at_every_width() {
+        for &name in SUPPORTED.iter().filter(|name| {
+            name.starts_with("vpsllv") || name.starts_with("vpsrlv") || name.starts_with("vpsrav")
+        }) {
+            let (base, _) = name.split_once('_').unwrap();
+            let lane = element_width(base).unwrap();
+            let bits = (lane * 8) as u64;
+            let mask = u64::MAX >> (64 - bits);
+            let input = 1u64 << (bits - 1) | 1;
+            let cases = [0, 1, bits - 1, bits, bits + 1, mask];
+            for &width in descriptor(name).unwrap().1 {
+                for count in cases {
+                    let a = input.to_le_bytes()[..lane].repeat(width / lane);
+                    let b = count.to_le_bytes()[..lane].repeat(width / lane);
+                    let expected = if base.starts_with("vpsrav") {
+                        match count {
+                            0 => input,
+                            1 => mask ^ (mask >> 2),
+                            _ => mask,
+                        }
+                    } else if base.starts_with("vpsllv") {
+                        match count {
+                            0 => input,
+                            1 => 2,
+                            c if c == bits - 1 => 1 << (bits - 1),
+                            _ => 0,
+                        }
+                    } else {
+                        match count {
+                            0 => input,
+                            1 => 1 << (bits - 2),
+                            c if c == bits - 1 => 1,
+                            _ => 0,
+                        }
+                    };
+                    assert_eq!(
+                        evaluate(name, &a, Some(&b), None),
+                        Some(expected.to_le_bytes()[..lane].repeat(width / lane)),
+                        "{name}/{width}/{count}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
