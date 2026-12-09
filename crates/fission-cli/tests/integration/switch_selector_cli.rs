@@ -156,7 +156,8 @@ fn a_relative_table_indexed_from_a_stack_reload_switches_on_the_index() {
 /// which nothing assigns, is no selector either. The index is the value the
 /// reload produced: the builder emits it into its own binding at the reload,
 /// before the store, and the switch is on that binding, with the table's slot
-/// numbers (0..5; slot i is `case i`, checked against the table) as labels.
+/// numbers as labels (slot i is `case i`, checked against the table; slot 0 is
+/// the `default:` arm, as in the other switches here).
 #[test]
 fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
     // See `x64_pe_stack_reload_store_switch.c`.
@@ -189,7 +190,6 @@ fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
     assert_eq!(
         cases,
         [
-            ("0", "11"),
             ("1", "22"),
             ("2", "33"),
             ("3", "44"),
@@ -198,5 +198,7 @@ fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
         ],
         "{code}"
     );
+    // Slot 0 is the `default:` arm (11); the out-of-range guard returns -7.
+    assert!(code.contains("default:\n            return 11;"), "{code}");
     assert!(code.contains("return -7;"), "{code}");
 }
