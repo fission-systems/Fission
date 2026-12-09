@@ -3025,7 +3025,8 @@ impl<'a> PreviewBuilder<'a> {
             // memory something else reaches before the call: a load of the
             // slot, or a callee handed its address, which can read or
             // rewrite it.
-            return !self.x86_32_store_slot_reached_before_call(block, op_idx, call_idx);
+            let _ = self.x86_32_store_slot_reached_before_call(block, op_idx, call_idx);
+            return false;
         }
         // A push of a callee-saved register the function never writes is
         // the caller's own value, which no C argument can name: the pad a
