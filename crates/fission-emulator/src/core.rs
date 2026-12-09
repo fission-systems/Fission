@@ -939,7 +939,7 @@ impl Emulator {
     pub fn process_pending_signals(&mut self) -> Result<bool> {
         use crate::os::linux::signal::DeliverResult;
         // Checked between every two blocks; nearly always nothing is pending.
-        if self.signals.pending == 0 {
+        if self.signals.pending_mask() == 0 {
             return Ok(true);
         }
         match self.signals.take_delivery(self.pc) {
@@ -3816,7 +3816,7 @@ impl Emulator {
             || self.observe.insn
             || self.is_breakpoint(self.pc)
             || (self.ttd_snapshot_interval > 0 && self.ttd.is_recording())
-            || self.signals.pending != 0
+            || self.signals.pending_mask() != 0
             || self.pc_override.is_some()
             || self.sym_stop_requested
         {
@@ -3963,7 +3963,7 @@ impl Emulator {
             // the host before the run: delivered before the next instruction,
             // as on return to user mode.
             let frames_before = self.signals.frames.len();
-            if self.signals.pending != 0
+            if self.signals.pending_mask() != 0
                 && !self.halt_requested
                 && !self.deliver_pending_signals()?
             {
@@ -4108,7 +4108,7 @@ impl Emulator {
                 // on: a debugger step onto a stub must not stop with a
                 // signal undelivered, or the machine it stops at is one no
                 // unbounded run has.
-                if self.signals.pending != 0
+                if self.signals.pending_mask() != 0
                     && !self.halt_requested
                     && !self.deliver_pending_signals()?
                 {
