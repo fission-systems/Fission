@@ -31,8 +31,8 @@
 use super::constructor_coverage::ConstructorTracer;
 use super::registry::ExecutionEngineKey;
 use super::{DecodeContract, RuntimeFrontendStatus, RuntimeSleighFrontend};
-use crate::compiler::{runtime_entry_specs, EntrySpec};
-use anyhow::{anyhow, bail, Context, Result};
+use crate::compiler::{EntrySpec, runtime_entry_specs};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -187,6 +187,26 @@ struct Lifted {
     trace_misses: usize,
 }
 
+/// Imported row coordinates are in default-space addressable units;
+/// runtime decode/lift and image slices use byte coordinates.
+fn row_byte_coordinates(
+    base: u64,
+    address: u64,
+    word_size: u64,
+    image_len: usize,
+) -> Result<(usize, u64)> {
+    let offset = address
+        .checked_sub(base)
+        .and_then(|rel| rel.checked_mul(word_size))
+        .and_then(|rel| usize::try_from(rel).ok())
+        .filter(|&off| off < image_len)
+        .ok_or_else(|| anyhow!("address 0x{address:x} is outside the image"))?;
+    let byte_address = address
+        .checked_mul(word_size)
+        .ok_or_else(|| anyhow!("address 0x{address:x} overflows byte coordinates"))?;
+    Ok((offset, byte_address))
+}
+
 /// Check (a) for one row: lift the function at `address` and look at every
 /// constructor its instructions select.
 fn check_row(
@@ -197,11 +217,12 @@ fn check_row(
     base: u64,
     address: u64,
 ) -> Result<Lifted> {
-    let offset = address
-        .checked_sub(base)
-        .and_then(|rel| usize::try_from(rel).ok())
-        .filter(|&off| off < image.len())
-        .ok_or_else(|| anyhow!("address 0x{address:x} is outside the image"))?;
+    let (offset, address) = row_byte_coordinates(
+        base,
+        address,
+        tracer.compiled().sla_default_space_word_size(),
+        image.len(),
+    )?;
     let lifted = frontend
         .lift_raw_pcode_function_with_decode_contract(
             &image[offset..],
@@ -227,7 +248,7 @@ fn check_row(
         let Some(off) = at
             .checked_sub(address)
             .and_then(|rel| usize::try_from(rel).ok())
-            .map(|rel| offset + rel)
+            .and_then(|rel| offset.checked_add(rel))
             .filter(|&off| off < image.len())
         else {
             continue;
@@ -419,4 +440,60 @@ fn an_unimpl_constructor_fails_check_a_and_ret_alone_passes() {
         format!("{err:#}").contains("unimpl constructor (AARCH64instructions.sinc:"),
         "{err:#}"
     );
+}
+
+#[test]
+fn word_addressed_nova_row_starts_at_add_not_padding() {
+    let table = table();
+    let row = table["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "nova_operate_add")
+        .expect("Nova row");
+    let image = row_image(&table, row);
+    let base = parse_hex_u64(str_field(row, "base"));
+    let address = parse_hex_u64(str_field(row, "address"));
+    let spec = entry_spec(str_field(row, "entry")).expect("Nova entry");
+    let frontend = smoke_frontend(&spec).expect("frontend");
+    let tracer = ConstructorTracer::new(&frontend).expect("tracer");
+    let word_size = tracer.compiled().sla_default_space_word_size();
+    assert_eq!(word_size, 2);
+    let (offset, byte_address) =
+        row_byte_coordinates(base, address, word_size, image.len()).unwrap();
+    assert_eq!(offset, 0x20);
+    assert_eq!(&image[offset..offset + 2], &[0xa6, 0x00]);
+    let decoded = frontend
+        .decode_window(&image[offset..], byte_address, 1)
+        .expect("decode add");
+    assert!(
+        decoded[0]
+            .instruction_text()
+            .to_ascii_lowercase()
+            .starts_with("add"),
+        "{:?}",
+        decoded[0].instruction_text()
+    );
+    let lifted = check_row(
+        &frontend,
+        &tracer,
+        &mut HashMap::new(),
+        &image,
+        base,
+        address,
+    )
+    .expect("Nova add row");
+    assert!(
+        lifted.instructions >= 2,
+        "must lift the named function, not padding"
+    );
+}
+
+#[test]
+fn row_byte_coordinates_reject_out_of_range_and_overflow() {
+    assert_eq!(row_byte_coordinates(0x10, 0x12, 2, 5).unwrap(), (4, 0x24));
+    assert_eq!(row_byte_coordinates(0x10, 0x12, 1, 5).unwrap(), (2, 0x12));
+    assert!(row_byte_coordinates(0x10, 0x12, 2, 4).is_err());
+    assert!(row_byte_coordinates(0x12, 0x10, 2, 5).is_err());
+    assert!(row_byte_coordinates(u64::MAX, u64::MAX, 2, 5).is_err());
 }
