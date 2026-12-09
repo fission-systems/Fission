@@ -56,9 +56,8 @@ pub fn width_of(ty: &NirType) -> u32 {
         NirType::Bool => 1,
         NirType::Int { bits, .. } => *bits,
         NirType::Ptr(_) => 64,
-        // Not reachable for any supported expression (Aggregate/Float
-        // carriers are all rejected before evaluation reaches here); fall
-        // back to full width rather than panicking if one slips through.
+        // Float values are refused by the interpreter preflight. This helper
+        // also serves external width queries; keep a non-panicking fallback.
         NirType::Aggregate { .. } | NirType::Float { .. } | NirType::Unknown => 64,
     }
 }
@@ -1517,6 +1516,105 @@ macro_rules! define_interp {
                 Ok(run_observing(body, params, locals, args, &World::default(), false)?.ret)
             }
 
+            // A static check, not a reached-expression check: sampled integer
+            // inputs may never take a branch with an FP operation. Reporting
+            // those samples as equivalent would be just as misleading as
+            // interpreting the FP operation as an integer (#2091).
+            fn reject_float_tree(
+                body: &[$Stmt],
+                params: &[$Binding],
+                locals: &[$Binding],
+                global_types: Option<&std::collections::HashMap<String, NirType>>,
+            ) -> Result<()> {
+                let is_float = |ty: &NirType| matches!(ty, NirType::Float { .. });
+                if params.iter().chain(locals).any(|b| is_float(&b.ty)) {
+                    bail!("interp: floating-point value is unsupported");
+                }
+                let float_global = |name: &str| {
+                    global_types
+                        .and_then(|types| types.get(name))
+                        .is_some_and(is_float)
+                        && !params.iter().chain(locals).any(|b| b.name == name)
+                };
+                if params.iter().chain(locals).any(|binding| {
+                    binding.initializer.as_ref().is_some_and(|expr| {
+                        expr_has_float(expr, &float_global)
+                    })
+                }) || body.iter().any(|stmt| stmt_has_float(stmt, &float_global))
+                {
+                    bail!("interp: floating-point expression is unsupported");
+                }
+                Ok(())
+            }
+
+            fn expr_has_float(expr: &$Expr, float_global: &impl Fn(&str) -> bool) -> bool {
+                let is_float = |ty: &NirType| matches!(ty, NirType::Float { .. });
+                let child = |e: &$Expr| expr_has_float(e, float_global);
+                match expr {
+                    $Expr::Var(name) => float_global(name),
+                    $Expr::Const(_, ty) => is_float(ty),
+                    $Expr::Cast { ty, expr } | $Expr::Unary { ty, expr, .. } => {
+                        is_float(ty) || child(expr)
+                    }
+                    $Expr::Binary { lhs, rhs, ty, .. } => {
+                        is_float(ty) || child(lhs) || child(rhs)
+                    }
+                    $Expr::Select { cond, then_expr, else_expr, ty } => {
+                        is_float(ty) || child(cond) || child(then_expr) || child(else_expr)
+                    }
+                    $Expr::Call { args, ty, .. } => is_float(ty) || args.iter().any(child),
+                    $Expr::Load { ptr, ty } => is_float(ty) || child(ptr),
+                    $Expr::FieldAccess { base, ty, .. } => is_float(ty) || child(base),
+                    $Expr::Index { base, index, elem_ty } => {
+                        is_float(elem_ty) || child(base) || child(index)
+                    }
+                    $Expr::PtrOffset { base, .. } => child(base),
+                    $Expr::AggregateCopy { src, .. } => child(src),
+                    $Expr::AddressOfGlobal(_) | $Expr::AddressOfLocal(_) => false,
+                }
+            }
+
+            fn stmt_has_float(stmt: &$Stmt, float_global: &impl Fn(&str) -> bool) -> bool {
+                let is_float = |ty: &NirType| matches!(ty, NirType::Float { .. });
+                let expr = |e: &$Expr| expr_has_float(e, float_global);
+                let body_has_float = |body: &[$Stmt]| {
+                    body.iter().any(|s| stmt_has_float(s, float_global))
+                };
+                match stmt {
+                    $Stmt::Assign { lhs, rhs, .. } => {
+                        let lhs_float = match lhs {
+                            $LValue::Var(name) => float_global(name),
+                            $LValue::Deref { ptr, ty } => is_float(ty) || expr(ptr),
+                            $LValue::FieldAccess { base, ty, .. } => is_float(ty) || expr(base),
+                            $LValue::Index { base, index, elem_ty } => {
+                                is_float(elem_ty) || expr(base) || expr(index)
+                            }
+                        };
+                        lhs_float || expr(rhs)
+                    }
+                    $Stmt::Expr(e, _) | $Stmt::VaStart { va_list: e, .. } => expr(e),
+                    $Stmt::Return(e, _) => e.as_ref().is_some_and(expr),
+                    $Stmt::Block(body) => body_has_float(body),
+                    $Stmt::Switch { expr: e, cases, default, .. } => {
+                        expr(e) || cases.iter().any(|c| body_has_float(&c.body))
+                            || body_has_float(default)
+                    }
+                    $Stmt::If { cond, then_body, else_body, .. } => {
+                        expr(cond) || body_has_float(then_body) || body_has_float(else_body)
+                    }
+                    $Stmt::While { cond, body, .. } | $Stmt::DoWhile { cond, body, .. } => {
+                        expr(cond) || body_has_float(body)
+                    }
+                    $Stmt::For { init, cond, update, body, .. } => {
+                        init.as_ref().is_some_and(|s| stmt_has_float(s, float_global))
+                            || cond.as_ref().is_some_and(expr)
+                            || update.as_ref().is_some_and(|s| stmt_has_float(s, float_global))
+                            || body_has_float(body)
+                    }
+                    $Stmt::Label(_) | $Stmt::Goto(_) | $Stmt::Break | $Stmt::Continue => false,
+                }
+            }
+
             fn run_observing(
                 body: &[$Stmt],
                 params: &[$Binding],
@@ -1525,6 +1623,7 @@ macro_rules! define_interp {
                 world: &World<'_>,
                 observe_return: bool,
             ) -> Result<Run> {
+                reject_float_tree(body, params, locals, world.global_types)?;
                 let image = world.image;
                 let bound = world.bound;
                 anyhow::ensure!(
@@ -1690,6 +1789,58 @@ mod tests {
             rhs: Box::new(r),
             ty,
         }
+    }
+
+    #[test]
+    fn floating_point_in_integer_abi_trees_is_explicitly_unsupported() {
+        let float_ty = NirType::Float { bits: 32 };
+        let comparison = HirExpr::Binary {
+            op: HirBinaryOp::Le,
+            lhs: Box::new(HirExpr::Const(0xc47a0000, float_ty.clone())),
+            rhs: Box::new(HirExpr::Cast {
+                ty: float_ty.clone(),
+                expr: Box::new(u32_const(0)),
+            }),
+            ty: NirType::Bool,
+        };
+        // Even an unreachable float expression makes the tree unsupported:
+        // input sampling must not accidentally bless unmodeled semantics.
+        let body = vec![
+            HirStmt::If {
+                cond: u32_const(0),
+                then_body: vec![HirStmt::Expr(comparison, Default::default())],
+                else_body: vec![],
+                origin: Default::default(),
+            },
+            HirStmt::Return(Some(u32_const(1)), Default::default()),
+        ];
+        let error = interpret_hir(&body, &[], &[], &[]).unwrap_err();
+        assert!(error.to_string().contains("floating-point expression"));
+        // A direct float->int conversion is refused by the independently
+        // typed PreHIR interpreter as well (both share the macro).
+        use fission_midend_prehir::{PreHirExpr, PreHirStmt};
+        let prehir = [PreHirStmt::Return(
+            Some(PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+                expr: Box::new(PreHirExpr::Const(0x3f800000, float_ty)),
+            }),
+            Default::default(),
+        )];
+        let error = interpret_prehir(&prehir, &[], &[], &[]).unwrap_err();
+        assert!(error.to_string().contains("floating-point expression"));
+        assert_eq!(
+            interpret_hir(
+                &[HirStmt::Return(Some(u32_const(1)), Default::default())],
+                &[],
+                &[],
+                &[],
+            )
+            .unwrap(),
+            Some(1)
+        );
     }
 
     /// A value is stored zero-extended when its type is unsigned, so a signed
