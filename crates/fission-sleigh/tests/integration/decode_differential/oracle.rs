@@ -353,7 +353,7 @@ fn crash_answer(tool: &str, problem: &str) -> Answer {
         .lines()
         .find(|l| !l.trim().is_empty())
         .unwrap_or(problem);
-    Answer::Unknown(format!("{tool} crashed: {first}"))
+    Answer::Unknown(format!("{tool} gave no answer: {first}"))
 }
 
 fn setup_error(error: ToolError) -> String {
@@ -433,11 +433,17 @@ fn llvm_chunk(
     answers: &mut Vec<Answer>,
 ) -> Result<(), String> {
     let (input, expected) = llvm_input(isa, chunk);
-    match run_llvm_mc(tools, isa, &input, tag) {
-        Ok(stdout) => {
-            let lines = llvm_lines(isa, &stdout);
-            let blocks = split_blocks(&lines, marker, isa.marker_flush_count, expected)
-                .map_err(|e| format!("{} chunk {tag}: {e}", isa.name))?;
+    // A case whose output swallows or reshapes the marker after it (seen
+    // once in 100,000 Thumb cases) is the input's fault like a crash: the
+    // chunk is halved around it. A format change that hits every case
+    // fails the marker calibration, or the Unknown cap in the caller.
+    let result = run_llvm_mc(tools, isa, &input, tag).and_then(|stdout| {
+        let lines = llvm_lines(isa, &stdout);
+        split_blocks(&lines, marker, isa.marker_flush_count, expected)
+            .map_err(|e| ToolError::Crashed(format!("llvm-mc output out of step: {e}")))
+    });
+    match result {
+        Ok(blocks) => {
             answers.extend(llvm_answers(isa, chunk, &blocks));
             Ok(())
         }

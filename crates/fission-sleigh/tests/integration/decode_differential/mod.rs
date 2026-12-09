@@ -262,6 +262,21 @@ fn run_isa(
     let fission = FissionDecoder::new(isa);
     let llvm = oracle::run_llvm(tools, isa, &cases).unwrap_or_else(|e| panic!("{e}"));
     let objdump = oracle::run_objdump(tools, isa, &cases).unwrap_or_else(|e| panic!("{e}"));
+    // A few cases an oracle cannot answer (it crashed on them, its output
+    // went out of step) are inconclusive. Many mean the harness no longer
+    // reads the tool, which must fail rather than pass as inconclusive.
+    for (tool, answers) in [("llvm-mc", &llvm), ("objdump", &objdump)] {
+        let unknown = answers
+            .iter()
+            .filter(|a| matches!(a, Answer::Unknown(_)))
+            .count();
+        assert!(
+            unknown * 100 <= cases.len(),
+            "{tool} ({}) gave no usable answer for {unknown} of {} cases (more than 1%)",
+            isa.name,
+            cases.len()
+        );
+    }
     built
         .into_iter()
         .zip(llvm)

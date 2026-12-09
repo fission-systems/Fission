@@ -512,7 +512,8 @@ fn an_objdump_crash_costs_only_the_case_that_causes_it() {
     let answers = answers.expect("a crash is not a setup failure");
     assert_eq!(answers.len(), cases.len());
     for (i, answer) in answers.iter().enumerate() {
-        let crashed = matches!(answer, Answer::Unknown(why) if why.starts_with("objdump crashed"));
+        let crashed =
+            matches!(answer, Answer::Unknown(why) if why.starts_with("objdump gave no answer"));
         assert_eq!(crashed, i == 2, "case {i}: {answer}");
     }
 }
@@ -563,7 +564,7 @@ fn an_llvm_mc_crash_costs_only_the_case_that_causes_it() {
         match answer {
             Answer::Unknown(why) => {
                 assert!(
-                    i == 2 && why.starts_with("llvm-mc crashed"),
+                    i == 2 && why.starts_with("llvm-mc gave no answer"),
                     "case {i}: {why}"
                 )
             }
