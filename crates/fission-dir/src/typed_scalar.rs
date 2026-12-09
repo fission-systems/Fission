@@ -192,7 +192,7 @@ impl TypedScalarEffectObservation {
 
 const MAX_OBSERVED_BYTES: usize = 64 * 1024;
 
-fn observed_addresses(ranges: &[Range<u64>]) -> Result<BTreeSet<u64>> {
+pub(crate) fn observed_addresses(ranges: &[Range<u64>]) -> Result<BTreeSet<u64>> {
     let mut addresses = BTreeSet::new();
     for range in ranges {
         let len = range

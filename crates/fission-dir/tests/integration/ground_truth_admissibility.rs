@@ -2783,3 +2783,81 @@ fn typed_vector_tree_observes_full_machine_return_and_detects_wrong_lanes() {
         .is_err()
     );
 }
+
+#[test]
+fn vector_memory_observation_checks_full_bytes_and_same_value_accesses() {
+    use fission_dir::vector_tree::{VectorTreeInput, observe_integer_vector_effects};
+    use fission_dir::vector_value::VectorValue;
+    use fission_midend_core::vector::{LaneType, VectorType};
+    use fission_midend_prehir::ir::hir_stmts_to_prehir_stmts;
+
+    let scratch = 0x50_0000;
+    // vmovdqu [rdi], ymm0; vmovdqu ymm0,[rdi]; ret
+    let elf = build_x86_64_elf_with_bss(
+        "vector_memory_observation",
+        &[0xc5, 0xfe, 0x7f, 0x07, 0xc5, 0xfe, 0x6f, 0x07, 0xc3],
+        Some((scratch, 4096)),
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let shape = VectorType::new(LaneType::I8, 32).unwrap();
+    let ty = NirType::Vector(shape);
+    let mut hir = make_hir(
+        "store_then_load_vector",
+        vec![binding("p", NirType::Ptr(Box::new(ty.clone()))), binding("v", ty.clone())],
+        vec![],
+        ty.clone(),
+        vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Var("p".into())),
+                    ty: ty.clone(),
+                },
+                rhs: HirExpr::Var("v".into()),
+            },
+            HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("p".into())),
+                    ty: ty.clone(),
+                }),
+                Default::default(),
+            ),
+        ],
+    );
+    hir.is_64bit = true;
+    let pre = |hir: &HirFunction| PreHirFunction {
+        params: hir.params.iter().map(to_prehir_binding).collect(),
+        return_type: ty.clone(),
+        body: hir_stmts_to_prehir_stmts(hir.body.clone()),
+        is_64bit: true,
+        ..Default::default()
+    };
+    let ranges = [scratch..scratch + 32];
+    let args = |bytes: Vec<u8>| [
+        VectorTreeInput::Pointer { address: scratch, pointee: shape },
+        VectorTreeInput::Vector(VectorValue::new(shape, bytes).unwrap()),
+    ];
+    let observe = |harness: &mut EmulatorHarness, hir: &HirFunction, args: &[VectorTreeInput], ranges: &[std::ops::Range<u64>]| {
+        observe_integer_vector_effects(
+            harness, TEST_CODE_VADDR, &pre(hir), hir, args, shape, ranges,
+        )
+    };
+    let pattern = args((0..32u8).map(|i| i ^ 0xa5).collect());
+    let full = observe(&mut harness, &hir, &pattern, &ranges).unwrap();
+    assert!(full.observed_effects_agree(), "{full:?}");
+    let zero = args(vec![0; 32]);
+    assert!(observe(&mut harness, &hir, &zero, &ranges).unwrap().observed_effects_agree());
+
+    // Omitting a store of an already-zero value preserves return and memory,
+    // but must be detected independently by the write footprint.
+    let mut missing_write = hir.clone();
+    missing_write.body.remove(0);
+    assert!(!observe(&mut harness, &missing_write, &zero, &ranges).unwrap().observed_effects_agree());
+    let mut missing_read = hir.clone();
+    missing_read.body[1] = HirStmt::Return(
+        Some(HirExpr::Var("v".into())),
+        Default::default(),
+    );
+    assert!(!observe(&mut harness, &missing_read, &zero, &ranges).unwrap().observed_effects_agree());
+    assert!(observe(&mut harness, &hir, &pattern, &[scratch..scratch + 31]).is_err());
+}
