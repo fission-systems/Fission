@@ -619,6 +619,9 @@ struct SubvarFlowSolver<'a> {
     /// builder may declare such a global among the locals, so a binding is
     /// no proof the function owns it.
     global_names: &'a std::collections::HashSet<String>,
+    /// Pull-point destinations that own private storage and have exactly
+    /// one definition, including any declaration initializer.
+    aliasable_pull_dests: &'a HashSet<String>,
     varmap: HashMap<String, ReplaceVar>,
     pull_points: HashSet<String>,
     worklist: Vec<(String, u64)>,
@@ -868,7 +871,7 @@ impl<'a> SubvarFlowSolver<'a> {
             match use_info.context {
                 UseContext::AndMask { mask: m, dest } => {
                     if m == mask {
-                        if self.is_global_storage(&dest) {
+                        if !self.aliasable_pull_dests.contains(&dest) {
                             return false;
                         }
                         self.pull_points.insert(dest.clone());
@@ -894,7 +897,7 @@ impl<'a> SubvarFlowSolver<'a> {
                         None => return false,
                     };
                     if bits == bitsize {
-                        if self.is_global_storage(&dest) {
+                        if !self.aliasable_pull_dests.contains(&dest) {
                             return false;
                         }
                         self.pull_points.insert(dest.clone());
@@ -1194,6 +1197,19 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
 
     let nz_masks = crate::global_opt::compute_nz_masks(func);
     let global_names = crate::pipeline::global_storage_names();
+    let mut address_taken = HashSet::default();
+    crate::global_opt::collect_address_taken_in_func(func, &mut address_taken);
+    let aliasable_pull_dests: HashSet<String> = func
+        .locals
+        .iter()
+        .filter(|binding| {
+            binding.initializer.is_none()
+                && index.def_counts.get(&binding.name) == Some(&1)
+                && !address_taken.contains(&binding.name)
+                && !global_names.contains(&binding.name)
+        })
+        .map(|binding| binding.name.clone())
+        .collect();
     let mut candidate_set = HashSet::default();
 
     for assign in &index.assigns {
@@ -1270,6 +1286,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
             multi_defined: &multi_defined,
             nz_masks: &nz_masks,
             global_names: &global_names,
+            aliasable_pull_dests: &aliasable_pull_dests,
             varmap: HashMap::default(),
             pull_points: HashSet::default(),
             worklist: vec![(var_name, mask)],
@@ -1419,6 +1436,87 @@ mod tests {
         func.body.iter().any(|stmt| {
             matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(n), .. } if n == name)
         })
+    }
+
+    /// Both pull-point forms must preserve storage read indirectly by a call.
+    #[test]
+    fn address_taken_pull_point_keeps_its_store() {
+        for rhs in [
+            PreHirExpr::Cast {
+                ty: u32_ty(),
+                expr: var("x"),
+            },
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs: var("x"),
+                rhs: Box::new(PreHirExpr::Const(0xffff_ffff, u64_ty())),
+                ty: u64_ty(),
+            },
+        ] {
+            let mut func = PreHirFunction {
+                params: vec![tbinding("x", u64_ty(), NirBindingOrigin::ParamIndex(0))],
+                locals: vec![tbinding("t", u32_ty(), NirBindingOrigin::StackOffset(-4))],
+                body: vec![
+                    assign_var("t", rhs),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Call {
+                            target: "sink".to_owned(),
+                            args: vec![PreHirExpr::AddressOfLocal("t".to_owned())],
+                            ty: NirType::Unknown,
+                            origin: None,
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Return(Some(PreHirExpr::Var("t".to_owned())), Default::default()),
+                ],
+                ..Default::default()
+            };
+            apply_subvar_flow_pass(&mut func);
+            assert!(writes_var(&func, "t"), "{:?}", func.body);
+        }
+    }
+
+    #[test]
+    fn multiply_assigned_pull_point_keeps_its_distinct_value() {
+        let cast_x = || PreHirExpr::Cast {
+            ty: u32_ty(),
+            expr: var("x"),
+        };
+        let mut func = PreHirFunction {
+            params: vec![tbinding("x", u64_ty(), NirBindingOrigin::ParamIndex(0))],
+            locals: ["t", "y", "r"]
+                .into_iter()
+                .map(|name| tbinding(name, u32_ty(), NirBindingOrigin::Temp))
+                .collect(),
+            body: vec![
+                assign_var("t", cast_x()),
+                assign_var("t", PreHirExpr::Const(5, u32_ty())),
+                assign_var("y", cast_x()),
+                assign_var(
+                    "r",
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: var("t"),
+                        rhs: var("y"),
+                        ty: u32_ty(),
+                    },
+                ),
+                PreHirStmt::Return(Some(PreHirExpr::Var("r".to_owned())), Default::default()),
+            ],
+            ..Default::default()
+        };
+        apply_subvar_flow_pass(&mut func);
+        let writes = func.body.iter().filter(|stmt| {
+            matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(n), .. } if n == "t")
+        }).count();
+        assert_eq!(writes, 2, "{:?}", func.body);
+        let PreHirStmt::Assign {
+            rhs: PreHirExpr::Binary { lhs, rhs, .. },
+            ..
+        } = &func.body[3] else {
+            panic!("expected add: {:?}", func.body);
+        };
+        assert_ne!(lhs, rhs, "the two add operands must remain distinct");
     }
 
     /// `g = (uint)x` writes file-scope storage (an `adrp`+offset global on
@@ -1914,6 +2012,7 @@ mod tests {
         let multi_defined = HashSet::default();
         let nz_masks = HashMap::default();
         let global_names = std::collections::HashSet::new();
+        let aliasable_pull_dests = HashSet::default();
         let check_back = |def_map: &HashMap<String, PreHirExpr>, mask: u64| {
             SubvarFlowSolver {
                 def_map,
@@ -1921,6 +2020,7 @@ mod tests {
                 multi_defined: &multi_defined,
                 nz_masks: &nz_masks,
                 global_names: &global_names,
+                aliasable_pull_dests: &aliasable_pull_dests,
                 varmap: HashMap::default(),
                 pull_points: HashSet::default(),
                 worklist: Vec::new(),
