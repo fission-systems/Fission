@@ -17,12 +17,12 @@ use crate::cli::oneshot::function_select::{BatchSelectionAccounting, NonExecutab
 use debug_bundle::debug_bundle_for_record;
 use fission_core::FissionError;
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
-use output::{benchmark_envelope_json, capture_process_cpu_snapshot, round_six};
+use output::{build_benchmark_envelope, capture_process_cpu_snapshot, round_six};
 use record::{CliRustDecompileRecord, CliRustOutcome, RenderConfig};
-use serialize::{record_plain_output, record_to_json};
+use serialize::{StreamingRecordJson, record_into_plain_output, record_to_json};
 use std::borrow::Cow;
-use std::fs;
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,9 +44,19 @@ pub(crate) struct FunctionRenderResult {
     pub address: u64,
     pub decomp_sec: f64,
     pub postprocess_sec: f64,
-    pub plain_output: String,
-    pub json_entry: serde_json::Value,
+    pub record: CliRustDecompileRecord,
     pub debug_bundle: Option<serde_json::Value>,
+}
+
+#[cfg(test)]
+impl FunctionRenderResult {
+    pub(crate) fn json_entry(&self) -> serde_json::Value {
+        record_to_json(&self.record, false)
+    }
+
+    pub(crate) fn plain_output(&self) -> String {
+        serialize::record_plain_output(&self.record)
+    }
 }
 
 struct RustSleighRender {
@@ -307,7 +317,7 @@ fn filter_optional(code: Option<String>, config: RenderConfig) -> Option<String>
 fn record_into_function_render_result(
     record: CliRustDecompileRecord,
     debug_bundle: Option<serde_json::Value>,
-    benchmark: bool,
+    _benchmark: bool,
 ) -> FunctionRenderResult {
     let address = record.func.address;
     let outcome_kind = match &record.outcome {
@@ -328,16 +338,13 @@ fn record_into_function_render_result(
         CliRustOutcome::HardError { decomp_sec, .. } => *decomp_sec,
         CliRustOutcome::WorkerInternalError { .. } => 0.0,
     };
-    let json_entry = record_to_json(&record, benchmark);
-    let plain_output = record_plain_output(&record);
     FunctionRenderResult {
         provenance: None,
         outcome_kind,
         address,
         decomp_sec,
         postprocess_sec: 0.0,
-        plain_output,
-        json_entry,
+        record,
         debug_bundle,
     }
 }
@@ -716,7 +723,10 @@ pub(crate) fn decomp_address_value(
     Ok(serde_json::Value::Array(
         functions
             .iter()
-            .map(|func| render_one_function_inner(&binary, &facts, func, config).json_entry)
+            .map(|func| {
+                let res = render_one_function_inner(&binary, &facts, func, config);
+                record_to_json(&res.record, false)
+            })
             .collect(),
     ))
 }
@@ -847,7 +857,6 @@ fn run_with_functions(
     let results = batch_report.results;
 
     let mut all_output = String::new();
-    let mut json_results = Vec::with_capacity(results.len());
     let mut debug_bundle_rows = cli.debug_decomp_bundle.as_ref().map(|_| Vec::new());
     let total_decomp_secs: f64 = results.iter().map(|entry| entry.decomp_sec).sum();
     let total_postprocess_secs: f64 = results.iter().map(|entry| entry.postprocess_sec).sum();
@@ -855,87 +864,119 @@ fn run_with_functions(
     let mut project_renders: Vec<String> = Vec::new();
     let mut project_diagnostics = Vec::new();
     let result_count = results.len();
-    // Consume the rows: each is moved into the output it belongs to rather
-    // than cloned, so a whole-binary run does not hold every row twice.
-    for entry in results {
-        if effective_json {
-            let mut je = entry.json_entry;
-            if cli.debug_decomp {
-                if let Some(ref b) = entry.debug_bundle {
-                    je["debug_decomp"] = b.clone();
+    let wall_clock_sec = round_six(init_start.elapsed().as_secs_f64());
+
+    if effective_json {
+        let streaming_rows: Vec<StreamingRecordJson<'_>> = results
+            .iter()
+            .map(|entry| StreamingRecordJson {
+                record: &entry.record,
+                benchmark: cli.benchmark,
+                debug_decomp: cli
+                    .debug_decomp
+                    .then_some(entry.debug_bundle.as_ref())
+                    .flatten(),
+            })
+            .collect();
+
+        let write_json = |writer: &mut dyn Write| -> io::Result<()> {
+            if cli.benchmark {
+                let envelope = build_benchmark_envelope(
+                    &streaming_rows,
+                    result_count,
+                    worker_count,
+                    use_worker_fanout,
+                    available_parallelism,
+                    &worker_env_requested,
+                    stack_size_bytes,
+                    &selection_accounting,
+                    &batch_accounting,
+                    total_decomp_secs,
+                    total_postprocess_secs,
+                    wall_clock_sec,
+                    cpu_start,
+                );
+                serde_json::to_writer_pretty(&mut *writer, &envelope)
+            } else {
+                serde_json::to_writer_pretty(&mut *writer, &streaming_rows)
+            }
+            .map_err(|e| io::Error::other(format!("JSON serialization failed: {e}")))?;
+            writer.flush()
+        };
+
+        if let Some(ref output_path) = cli.output {
+            let mut writer = BufWriter::new(File::create(output_path)?);
+            write_json(&mut writer)?;
+            if cli.verbose {
+                eprintln!("[✓] Output written to: {}", output_path.display());
+            }
+        } else {
+            let stdout = io::stdout();
+            let mut writer = BufWriter::new(stdout.lock());
+            write_json(&mut writer)?;
+        }
+
+        if let Some(rows) = debug_bundle_rows.as_mut() {
+            for entry in results {
+                if let Some(b) = entry.debug_bundle {
+                    rows.push(b);
                 }
             }
-            json_results.push(je);
-        } else {
+        }
+    } else {
+        // Consume the rows: each is moved into the output it belongs to rather
+        // than cloned, so a whole-binary run does not hold every row twice.
+        for entry in results {
+            let header_name = (!effective_no_header).then(|| entry.record.func.name.clone());
+            let plain_output = record_into_plain_output(entry.record);
             if !effective_no_header {
-                let name = entry
-                    .json_entry
-                    .get("name")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("unknown");
+                let name = header_name.as_deref().unwrap_or("unknown");
                 all_output.push_str("// ============================================\n");
                 all_output.push_str(&format!("// Function: {} @ 0x{:x}\n", name, entry.address));
                 all_output.push_str("// ============================================\n\n");
             }
             if cli.project {
-                project_renders.push(entry.plain_output);
+                project_renders.push(plain_output);
             } else {
-                all_output.push_str(&entry.plain_output);
+                all_output.push_str(&plain_output);
                 all_output.push_str("\n\n");
             }
-        }
-        if let Some(rows) = debug_bundle_rows.as_mut() {
-            if let Some(b) = entry.debug_bundle {
-                rows.push(b);
+            if let Some(rows) = debug_bundle_rows.as_mut() {
+                if let Some(b) = entry.debug_bundle {
+                    rows.push(b);
+                }
             }
         }
-    }
 
-    if cli.project {
-        let assembly = unit::assemble(&project_renders);
-        all_output = assembly.code;
-        project_diagnostics = assembly.diagnostics;
-    }
+        if cli.project {
+            let assembly = unit::assemble(&project_renders);
+            all_output = assembly.code;
+            project_diagnostics = assembly.diagnostics;
+        }
 
-    let wall_clock_sec = round_six(init_start.elapsed().as_secs_f64());
+        // Project assembly diagnostics describe unresolved declaration evidence,
+        // not optional printer warnings. Keep them available even with
+        // `--no-warnings`, and use one JSON object per line so agents can consume
+        // them without mixing metadata into the emitted C translation unit.
+        if !project_diagnostics.is_empty() {
+            let stderr = io::stderr();
+            let mut stderr = stderr.lock();
+            for diagnostic in &project_diagnostics {
+                serde_json::to_writer(&mut stderr, diagnostic).map_err(|error| {
+                    io::Error::other(format!("serialize project diagnostic: {error}"))
+                })?;
+                writeln!(stderr)?;
+            }
+        }
 
-    let final_output = if cli.benchmark {
-        let envelope = benchmark_envelope_json(
-            json_results,
-            result_count,
-            worker_count,
-            use_worker_fanout,
-            available_parallelism,
-            worker_env_requested,
-            stack_size_bytes,
-            &selection_accounting,
-            &batch_accounting,
-            total_decomp_secs,
-            total_postprocess_secs,
-            wall_clock_sec,
-            cpu_start,
-        );
-        serde_json::to_string_pretty(&envelope)
-            .map_err(|e| io::Error::other(format!("JSON serialization failed: {e}")))?
-    } else if effective_json {
-        serde_json::to_string_pretty(&json_results)
-            .map_err(|e| io::Error::other(format!("JSON serialization failed: {e}")))?
-    } else {
-        all_output
-    };
-
-    // Project assembly diagnostics describe unresolved declaration evidence,
-    // not optional printer warnings. Keep them available even with
-    // `--no-warnings`, and use one JSON object per line so agents can consume
-    // them without mixing metadata into the emitted C translation unit.
-    if !project_diagnostics.is_empty() {
-        let stderr = io::stderr();
-        let mut stderr = stderr.lock();
-        for diagnostic in &project_diagnostics {
-            serde_json::to_writer(&mut stderr, diagnostic).map_err(|error| {
-                io::Error::other(format!("serialize project diagnostic: {error}"))
-            })?;
-            writeln!(stderr)?;
+        if let Some(ref output_path) = cli.output {
+            fs::write(output_path, all_output.as_bytes())?;
+            if cli.verbose {
+                eprintln!("[✓] Output written to: {}", output_path.display());
+            }
+        } else {
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(all_output.as_bytes())?;
         }
     }
 
@@ -943,16 +984,6 @@ fn run_with_functions(
         if let Some(rows) = debug_bundle_rows.as_ref() {
             crate::cli::oneshot::debug_decomp::write_debug_decomp_bundle_file(path, rows)?;
         }
-    }
-
-    if let Some(ref output_path) = cli.output {
-        fs::write(output_path, final_output.as_bytes())?;
-        if cli.verbose {
-            eprintln!("[✓] Output written to: {}", output_path.display());
-        }
-    } else {
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(final_output.as_bytes())?;
     }
 
     Ok(())
