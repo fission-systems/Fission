@@ -894,3 +894,32 @@ fn live_fpcr_controls_fadd_and_preserves_fpsr_sticky_state() {
     assert_eq!(emu.read_register_u64("FPCR").unwrap(), 1 << 22);
     assert_eq!(emu.read_register_u64("FPSR").unwrap(), (1 << 27) | 0x10);
 }
+
+#[test]
+fn avx2_and_avx512_byte_shuffle_preserve_128_bit_lane_boundaries() {
+    let cases: &[(&[u8], usize, bool)] = &[
+        (&[0xc4, 0xe2, 0x75, 0x00, 0xc2], 32, false), // vpshufb ymm0,ymm1,ymm2
+        (&[0x62, 0xf2, 0x75, 0x48, 0x00, 0xc2], 64, false), // vpshufb zmm0,zmm1,zmm2
+        (&[0x62, 0xf2, 0x75, 0xc9, 0x00, 0xc2], 64, true), // vpshufb zmm0{k1}{z},zmm1,zmm2
+    ];
+    for &(code, width, zero_mask) in cases {
+        let mut emu = x64_machine(code, 1);
+        write_reg(&mut emu, "zmm0", &[0xb5; 64]);
+        write_reg(&mut emu, "zmm1", &(0..64u8).collect::<Vec<_>>());
+        write_reg(&mut emu, "zmm2", &[0x0f; 64]);
+        if zero_mask {
+            emu.write_register_u64("K1", 0x5555555555555555).unwrap();
+        }
+        emu.run().unwrap();
+        let expected: Vec<u8> = (0..64)
+            .map(|i| {
+                if i >= width || (zero_mask && i % 2 == 1) {
+                    0
+                } else {
+                    (i / 16 * 16 + 15) as u8
+                }
+            })
+            .collect();
+        assert_eq!(read_reg(&mut emu, "zmm0", 64), expected);
+    }
+}

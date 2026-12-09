@@ -237,6 +237,19 @@ pub struct VectorOpContract {
 /// Look up the execution & writeback contract for a known SIMD userop name.
 #[must_use]
 pub fn describe_vector_op(name: &str, out_size: usize) -> Option<VectorOpContract> {
+    if let Some((name, allowed_total_bytes)) = super::x86::wide_integer_shape(name) {
+        return allowed_total_bytes
+            .contains(&out_size)
+            .then_some(VectorOpContract {
+                name,
+                isa: VectorIsa::X86,
+                allowed_total_bytes,
+                // Result carrier only; the lifter supplies EVEX mask and
+                // architectural upper-zero semantics in subsequent P-code.
+                policy: UpperBitsPolicy::PreserveUpper,
+                supports_src_dst_alias: true,
+            });
+    }
     match name {
         // ── AArch64 NEON / AdvSIMD ───────────────────────────────────────────
         "NEON_umaxp" | "NEON_uminp" | "NEON_smaxp" | "NEON_sminp" | "NEON_ext" | "NEON_saba"
