@@ -506,7 +506,18 @@ impl<'a> PreviewBuilder<'a> {
         if block.ops[def_idx].output.as_ref() != Some(vn) {
             return None;
         }
-        let name = self.ssa_emitted_definition(pcode_idx, def_idx)?;
+        // The name the definition was emitted under: its SSA binding, or the
+        // binding the builder materialized at the definition.
+        let binding_at = |this: &Self, idx: usize| {
+            this.ssa_emitted_definition(pcode_idx, idx).or_else(|| {
+                let op = &this.pcode.blocks[pcode_idx].ops[idx];
+                let output = op.output.as_ref()?;
+                this.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, op))
+                    .cloned()
+            })
+        };
+        let name = binding_at(self, def_idx)?;
         // A later write of the same storage that shares the binding (one
         // variable carried through the block) would overwrite the value
         // before the dispatch reads it.
@@ -516,7 +527,7 @@ impl<'a> PreviewBuilder<'a> {
                 .output
                 .as_ref()
                 .is_some_and(|output| varnodes_overlap(output, vn))
-                && self.ssa_emitted_definition(pcode_idx, later).as_ref() == Some(&name)
+                && binding_at(self, later).as_ref() == Some(&name)
         });
         (!shared).then_some(PreHirExpr::Var(name))
     }
