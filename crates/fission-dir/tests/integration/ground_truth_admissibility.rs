@@ -2635,3 +2635,83 @@ fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return(
         );
     }
 }
+
+#[test]
+fn typed_scalar_effects_detect_missing_read_with_same_return_and_memory() {
+    use fission_dir::typed_scalar::observe_typed_scalar_effects;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+    let scratch = 0x50_0000;
+    // movsd xmm0,[rdi]; ret; zero-filled memory agrees with x=0.
+    let elf = build_x86_64_elf_with_bss(
+        "fp_read_observation",
+        &[0xf2, 0x0f, 0x10, 0x07, 0xc3],
+        Some((scratch, 4096)),
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let fp = NirType::Float { bits: 64 };
+    let hir = make_hir(
+        "load_fp",
+        vec![
+            binding("p", NirType::Ptr(Box::new(fp.clone()))),
+            binding("x", fp.clone()),
+        ],
+        vec![],
+        fp.clone(),
+        vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("p".into())),
+                ty: fp,
+            }),
+            Default::default(),
+        )],
+    );
+    let prehir = to_prehir(&hir);
+    let mut omitted = hir.clone();
+    omitted.body = vec![HirStmt::Return(
+        Some(HirExpr::Var("x".into())),
+        Default::default(),
+    )];
+    let args = [
+        AbiValue::new(AbiType::I64, scratch.into()).unwrap(),
+        AbiValue::new(AbiType::F64, 0).unwrap(),
+    ];
+    let ranges = [scratch..scratch + 8];
+    assert!(
+        observe_typed_scalar_effects(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &prehir,
+            &hir,
+            &args,
+            AbiType::F64,
+            &ranges
+        )
+        .unwrap()
+        .observed_effects_agree()
+    );
+    assert!(
+        !observe_typed_scalar_effects(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &to_prehir(&omitted),
+            &omitted,
+            &args,
+            AbiType::F64,
+            &ranges
+        )
+        .unwrap()
+        .observed_effects_agree()
+    );
+    assert!(
+        observe_typed_scalar_effects(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &to_prehir(&omitted),
+            &omitted,
+            &args,
+            AbiType::F64,
+            &[scratch + 8..scratch + 16]
+        )
+        .is_err()
+    );
+}
