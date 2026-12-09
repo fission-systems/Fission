@@ -1715,6 +1715,15 @@ boundary with injected faults (#1254).</p>
 <td>Yes</td>
 <td>Limited to fixed fixture functions and sampled inputs; a replayed witness must match fixture/source/flags/ABI; revision/SLEIGH differences are reported as provenance</td>
 </tr>
+<tr>
+<td><code>native_differential</code> verify-gate source</td>
+<td>Independent (host CPU)</td>
+<td>One instruction at a time: SLEIGH lift + interpreter vs the CPU</td>
+<td><code>fission-emulator</code> interpreter vs host CPU</td>
+<td><code>crates/fission-emulator/tests/native_differential/</code> (<code>gate.rs</code>): every distinct encoding in <code>.github/verify-gate/manifest.txt</code> fixtures of x86-64/AArch64, random states, per-instruction masks</td>
+<td>Yes, for the instructions it compares</td>
+<td>Branches, calls, returns, absolute/PC-relative accesses not compared; random states, not <code>verify</code>'s; RISC-V/i386 rows have no runner. Design for the rest: <a href="../proposals/2026-12-08-independent-lift-oracle-for-verify/">proposal</a></td>
+</tr>
 </tbody>
 </table>
 <h2 id="calibration-controls">Calibration Controls<a class="headerlink" href="#calibration-controls" title="Permanent link">&para;</a></h2>
@@ -1739,7 +1748,17 @@ boundary with injected faults (#1254).</p>
   above 0: it is the evidence that the matrix can fail a weaker comparator. <code>--calibrate</code> exits
   non-zero if either condition breaks.</p>
 <ul>
-<li><strong>Rust comparator &amp; CLI serialization matrix:</strong></li>
+<li>
+<p><strong>Native differential (instruction level, x86-64 and AArch64 hosts):</strong>
+  <code>a_corrupted_lift_is_caught</code>, <code>a_mask_hides_only_undefined_flags</code> (masks
+  hide exactly the manual's undefined flags) and
+  <code>the_gate_source_catches_an_injected_lift_bug</code> (every state on which a
+  corrupted lift of a gate encoding is observable is caught) in
+  <code>crates/fission-emulator/tests/native_differential/main.rs</code>.</p>
+</li>
+<li>
+<p><strong>Rust comparator &amp; CLI serialization matrix:</strong></p>
+</li>
 <li><code>crates/fission-dir/tests/integration/oracle_calibration.rs</code></li>
 <li><code>verify_fields_tests</code> in <code>crates/fission-cli/src/cli/oneshot/mod.rs</code></li>
 </ul>

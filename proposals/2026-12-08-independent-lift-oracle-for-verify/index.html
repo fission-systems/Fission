@@ -1,0 +1,2320 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/proposals/2026-12-08-independent-lift-oracle-for-verify/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>An independent lift check for the instructions verify is gated on - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#an-independent-lift-check-for-the-instructions-verify-is-gated-on" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              An independent lift check for the instructions verify is gated on
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.1.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-the-problem" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. The problem
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-what-already-exists" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. What already exists
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-candidate-oracles" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Candidate oracles
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-granularity-per-instruction-along-verifys-own-path" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Granularity: per instruction along verify's own path
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-stages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Stages
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="5. Stages">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stage-1-prototyped-here-the-gates-encodings-from-random-states" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stage 1 (prototyped here): the gate's encodings, from random states
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stage-2-design-replay-verifys-own-instruction-trace" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stage 2 (design): replay verify's own instruction trace
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#stage-3-optional-second-opinion-runners" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stage 3 (optional): second-opinion runners
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-the-protocol-stage-2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. The protocol (stage 2)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-trust-model-the-external-side-is-evidence-not-an-oracle" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Trust model: the external side is evidence, not an oracle
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-undefined-bits-and-verdict-wording" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Undefined bits and verdict wording
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#9-measurements-stage-1-prototype" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        9. Measurements (stage 1 prototype)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#10-calibration" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        10. Calibration
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#11-decisions-for-the-owner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        11. Decisions for the owner
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#12-scope-and-what-stays-open" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        12. Scope and what stays open
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="an-independent-lift-check-for-the-instructions-verify-is-gated-on">An independent lift check for the instructions <code>verify</code> is gated on<a class="headerlink" href="#an-independent-lift-check-for-the-instructions-verify-is-gated-on" title="Permanent link">&para;</a></h1>
+<p>Status: proposal, 2026-12-08. Needs the owner's decision (section 11).
+Stage 1 is prototyped in this PR as test code; stages 2 and 3 are designs
+only.</p>
+<h2 id="1-the-problem">1. The problem<a class="headerlink" href="#1-the-problem" title="Permanent link">&para;</a></h2>
+<p><code>fission_cli verify</code> compares Fission against Fission. Every lane in
+<a href="../../VERIFY_ORACLE_CALIBRATION/">the oracle dependency matrix</a> except
+<code>native_replay_fixture</code> starts from the same SLEIGH lift:</p>
+<ul>
+<li><code>ground_truth_emulator</code> runs the lifted p-code in <code>fission-emulator</code> and
+  compares it with the printed HIR, which was built from the same p-code;</li>
+<li><code>concrete_prehir_hir</code> and <code>symbolic_prehir_hir</code> compare two trees built
+  from that p-code.</li>
+</ul>
+<p>A wrong SLEIGH semantic therefore produces the same wrong value on both sides
+of every comparison, and <code>verify</code> reports Equivalent. This is not
+hypothetical: the AArch64 FCVT{A,M,N,P} and FRINT bodies were wrong upstream
+(#834, #838, ADR 0017), and neither Ghidra nor <code>verify</code> could see it.</p>
+<p><strong>An external SMT solver does not close this gap.</strong> The <code>symbolic</code> tier's
+queries are built from PreHIR/HIR, which come from the lifted p-code; z3 in
+<code>tests/differential_z3.rs</code> (and the SMT-LIB export) checks that
+<code>fission-solver</code> answers those queries correctly. A correct solver answering
+a question about the wrong p-code gives a correct answer about the wrong
+program. Only an engine whose instruction semantics were not written from
+SLEIGH can disagree with the lift.</p>
+<h2 id="2-what-already-exists">2. What already exists<a class="headerlink" href="#2-what-already-exists" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong><code>native_differential</code></strong> (<code>crates/fission-emulator/tests/native_differential/</code>,
+  ADR 0017 §2.1): single instructions run on the host CPU and in Fission's
+  lift + interpreter from the same random state; every GPR, flag, vector
+  register and a 16 KiB buffer are compared; undefined results are masked per
+  instruction with the manual section cited; a baseline gates new
+  divergences. Cases come from curated instructions, one encoding per SLEIGH
+  constructor (directed search), and random byte strings. It runs on x86-64
+  Linux and AArch64 Linux/macOS in CI.</li>
+<li><strong><code>native_replay_fixture</code></strong> (<code>scripts/test/replay_fixture.py</code>,
+  <a href="../../VERIFY_REPLAY/">VERIFY_REPLAY.md</a>): a few fixed fixture functions run
+  natively, in the emulator and as HIR, with a calibration matrix
+  (<code>--calibrate</code>).</li>
+</ul>
+<p>The gap is the link between them. <code>verify</code> gates on the functions in
+<code>.github/verify-gate/manifest.txt</code>; nothing checks that the instruction
+encodings those functions are built from (their operand sizes, registers,
+prefixes, addressing forms) were ever compared with the CPU. The directed
+search reaches one encoding per constructor, and an encoding's prefixes and
+operands select sub-constructors and context bits that one encoding does not
+exercise. Section 9 measures the overlap.</p>
+<h2 id="3-candidate-oracles">3. Candidate oracles<a class="headerlink" href="#3-candidate-oracles" title="Permanent link">&para;</a></h2>
+<p>ADR 0017 decides what counts: native execution first, the manual second,
+independent implementations as a lead only.
+<a href="../../plans/sleigh-spec-oracles-without-a-native-runner/"><code>docs/plans/sleigh-spec-oracles-without-a-native-runner.md</code></a>
+already ranked the options per ISA; this proposal follows it.</p>
+<table>
+<thead>
+<tr>
+<th>Engine</th>
+<th>Semantics written from</th>
+<th>Role here</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Host CPU (x86-64 Linux runner, AArch64 Linux/macOS runner)</td>
+<td>the hardware</td>
+<td><strong>the oracle</strong> (ADR 0017 §2.1)</td>
+</tr>
+<tr>
+<td>Unicorn / QEMU TCG</td>
+<td>QEMU's hand-written translators, from the manuals</td>
+<td>second opinion only: independent of SLEIGH, but agreement proves nothing and QEMU is known to differ from hardware in exactly the corners specs get wrong (flags, NaNs, rounding). <strong>Unicorn is derived from QEMU</strong>: the two are one source, never a pair of independent opinions</td>
+</tr>
+<tr>
+<td>angr / VEX (pyvex)</td>
+<td>Valgrind's VEX IR translators</td>
+<td>second opinion only, same reasoning; VEX also leaves many flags lazily computed, so per-instruction flag comparison needs its own helper evaluation</td>
+</tr>
+<tr>
+<td>Rosetta 2 (x86-64 on Apple silicon)</td>
+<td>Apple's translator</td>
+<td>second opinion only: a translator, not hardware; would let the Mac run x86-64 cases, labelled as such</td>
+</tr>
+<tr>
+<td>Sail RISC-V, Arm ASL</td>
+<td>the architecture owner's executable specification</td>
+<td>the oracle for ISAs without a hardware runner, as offline vectors (the plan above); not needed for x86-64</td>
+</tr>
+<tr>
+<td>Ghidra's emulator, pypcode, anything that executes SLEIGH</td>
+<td>SLEIGH</td>
+<td><strong>rejected</strong>: same input, same errors</td>
+</tr>
+</tbody>
+</table>
+<p>For x86-64 the hosted <code>ubuntu-24.04</code> runner is real hardware at no cost, so
+the recommendation is the CPU, and nothing else is required.</p>
+<h2 id="4-granularity-per-instruction-along-verifys-own-path">4. Granularity: per instruction along <code>verify</code>'s own path<a class="headerlink" href="#4-granularity-per-instruction-along-verifys-own-path" title="Permanent link">&para;</a></h2>
+<p>Two shapes were considered.</p>
+<ul>
+<li><strong>Function level</strong> (what <code>verify</code> compares today): run the whole function
+  natively from <code>verify</code>'s initial state with calls stubbed, compare the
+  return value, the call sequence and the bytes stored outside the frame.</li>
+<li><strong>Instruction level</strong>: compare the state after every instruction.</li>
+</ul>
+<p>Instruction level is the stronger check and the more useful report. If every
+instruction a run retires agrees with the CPU on the full compared state, from
+the state Fission had before it, then by induction the native run from the
+same initial state retires the same instructions with the same states, so the
+function-level observables agree too. The converse fails: a function-level
+agreement can hide a wrong lift whose effect is overwritten (a wrong flag
+recomputed before any read, a wrong upper half later truncated) and that the
+next input would expose. And a function-level divergence names a function,
+while an instruction-level one names the instruction, its bytes and the
+input state, which is what a SLEIGH fix needs (ADR 0017 §3).</p>
+<p>The induction holds only over the state the harness captures. Anything it
+does not carry (segment bases, x87 stack, AVX upper halves, memory outside the
+mapped pages) is where a function-level run would add evidence; it is a
+check of the harness's completeness, not a second lift oracle. It is listed
+as a follow-up, not a stage.</p>
+<h2 id="5-stages">5. Stages<a class="headerlink" href="#5-stages" title="Permanent link">&para;</a></h2>
+<h3 id="stage-1-prototyped-here-the-gates-encodings-from-random-states">Stage 1 (prototyped here): the gate's encodings, from random states<a class="headerlink" href="#stage-1-prototyped-here-the-gates-encodings-from-random-states" title="Permanent link">&para;</a></h3>
+<p>A fourth case source in <code>native_differential</code> (<code>gate.rs</code>): read the
+manifest rows of the harness's ISA, sweep each fixture's executable sections
+with Fission's own decoder, and run every distinct encoding from
+<code>FISSION_NATIVE_DIFF_GATE_STATES</code> (default 4) random states through the same
+skip rules, masks, comparison and baseline as every other case. Case ids carry
+the bytes (<code>g:&lt;hex&gt;#&lt;state&gt;</code>), so a reproducer needs no fixture. No fixture is
+executed as a program: one instruction at a time, in the harness's own stub.</p>
+<p>What it does not cover, by the harness's design:</p>
+<ul>
+<li><strong>control flow</strong>: branches, calls and returns are skipped (the stub cannot
+  follow them), so a wrong condition in a <code>jcc</code> lift is not seen;</li>
+<li><strong>RIP-relative and absolute addresses</strong>: the instruction runs at the
+  harness's code page, not at its address in the fixture, so an access to a
+  global lands outside the shared buffer; Fission faults first and the CPU is
+  not run ("Fission faulted outside the buffer");</li>
+<li><strong><code>verify</code>'s values</strong>: the states are random, not the ones <code>verify</code> ran.
+  Random states exercise more values per encoding, but a lift error that
+  needs a specific value (a shift count of 0, a divisor) is found only by
+  chance.</li>
+</ul>
+<h3 id="stage-2-design-replay-verifys-own-instruction-trace">Stage 2 (design): replay <code>verify</code>'s own instruction trace<a class="headerlink" href="#stage-2-design-replay-verifys-own-instruction-trace" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong>Record.</strong> During a <code>verify --tier ground-truth</code> run, a recording
+   <code>Observer</code> (the hook exists: <code>fission_emulator::observe::Observer</code>,
+   <code>on_insn_attempt</code> / <code>on_mem</code>) collects, per retired instruction: pc,
+   bytes, the register file before it, and every memory read with the value
+   read. Calls are stubbed as <code>verify</code> stubs them today; the stubbed call
+   instruction itself is not a case.</li>
+<li><strong>Export.</strong> The cases go to a JSONL file (section 6), one line per
+   distinct (encoding, pre-state) pair, with the fixture's identity.</li>
+<li><strong>Run natively, out of process.</strong> A runner process maps the pages the
+   case touches <strong>at their guest addresses</strong> (<code>MAP_FIXED_NOREPLACE</code>; a page
+   the runner itself occupies is a refusal, counted), places the instruction
+   at its real pc with a trap at the fall-through address and at the branch
+   target, loads the state, runs, and returns the state after it, which trap
+   fired (the branch direction), and every byte of the mapped pages that
+   changed.</li>
+<li><strong>Compare</strong> in Rust with the stage-1 masks, and report per instruction.</li>
+</ol>
+<p>Running at the real address is what stage 2 adds: RIP-relative accesses,
+absolute globals, and both directions of every conditional branch become
+comparable, from exactly the states the gate relied on. A memory access
+Fission did not record faults natively (the page is unmapped) and is itself a
+divergence ("the CPU touched an address the lift did not"), not a skip.</p>
+<p>The runner is out of process because it maps fixed guest addresses: in a
+fresh child they are free, in a test process they collide with the test's
+own heap and libraries. It is also what lets the export run on the Mac and
+the native step run on an x86-64 runner.</p>
+<h3 id="stage-3-optional-second-opinion-runners">Stage 3 (optional): second-opinion runners<a class="headerlink" href="#stage-3-optional-second-opinion-runners" title="Permanent link">&para;</a></h3>
+<p>The same protocol lets a script under <code>scripts/</code> run the cases through
+Unicorn or pyvex, for hosts without the ISA (the Mac for x86-64). Its output
+is labelled "agrees with Unicorn 2.x" and never counted as a verdict
+(section 7). Not proposed for CI.</p>
+<h2 id="6-the-protocol-stage-2">6. The protocol (stage 2)<a class="headerlink" href="#6-the-protocol-stage-2" title="Permanent link">&para;</a></h2>
+<p>One JSON object per line; Fission writes cases, the runner writes results
+with the same <code>id</code>. Fission links nothing and gains no dependency; the
+runner is a separate program the gate can do without.</p>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="p">{</span><span class="nt">"v"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"id"</span><span class="p">:</span><span class="s2">"&lt;fixture-sha256&gt;:&lt;pc&gt;#&lt;n&gt;"</span><span class="p">,</span><span class="nt">"isa"</span><span class="p">:</span><span class="s2">"x86_64"</span><span class="p">,</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="w"> </span><span class="nt">"identity"</span><span class="p">:{</span><span class="nt">"fixture_sha256"</span><span class="p">:</span><span class="s2">"..."</span><span class="p">,</span><span class="nt">"fission_revision"</span><span class="p">:</span><span class="s2">"..."</span><span class="p">,</span><span class="nt">"sleigh_manifest_sha256"</span><span class="p">:</span><span class="s2">"..."</span><span class="p">},</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w"> </span><span class="nt">"pc"</span><span class="p">:</span><span class="s2">"0x401136"</span><span class="p">,</span><span class="nt">"bytes"</span><span class="p">:</span><span class="s2">"480fafc1"</span><span class="p">,</span><span class="nt">"len"</span><span class="p">:</span><span class="mi">4</span><span class="p">,</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w"> </span><span class="nt">"regs"</span><span class="p">:{</span><span class="nt">"rax"</span><span class="p">:</span><span class="s2">"0x..."</span><span class="p">,</span><span class="nt">"rflags"</span><span class="p">:</span><span class="s2">"0x246"</span><span class="p">,</span><span class="nt">"xmm0"</span><span class="p">:</span><span class="s2">"0x..."</span><span class="p">,</span><span class="nt">"mxcsr"</span><span class="p">:</span><span class="s2">"0x1f80"</span><span class="p">,</span><span class="nt">"fs_base"</span><span class="p">:</span><span class="s2">"0x..."</span><span class="p">},</span>
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w"> </span><span class="nt">"pages"</span><span class="p">:[{</span><span class="nt">"addr"</span><span class="p">:</span><span class="s2">"0x7ffffffde000"</span><span class="p">,</span><span class="nt">"bytes"</span><span class="p">:</span><span class="s2">"&lt;4096 hex bytes&gt;"</span><span class="p">}],</span>
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w"> </span><span class="nt">"fallthrough"</span><span class="p">:</span><span class="s2">"0x40113a"</span><span class="p">,</span><span class="nt">"branch_targets"</span><span class="p">:[</span><span class="s2">"0x401150"</span><span class="p">],</span>
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a><span class="w"> </span><span class="nt">"fission"</span><span class="p">:{</span><span class="nt">"regs"</span><span class="p">:{</span><span class="err">...</span><span class="p">},</span><span class="nt">"next_pc"</span><span class="p">:</span><span class="s2">"0x40113a"</span><span class="p">,</span><span class="nt">"writes"</span><span class="p">:[{</span><span class="nt">"addr"</span><span class="p">:</span><span class="s2">"0x..."</span><span class="p">,</span><span class="nt">"bytes"</span><span class="p">:</span><span class="s2">"..."</span><span class="p">}]}}</span>
+</span></code></pre></div>
+<div class="language-json highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="p">{</span><span class="nt">"v"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"id"</span><span class="p">:</span><span class="s2">"..."</span><span class="p">,</span><span class="nt">"runner"</span><span class="p">:{</span><span class="nt">"kind"</span><span class="p">:</span><span class="s2">"native"</span><span class="p">,</span><span class="nt">"cpu"</span><span class="p">:</span><span class="s2">"AMD EPYC 7763 ..."</span><span class="p">,</span><span class="nt">"microcode"</span><span class="p">:</span><span class="s2">"0x..."</span><span class="p">},</span>
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w"> </span><span class="nt">"status"</span><span class="p">:</span><span class="s2">"ok"</span><span class="p">,</span><span class="nt">"regs"</span><span class="p">:{</span><span class="err">...</span><span class="p">},</span><span class="nt">"next_pc"</span><span class="p">:</span><span class="s2">"0x40113a"</span><span class="p">,</span><span class="nt">"writes"</span><span class="p">:[</span><span class="err">...</span><span class="p">]}</span>
+</span></code></pre></div>
+<p><code>status</code> is <code>ok</code>, <code>fault</code> (signal and address), <code>refused</code> (the runner
+could not place a page or the instruction needs state it does not carry) or
+<code>timeout</code>. A <code>refused</code> or <code>timeout</code> case is counted and never compared: a
+case that did not run is not an agreement. Masks stay on the Fission side,
+so every runner is judged by one table.</p>
+<h2 id="7-trust-model-the-external-side-is-evidence-not-an-oracle">7. Trust model: the external side is evidence, not an oracle<a class="headerlink" href="#7-trust-model-the-external-side-is-evidence-not-an-oracle" title="Permanent link">&para;</a></h2>
+<p>Owner constraint (2026-12-08): the external engine must not be fully
+trusted either. It is treated as ADR 0017 treats Ghidra: a reference whose
+answers are evidence to be checked.</p>
+<ol>
+<li><strong>A disagreement is a candidate, not a verdict.</strong> Every difference between
+   Fission and the runner is reported as a <em>lift-divergence candidate</em>. The
+   lane never marks Fission wrong on one engine's word. Its output states
+   are <code>agrees</code>, <code>candidate</code>, <code>refused</code>/<code>timeout</code>, and, after triage,
+   <code>lift_defect</code>, <code>engine_defect</code> or <code>unresolved</code>.</li>
+<li><strong>Blame needs a third, independent source</strong>, recorded per case as
+   <code>decided_by</code>, in this order of strength:</li>
+<li>native execution on hardware of that ISA (where the host allows it);</li>
+<li>the architecture manual for that instruction (Intel SDM, AMD APM, Arm
+      ARM), cited by volume and section;</li>
+<li>a second engine that shares neither SLEIGH nor the first engine's
+      source: VEX/pyvex against QEMU-family engines, never QEMU against
+      Unicorn.</li>
+</ol>
+<p>A case the sources do not settle stays <code>unresolved</code>, which is reported
+   and never counted as a Fission defect or as an agreement.
+3. <strong>Agreement is not proof.</strong> Two implementations can share a misreading of
+   the manual, and both can be silent where the ISA leaves a result
+   undefined (the masks of section 8 exist because hardware is "silent" in
+   its own way there). Agreement reads "agrees with <engine> <version> on N
+   states", never "correct".
+4. <strong>Every engine is pinned.</strong> A report names the runner: for the CPU, model
+   and microcode revision (the stage-1 harness prints the host CPU); for a
+   software engine, name, version and the SHA-256 of the binary or wheel that
+   ran, as the replay witness records <code>fission_revision</code> and
+   <code>sleigh_manifest_sha256</code>. A result from an unpinned engine is not
+   citable.
+5. <strong>The hardware is not exempt either.</strong> The CPU is ADR 0017's strongest
+   source, not an infallible one: errata and model differences exist (the
+   baseline's <code>@host</code> rows are cases where two runner CPUs disagreed with
+   each other). A <code>lift_defect</code> decided by the CPU alone still gets a manual
+   citation in its fix (ADR 0017 §3).
+6. <strong>Calibrate the runner side, not only the lift.</strong> Besides corrupting the
+   lift (section 10), stage 2/3 inject known-wrong results into the
+   <em>runner</em>: a flipped defined flag, a wrong destination byte, a missing
+   store, a forged <code>ok</code> for a faulting instruction. The lane must report each
+   as a candidate and triage must land it on <code>engine_defect</code> (when the CPU or
+   the manual sides with Fission) or <code>unresolved</code>, never on <code>lift_defect</code>. A
+   lane that blames Fission for an injected engine error fails calibration.
+7. <strong>Known engine defects are kept, with citations.</strong> Every
+   <code>engine_defect</code> found while running the lane goes into a short list
+   (engine, version, instruction, manual section, reproducer) beside the
+   harness baseline, so the next run does not re-triage it and the engine's
+   reliability on this workload is measured, not assumed.</p>
+<p>What this means for stage 1: with the CPU as the only runner there is no
+second engine to arbitrate, so stage 1 already behaves as a candidate
+reporter. A new divergence fails CI and is triaged by a person against the
+manual before it is baselined under an issue as a lift defect, or recorded
+as a host difference (<code>@host</code>). Section 9 lists what the prototype found.</p>
+<h2 id="8-undefined-bits-and-verdict-wording">8. Undefined bits and verdict wording<a class="headerlink" href="#8-undefined-bits-and-verdict-wording" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Masks.</strong> The harness masks, per instruction, what the manual leaves
+  undefined, citing the section (<code>target_x86_64.rs::mask</code>, e.g. SDM 2
+  MUL/IMUL: SF, ZF, AF, PF undefined; shifts by more than 1: OF undefined;
+  BSF/BSR with a zero source: destination undefined). Stage 2 reuses the
+  table unchanged. This PR adds <code>a_mask_hides_only_undefined_flags</code>: it
+  negates each flag after <code>imul rax, rcx</code> in turn and requires that exactly
+  the four undefined flags go unseen and every defined one (CF, OF, DF) is
+  caught on all 8 states, so a mask that grows to cover a defined bit fails.</li>
+<li><strong>Wording.</strong> A clean run reads "agrees with the host CPU on N states"
+  (stage 1) or "agrees with the host CPU on the N instruction states the
+  gate executed" (stage 2), with the CPU model. Never "proved" or
+  "verified": the CPU decides only the states run, and hardware has errata
+  and model differences (the baseline already has <code>@host</code> rows where two
+  runner CPUs disagree with each other). A second-opinion engine's result
+  reads "agrees with Unicorn 2.x" and its disagreement is a lead.</li>
+</ul>
+<h2 id="9-measurements-stage-1-prototype">9. Measurements (stage 1 prototype)<a class="headerlink" href="#9-measurements-stage-1-prototype" title="Permanent link">&para;</a></h2>
+<p>Runs on 2026-12-08 at this PR's test code, default seed <code>0x5eedf15510a00001</code>,
+4 states per gate encoding:</p>
+<ul>
+<li>x86-64: <code>cargo xtask remote --os linux nextest run -p fission-emulator
+  --test native_differential --no-capture</code>, twice, on two runner CPUs (Intel
+  Xeon 6975P-C, AMD EPYC 7763). Identical gate numbers on both.</li>
+<li>AArch64: the same on <code>--os macos</code> (Apple M1, virtual). The PR's own CI runs
+  it on <code>ubuntu-24.04-arm</code>.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th></th>
+<th style="text-align: right;">x86-64</th>
+<th style="text-align: right;">AArch64</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>gate fixtures of the ISA</td>
+<td style="text-align: right;">15</td>
+<td style="text-align: right;">6</td>
+</tr>
+<tr>
+<td>instructions swept (with repeats)</td>
+<td style="text-align: right;">4,241</td>
+<td style="text-align: right;">529</td>
+</tr>
+<tr>
+<td>distinct encodings</td>
+<td style="text-align: right;">2,235</td>
+<td style="text-align: right;">283</td>
+</tr>
+<tr>
+<td>of those, in no curated or directed case byte for byte</td>
+<td style="text-align: right;">2,220</td>
+<td style="text-align: right;">282</td>
+</tr>
+<tr>
+<td>bytes the decoder rejected</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>cases run (4 states each)</td>
+<td style="text-align: right;">8,940</td>
+<td style="text-align: right;">1,132</td>
+</tr>
+<tr>
+<td><strong>encodings compared with the CPU</strong></td>
+<td style="text-align: right;"><strong>991 (44.3%)</strong></td>
+<td style="text-align: right;"><strong>241 (85.2%)</strong></td>
+</tr>
+<tr>
+<td>encodings that diverged</td>
+<td style="text-align: right;"><strong>0</strong></td>
+<td style="text-align: right;"><strong>0</strong></td>
+</tr>
+<tr>
+<td>not compared: branch</td>
+<td style="text-align: right;">1,036</td>
+<td style="text-align: right;">14</td>
+</tr>
+<tr>
+<td>not compared: call / return</td>
+<td style="text-align: right;">76 / 1</td>
+<td style="text-align: right;">12 / 1</td>
+</tr>
+<tr>
+<td>not compared: Fission faulted outside the buffer (an absolute or PC-relative address)</td>
+<td style="text-align: right;">75</td>
+<td style="text-align: right;">14</td>
+</tr>
+<tr>
+<td>not compared: both faulted</td>
+<td style="text-align: right;">50</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>not compared: fs/gs segment, <code>syscall</code>, <code>swi</code> / <code>svc</code></td>
+<td style="text-align: right;">4 + 1 + 1</td>
+<td style="text-align: right;">1</td>
+</tr>
+</tbody>
+</table>
+<p>Reading it:</p>
+<ul>
+<li><strong>No lift divergence was found.</strong> Every gate encoding the harness can
+  compare agreed with the CPU on all 4 states (x86-64: 991 encodings, 3,964
+  states; AArch64: 241, 964). That is evidence about those states only, not
+  a proof (section 8).</li>
+<li><strong>The overlap with the existing sources is near zero</strong>: 2,220 of 2,235
+  x86-64 gate encodings were not run by any curated or directed case before
+  this source existed. Many will share a constructor with a directed case
+  and differ only in registers, immediates, displacements or prefixes (not
+  measured here), so this does not say their constructors were untested;
+  it says these exact encodings were not.</li>
+<li><strong>Most of what is not compared is control flow.</strong> 1,036 of the 1,244
+  uncompared x86-64 encodings are branches; their count is inflated by
+  displacements (each <code>jmp rel32</code> or <code>jcc</code> to a different target is a
+  distinct encoding). Branches, calls,
+  absolute and PC-relative accesses are exactly what stage 2 adds.</li>
+<li><strong>Cost.</strong> The whole <code>native_differential</code> test, gate source included, took
+  5.8 to 8.6 s on the hosted runners (not measured without the source).</li>
+<li><strong>Unrelated, found on the way:</strong> on the <code>macos-15</code> runner (Apple M1)
+  <code>native_differential</code> fails on <code>main</code>'s baseline as well: BFCVT, BFCVTN
+  and BFCVTN2 raise SIGILL (no BF16 on M1), so their baseline rows (#1796)
+  "no longer reproduce". CI runs only Linux, so the gate is not affected;
+  those rows need <code>@host</code>.</li>
+</ul>
+<h2 id="10-calibration">10. Calibration<a class="headerlink" href="#10-calibration" title="Permanent link">&para;</a></h2>
+<p>A check that cannot fail proves nothing. The negative controls:</p>
+<ul>
+<li><code>a_corrupted_lift_is_caught</code> (existing): INT_ADD flipped to INT_SUB in a
+  <code>lea</code>/<code>add</code> is caught on 8 of 8 states.</li>
+<li><code>the_gate_source_catches_an_injected_lift_bug</code> (new): every INT_SLESS in
+  the gate encodings' lift becomes INT_LESS (a signed compare lifted as
+  unsigned, the kind of body error FCVT/FRINT were). Each state runs in
+  Fission twice, clean and corrupted; where the two differ in a bit the mask
+  leaves defined the corruption is <em>observable</em>, and since the clean run
+  agreed with the CPU there, the corrupted one must diverge. The test
+  requires caught = observable &gt; 0. Measured: x86-64, 262 gate encodings with
+  a signed compare compared on 2,003 states, observable on 490, caught on
+  490; AArch64, 48 encodings, 384 states, observable on 19, caught on 19.
+  The rest are equivalent mutants and are counted, not hidden: 86 x86-64
+  and 41 AArch64 encodings where no state could observe the change (an
+  <code>and</code>/<code>shr</code>/<code>xor reg,reg</code> whose result's sign bit is clear by
+  construction, <code>add rsp</code>/<code>sub rsp</code> on a pointer the state generator keeps
+  positive, and AArch64 non-flag-setting <code>add</code>, whose lift computes flag
+  temporaries that nothing writes). A first version that asserted only
+  "caught &gt; 0" read 176 of 262 and 7 of 48 as a catch rate; it was the
+  observability rate, which is why the test now separates the two.
+  <code>verify</code> sees none of the 490: both sides of its comparison would run the
+  same corrupted lift.</li>
+<li><strong>The controls fail when the check is broken.</strong> With the comparison made
+  blind (the CPU's state replaced by Fission's), all three controls fail on
+  x86-64 for the stated reason: "every corrupted case must diverge", "CF is
+  defined, so negating it must be caught on every state", and
+  "observable corruptions the CPU comparison missed".</li>
+<li><code>a_mask_hides_only_undefined_flags</code> (new): section 8.</li>
+</ul>
+<p>For stage 2 the control is the same corruption injected into the recorded
+trace's lift, plus the converse demonstration: the same corruption applied
+to <code>verify --tier ground-truth</code> leaves its verdict Equivalent, which is the
+blind spot this lane exists for.</p>
+<h2 id="11-decisions-for-the-owner">11. Decisions for the owner<a class="headerlink" href="#11-decisions-for-the-owner" title="Permanent link">&para;</a></h2>
+<p>ADR 0021 §1 says native execution is allowed "only as the existing
+instruction-level differential in <code>fission-emulator</code>'s tests, on single
+generated instructions, never on corpus binaries", and "no Unicorn".</p>
+<ul>
+<li><strong>D1 (stage 1).</strong> Stage 1 runs single instructions <em>taken from</em> the
+  repository's own gate fixtures (built from checked-in sources), never the
+  fixtures as programs. Recommended: accept, and amend ADR 0021 §1 to read
+  "single instructions, generated or taken from the repository's own
+  verify-gate fixtures". The source is on by default, so a new divergence
+  it finds fails CI like any other source's.</li>
+<li><strong>D2 (stage 2).</strong> Accept the trace-replay design: out-of-process runner,
+  JSONL protocol, guest pages at their real addresses, x86-64 ELF first on
+  the hosted runner, AArch64 next on the arm runner. It still runs single
+  instructions from repository fixtures, so the same amendment covers it.</li>
+<li><strong>D3 (stage 3).</strong> Recommended: not now. Unicorn/pyvex add no verdict for
+  x86-64, which has a free hardware runner; revisit only if a Mac-local
+  loop is wanted, as an optional script like ADR 0023's adapter, under
+  section 7 (pinned, runner-side calibration, never a verdict alone).</li>
+<li><strong>D4 (function level).</strong> Recommended: not a lane; at most a later check of
+  the stage-2 harness's state capture.</li>
+<li><strong>D5 (trust model).</strong> Accept section 7 for every runner, the CPU
+  included: candidates not verdicts, a recorded third source for blame,
+  pinned engines, runner-side negative controls, and a cited list of engine
+  defects.</li>
+</ul>
+<h2 id="12-scope-and-what-stays-open">12. Scope and what stays open<a class="headerlink" href="#12-scope-and-what-stays-open" title="Permanent link">&para;</a></h2>
+<ul>
+<li>x86-64 ELF first; AArch64 comes with the same harness. The gate's RISC-V
+  and i386 rows have no runner (the plan in section 3 covers RISC-V; i386
+  needs the helper-process design that plan describes).</li>
+<li>The interpreter's block-level optimisations (<code>PreparedBlock</code> dead-value
+  elimination) are not checked by single-instruction runs; that is an
+  interpreter question, not a lift one.</li>
+<li>Decompiler output is unchanged by this PR.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
