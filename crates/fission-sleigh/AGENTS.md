@@ -69,7 +69,7 @@ crates/fission-sleigh/
 │               ├── context.rs # Instruction/context bits
 │               ├── strategy.rs # Compiled-table decode strategy (common spine only)
 │               ├── selection.rs # SLA decision traversal and terminal verification
-│               ├── walker.rs  # ParserWalker-style binding
+│               ├── walker/    # ParserWalker-style binding (drive, operands, context_pattern, export_handle, subtable, checks)
 │               ├── handles.rs # Fixed/exported handle materialization
 │               ├── token.rs   # SLA token field reads (canonical operand bit extraction)
 │               ├── display.rs # Display rendering
