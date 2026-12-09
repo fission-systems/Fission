@@ -43,11 +43,19 @@ MAX_COMMITS = 48
 def plan(commits: list[str], limit: int = MAX_COMMITS) -> list[str]:
     """`commits` oldest first, the good one first and the bad one last. At
     most `limit`, keeping both ends and spacing the rest evenly."""
+    if limit < 2:
+        raise ValueError("bisect limit must keep both endpoints")
     if len(commits) <= limit:
         return commits
     step = (len(commits) - 1) / (limit - 1)
     picked = sorted({round(i * step) for i in range(limit)})
     return [commits[i] for i in picked]
+
+
+def plan_probes(commits: list[str], limit: int = MAX_COMMITS) -> list[dict]:
+    """Keep positions in the full first-parent range, not the sample."""
+    positions = {commit: index for index, commit in enumerate(commits)}
+    return [{"index": positions[commit], "commit": commit} for commit in plan(commits, limit)]
 
 
 def first_bad(results: list[dict], probe: str, threshold: float = speed_compare.THRESHOLD) -> dict | None:
@@ -132,9 +140,12 @@ def verdict(args) -> int:
     else:
         previous = next(r for r in reversed(results) if r["index"] < bad["index"])
         sampled = bad["index"] - previous["index"] > 1
-        lines.append(f"**First regressing commit:** `{bad['commit']}`"
-                     + (f" (measured commits only: the range `{previous['commit'][:12]}..{bad['commit'][:12]}` "
-                        "was sampled, run the bisect again on it)" if sampled else ""))
+        if sampled:
+            lines.append(f"**First measured regressing commit:** `{bad['commit']}` "
+                         f"(the range `{previous['commit'][:12]}..{bad['commit'][:12]}` "
+                         "was sampled, run the bisect again on it)")
+        else:
+            lines.append(f"**First regressing commit:** `{bad['commit']}`")
     text = "\n".join(lines) + "\n"
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "bisect.md").write_text(text)
@@ -178,8 +189,7 @@ def main() -> int:
                                 check=True, capture_output=True, text=True).stdout.split()
         good = subprocess.run(["git", "rev-parse", args.good], check=True, capture_output=True,
                               text=True).stdout.strip()
-        commits = plan([good, *listed], args.max)
-        print(json.dumps([{"index": i, "commit": c} for i, c in enumerate(commits)]))
+        print(json.dumps(plan_probes([good, *listed], args.max)))
         return 0
     if args.command == "probe":
         if args.kind == "output" and not args.freshbench:
