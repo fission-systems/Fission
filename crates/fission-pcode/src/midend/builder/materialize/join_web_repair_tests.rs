@@ -1267,6 +1267,77 @@ fn a_conditional_copy_snapshot_that_reads_a_web_register_declines_the_rebuild() 
 }
 
 #[test]
+fn prepare_six_rejects_a_snapshot_reader_by_name_before_terminator_lowering() {
+    use crate::midend::builder::join_web::LAST_GUARD_STAGE;
+    use crate::midend::builder::{record_register_origin, take_register_origins};
+
+    let pcode = branch_block_reading_a_web_through_a_flag();
+    let options = options();
+
+    for (name, expected) in [("independent_condition", true), ("lr", false)] {
+        let previous_origins = take_register_origins();
+        let mut first = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+        let mut checkpoint = None;
+        first
+            .build_hir_pass_with_checkpoint("join_web", 0x1000, &mut checkpoint)
+            .expect("first pass");
+        let seed = first.join_web.repair.take().expect("repairable web");
+        let checkpoint = checkpoint.expect("prelude checkpoint");
+        take_register_origins();
+        for (name, &(offset, size)) in &checkpoint.origins {
+            record_register_origin(name, offset, size);
+        }
+        let mut fresh = checkpoint.builder;
+        fresh.join_web.seed = Some(std::rc::Rc::new(seed));
+        // Branch 7 has no operation touching lr. With no recorded origin
+        // for the hardware name, only reader_names can reject this condition.
+        assert!(!crate::midend::builder::snapshot_register_origins().contains_key("lr"));
+        fresh.insert_test_conditional_edge(7, var(name));
+        let _ = LAST_GUARD_STAGE.with(|slot| slot.borrow_mut().take());
+        let accepted = fresh.prepare_join_web_emission();
+        let stage = LAST_GUARD_STAGE.with(|slot| slot.borrow_mut().take());
+        take_register_origins();
+        for (name, (offset, size)) in previous_origins {
+            record_register_origin(&name, offset, size);
+        }
+        assert_eq!(accepted, expected, "snapshot {name}: {stage:?}");
+        assert_eq!(
+            stage.as_deref(),
+            if expected { None } else { Some("prepare#6") }
+        );
+    }
+}
+
+#[test]
+fn validation_requires_a_checked_snapshot_branch_even_when_the_body_is_clean() {
+    use crate::midend::builder::join_web::{LAST_GUARD_STAGE, PRE_PREPARE_HOOK};
+
+    let pcode = branch_block_reading_a_web_through_a_flag();
+    let (mut control, _) = rebuilt_builder(&pcode);
+    let (_, condition) = control
+        .lower_cbranch_condition_for_block(7)
+        .expect("branch condition");
+    PRE_PREPARE_HOOK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |builder| {
+            builder.insert_test_conditional_edge(7, condition.clone());
+        }));
+    });
+    let (mut fresh, seed) = rebuilt_builder(&pcode);
+    PRE_PREPARE_HOOK.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(fresh.validate_join_web_repair(&seed), Ok(()));
+    assert!(fresh.join_web.conditional_checked.remove(&7));
+    let _ = LAST_GUARD_STAGE.with(|slot| slot.borrow_mut().take());
+    assert_eq!(
+        fresh.validate_join_web_repair(&seed),
+        Err(JoinWebRepairFailure::Validation)
+    );
+    assert_eq!(
+        LAST_GUARD_STAGE.with(|slot| slot.borrow_mut().take()).as_deref(),
+        Some("validate#16")
+    );
+}
+
+#[test]
 fn a_snapshot_condition_equal_to_the_rebuilds_lowering_and_free_of_webs_keeps_the_repair() {
     // Negative control for the text rule: the prelude's text equals what the
     // rebuild lowers and the lowering reads no web, so the repair stands.
@@ -1312,7 +1383,8 @@ fn a_snapshot_block_that_touches_a_web_or_holds_a_leaf_declines_the_rebuild() {
             .join_web_repaired_count,
         0
     );
-    // Block 4 writes `lr` (a leaf): `holds_leaf`.
+    // Block 4 writes `lr` (a leaf): both holds_leaf and touches_web.
+    // This is not independent coverage of holds_leaf.
     assert_eq!(
         plant_snapshot(&pcode, var("c"), 4)
             .stats
