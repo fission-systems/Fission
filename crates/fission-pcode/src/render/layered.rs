@@ -972,6 +972,7 @@ fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> PreparedPri
     printable
         .locals
         .retain(|binding| !decls.contains_key(&binding.name));
+    give_fieldless_references_their_reads(&mut printable);
     let aggregate_typedefs = collect_referenced_aggregate_typedefs(&printable, decls.values());
     PreparedPrint {
         printable,
@@ -1702,6 +1703,9 @@ struct AggregateShapes {
     /// carrier may be an integer (`p = (long)q; r = (T *)p`), which has no
     /// shape of its own but still hands the pointer on.
     var_links: Vec<(String, String)>,
+    /// The members the body reads through each variable whose type recovered
+    /// no members (see `give_fieldless_references_their_reads`).
+    var_reads: BTreeMap<String, Members>,
 }
 
 type ShapeNode = (u32, AggregateShapeKey);
@@ -2926,16 +2930,87 @@ fn collect_field_access_into_aggregate(
     let Some((size, fields)) = aggregate else {
         return;
     };
+    if fields.is_empty()
+        && let HirExpr::Var(name) = base
+    {
+        keep_smaller_member(
+            aggs.var_reads.entry(name.clone()).or_default(),
+            offset,
+            (field_name.to_string(), field_ty.clone()),
+        );
+    }
     let shape = aggs.add_type(size, &fields);
     shape.read.insert((offset, field_name.to_string()));
     if matches!(base, HirExpr::Index { .. }) || fields.is_empty() {
         // An element read adds the member to the layout. So does a read
         // through a reference that recovered no members of its own: the read
-        // is all that says which layout it is.
-        shape
-            .accessed
-            .entry(offset)
-            .or_insert_with(|| (field_name.to_string(), field_ty.clone()));
+        // is all that says which layout it is. Two such reads of one offset
+        // by different names keep the smaller one, whichever came first.
+        keep_smaller_member(
+            &mut shape.accessed,
+            offset,
+            (field_name.to_string(), field_ty.clone()),
+        );
+    }
+}
+
+/// Put `member` at `offset` unless a member that orders before it is there:
+/// the choice between two members at one offset is a function of the members,
+/// not of the order they were met in.
+fn keep_smaller_member(members: &mut Members, offset: u32, member: (String, NirType)) {
+    let rank = |member: &(String, NirType)| (member.0.clone(), format!("{:?}", member.1));
+    match members.get(&offset) {
+        Some(held) if rank(held) <= rank(&member) => {}
+        _ => {
+            members.insert(offset, member);
+        }
+    }
+}
+
+/// A reference that recovered no members is the layout its reads say it is.
+///
+/// Field-less references of one size are one shape, so what two of them are
+/// read as at one offset (`p->count`, `q->flags`) could not both be declared:
+/// one member won, by statement order, and the other was read but declared in
+/// no type. A variable whose type recovered no members, and which the body
+/// reads members through, takes exactly those members as its own; the usual
+/// joining along value flow then decides, from the members, whether two such
+/// variables are one layout, and where they are not they print as two types.
+/// Types only: no expression, statement or effect changes.
+fn give_fieldless_references_their_reads(hir: &mut HirFunction) {
+    let mut aggs = AggregateShapes {
+        return_type: Some(hir.return_type.clone()),
+        ..AggregateShapes::default()
+    };
+    for binding in hir.params.iter().chain(hir.locals.iter()) {
+        aggs.var_types
+            .insert(binding.name.clone(), binding.ty.clone());
+    }
+    collect_aggregate_typedefs_from_stmts(&hir.body, &mut aggs);
+    for initializer in hir
+        .locals
+        .iter()
+        .filter_map(|local| local.initializer.as_ref())
+    {
+        collect_aggregate_typedefs_from_expr(initializer, &mut aggs);
+    }
+    for binding in hir.params.iter_mut().chain(hir.locals.iter_mut()) {
+        let Some(reads) = aggs.var_reads.get(&binding.name) else {
+            continue;
+        };
+        let aggregate = match &mut binding.ty {
+            NirType::Ptr(inner) => inner.as_mut(),
+            other => other,
+        };
+        if let NirType::Aggregate { fields, .. } = aggregate
+            && fields.is_empty()
+        {
+            fields.extend(reads.iter().map(|(offset, (name, ty))| StructField {
+                offset: *offset,
+                ty: ty.clone(),
+                name: name.clone(),
+            }));
+        }
     }
 }
 
@@ -5569,6 +5644,7 @@ mod global_decl_tests {
     #[test]
     fn fieldless_references_reading_different_members_keep_them_in_any_order() {
         let mut shapes = BTreeSet::new();
+        let mut undeclared = Vec::new();
         for params_swapped in [false, true] {
             for reads_swapped in [false, true] {
                 let rendered = render_hir_function_with_global_decls(
@@ -5589,10 +5665,12 @@ mod global_decl_tests {
                         .into_iter()
                         .find(|tag| rendered.contains(&format!("{tag} * {param}")))
                         .unwrap_or_else(|| panic!("no declaration of {param}: {rendered}"));
-                    assert!(
-                        define(tag).contains(&format!("uint {member};")),
-                        "{param}->{member} is read but {tag} does not declare it:\n{rendered}"
-                    );
+                    if !define(tag).contains(&format!("uint {member};")) {
+                        undeclared.push(format!(
+                            "params_swapped={params_swapped} reads_swapped={reads_swapped}: \
+                             {param}->{member} is read but {tag} does not declare it\n{rendered}"
+                        ));
+                    }
                     placed.push(format!("{param}: {tag}"));
                 }
                 assert!(!rendered.contains("undefined16"), "{rendered}");
@@ -5610,6 +5688,7 @@ mod global_decl_tests {
                 shapes.insert(lines);
             }
         }
+        assert!(undeclared.is_empty(), "{}", undeclared.join("\n"));
         assert_eq!(shapes.len(), 1, "{shapes:#?}");
     }
 
