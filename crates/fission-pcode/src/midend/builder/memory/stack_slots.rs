@@ -2247,6 +2247,7 @@ impl<'a> PreviewBuilder<'a> {
         index: usize,
         ty: NirType,
     ) -> (String, NirType) {
+        debug_assert!(index < crate::midend::abi::MAX_RECOVERED_STACK_PARAMS);
         let placeholder_ty = type_from_size(self.options.pointer_size, false);
         for slot in 0..=index {
             let slot_ty = if slot == index {
@@ -2306,7 +2307,9 @@ impl<'a> PreviewBuilder<'a> {
             return;
         };
         let min_stack_params = (purge as u64 / u64::from(pointer_size)) as usize;
-        if min_stack_params == 0 {
+        if min_stack_params == 0
+            || min_stack_params > crate::midend::abi::MAX_RECOVERED_STACK_PARAMS
+        {
             return;
         }
         let placeholder_ty = type_from_size(pointer_size, false);
@@ -2779,4 +2782,28 @@ fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<S
         return None;
     }
     String::from_utf16(&units).ok()
+}
+
+#[cfg(test)]
+mod incoming_stack_param_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn large_aligned_frame_access_does_not_allocate_formal_parameter_holes() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            calling_convention: CallingConvention::X86_32,
+            ..Default::default()
+        };
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.entry_frame_pointer_established = true;
+        let ty = type_from_size(4, false);
+        let offset = 0x1_0008;
+        let binding = builder.ensure_stack_slot_binding(StackBase::Rbp, offset, ty);
+        assert!(binding.is_some());
+        assert!(builder.params.is_empty());
+        assert!(builder.locals.contains_key(&offset));
+    }
 }
