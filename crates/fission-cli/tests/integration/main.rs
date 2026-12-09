@@ -59,6 +59,27 @@ mod verify_assurance_cli;
 mod verify_embed_parity_cli;
 mod work_budget_cli;
 
+/// Compare diagnostic wording without depending on miette's terminal wrapping.
+fn diagnostic_words(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .split_whitespace()
+        .filter(|word| *word != "│")
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn diagnostic_words_ignore_miette_line_wraps() {
+    let wrapped = "  × the trace was recorded for another\n  │ image: /var/folders/long/path";
+    assert!(!wrapped.contains("another image"));
+    assert!(diagnostic_words(wrapped.as_bytes()).contains("another image"));
+    let wrapped = "  × unsupported machine\n  │ for ELF: 0xffff";
+    assert!(diagnostic_words(wrapped.as_bytes()).contains("unsupported machine for ELF"));
+    assert!(
+        !diagnostic_words(b"unsupported machine for PE").contains("unsupported machine for ELF")
+    );
+}
+
 #[test]
 fn every_file_is_a_module() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
