@@ -2,7 +2,7 @@
 //!
 //! Values are raw bits, not host floating-point values. The caller must supply
 //! an independently known prototype; this module does not infer one from a
-//! decompiled tree. General nonhomogeneous aggregates and x87 arithmetic remain unmodeled. Fixed-prototype
+//! decompiled tree. Large/indirect composites and non-AAPCS64 record classification remain unmodeled. Fixed-prototype
 //! SysV AMD64 additionally accepts 256/512-bit raw vectors and x87 extended values.
 
 use super::CallingConvention;
@@ -59,6 +59,115 @@ impl HomogeneousAggregate {
     }
 }
 
+/// Trusted, flattened record leaf with its byte offset. Nested records
+/// can be flattened by the metadata owner before classification. This API
+/// accepts ordinary nonoverlapping, naturally aligned fields, not unions,
+/// bitfields, flexible arrays, packed or nontrivial C++ records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AggregateField {
+    pub offset: usize,
+    pub ty: AbiType,
+}
+
+/// Small nonhomogeneous AAPCS64 composite passed by value in GPRs or memory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SmallComposite {
+    size: u8,
+    alignment: u8,
+}
+
+impl SmallComposite {
+    pub const fn size(self) -> usize {
+        self.size as usize
+    }
+    pub const fn alignment(self) -> usize {
+        self.alignment as usize
+    }
+    pub fn register_count(self) -> usize {
+        self.size().div_ceil(8)
+    }
+}
+
+/// Classify a trusted naturally aligned, flattened record layout according
+/// to the ELF AAPCS64 HFA/HVA and small composite rules. Refuse layouts
+/// whose field kind or alignment is ambiguous, and larger nonhomogeneous
+/// composites requiring caller allocation / indirect return.
+pub fn classify_aapcs64_record(
+    size: usize,
+    alignment: usize,
+    fields: &[AggregateField],
+) -> Option<AbiType> {
+    if fields.is_empty()
+        || size == 0
+        || !matches!(alignment, 1 | 2 | 4 | 8 | 16)
+        || size % alignment != 0
+    {
+        return None;
+    }
+    let mut end = 0usize;
+    let mut max_alignment = 1;
+    let mut homogeneous = true;
+    let first = fields[0].ty;
+    for field in fields {
+        let bytes = match field.ty {
+            AbiType::I8
+            | AbiType::I16
+            | AbiType::I32
+            | AbiType::I64
+            | AbiType::F32
+            | AbiType::F64
+            | AbiType::Vector64
+            | AbiType::Vector128 => field.ty.bytes(),
+            _ => return None,
+        };
+        if field.offset < end || field.offset % bytes != 0 {
+            return None;
+        }
+        end = field.offset.checked_add(bytes)?;
+        if end > size {
+            return None;
+        }
+        max_alignment = max_alignment.max(bytes);
+        homogeneous &= field.ty == first;
+    }
+    if alignment != max_alignment || end.next_multiple_of(alignment) != size {
+        return None;
+    }
+    let member = match first {
+        AbiType::F32 => Some(HomogeneousMember::F32),
+        AbiType::F64 => Some(HomogeneousMember::F64),
+        AbiType::Vector64 => Some(HomogeneousMember::Vector64),
+        AbiType::Vector128 => Some(HomogeneousMember::Vector128),
+        _ => None,
+    };
+    if homogeneous
+        && fields.len() <= 4
+        && let Some(member) = member
+    {
+        // Do not silently downgrade a potential HFA with unmodeled padding
+        // or over-alignment into the integer bank.
+        if fields
+            .iter()
+            .enumerate()
+            .any(|(i, f)| f.offset != i * first.bytes())
+            || size != first.bytes() * fields.len()
+        {
+            return None;
+        }
+        return Some(AbiType::Homogeneous(HomogeneousAggregate::new(
+            member,
+            fields.len() as u8,
+        )?));
+    }
+    if size > 16 {
+        return None;
+    }
+    Some(AbiType::Composite(SmallComposite {
+        size: size as u8,
+        alignment: alignment as u8,
+    }))
+}
+
 /// The supported fundamental types; vector widths are storage widths, not
 /// lane types. Integer values use their low bits, independent of signedness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +185,7 @@ pub enum AbiType {
     /// 80-bit x87 extended precision payload, not the 16-byte C object slot.
     X87Extended,
     Homogeneous(HomogeneousAggregate),
+    Composite(SmallComposite),
 }
 
 impl AbiType {
@@ -90,11 +200,15 @@ impl AbiType {
             Self::Vector512 => 64,
             Self::X87Extended => 10,
             Self::Homogeneous(agg) => agg.member_bytes() * agg.count(),
+            Self::Composite(agg) => agg.size(),
         }
     }
 
     pub const fn fits_scalar_carrier(self) -> bool {
-        !matches!(self, Self::Homogeneous(_) | Self::X87Extended) && self.bytes() <= 16
+        !matches!(
+            self,
+            Self::Homogeneous(_) | Self::Composite(_) | Self::X87Extended
+        ) && self.bytes() <= 16
     }
 
     fn uses_vector_register(self, abi: TypedAbi) -> bool {
@@ -157,6 +271,11 @@ pub enum ArgumentLocation {
     Direct(AbiLocation),
     /// AAPCS64 HFA/HVA: one member in each consecutive V register.
     HomogeneousRegisters {
+        first: u8,
+        count: u8,
+    },
+    /// AAPCS64 nonhomogeneous small composite in contiguous X registers.
+    CompositeRegisters {
         first: u8,
         count: u8,
     },
@@ -282,7 +401,7 @@ impl TypedAbi {
         let entry_bias = if self == Self::Aapcs64 { 0 } else { 8 };
         let mut stack = cc.stack_arg_offset(0);
         let mut alignment = 16;
-        let mut int_index = 0;
+        let mut int_index = 0usize;
         let mut fp_index = 0;
         let mut direct = Vec::with_capacity(types.len());
 
@@ -303,6 +422,26 @@ impl TypedAbi {
                     stack = align_offset(stack, agg.member_bytes().max(8) as u64, entry_bias);
                     direct.push(ArgumentLocation::Direct(AbiLocation::Stack(stack)));
                     stack += (ty.bytes() as u64).next_multiple_of(8);
+                }
+                continue;
+            }
+            if let AbiType::Composite(agg) = ty {
+                debug_assert_eq!(self, Self::Aapcs64);
+                if agg.alignment() == 16 {
+                    int_index = int_index.next_multiple_of(2);
+                }
+                let count = agg.register_count();
+                if int_index + count <= gprs.len() {
+                    direct.push(ArgumentLocation::CompositeRegisters {
+                        first: int_index as u8,
+                        count: count as u8,
+                    });
+                    int_index += count;
+                } else {
+                    int_index = gprs.len();
+                    stack = align_offset(stack, agg.alignment().max(8) as u64, entry_bias);
+                    direct.push(ArgumentLocation::Direct(AbiLocation::Stack(stack)));
+                    stack += (agg.size() as u64).next_multiple_of(8);
                 }
                 continue;
             }
@@ -452,6 +591,44 @@ mod tests {
 
     fn stack(offset: u64) -> ArgumentLocation {
         ArgumentLocation::Direct(AbiLocation::Stack(offset))
+    }
+
+    #[test]
+    fn classify_small_records_and_keep_gpr_and_fp_banks_independent() {
+        use AbiType::*;
+        let record = |size, alignment, members: &[(usize, AbiType)]| {
+            classify_aapcs64_record(
+                size,
+                alignment,
+                &members
+                    .iter()
+                    .map(|&(offset, ty)| AggregateField { offset, ty })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let hfa = record(16, 8, &[(0, F64), (8, F64)]).unwrap();
+        assert!(matches!(hfa, Homogeneous(_)));
+        let mixed = record(16, 8, &[(0, F64), (8, I32)]).unwrap();
+        assert!(matches!(mixed, Composite(_)));
+        assert!(record(8, 4, &[(0, F32), (2, I32)]).is_none());
+        assert!(record(24, 8, &[(0, F64), (8, I64), (16, I64)]).is_none());
+        let t = [F32, I64, mixed, hfa, I32];
+        let plan = TypedAbi::Aapcs64.layout(&Aarch64Cc, &t);
+        assert_eq!(
+            plan.arguments,
+            [
+                reg("q0"),
+                reg("x0"),
+                ArgumentLocation::CompositeRegisters { first: 1, count: 2 },
+                ArgumentLocation::HomogeneousRegisters { first: 1, count: 2 },
+                reg("x3")
+            ]
+        );
+        let mut exhausted = vec![I64; 7];
+        exhausted.extend([mixed, I32, F64]);
+        let plan = TypedAbi::Aapcs64.layout(&Aarch64Cc, &exhausted);
+        assert_eq!(&plan.arguments[7..], &[stack(0), stack(16), reg("q0")]);
+        assert_eq!(plan.stack_bytes, 24);
     }
 
     #[test]
