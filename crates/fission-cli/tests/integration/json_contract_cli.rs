@@ -308,12 +308,80 @@ fn drop_a_pinned_key(pinned: &Value, value: &mut Value) -> Option<String> {
     remove(value, &path).then(|| path.join("/"))
 }
 
+/// The external FID bundle is optional. Omit only the count expectation
+/// when the output explicitly reports no bundle and the count is absent.
+/// Keep the pinned field intact on disk and check all other keys.
+fn skip_unavailable_fid_count(name: &str, output: &Value, pinned_shape: &mut Value) -> bool {
+    let resources = &output["identity"]["resources"];
+    if name != "info_identity"
+        || resources["fid_present"] != false
+        || resources.get("fid_bf_count").is_some()
+    {
+        return false;
+    }
+    let fields = pinned_shape
+        .pointer_mut("/object/identity/object/resources/object")
+        .and_then(Value::as_object_mut)
+        .expect("info_identity pins resource fields");
+    assert!(
+        fields.remove("fid_bf_count").is_some(),
+        "FID count must stay pinned"
+    );
+    eprintln!(
+        "info_identity: FID bundle not installed; checking every pinned field except fid_bf_count"
+    );
+    true
+}
+
+#[test]
+fn missing_fid_bundle_relaxes_only_the_unavailable_count() {
+    let complete = json!({"identity":{"resources":{"fid_present":true,"fid_bf_count":3,"patterns_present":true}}});
+    let pinned = shape(&complete);
+    let absent = json!({"identity":{"resources":{"fid_present":false,"patterns_present":true}}});
+    let mut adjusted = pinned.clone();
+    assert!(skip_unavailable_fid_count(
+        "info_identity",
+        &absent,
+        &mut adjusted
+    ));
+    let mut broken = Vec::new();
+    violations(&adjusted, &shape(&absent), "", &mut broken);
+    assert!(broken.is_empty(), "{broken:?}");
+    let mut damaged = absent.clone();
+    damaged["identity"]["resources"]
+        .as_object_mut()
+        .unwrap()
+        .remove("patterns_present");
+    violations(&adjusted, &shape(&damaged), "", &mut broken);
+    assert!(
+        broken
+            .iter()
+            .any(|v| v.ends_with("/patterns_present: removed"))
+    );
+
+    let mut missing_with_bundle = absent.clone();
+    missing_with_bundle["identity"]["resources"]["fid_present"] = json!(true);
+    let mut adjusted = pinned.clone();
+    assert!(!skip_unavailable_fid_count(
+        "info_identity",
+        &missing_with_bundle,
+        &mut adjusted
+    ));
+    let mut broken = Vec::new();
+    violations(&adjusted, &shape(&missing_with_bundle), "", &mut broken);
+    assert!(broken.iter().any(|v| v.ends_with("/fid_bf_count: removed")));
+}
+
 fn check_contract(name: &str, args: &[String]) {
     let output = run_json(args);
     let actual = shape(&output);
     let file = contracts_dir().join(format!("{name}.json"));
 
     if std::env::var_os("FISSION_UPDATE_JSON_CONTRACTS").is_some() {
+        assert!(
+            name != "info_identity" || output["identity"]["resources"]["fid_bf_count"].is_number(),
+            "install the FID bundle before regenerating info_identity's pinned shape"
+        );
         std::fs::create_dir_all(contracts_dir()).unwrap();
         // Scratch paths change with every run; the command is for readers.
         let tmp = std::env::temp_dir().to_string_lossy().into_owned();
@@ -323,7 +391,7 @@ fn check_contract(name: &str, args: &[String]) {
         return;
     }
 
-    let pinned: Value =
+    let mut pinned: Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap_or_else(|_| {
             panic!(
                 "no pinned shape at {}; generate it with FISSION_UPDATE_JSON_CONTRACTS=1",
@@ -331,6 +399,7 @@ fn check_contract(name: &str, args: &[String]) {
             )
         }))
         .expect("pinned shape is JSON");
+    skip_unavailable_fid_count(name, &output, &mut pinned["shape"]);
     let pinned_shape = &pinned["shape"];
 
     let mut broken = Vec::new();
