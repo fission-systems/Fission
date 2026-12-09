@@ -184,8 +184,9 @@ within the budgets and failure classes below.
   After `RATE_LIMITED` or `PROVIDER_UNAVAILABLE` the issue gets `agent:deferred`
   with a comment (reason and time); the scheduler removes it after 6 hours. Any
   other failed draft gets `agent:blocked`, so it is not retried until a human
-  removes the label. Run `python3 scripts/check/sync_github_labels.py --apply`
-  once so the labels exist.
+  removes the label. Both jobs create their label first (`gh label create
+  --force`, values from `.github/labels.json`): a missing label used to fail
+  the step, so one issue was retried on every run.
 - Duplicate guard: before drafting, and again before opening the PR, the
   workflow does nothing if an open PR labelled `agent:free-draft` says
   `Fixes #<issue>` or an open PR comes from a branch `agent-free/issue-<issue>-*`.
