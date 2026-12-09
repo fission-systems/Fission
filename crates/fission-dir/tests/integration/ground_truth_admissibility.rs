@@ -2402,3 +2402,59 @@ fn a_machine_only_read_of_seeded_bss_is_synthetic() {
     );
     assert!(!report.synthetic_divergences().is_empty());
 }
+
+#[test]
+fn typed_machine_call_observes_scalar_fp_and_full_simd_return() {
+    use fission_dir::TypedCallOutcome;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+
+    // addsd xmm0,xmm1; ret
+    let fp = build_x86_64_elf("typed_addsd", &[0xf2, 0x0f, 0x58, 0xc1, 0xc3]);
+    let mut harness = EmulatorHarness::build(&fp.path, Some(128)).expect("harness");
+    let value = |ty, bits| AbiValue::new(ty, bits).unwrap();
+    let args = [
+        value(AbiType::F64, 2.0f64.to_bits().into()),
+        value(AbiType::F64, 3.5f64.to_bits().into()),
+    ];
+    assert!(matches!(
+        harness.call_typed(TEST_CODE_VADDR, &args, Some(AbiType::F64)).unwrap(),
+        TypedCallOutcome::Returned(Some(v)) if v == value(AbiType::F64, 5.5f64.to_bits().into())
+    ));
+
+    // pxor xmm0,xmm1; ret. Both high and low halves must be observed.
+    let simd = build_x86_64_elf("typed_pxor", &[0x66, 0x0f, 0xef, 0xc1, 0xc3]);
+    let mut harness = EmulatorHarness::build(&simd.path, Some(128)).expect("harness");
+    let lhs = 0x1234_5678_90ab_cdef_0123_4567_89ab_cdef;
+    let rhs = 0xaaaa_bbbb_cccc_dddd_ffff_eeee_dddd_cccc;
+    for rhs in [rhs, !rhs] {
+        let args = [
+            value(AbiType::Vector128, lhs),
+            value(AbiType::Vector128, rhs),
+        ];
+        let expected = lhs ^ rhs;
+        assert!(matches!(
+            harness.call_typed(TEST_CODE_VADDR, &args, Some(AbiType::Vector128)).unwrap(),
+            TypedCallOutcome::Returned(Some(v)) if v == value(AbiType::Vector128, expected)
+        ));
+    }
+}
+
+#[test]
+fn typed_machine_call_places_the_ninth_float_on_the_stack() {
+    use fission_dir::TypedCallOutcome;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+
+    // movsd xmm0,[rsp+8]; ret. The ninth double crosses the register/stack boundary.
+    let elf = build_x86_64_elf(
+        "typed_fp_spill",
+        &[0xf2, 0x0f, 0x10, 0x44, 0x24, 0x08, 0xc3],
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let args: Vec<_> = (0..9)
+        .map(|n| AbiValue::new(AbiType::F64, (n as f64).to_bits().into()).unwrap())
+        .collect();
+    assert!(matches!(
+        harness.call_typed(TEST_CODE_VADDR, &args, Some(AbiType::F64)).unwrap(),
+        TypedCallOutcome::Returned(Some(v)) if v == args[8]
+    ));
+}
