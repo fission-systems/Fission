@@ -2523,3 +2523,32 @@ fn typed_call_rejects_unanswered_guest_operations_without_poisoning_later_calls(
         TypedCallOutcome::Returned(Some(value)) if value == arg
     ));
 }
+
+#[test]
+fn sysv_wide_vector_call_observes_every_return_byte() {
+    use fission_dir::TypedByteCallOutcome;
+    use fission_emulator::arch::typed_abi::{AbiBytes, AbiType};
+
+    for (name, ty, code) in [
+        (
+            "ymm_abi",
+            AbiType::Vector256,
+            &[0xc5, 0xfd, 0x6f, 0xc1, 0xc3][..],
+        ),
+        (
+            "zmm_abi",
+            AbiType::Vector512,
+            &[0x62, 0xf1, 0xfd, 0x48, 0x6f, 0xc1, 0xc3][..],
+        ),
+    ] {
+        // vmovdqa ymm0,ymm1 / vmovdqa64 zmm0,zmm1; ret
+        let elf = build_x86_64_elf(name, code);
+        let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+        let a = AbiBytes::new(ty, vec![0x7b; ty.bytes()]).unwrap();
+        let b = AbiBytes::new(ty, (0..ty.bytes()).map(|i| (i as u8) ^ 0x9f).collect()).unwrap();
+        assert!(matches!(
+            harness.call_typed_bytes(TEST_CODE_VADDR, &[a,b.clone()], Some(ty)).unwrap(),
+            TypedByteCallOutcome::Returned(Some(value)) if value == b
+        ));
+    }
+}
