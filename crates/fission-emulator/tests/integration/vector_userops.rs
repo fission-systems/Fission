@@ -714,3 +714,59 @@ fn aarch64_remaining_curated_neon_userops_match_golden_results() {
         assert_eq!(q0, expected[idx], "{name}: Q0 (golden)");
     }
 }
+
+#[test]
+fn evex_integer_compare_writes_mask_bits_and_clears_inactive_bits() {
+    // vpcmpeqb k1{k2}, zmm0, zmm1
+    let mut emu = x64_machine(&[0x62, 0xf1, 0x7d, 0x4a, 0x74, 0xc9], 1);
+    let mut b = [1u8; 64];
+    b[0] = 0;
+    b[33] = 0;
+    b[63] = 0;
+    write_reg_bytes(&mut emu, "ZMM0", &[0; 64]);
+    write_reg_bytes(&mut emu, "ZMM1", &b);
+    write_reg_bytes(&mut emu, "K1", &u64::MAX.to_le_bytes());
+    write_reg_bytes(&mut emu, "K2", &(!1u64).to_le_bytes());
+    let _ = emu.run();
+    assert!(emu.metrics.unhandled_userops.is_empty());
+    assert_eq!(
+        u64::from_le_bytes(read_reg_bytes(&mut emu, "K1", 8).try_into().unwrap()),
+        (1u64 << 33) | (1u64 << 63)
+    );
+
+    // vpcmpgtq k1, ymm0, ymm1: no writemask, signed lanes.
+    let mut emu = x64_machine(&[0x62, 0xf2, 0xfd, 0x28, 0x37, 0xc9], 1);
+    let a: Vec<u8> = [-1i64, 5, i64::MIN, 1]
+        .into_iter()
+        .flat_map(i64::to_le_bytes)
+        .collect();
+    let b: Vec<u8> = [0i64, 4, i64::MAX, 1]
+        .into_iter()
+        .flat_map(i64::to_le_bytes)
+        .collect();
+    write_reg_bytes(&mut emu, "YMM0", &a);
+    write_reg_bytes(&mut emu, "YMM1", &b);
+    write_reg_bytes(&mut emu, "K1", &u64::MAX.to_le_bytes());
+    let _ = emu.run();
+    assert!(emu.metrics.unhandled_userops.is_empty());
+    assert_eq!(
+        u64::from_le_bytes(read_reg_bytes(&mut emu, "K1", 8).try_into().unwrap()),
+        2
+    );
+
+    // vpcmpub k1{k2}, zmm0, zmm1, 1: unsigned less-than.
+    let mut emu = x64_machine(&[0x62, 0xf3, 0x7d, 0x4a, 0x3e, 0xc9, 1], 1);
+    let mut a = [0xff; 64];
+    a[8] = 0;
+    a[62] = 0;
+    write_reg_bytes(&mut emu, "ZMM0", &a);
+    write_reg_bytes(&mut emu, "ZMM1", &[1; 64]);
+    write_reg_bytes(&mut emu, "K1", &u64::MAX.to_le_bytes());
+    write_reg_bytes(&mut emu, "K2", &(!(1u64 << 8)).to_le_bytes());
+    let _ = emu.run();
+    assert!(emu.metrics.unhandled_userops.is_empty());
+    assert_eq!(
+        u64::from_le_bytes(read_reg_bytes(&mut emu, "K1", 8).try_into().unwrap()),
+        1u64 << 62
+    );
+}
