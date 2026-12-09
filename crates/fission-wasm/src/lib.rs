@@ -24,6 +24,11 @@
 //! `fission_response_len`. [`handle`] is the same entry point for Rust
 //! callers and native tests.
 
+// init() sets process environment variables and relies on a single-threaded
+// WASI module. Do not silently build an atomics-enabled variant.
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+compile_error!("fission-wasm requires a single-threaded wasm32 target");
+
 use std::cell::RefCell;
 use std::sync::{Arc, Once};
 
@@ -71,14 +76,10 @@ pub fn init() {
             ("FISSION_SLEIGH_CACHE_DIR", format!("{CACHE_ROOT}/sleigh")),
             ("XDG_CACHE_HOME", format!("{CACHE_ROOT}/xdg")),
         ];
-        #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
-        compile_error!(
-            "fission-wasm::init calls std::env::set_var assuming a single-threaded wasm32 module"
-        );
         for (name, value) in vars {
             // SAFETY: called once, before this module reads any variable and
             // before anything it runs could start a thread (a wasm32-wasip1
-            // module has one thread; guarded above against wasm32+atomics).
+            // module has one thread).
             unsafe { std::env::set_var(name, value) };
         }
     });

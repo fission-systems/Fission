@@ -76,7 +76,7 @@ The first line of every ported file names its kuna source. The full mapping:
 | `src/compiler/local_collisions.rs` | `kuna-slacomp/src/local_collisions.rs` |
 | `src/compiler/pcodecompile_actions.rs` | `kuna-slacomp/src/pcodecompile_actions.rs` |
 | `src/compiler/slacompmain.rs` | `kuna-slacomp/src/slacompmain.rs` |
-| `src/compiler/slgh_compile.rs` | `kuna-slacomp/src/slgh_compile.rs` |
+| `src/compiler/slgh_compile/` (split into one file per concern) | `kuna-slacomp/src/slgh_compile.rs` |
 | `src/compiler/slghparse.rs` | `kuna-slacomp/src/slghparse.rs` |
 | `src/compiler/slghscan.rs` | `kuna-slacomp/src/slghscan.rs` |
 | `src/num/opcodes.rs` | `kuna-num/src/opcodes.rs` |
@@ -101,7 +101,7 @@ Files new in Fission: `lib.rs`, the `mod.rs` files, `src/sleigh/fdlibm_log.rs`,
 `src/base/deflate.rs` (it replaces kuna-base's `compression.rs`, which
 compressed through `flate2`) and `tests/compiled_parity.rs`.
 `SleighCompile::compile_to_bytes`, `compile_to_stream` and `set_base_dir` were
-added to the ported `slgh_compile.rs`, and `encode_to_stream_bytes` to `encode.rs`.
+added to the ported `slgh_compile` (now `slgh_compile/entry.rs`), and `encode_to_stream_bytes` to `encode.rs`.
 
 ## Where it deliberately differs from the C++ compiler
 
