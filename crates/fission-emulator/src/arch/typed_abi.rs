@@ -2,7 +2,7 @@
 //!
 //! Values are raw bits, not host floating-point values. The caller must supply
 //! an independently known prototype; this module does not infer one from a
-//! decompiled tree. Aggregates and x87 remain unmodeled. Fixed-prototype
+//! decompiled tree. General nonhomogeneous aggregates and x87 remain unmodeled. Fixed-prototype
 //! SysV AMD64 additionally accepts 256/512-bit raw vector arguments.
 
 use super::CallingConvention;
@@ -12,6 +12,51 @@ pub enum TypedAbi {
     SysV64,
     Aapcs64,
     Win64,
+}
+
+/// Fundamental homogeneous aggregate member classes in ELF AAPCS64.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HomogeneousMember {
+    F32,
+    F64,
+    Vector64,
+    Vector128,
+}
+
+impl HomogeneousMember {
+    pub const fn abi_type(self) -> AbiType {
+        match self {
+            Self::F32 => AbiType::F32,
+            Self::F64 => AbiType::F64,
+            Self::Vector64 => AbiType::Vector64,
+            Self::Vector128 => AbiType::Vector128,
+        }
+    }
+}
+
+/// A trusted, naturally aligned homogeneous aggregate with one to four
+/// tightly packed members. This is a classification result, NOT a record
+/// layout classifier. Mixed members, padding and over-alignment must be
+/// handled by a future general aggregate classifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HomogeneousAggregate {
+    member: HomogeneousMember,
+    count: u8,
+}
+
+impl HomogeneousAggregate {
+    pub fn new(member: HomogeneousMember, count: u8) -> Option<Self> {
+        (1..=4).contains(&count).then_some(Self { member, count })
+    }
+    pub const fn member(self) -> HomogeneousMember {
+        self.member
+    }
+    pub const fn count(self) -> usize {
+        self.count as usize
+    }
+    pub const fn member_bytes(self) -> usize {
+        self.member.abi_type().bytes()
+    }
 }
 
 /// The supported fundamental types; vector widths are storage widths, not
@@ -28,6 +73,7 @@ pub enum AbiType {
     Vector128,
     Vector256,
     Vector512,
+    Homogeneous(HomogeneousAggregate),
 }
 
 impl AbiType {
@@ -40,7 +86,12 @@ impl AbiType {
             Self::Vector128 => 16,
             Self::Vector256 => 32,
             Self::Vector512 => 64,
+            Self::Homogeneous(agg) => agg.member_bytes() * agg.count(),
         }
+    }
+
+    pub const fn fits_scalar_carrier(self) -> bool {
+        !matches!(self, Self::Homogeneous(_)) && self.bytes() <= 16
     }
 
     fn uses_vector_register(self, abi: TypedAbi) -> bool {
@@ -63,7 +114,7 @@ pub struct AbiValue {
 impl AbiValue {
     pub fn new(ty: AbiType, bits: u128) -> Option<Self> {
         let width = ty.bytes() * 8;
-        if width > 128 || (width < 128 && bits >> width != 0) {
+        if !ty.fits_scalar_carrier() || (width < 128 && bits >> width != 0) {
             return None;
         }
         Some(Self { ty, bits })
@@ -101,6 +152,11 @@ pub enum AbiLocation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgumentLocation {
     Direct(AbiLocation),
+    /// AAPCS64 HFA/HVA: one member in each consecutive V register.
+    HomogeneousRegisters {
+        first: u8,
+        count: u8,
+    },
     /// Win64 __m128: the argument slot contains a pointer to a caller-owned,
     /// 16-byte aligned copy, not the vector itself.
     Indirect {
@@ -167,7 +223,7 @@ const YMM: &[&str] = &[
 const ZMM: &[&str] = &[
     "zmm0", "zmm1", "zmm2", "zmm3", "zmm4", "zmm5", "zmm6", "zmm7",
 ];
-const Q: &[&str] = &["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7"];
+pub(crate) const Q: &[&str] = &["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7"];
 
 // Align the absolute address, not the offset: SysV entry RSP is 8 mod 16.
 fn align_offset(offset: u64, alignment: u64, entry_bias: u64) -> u64 {
@@ -228,6 +284,25 @@ impl TypedAbi {
         let mut direct = Vec::with_capacity(types.len());
 
         for (position, &ty) in types.iter().enumerate() {
+            if let AbiType::Homogeneous(agg) = ty {
+                // Only the AAPCS64 byte API admits this classification.
+                debug_assert_eq!(self, Self::Aapcs64);
+                if fp_index + agg.count() <= Q.len() {
+                    direct.push(ArgumentLocation::HomogeneousRegisters {
+                        first: fp_index as u8,
+                        count: agg.count,
+                    });
+                    fp_index += agg.count();
+                } else {
+                    // C.3: abandon the remaining vector registers. C.4:
+                    // round NSAA up to 8 or 16 as required by alignment.
+                    fp_index = Q.len();
+                    stack = align_offset(stack, agg.member_bytes().max(8) as u64, entry_bias);
+                    direct.push(ArgumentLocation::Direct(AbiLocation::Stack(stack)));
+                    stack += (ty.bytes() as u64).next_multiple_of(8);
+                }
+                continue;
+            }
             let indirect = self == Self::Win64 && ty == AbiType::Vector128;
             let fp = !indirect && ty.uses_vector_register(self);
             let bank = if fp { self.vector_registers(ty) } else { gprs };
@@ -260,24 +335,31 @@ impl TypedAbi {
                 stack += size.max(8);
                 AbiLocation::Stack(offset)
             };
-            direct.push((location, indirect));
+            direct.push(if indirect {
+                ArgumentLocation::Indirect {
+                    pointer: location,
+                    copy_offset: 0,
+                }
+            } else {
+                ArgumentLocation::Direct(location)
+            });
         }
 
         // Copies live after every ordinary overflow slot, so they do not
         // change the offsets of later (possibly stack-passed) arguments.
         let arguments = direct
             .into_iter()
-            .map(|(location, indirect)| {
-                if indirect {
+            .map(|location| {
+                if let ArgumentLocation::Indirect { pointer, .. } = location {
                     stack = align_offset(stack, 16, entry_bias);
                     let copy_offset = stack;
                     stack += 16;
                     ArgumentLocation::Indirect {
-                        pointer: location,
+                        pointer,
                         copy_offset,
                     }
                 } else {
-                    ArgumentLocation::Direct(location)
+                    location
                 }
             })
             .collect();
@@ -297,7 +379,7 @@ impl TypedAbi {
         types: &[AbiType],
         fixed_count: usize,
     ) -> Option<VariadicCallLayout> {
-        if types.iter().any(|ty| ty.bytes() > 16) {
+        if types.iter().any(|ty| !ty.fits_scalar_carrier()) {
             return None;
         }
         let tail = types.get(fixed_count..)?;
@@ -549,6 +631,36 @@ mod tests {
                 .variadic_layout(&SysV64Cc, &[Vector256], 1)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn homogeneous_aggregate_registers_are_atomic_and_spills_exhaust_vector_bank() {
+        use AbiType::*;
+        let hfa = Homogeneous(HomogeneousAggregate::new(HomogeneousMember::F32, 3).unwrap());
+        let hva = Homogeneous(HomogeneousAggregate::new(HomogeneousMember::Vector128, 2).unwrap());
+        let layout = TypedAbi::Aapcs64.layout(&Aarch64Cc, &[I64, F64, hfa, hva, F32]);
+        assert_eq!(
+            layout.arguments,
+            [
+                reg("x0"),
+                reg("q0"),
+                ArgumentLocation::HomogeneousRegisters { first: 1, count: 3 },
+                ArgumentLocation::HomogeneousRegisters { first: 4, count: 2 },
+                reg("q6")
+            ]
+        );
+        let mut types = vec![F64; 6];
+        types.extend([hfa, F32, I64, hva]);
+        let layout = TypedAbi::Aapcs64.layout(&Aarch64Cc, &types);
+        assert_eq!(
+            &layout.arguments[6..],
+            &[stack(0), stack(16), reg("x0"), stack(32)]
+        );
+        assert_eq!(layout.stack_bytes, 64);
+        assert_eq!(layout.entry_sp_alignment, 16);
+        assert!(HomogeneousAggregate::new(HomogeneousMember::F64, 0).is_none());
+        assert!(HomogeneousAggregate::new(HomogeneousMember::Vector128, 5).is_none());
+        assert!(AbiValue::new(hfa, 0).is_none());
     }
 
     #[test]
