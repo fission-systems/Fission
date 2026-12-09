@@ -138,10 +138,10 @@ impl<'a> PreviewBuilder<'a> {
     /// (see `rhs_is_load_derived_by_definition`).
     pub(super) fn record_load_derived_definition(
         &mut self,
-        site: (usize, usize),
+        site: Option<(usize, usize)>,
         rhs: &PreHirExpr,
     ) {
-        let Some(site) = Self::ssa_op_site(site) else {
+        let Some(site) = site.and_then(Self::ssa_op_site) else {
             return;
         };
         let derived = self.rhs_is_load_derived_by_definition(site, rhs);
@@ -210,8 +210,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// A definition that went through the role check is as recorded. One that
-    /// did not (inlined into its readers, or not lowered yet) contributes
-    /// what its own inputs contribute.
+    /// did not (inlined into its readers, or not lowered yet) is a load-derived
+    /// value if it is a `Load`, and otherwise contributes what its own inputs
+    /// contribute.
     fn ssa_value_load_derived(&self, id: SsaValueId, visited: &mut HashSet<SsaValueId>) -> bool {
         if !visited.insert(id) {
             return false;
@@ -236,6 +237,16 @@ impl<'a> PreviewBuilder<'a> {
                     true
                 } else if self.load_role_evaluated_defs.contains(&site) {
                     false
+                } else if self
+                    .pcode
+                    .blocks
+                    .get(site.block as usize)
+                    .and_then(|block| block.ops.get(site.op as usize))
+                    .is_none_or(|op| op.opcode == PcodeOpcode::Load)
+                {
+                    // Not seen by the role check (SSA-emitted, inlined, not
+                    // lowered yet, or lowered in a fork): a load is a load.
+                    true
                 } else {
                     self.definition_inputs_load_derived(site, visited)
                         .unwrap_or(false)
@@ -260,16 +271,20 @@ impl<'a> PreviewBuilder<'a> {
     /// such a definition: the loop header reads it as an address through a
     /// phi, and the preheader's load that shares its name is not an input.
     /// Anything the SSA facts cannot resolve keeps the name-based verdict.
-    pub(crate) fn materialized_lhs_conflicts_with_load_address_role(
+    ///
+    /// `site` is the definition's (block, op) position; with no known position
+    /// there is no exemption.
+    pub(in crate::midend) fn materialized_lhs_conflicts_with_load_address_role(
         &self,
         lhs_name: &str,
         rhs: &PreHirExpr,
-        site: (usize, usize),
+        site: Option<(usize, usize)>,
     ) -> bool {
         self.load_address_bindings.contains(lhs_name)
             && self.rhs_is_load_derived_value(rhs, true)
             && !matches!(expr_type(rhs), NirType::Ptr(_))
-            && !Self::ssa_op_site(site)
+            && !site
+                .and_then(Self::ssa_op_site)
                 .is_some_and(|site| self.definition_is_address_role_without_load_input(site, rhs))
     }
 
@@ -311,12 +326,15 @@ impl<'a> PreviewBuilder<'a> {
                     ) else {
                         continue;
                     };
-                    if let Some(pieces) =
-                        self.scalar_ssa
-                            .operation_inputs
-                            .get(&SsaUseSite { block, op, input })
+                    // Only a whole, single-piece address is read as that value.
+                    if let Some([piece]) = self
+                        .scalar_ssa
+                        .operation_inputs
+                        .get(&SsaUseSite { block, op, input })
+                        .map(Vec::as_slice)
+                        && piece.byte_offset == 0
                     {
-                        values.extend(pieces.iter().map(|piece| piece.value));
+                        values.insert(piece.value);
                     }
                 }
             }

@@ -161,10 +161,24 @@ fn returned_movw_movt_pair_is_not_narrowed_to_its_movw_half() {
 
 /// preheader `rd = load`, header reads `rd` as a load address, latch `movw/movt rd`.
 fn latch_function() -> PcodeFunction {
+    latch_function_with(false)
+}
+
+/// `latch_function`, optionally with the latch's first write a `Load` instead
+/// of the movw (so the movt's input is load-derived).
+fn latch_function_with(first_write_is_load: bool) -> PcodeFunction {
     let r = rd();
     let x = uniq(0x900, 4);
     let c = uniq(0x980, 1);
     let mut latch = movw_movt(20, 0x3e8, 0x6);
+    if first_write_is_load {
+        latch[0] = pcode_op(
+            20,
+            PcodeOpcode::Load,
+            Some(rd()),
+            vec![cst(0, 8), cst(0x7000, 8)],
+        );
+    }
     latch.push(pcode_op(
         25,
         PcodeOpcode::Branch,
@@ -250,33 +264,75 @@ fn movw_movt_pair_in_a_loop_latch_reaches_the_header_reader() {
 
 /// The load-address role check keeps protecting what it exists for. The loop
 /// header reads `rd` as a load address and the latch's movt is a definition of
-/// that same web, so it is let through: nothing it reads is load-derived. The
-/// preheader's own definition is a loaded integer taking the pointer's name,
-/// and is still refused.
+/// that same web, so it is let through when nothing it reads is load-derived.
+/// Each of the three conditions must be able to refuse on its own:
+/// (a) the definition's own value is read as an address, (b) the lowered rhs
+/// holds no `Load`, (c) nothing the definition reads is load-derived on SSA
+/// definitions.
 #[test]
 fn load_address_role_exempts_only_the_definition_that_is_not_load_derived() {
-    let func = latch_function();
     let options = preview_options();
-    let mut builder = PreviewBuilder::new(&func, &options, None);
-    builder.load_address_bindings.insert("rd".to_string());
-    builder.load_value_bindings.insert("rd".to_string());
     let int = NirType::Int {
         bits: 32,
         signed: false,
     };
-    // block 2 (latch), op 4: the movt `rd = hi:16 | (rd & 0xffff)`.
     let movt_rhs = PreHirExpr::Var("rd".to_string());
+    // block 2 (latch), op 4: the movt `rd = hi:16 | (rd & 0xffff)`.
+    let movt = Some((2, 4));
+    fn new_builder<'a>(
+        func: &'a PcodeFunction,
+        options: &'a MlilPreviewOptions,
+    ) -> PreviewBuilder<'a> {
+        let mut builder = PreviewBuilder::new(func, options, None);
+        builder.load_address_bindings.insert("rd".to_string());
+        builder.load_value_bindings.insert("rd".to_string());
+        builder
+    }
+
+    let func = latch_function();
+    let builder = new_builder(&func, &options);
     assert!(
-        !builder.materialized_lhs_conflicts_with_load_address_role("rd", &movt_rhs, (2, 4)),
+        !builder.materialized_lhs_conflicts_with_load_address_role("rd", &movt_rhs, movt),
         "the movt reads the movw above it, not the loaded value that shares its name"
     );
-    // block 0 (preheader), op 1: `rd = load`.
+    // no known position, no exemption.
+    assert!(
+        builder.materialized_lhs_conflicts_with_load_address_role("rd", &movt_rhs, None),
+        "a definition at an unknown position is not exempt"
+    );
+
+    // (a): the latch's `hi` zero-extension is not read as an address, nor is
+    // anything it feeds (the movt's shifted input is not the web).
+    assert!(
+        builder.materialized_lhs_conflicts_with_load_address_role("rd", &movt_rhs, Some((2, 1))),
+        "a definition whose own value is not read as an address is not exempt"
+    );
+
+    // (b): a rhs that holds a `Load` is a loaded integer.
     let load_rhs = PreHirExpr::Load {
         ptr: Box::new(PreHirExpr::Const(0x5000, int.clone())),
         ty: int,
     };
     assert!(
-        builder.materialized_lhs_conflicts_with_load_address_role("rd", &load_rhs, (0, 1)),
+        builder.materialized_lhs_conflicts_with_load_address_role("rd", &load_rhs, Some((0, 1))),
         "a loaded integer taking the pointer's name must still be refused"
+    );
+
+    // (c), a definition the role check already judged load-derived.
+    let mut builder = new_builder(&func, &options);
+    let movw = SsaOpSite { block: 2, op: 0 };
+    builder.load_role_evaluated_defs.insert(movw);
+    builder.load_derived_defs.insert(movw);
+    assert!(
+        builder.materialized_lhs_conflicts_with_load_address_role("rd", &movt_rhs, movt),
+        "the movt now reads a load-derived value: refused"
+    );
+
+    // (c), a definition the role check has not seen, which is a `Load`.
+    let func = latch_function_with(true);
+    let builder = new_builder(&func, &options);
+    assert!(
+        builder.materialized_lhs_conflicts_with_load_address_role("rd", &movt_rhs, movt),
+        "an unseen Load feeding the movt counts as load-derived"
     );
 }
