@@ -57,7 +57,9 @@ fn path_dependencies(manifest: &str) -> BTreeSet<String> {
             let table = line.trim_matches(|c| c == '[' || c == ']');
             in_deps = table == "dependencies"
                 || table == "build-dependencies"
-                || (table.starts_with("target.") && (table.ends_with(".dependencies") || table.ends_with(".build-dependencies")));
+                || (table.starts_with("target.")
+                    && (table.ends_with(".dependencies")
+                        || table.ends_with(".build-dependencies")));
             continue;
         }
         if in_deps
