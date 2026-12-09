@@ -1418,8 +1418,25 @@ impl<'a> Evaluator<'a> {
         let result = if let Some(env) = self.fp_environment {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
-            let bits = softfloat::sqrt_with_context(fmt, self.default_nan, a, &mut ctx);
-            self.fp_status = Some(env.finish(ctx.flags, is_subnormal(out.size, a))?);
+            let in_size = op.inputs[0].size;
+            let bits = match fop {
+                FloatUnOp::Sqrt => softfloat::sqrt_with_context(fmt, self.default_nan, a, &mut ctx),
+                FloatUnOp::Float2Float => {
+                    let src = Format::from_size(in_size).expect("validated FP source format");
+                    softfloat::convert_with_context(src, fmt, a, &mut ctx)
+                }
+                FloatUnOp::Int2Float => softfloat::int_to_float_with_context(
+                    fmt,
+                    sign_extend(a as u64, in_size),
+                    &mut ctx,
+                ),
+                _ => anyhow::bail!("unsupported FP environment unary operation {fop:?}"),
+            };
+            // A signed integer bit pattern is not a floating-point denormal.
+            self.fp_status = Some(env.finish(
+                ctx.flags,
+                fop != FloatUnOp::Int2Float && is_subnormal(in_size, a),
+            )?);
             bits
         } else {
             float_unop_bits(

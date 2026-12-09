@@ -1,5 +1,5 @@
-//! Guest FP control/status encoding for same-width IEEE arithmetic.
-//! Not an instruction decoder: conversions, explicit rounding immediates,
+//! Guest FP control/status encoding for IEEE arithmetic and generic casts.
+//! Not an instruction decoder: explicit rounding immediates,
 //! x87 precision control, FTZ/DAZ and trapping exception delivery are separate.
 use anyhow::{Result, ensure};
 
