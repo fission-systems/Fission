@@ -137,3 +137,35 @@ fn adrp_offset_global_store_matches_the_machine() {
         );
     }
 }
+
+/// A counter or index carried through a loop and read only at the return (#2072).
+/// `count_char` (`n++` under a condition) and `find_index` (an index returned
+/// after `break`) as gcc 13.3.0 `-Os` and clang 18.1.3 `-O1` build them. The
+/// Return's ABI read of `eax` named the register in another address-space
+/// spelling than the lifted p-code, so the loop's phi was never transported and
+/// the update disappeared: `count_char("ii", 'i')` returned 0, not 2.
+///
+/// `Inconclusive` is expected: the arguments are pointers into the synthetic
+/// memory model, so no run is native-admissible. Every run that executed must
+/// still agree, and nearly all of them executed.
+#[test]
+fn loop_value_read_only_at_the_return_keeps_its_update() {
+    for (fixture, address) in [
+        ("return_register_loop_gcc13_x64_os.elf", 0x401000),
+        ("return_register_loop_gcc13_x64_os.elf", 0x401015),
+        ("return_register_loop_clang18_x64_o1.elf", 0x201220),
+    ] {
+        let (outcome, checked, planned) = ground_truth_at(fixture, address);
+        assert!(
+            !matches!(
+                outcome,
+                VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+            ),
+            "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+        );
+        assert!(
+            checked > 100,
+            "{fixture} {address:#x}: only {checked}/{planned} runs executed"
+        );
+    }
+}
