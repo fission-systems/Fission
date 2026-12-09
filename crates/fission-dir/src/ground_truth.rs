@@ -868,7 +868,11 @@ fn run_ground_truth_suite(
         RunSuiteKind::SyntheticPlan(plan) => plan.runs,
         RunSuiteKind::NativeCase(_) => 1,
     };
-    let return_bits = width_of(&hir.return_type).clamp(1, 64);
+    let return_bits = if matches!(&hir.return_type, NirType::Ptr(_)) {
+        harness.pointer_bits()
+    } else {
+        width_of(&hir.return_type).clamp(1, 64)
+    };
     // A function the binary's debug info declares `void` has no result: the
     // machine's return register holds whatever the last instruction left, and
     // PreHIR, built before the declaration applied, still returns it.
@@ -1292,6 +1296,7 @@ fn run_ground_truth_suite(
                         &prehir.locals,
                         &prehir_args,
                         &World {
+                            address_bits: Some(slot_bits),
                             image: image_slice,
                             bound: &bound,
                             backing: Some(&backing),
@@ -1313,6 +1318,7 @@ fn run_ground_truth_suite(
                     &hir.locals,
                     &args,
                     &World {
+                        address_bits: Some(slot_bits),
                         image: image_slice,
                         bound: &bound,
                         backing: Some(&backing),

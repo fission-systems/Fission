@@ -103,6 +103,9 @@ pub struct CallEvent {
 /// as well; the two only agree because both were given the same world.
 #[derive(Default)]
 pub struct World<'a> {
+    /// Guest address width, when grounded in a machine. None preserves the
+    /// 64-bit default for standalone concrete interpretation.
+    pub address_bits: Option<u32>,
     /// Bytes placed in memory before the body runs (scratch buffers).
     pub image: &'a [(u64, u8)],
     /// Values for names the body reads and nothing declares (registers).
@@ -262,6 +265,7 @@ macro_rules! define_interp {
             #[derive(Default)]
             struct Memory<'w> {
                 pages: HashMap<u64, Box<Page>>,
+                address_bits: Option<u32>,
                 /// What the machine holds where nothing here has been placed.
                 backing: Option<&'w dyn Fn(u64) -> Option<u8>>,
                 /// The function's own frame below its entry stack pointer: a
@@ -297,6 +301,11 @@ macro_rules! define_interp {
                 /// Little-endian, matching every target in the corpus this
                 /// verifies against.
                 fn read(&self, addr: u64, bits: u32) -> Result<Value> {
+                    let addr = if self.address_bits == Some(32) {
+                        u64::from(addr as u32)
+                    } else {
+                        addr
+                    };
                     let n = bytes_for(bits);
                     // `None` when the access spans pages: each byte then
                     // finds its own.
@@ -336,6 +345,11 @@ macro_rules! define_interp {
                 }
 
                 fn write(&mut self, addr: u64, bits: u32, value: Value) {
+                    let addr = if self.address_bits == Some(32) {
+                        u64::from(addr as u32)
+                    } else {
+                        addr
+                    };
                     let n = bytes_for(bits);
                     if Self::one_page(addr, n) {
                         let page = self.pages.entry(addr / PAGE).or_insert_with(Page::new);
@@ -378,6 +392,7 @@ macro_rules! define_interp {
 
             struct Env<'w> {
                 values: HashMap<String, Value>,
+                ptr_ty: NirType,
                 types: HashMap<String, NirType>,
                 /// Behind a cell because a call, evaluated inside an
                 /// expression, writes what its stub says it writes.
@@ -421,6 +436,29 @@ macro_rules! define_interp {
             const STEP_FUEL: u64 = 2_000_000;
 
             impl Env<'_> {
+                fn width(&self, ty: &NirType) -> u32 {
+                    width_of(if matches!(ty, NirType::Ptr(_)) {
+                        &self.ptr_ty
+                    } else {
+                        ty
+                    })
+                }
+
+                fn normalize(&self, raw: Value, ty: &NirType) -> Value {
+                    normalize(
+                        raw,
+                        if matches!(ty, NirType::Ptr(_)) {
+                            &self.ptr_ty
+                        } else {
+                            ty
+                        },
+                    )
+                }
+
+                fn address(&self, raw: Value) -> Value {
+                    normalize(raw, &self.ptr_ty)
+                }
+
                 /// The address of `name` when it is a global rather than a
                 /// variable of this body.
                 fn global(&self, name: &str) -> Option<u64> {
@@ -436,7 +474,10 @@ macro_rules! define_interp {
                 fn get(&self, name: &str) -> Result<Value> {
                     if let Some(addr) = self.local_address(name) {
                         let ty = self.ty(name)?;
-                        return Ok(normalize(self.mem.borrow().read(addr, width_of(ty))?, ty));
+                        return Ok(self.normalize(
+                            self.mem.borrow().read(addr, self.width(ty))?,
+                            ty,
+                        ));
                     }
                     if let Some(v) = self.values.get(name) {
                         return Ok(*v);
@@ -445,7 +486,10 @@ macro_rules! define_interp {
                         // Its declaration's width: guessing eight bytes for a
                         // 32-bit global read its neighbour into the value.
                         let ty = self.ty(name)?;
-                        return Ok(normalize(self.mem.borrow().read(addr, width_of(ty))?, ty));
+                        return Ok(self.normalize(
+                            self.mem.borrow().read(addr, self.width(ty))?,
+                            ty,
+                        ));
                     }
                     Err(anyhow::Error::new(super::UndefinedRead {
                         what: format!("undeclared variable '{name}'"),
@@ -463,7 +507,7 @@ macro_rules! define_interp {
 
                 fn set(&mut self, name: &str, v: Value) {
                     if let Some(addr) = self.local_address(name) {
-                        let bits = self.types.get(name).map_or(64, width_of);
+                        let bits = self.types.get(name).map_or(64, |ty| self.width(ty));
                         self.mem.borrow_mut().write(addr, bits, v);
                         return;
                     }
@@ -509,11 +553,11 @@ macro_rules! define_interp {
                     | $Expr::Load { ty, .. }
                     | $Expr::FieldAccess { ty, .. } => Ok(ty),
                     // An address is an address, whatever it points at.
-                    $Expr::PtrOffset { .. } => Ok(&PTR_TY),
+                    $Expr::PtrOffset { .. } => Ok(&env.ptr_ty),
                     // `p[i]` is the element, as the printer writes it.
                     $Expr::Index { elem_ty, .. } => Ok(elem_ty),
                     $Expr::Call { ty, .. } => Ok(ty),
-                    $Expr::AddressOfGlobal(_) | $Expr::AddressOfLocal(_) => Ok(&PTR_TY),
+                    $Expr::AddressOfGlobal(_) | $Expr::AddressOfLocal(_) => Ok(&env.ptr_ty),
                     other => bail!("interp: cannot infer type of unsupported expr {other:?}"),
                 }
             }
@@ -524,23 +568,23 @@ macro_rules! define_interp {
                     $LValue::Var(_) => Ok(None),
                     $LValue::Deref { ptr, ty } => {
                         let addr = eval_expr(ptr, env)? as u64;
-                        Ok(Some((addr, width_of(ty))))
+                        Ok(Some((addr, env.width(ty))))
                     }
                     $LValue::Index {
                         base,
                         index,
                         elem_ty,
                     } => {
-                        let stride = bytes_for(width_of(elem_ty)) as i64;
+                        let stride = bytes_for(env.width(elem_ty)) as i64;
                         let i = eval_expr(index, env)?;
                         let base_addr = eval_expr(base, env)?;
                         let addr = base_addr.wrapping_add(i.wrapping_mul(stride)) as u64;
-                        Ok(Some((addr, width_of(elem_ty))))
+                        Ok(Some((addr, env.width(elem_ty))))
                     }
                     $LValue::FieldAccess { base, offset, ty, .. } => {
                         let base_addr = eval_expr(base, env)?;
                         let addr = base_addr.wrapping_add(*offset as i64) as u64;
-                        Ok(Some((addr, width_of(ty))))
+                        Ok(Some((addr, env.width(ty))))
                     }
                 }
             }
@@ -548,8 +592,8 @@ macro_rules! define_interp {
             fn eval_expr(expr: &$Expr, env: &Env) -> Result<Value> {
                 match expr {
                     $Expr::Var(name) => env.get(name),
-                    $Expr::Const(v, ty) => Ok(normalize(*v, ty)),
-                    $Expr::Cast { ty, expr } => Ok(normalize(eval_expr(expr, env)?, ty)),
+                    $Expr::Const(v, ty) => Ok(env.normalize(*v, ty)),
+                    $Expr::Cast { ty, expr } => Ok(env.normalize(eval_expr(expr, env)?, ty)),
                     $Expr::Unary { op, expr, ty } => {
                         let v = eval_expr(expr, env)?;
                         let raw = match op {
@@ -563,7 +607,7 @@ macro_rules! define_interp {
                             }
                             $UnaryOp::BitNot => !v,
                         };
-                        Ok(normalize(raw, ty))
+                        Ok(env.normalize(raw, ty))
                     }
                     $Expr::Binary { op, lhs, rhs, ty } => eval_binary(op, lhs, rhs, ty, env),
                     $Expr::Select {
@@ -578,14 +622,14 @@ macro_rules! define_interp {
                         } else {
                             eval_expr(else_expr, env)?
                         };
-                        Ok(normalize(v, ty))
+                        Ok(env.normalize(v, ty))
                     }
                     $Expr::Load { ptr, ty } => {
                         let addr = eval_expr(ptr, env)? as u64;
-                        Ok(normalize(env.mem.borrow().read(addr, width_of(ty))?, ty))
+                        Ok(env.normalize(env.mem.borrow().read(addr, env.width(ty))?, ty))
                     }
                     $Expr::PtrOffset { base, offset } => {
-                        Ok((eval_expr(base, env)?).wrapping_add(*offset))
+                        Ok(env.address(eval_expr(base, env)?.wrapping_add(*offset)))
                     }
                     // `p[i]` and `p->f` read memory: the printer writes them
                     // as C subscript and member access, and that is what the
@@ -596,10 +640,13 @@ macro_rules! define_interp {
                         index,
                         elem_ty,
                     } => {
-                        let stride = bytes_for(width_of(elem_ty)) as i64;
+                        let stride = bytes_for(env.width(elem_ty)) as i64;
                         let i = eval_expr(index, env)?;
                         let addr = (eval_expr(base, env)?).wrapping_add(i.wrapping_mul(stride));
-                        Ok(normalize(env.mem.borrow().read(addr as u64, width_of(elem_ty))?, elem_ty))
+                        Ok(env.normalize(
+                            env.mem.borrow().read(addr as u64, env.width(elem_ty))?,
+                            elem_ty,
+                        ))
                     }
                     $Expr::FieldAccess {
                         base, offset, ty, ..
@@ -608,13 +655,13 @@ macro_rules! define_interp {
                             bail!("interp: member access on a non-pointer base (a struct value)");
                         }
                         let addr = (eval_expr(base, env)?).wrapping_add(*offset as i64);
-                        Ok(normalize(env.mem.borrow().read(addr as u64, width_of(ty))?, ty))
+                        Ok(env.normalize(env.mem.borrow().read(addr as u64, env.width(ty))?, ty))
                     }
-                    $Expr::AddressOfGlobal(name) => env.global(name).map(|a| a as i64).ok_or_else(|| {
+                    $Expr::AddressOfGlobal(name) => env.global(name).map(|a| env.address(a as i64)).ok_or_else(|| {
                         anyhow::anyhow!("interp: no address for global '{name}'")
                     }),
                     $Expr::AddressOfLocal(name) => {
-                        env.local_address(name).map(|a| a as i64).ok_or_else(|| {
+                        env.local_address(name).map(|a| env.address(a as i64)).ok_or_else(|| {
                             anyhow::anyhow!("interp: no frame address for local '{name}'")
                         })
                     }
@@ -645,7 +692,7 @@ macro_rules! define_interp {
                         };
                         let arg_bits = args
                             .iter()
-                            .map(|arg| infer_ty(arg, env).map(width_of).unwrap_or(64))
+                            .map(|arg| infer_ty(arg, env).map(|ty| env.width(ty)).unwrap_or(64))
                             .collect();
                         let args = args
                             .iter()
@@ -673,7 +720,7 @@ macro_rules! define_interp {
                                 mem.put(addr, byte, false);
                             }
                         }
-                        Ok(normalize(call_return(n) as i64, ty))
+                        Ok(env.normalize(call_return(n) as i64, ty))
                     }
                     other => bail!(
                         "interp: unsupported expr {other:?} -- no memory/call model at the \
@@ -723,8 +770,8 @@ macro_rules! define_interp {
                     Some(arg) => eval_expr(arg, env)?,
                     None => 0,
                 };
-                let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
-                Ok(normalize(op.apply(l as u64, r as u64, bits) as i64, ty))
+                let bits = env.width(infer_ty(&args[0], env)?).clamp(1, 64);
+                Ok(env.normalize(op.apply(l as u64, r as u64, bits) as i64, ty))
             }
 
             fn sign_extend_i128(raw: i64, bits: u32) -> i128 {
@@ -751,15 +798,15 @@ macro_rules! define_interp {
                 // C's `&&` and `||` do not evaluate the right operand once
                 // the left decides: it may be a call or a guarded load.
                 match op {
-                    $BinaryOp::LogicalAnd if l == 0 => return Ok(normalize(0, ty)),
-                    $BinaryOp::LogicalOr if l != 0 => return Ok(normalize(1, ty)),
+                    $BinaryOp::LogicalAnd if l == 0 => return Ok(env.normalize(0, ty)),
+                    $BinaryOp::LogicalOr if l != 0 => return Ok(env.normalize(1, ty)),
                     _ => {}
                 }
                 let r = eval_expr(rhs, env)?;
                 // Comparisons need the *operands'* width (to mask correctly
                 // for unsigned comparisons); arithmetic/logical ops are
                 // normalized to the *result* type `ty` after computing.
-                let operand_bits = width_of(infer_ty(lhs, env)?).clamp(1, 64);
+                let operand_bits = env.width(infer_ty(lhs, env)?).clamp(1, 64);
                 // Where the two operands meet: C converts both to the wider
                 // type before comparing or dividing. Narrowing to the left
                 // operand's width instead made `(int)x == 0xFFFFFFFFLL` true
@@ -789,7 +836,7 @@ macro_rules! define_interp {
                 let common_bits = if reads_common_bits {
                     infer_ty(rhs, env)
                         .ok()
-                        .map(|ty| width_of(ty).clamp(1, 64))
+                        .map(|ty| env.width(ty).clamp(1, 64))
                         .map_or(operand_bits, |rhs_bits| rhs_bits.max(operand_bits))
                 } else {
                     operand_bits
@@ -838,9 +885,9 @@ macro_rules! define_interp {
                     // and saturates at or past it. `count & 63` made 64-bit
                     // `1 << 64` equal 1 while the symbolic tier said 0.
                     $BinaryOp::Shl | $BinaryOp::Shr | $BinaryOp::Sar => {
-                        let count_bits = width_of(infer_ty(rhs, env)?).clamp(1, 64);
+                        let count_bits = env.width(infer_ty(rhs, env)?).clamp(1, 64);
                         let count = unsigned_masked(r, count_bits);
-                        let width = operand_bits.max(width_of(ty).clamp(1, 64));
+                        let width = operand_bits.max(env.width(ty).clamp(1, 64));
                         let (kind, operand) = match op {
                             // Held extended by the operand's own signedness,
                             // as every other arithmetic operand.
@@ -891,7 +938,7 @@ macro_rules! define_interp {
                         sign_extend_i128(l, common_bits) >= sign_extend_i128(r, common_bits),
                     ),
                 };
-                Ok(normalize(raw, ty))
+                Ok(env.normalize(raw, ty))
             }
 
             fn bool_to_raw(b: bool) -> i64 {
@@ -942,8 +989,8 @@ macro_rules! define_interp {
                         // few names every iteration, and cloning the name
                         // and its type there was most of a statement's cost.
                         if let Some(ty) = env.types.get(name.as_str()) {
-                            let v = normalize(eval_expr(rhs, env)?, ty);
-                            let bits = width_of(ty);
+                            let v = env.normalize(eval_expr(rhs, env)?, ty);
+                            let bits = env.width(ty);
                             if let Some(addr) = env.global(name) {
                                 env.mem.borrow_mut().write(addr, bits, v);
                                 return Ok(Flow::Normal);
@@ -955,9 +1002,9 @@ macro_rules! define_interp {
                             Ok(ty) => ty.clone(),
                             Err(_) => infer_ty(rhs, env)?.clone(),
                         };
-                        let v = normalize(eval_expr(rhs, env)?, &ty);
+                        let v = env.normalize(eval_expr(rhs, env)?, &ty);
                         if let Some(addr) = env.global(name) {
-                            env.mem.borrow_mut().write(addr, width_of(&ty), v);
+                            env.mem.borrow_mut().write(addr, env.width(&ty), v);
                             env.types.insert(name.clone(), ty);
                             return Ok(Flow::Normal);
                         }
@@ -1535,6 +1582,7 @@ macro_rules! define_interp {
                 );
                 let mut mem = Memory {
                     backing: world.backing,
+                    address_bits: world.address_bits,
                     undefined: world.undefined_frame.cloned(),
                     ..Memory::default()
                 };
@@ -1543,6 +1591,14 @@ macro_rules! define_interp {
                 }
                 let mut env = Env {
                     values: HashMap::default(),
+                    ptr_ty: if world.address_bits == Some(32) {
+                        NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        }
+                    } else {
+                        PTR_TY
+                    },
                     types: HashMap::default(),
                     mem: RefCell::new(mem),
                     call_writes: world.call_writes,
@@ -1557,12 +1613,14 @@ macro_rules! define_interp {
                 };
                 // Machine state first, so a real declaration below wins.
                 for (name, v) in bound {
-                    env.types.insert(name.clone(), PTR_TY);
-                    env.values.insert(name.clone(), *v);
+                    env.types.insert(name.clone(), env.ptr_ty.clone());
+                    let value = env.address(*v);
+                    env.values.insert(name.clone(), value);
                 }
                 for (p, a) in params.iter().zip(args) {
                     env.types.insert(p.name.clone(), p.ty.clone());
-                    env.values.insert(p.name.clone(), normalize(*a, &p.ty));
+                    let value = env.normalize(*a, &p.ty);
+                    env.values.insert(p.name.clone(), value);
                 }
                 for l in locals {
                     env.types.insert(l.name.clone(), l.ty.clone());
@@ -1579,7 +1637,7 @@ macro_rules! define_interp {
                     // machine, rather than the "cannot check this" it is. The
                     // same default could equally have made a wrong body agree.
                     if let Some(init) = &l.initializer {
-                        let v = normalize(eval_expr(init, &env)?, &l.ty);
+                        let v = env.normalize(eval_expr(init, &env)?, &l.ty);
                         env.set(&l.name, v);
                     }
                 }
@@ -2004,6 +2062,82 @@ mod world_tests {
             origin: None,
             initializer: None,
         }
+    }
+
+    #[test]
+    fn effective_addresses_and_pointer_values_use_the_guest_width() {
+        let mut p = local("p");
+        p.ty = NirType::Ptr(Box::new(u32_ty()));
+        let at = HirExpr::Index {
+            base: Box::new(HirExpr::Var("p".to_owned())),
+            index: Box::new(u32_const(1)),
+            elem_ty: u32_ty(),
+        };
+        let body = vec![
+            HirStmt::Assign {
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::PtrOffset {
+                        base: Box::new(HirExpr::Var("p".to_owned())),
+                        offset: 4,
+                    }),
+                    ty: u32_ty(),
+                },
+                rhs: u32_const(42),
+                origin: Default::default(),
+            },
+            HirStmt::Return(Some(at), Default::default()),
+        ];
+        for (bits, expected_address) in [(32, 3), (64, 0x1_0000_0003)] {
+            let world = World {
+                address_bits: Some(bits),
+                ..World::default()
+            };
+            let run = run_hir(&body, &[p.clone()], &[], &[0xffff_ffff], &world).unwrap();
+            assert_eq!(run.ret, Some(42));
+            assert_eq!(run.writes.get(&expected_address), Some(&42));
+            assert_eq!(run.writes.len(), 4);
+        }
+
+        // A signed i32 used as an address still denotes the low 32 bits.
+        p.ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let world = World {
+            address_bits: Some(32),
+            ..World::default()
+        };
+        for (input, address) in [(-1, 3), (-0x1000_0000, 0xf000_0004)] {
+            let run = run_hir(&body, &[p.clone()], &[], &[input], &world).unwrap();
+            assert_eq!(run.ret, Some(42));
+            assert_eq!(run.writes.get(&address), Some(&42));
+        }
+    }
+
+    #[test]
+    fn a_32_bit_pointer_load_reads_four_bytes() {
+        let ty = NirType::Ptr(Box::new(u32_ty()));
+        let body = [HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(u32_const(0x1000)),
+                ty,
+            }),
+            Default::default(),
+        )];
+        let world = World {
+            address_bits: Some(32),
+            image: &[
+                (0x1000, 0x78),
+                (0x1001, 0x56),
+                (0x1002, 0x34),
+                (0x1003, 0x12),
+            ],
+            ..World::default()
+        };
+        assert_eq!(
+            run_hir(&body, &[], &[], &[], &world).unwrap().ret,
+            Some(0x12345678)
+        );
     }
 
     /// `g += 1; return g;` where `g` is the global at 0x5000 holding 41 in
