@@ -315,6 +315,35 @@ fn zero_fixed_variadic_definition_uses_unknown_arity_declaration() {
 }
 
 #[test]
+fn nested_select_condition_preserves_c_associativity() {
+    let select = |cond, then_expr, else_expr| HirExpr::Select {
+        cond: Box::new(cond),
+        then_expr: Box::new(then_expr),
+        else_expr: Box::new(else_expr),
+        ty: u64_ty(),
+    };
+    let var = |name: &str| HirExpr::Var(name.to_string());
+    let inner = select(
+        var("c"),
+        HirExpr::Const(0, u64_ty()),
+        HirExpr::Const(1, u64_ty()),
+    );
+    let expr = select(inner.clone(), var("x"), var("y"));
+    let right = select(var("x"), var("y"), inner);
+    let middle = select(var("x"), right.clone(), var("y"));
+    let hir = HirFunction::default();
+    let ctx = PrintCtx::build(&hir);
+    for (expr, expected) in [
+        (expr, "(c ? 0 : 1) ? x : y"),
+        (right, "x ? y : c ? 0 : 1"),
+        (middle, "x ? x ? y : c ? 0 : 1 : y"),
+    ] {
+        assert_eq!(print_expr_prec(&expr, 0, 0), expected);
+        assert_eq!(print_expr_prec_ctx(&expr, 0, 0, &ctx), expected);
+    }
+}
+
+#[test]
 fn opaque_indirect_call_uses_c11_nonprototype_function_pointer() {
     let expr = HirExpr::Call {
         origin: None,
