@@ -335,31 +335,71 @@ pub struct Tools {
 const LLVM_CHUNK: usize = 4000;
 const OBJDUMP_CHUNK: usize = 8000;
 
-fn run_llvm_mc(tools: &Tools, isa: &Isa, input: &str, tag: &str) -> Result<String, String> {
+/// Why an oracle run gave no output to read.
+enum ToolError {
+    /// Killed by a signal: something in the input, not the setup. The
+    /// pinned versions do this: llvm-mc 18.1.3 segfaults on some x86-64
+    /// byte strings, objdump 2.42 aborts on an assertion for some AArch64
+    /// ones.
+    Crashed(String),
+    /// Anything else (an unknown triple or machine, a missing file): the
+    /// setup, which fails the run.
+    Failed(String),
+}
+
+/// The first line of a crash report, as the Unknown answer it becomes.
+fn crash_answer(tool: &str, problem: &str) -> Answer {
+    let first = problem
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or(problem);
+    Answer::Unknown(format!("{tool} crashed: {first}"))
+}
+
+fn setup_error(error: ToolError) -> String {
+    match error {
+        ToolError::Crashed(problem) | ToolError::Failed(problem) => problem,
+    }
+}
+
+fn run_llvm_mc(tools: &Tools, isa: &Isa, input: &str, tag: &str) -> Result<String, ToolError> {
     let path = tools.scratch.join(format!("{}-{tag}.txt", isa.name));
-    std::fs::write(&path, input).map_err(|e| format!("write {}: {e}", path.display()))?;
+    std::fs::write(&path, input)
+        .map_err(|e| ToolError::Failed(format!("write {}: {e}", path.display())))?;
     let output = Command::new(&tools.llvm_mc)
         .arg("--disassemble")
         .arg(format!("-triple={}", isa.llvm_triple))
         .args(isa.llvm_args)
         .arg(&path)
         .output()
-        .map_err(|e| format!("run {}: {e}", tools.llvm_mc.display()))?;
+        .map_err(|e| ToolError::Failed(format!("run {}: {e}", tools.llvm_mc.display())))?;
     let _ = std::fs::remove_file(&path);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let problem = format!(
+        "llvm-mc ({}) exited with {}: {stderr}",
+        isa.name, output.status
+    );
+    // No exit code: a signal ended it.
+    if output.status.code().is_none() {
+        return Err(ToolError::Crashed(problem));
+    }
     // Exit status 1 means "an encoding was invalid", which is expected.
     if !matches!(output.status.code(), Some(0 | 1)) {
-        return Err(format!("llvm-mc exited with {}: {stderr}", output.status));
+        return Err(ToolError::Failed(problem));
     }
     if let Some(problem) = llvm_stderr_problem(&stderr) {
-        return Err(format!("llvm-mc ({}): {problem}", isa.name));
+        return Err(ToolError::Failed(format!(
+            "llvm-mc ({}): {problem}",
+            isa.name
+        )));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// The marker's printed lines, from decoding it alone.
 fn llvm_marker(tools: &Tools, isa: &Isa) -> Result<Vec<String>, String> {
-    let stdout = run_llvm_mc(tools, isa, &block(&marker_bytes(isa)), "marker")?;
+    let stdout =
+        run_llvm_mc(tools, isa, &block(&marker_bytes(isa)), "marker").map_err(setup_error)?;
     let lines = llvm_lines(isa, &stdout);
     if lines.len() != isa.marker_flush_count + 3 {
         return Err(format!(
@@ -376,14 +416,42 @@ pub fn run_llvm(tools: &Tools, isa: &Isa, cases: &[Case]) -> Result<Vec<Answer>,
     let marker = llvm_marker(tools, isa)?;
     let mut answers = Vec::with_capacity(cases.len());
     for (i, chunk) in cases.chunks(LLVM_CHUNK).enumerate() {
-        let (input, expected) = llvm_input(isa, chunk);
-        let stdout = run_llvm_mc(tools, isa, &input, &i.to_string())?;
-        let lines = llvm_lines(isa, &stdout);
-        let blocks = split_blocks(&lines, &marker, isa.marker_flush_count, expected)
-            .map_err(|e| format!("{} chunk {i}: {e}", isa.name))?;
-        answers.extend(llvm_answers(isa, chunk, &blocks));
+        llvm_chunk(tools, isa, &marker, chunk, &i.to_string(), &mut answers)?;
     }
     Ok(answers)
+}
+
+/// llvm-mc's answers for `chunk`. When llvm-mc crashes the chunk is halved
+/// until the case that crashes it is alone; that case is Unknown (the
+/// oracle gave no answer) and the rest are still answered.
+fn llvm_chunk(
+    tools: &Tools,
+    isa: &Isa,
+    marker: &[String],
+    chunk: &[Case],
+    tag: &str,
+    answers: &mut Vec<Answer>,
+) -> Result<(), String> {
+    let (input, expected) = llvm_input(isa, chunk);
+    match run_llvm_mc(tools, isa, &input, tag) {
+        Ok(stdout) => {
+            let lines = llvm_lines(isa, &stdout);
+            let blocks = split_blocks(&lines, marker, isa.marker_flush_count, expected)
+                .map_err(|e| format!("{} chunk {tag}: {e}", isa.name))?;
+            answers.extend(llvm_answers(isa, chunk, &blocks));
+            Ok(())
+        }
+        Err(ToolError::Failed(problem)) => Err(problem),
+        Err(ToolError::Crashed(problem)) if chunk.len() == 1 => {
+            answers.push(crash_answer("llvm-mc", &problem));
+            Ok(())
+        }
+        Err(ToolError::Crashed(_)) => {
+            let (left, right) = chunk.split_at(chunk.len() / 2);
+            llvm_chunk(tools, isa, marker, left, &format!("{tag}a"), answers)?;
+            llvm_chunk(tools, isa, marker, right, &format!("{tag}b"), answers)
+        }
+    }
 }
 
 // ── objdump ─────────────────────────────────────────────────────────────────
@@ -480,32 +548,23 @@ pub fn objdump_answers(isa: &Isa, cases: &[Case], lines: &BTreeMap<u64, String>)
         .collect()
 }
 
-/// Why an objdump run gave no listing.
-enum ObjdumpError {
-    /// Killed by a signal: objdump 2.42 aborts on an assertion for some
-    /// AArch64 encodings. Something in the image, not the setup.
-    Crashed(String),
-    /// Anything else (a bad machine name, a missing file): the setup.
-    Failed(String),
-}
-
 fn run_objdump_image(
     tools: &Tools,
     isa: &Isa,
     image: &[u8],
     base: u64,
     tag: &str,
-) -> Result<String, ObjdumpError> {
+) -> Result<String, ToolError> {
     let path = tools.scratch.join(format!("{}-{tag}.bin", isa.name));
     std::fs::write(&path, image)
-        .map_err(|e| ObjdumpError::Failed(format!("write {}: {e}", path.display())))?;
+        .map_err(|e| ToolError::Failed(format!("write {}: {e}", path.display())))?;
     let output = Command::new(&tools.objdump)
         .args(["-D", "-z", "-b", "binary", "-m", isa.objdump_machine])
         .args(isa.objdump_args)
         .arg(format!("--adjust-vma={base:#x}"))
         .arg(&path)
         .output()
-        .map_err(|e| ObjdumpError::Failed(format!("run {}: {e}", tools.objdump.display())))?;
+        .map_err(|e| ToolError::Failed(format!("run {}: {e}", tools.objdump.display())))?;
     let _ = std::fs::remove_file(&path);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let problem = format!(
@@ -516,10 +575,10 @@ fn run_objdump_image(
     );
     // No exit code: a signal ended it.
     if output.status.code().is_none() {
-        return Err(ObjdumpError::Crashed(problem));
+        return Err(ToolError::Crashed(problem));
     }
     if !output.status.success() || !stderr.trim().is_empty() {
-        return Err(ObjdumpError::Failed(problem));
+        return Err(ToolError::Failed(problem));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -540,16 +599,12 @@ fn objdump_run(
             answers.extend(objdump_answers(isa, run, &objdump_lines(&stdout)));
             Ok(())
         }
-        Err(ObjdumpError::Failed(problem)) => Err(problem),
-        Err(ObjdumpError::Crashed(problem)) if run.len() == 1 => {
-            let first = problem.lines().find(|l| !l.trim().is_empty());
-            answers.push(Answer::Unknown(format!(
-                "objdump crashed: {}",
-                first.unwrap_or(&problem)
-            )));
+        Err(ToolError::Failed(problem)) => Err(problem),
+        Err(ToolError::Crashed(problem)) if run.len() == 1 => {
+            answers.push(crash_answer("objdump", &problem));
             Ok(())
         }
-        Err(ObjdumpError::Crashed(_)) => {
+        Err(ToolError::Crashed(_)) => {
             let (left, right) = run.split_at(run.len() / 2);
             objdump_run(tools, isa, left, &format!("{tag}a"), answers)?;
             objdump_run(tools, isa, right, &format!("{tag}b"), answers)

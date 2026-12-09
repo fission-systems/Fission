@@ -7,7 +7,8 @@ pub struct Entry {
     pub line: usize,
     pub isa: String,
     pub kind: Kind,
-    /// A mnemonic, or a family ending in `*`.
+    /// A mnemonic, or a family: `*` matches any run of characters
+    /// (`vfmadd*`, `*mopa`).
     pub mnemonic: String,
     /// One byte string the entry reproduces with; run as a case every run.
     pub witness: Vec<u8>,
@@ -16,13 +17,29 @@ pub struct Entry {
 
 impl Entry {
     pub fn covers(&self, isa: &str, kind: Kind, mnemonic: &str) -> bool {
-        self.isa == isa
-            && self.kind == kind
-            && match self.mnemonic.strip_suffix('*') {
-                Some(family) => mnemonic.starts_with(family),
-                None => mnemonic == self.mnemonic,
-            }
+        self.isa == isa && self.kind == kind && glob(&self.mnemonic, mnemonic)
     }
+}
+
+/// `pattern` against all of `text`; `*` matches any run of characters.
+fn glob(pattern: &str, text: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or("");
+    let Some(mut rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else {
+        // No `*`: the whole text.
+        return rest.is_empty();
+    };
+    for part in middle {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
 }
 
 fn parse_hex(s: &str) -> Option<Vec<u8>> {
@@ -201,6 +218,7 @@ aarch64 accepts ld* 0000c039 a family
         assert!(e[1].covers("aarch64", Kind::Accepts, "ldr"));
         assert!(!e[1].covers("aarch64", Kind::Length, "ldr"));
         assert!(!e[0].covers("i386", Kind::Rejects, "vaddps"));
+        assert!(!e[0].covers("x86_64", Kind::Rejects, "vaddpsx"));
         let known = |isa: &str| isa == "x86_64";
         assert!(
             parse("x86_64 rejects m 6 reason", known).is_err(),
@@ -209,6 +227,27 @@ aarch64 accepts ld* 0000c039 a family
         assert!(parse("x86_64 wrong m 66 reason", known).is_err(), "kind");
         assert!(parse("arm64 rejects m 66 reason", known).is_err(), "isa");
         assert!(parse("x86_64 rejects m 66", known).is_err(), "no reason");
+    }
+
+    #[test]
+    fn patterns_match_the_whole_mnemonic() {
+        for (pattern, text, matches) in [
+            ("ldr", "ldr", true),
+            ("ldr", "ldrb", false),
+            ("ld*", "ld", true),
+            ("ld*", "ldnt1w", true),
+            ("ld*", "st1w", false),
+            ("*mopa", "sumopa", true),
+            ("*mopa", "sumops", false),
+            ("*mop*", "bmops", true),
+            ("lock+*", "lock+cld", true),
+            ("lock+*", "cld", false),
+            ("x*x", "x", false),
+            ("x*x", "xx", true),
+            ("*", "anything", true),
+        ] {
+            assert_eq!(glob(pattern, text), matches, "{pattern} {text}");
+        }
     }
 
     /// Negative control: a divergence nobody listed fails the gate, and the

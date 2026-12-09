@@ -516,3 +516,60 @@ fn an_objdump_crash_costs_only_the_case_that_causes_it() {
         assert_eq!(crashed, i == 2, "case {i}: {answer}");
     }
 }
+
+/// llvm-mc 18.1.3 segfaults on some x86-64 byte strings. A fake llvm-mc
+/// that segfaults whenever its input holds the byte 0xde, and otherwise
+/// prints the marker's three lines for each marker block (every other
+/// block decodes to nothing), must cost only the case holding it.
+#[cfg(unix)]
+#[test]
+fn an_llvm_mc_crash_costs_only_the_case_that_causes_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let isa = by_name("aarch64").unwrap();
+    let scratch = std::env::temp_dir().join(format!(
+        "fission-decode-diff-llvm-crash-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let fake = scratch.join("llvm-mc");
+    let marker = block(&marker_bytes(isa));
+    std::fs::write(
+        &fake,
+        format!(
+            "#!/bin/sh\nfor f; do :; done\n\
+             if grep -q 0xde \"$f\"; then kill -SEGV $$; fi\n\
+             while IFS= read -r line; do\n\
+             if [ \"$line\" = '{}' ]; then printf '\\tm1\\n\\tm2\\n\\tm3\\n'; fi\n\
+             done < \"$f\"\n",
+            marker.trim_end()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tools = Tools {
+        llvm_mc: fake,
+        objdump: PathBuf::new(),
+        scratch: scratch.clone(),
+    };
+    let cases = cases(
+        isa,
+        &["1f2003d5", "00000014", "deadbeef", "c0035fd6", "1f2003d5"],
+    );
+    let answers = run_llvm(&tools, isa, &cases);
+    let _ = std::fs::remove_dir_all(&scratch);
+    let answers = answers.expect("a crash is not a setup failure");
+    assert_eq!(answers.len(), cases.len());
+    for (i, answer) in answers.iter().enumerate() {
+        match answer {
+            Answer::Unknown(why) => {
+                assert!(
+                    i == 2 && why.starts_with("llvm-mc crashed"),
+                    "case {i}: {why}"
+                )
+            }
+            // The fake decodes nothing.
+            Answer::Invalid => assert_ne!(i, 2),
+            other => panic!("case {i}: {other}"),
+        }
+    }
+}
