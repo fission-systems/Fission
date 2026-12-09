@@ -1,0 +1,237 @@
+//! Variant casts inserted where an aggregate layout is adopted.
+
+use super::*;
+
+/// Where two layouts of one size stayed split, pointers to two different
+/// struct types meet in C only through a cast. Wherever they meet at a place
+/// with an expected type (an assignment, initializer or return destination, a
+/// parameter of this very function, the second operand of a binary operation,
+/// whose expected type is the first operand's, the common type of a select),
+/// the value is cast to that type. Types and casts
+/// only: no effect changes. A call to another function is not covered (its
+/// prototype is derived from the calls, see `collect_called_externs`).
+pub(super) fn insert_variant_casts(hir: &mut HirFunction, layouts: &AggregateLayouts) {
+    if !layouts.has_conflicting_layouts() {
+        return;
+    }
+    let ctx = VariantCasts {
+        vars: hir
+            .params
+            .iter()
+            .chain(hir.locals.iter())
+            .map(|binding| (binding.name.clone(), binding.ty.clone()))
+            .collect(),
+        ret: hir.return_type.clone(),
+        name: hir.name.clone(),
+        params: hir
+            .params
+            .iter()
+            .map(|binding| binding.ty.clone())
+            .collect(),
+        layouts,
+    };
+    for binding in &mut hir.locals {
+        let ty = binding.ty.clone();
+        if let Some(initializer) = binding.initializer.as_mut() {
+            ctx.coerce(&ty, initializer);
+            ctx.walk_expr(initializer);
+        }
+    }
+    ctx.walk_stmts(&mut hir.body);
+}
+
+pub(super) struct VariantCasts<'a> {
+    vars: HashMap<String, NirType>,
+    ret: NirType,
+    /// This function's own name and parameter types: a call to itself has an
+    /// expected type for every argument.
+    name: String,
+    params: Vec<NirType>,
+    layouts: &'a AggregateLayouts,
+}
+
+impl VariantCasts<'_> {
+    fn variant_of(&self, ty: &NirType) -> Option<(usize, u32, u32)> {
+        let mut depth = 0;
+        let mut current = ty;
+        while let NirType::Ptr(inner) = current {
+            depth += 1;
+            current = inner;
+        }
+        match current {
+            NirType::Aggregate { size, fields } if depth > 0 && !fields.is_empty() => self
+                .layouts
+                .variants
+                .get(&(*size, aggregate_shape_key(fields)))
+                .map(|variant| (depth, *size, *variant)),
+            _ => None,
+        }
+    }
+
+    fn type_of(&self, expr: &HirExpr) -> NirType {
+        match expr {
+            HirExpr::Var(name) => self.vars.get(name).cloned().unwrap_or(NirType::Unknown),
+            other => expr_type(other),
+        }
+    }
+
+    /// Cast `expr` to `dest` when both are pointers to different layouts of
+    /// one size.
+    fn coerce(&self, dest: &NirType, expr: &mut HirExpr) {
+        let (Some(to), Some(from)) = (self.variant_of(dest), self.variant_of(&self.type_of(expr)))
+        else {
+            return;
+        };
+        if to.0 == from.0 && to.1 == from.1 && to.2 != from.2 {
+            let mut inner = std::mem::replace(expr, HirExpr::Var(String::new()));
+            // A pointer cast of a pointer cast is one cast to the last type.
+            while let HirExpr::Cast {
+                ty: NirType::Ptr(_),
+                expr: operand,
+            } = inner
+            {
+                inner = *operand;
+            }
+            *expr = HirExpr::Cast {
+                ty: dest.clone(),
+                expr: Box::new(inner),
+            };
+        }
+    }
+
+    pub(super) fn lvalue_type(&self, lhs: &HirLValue) -> NirType {
+        match lhs {
+            HirLValue::Var(name) => self.vars.get(name).cloned().unwrap_or(NirType::Unknown),
+            HirLValue::Deref { ty, .. } | HirLValue::FieldAccess { ty, .. } => ty.clone(),
+            HirLValue::Index { elem_ty, .. } => elem_ty.clone(),
+        }
+    }
+
+    fn walk_stmts(&self, stmts: &mut [HirStmt]) {
+        for stmt in stmts {
+            self.walk_stmt(stmt);
+        }
+    }
+
+    fn walk_stmt(&self, stmt: &mut HirStmt) {
+        match stmt {
+            HirStmt::Assign { lhs, rhs, .. } => {
+                let dest = self.lvalue_type(lhs);
+                self.coerce(&dest, rhs);
+                self.walk_expr(rhs);
+            }
+            HirStmt::Return(Some(expr), _) => {
+                self.coerce(&self.ret, expr);
+                self.walk_expr(expr);
+            }
+            HirStmt::Expr(expr, _) | HirStmt::VaStart { va_list: expr, .. } => self.walk_expr(expr),
+            HirStmt::Block(body) => self.walk_stmts(body),
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
+                self.walk_expr(cond);
+                self.walk_stmts(body);
+            }
+            HirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.walk_expr(cond);
+                self.walk_stmts(then_body);
+                self.walk_stmts(else_body);
+            }
+            HirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init {
+                    self.walk_stmt(init);
+                }
+                if let Some(cond) = cond {
+                    self.walk_expr(cond);
+                }
+                if let Some(update) = update {
+                    self.walk_stmt(update);
+                }
+                self.walk_stmts(body);
+            }
+            HirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                self.walk_expr(expr);
+                for case in cases {
+                    self.walk_stmts(&mut case.body);
+                }
+                self.walk_stmts(default);
+            }
+            HirStmt::Label(_)
+            | HirStmt::Goto(_)
+            | HirStmt::Return(None, _)
+            | HirStmt::Break
+            | HirStmt::Continue => {}
+        }
+    }
+
+    fn walk_expr(&self, expr: &mut HirExpr) {
+        match expr {
+            HirExpr::Var(_)
+            | HirExpr::AddressOfGlobal(_)
+            | HirExpr::AddressOfLocal(_)
+            | HirExpr::Const(_, _) => {}
+            HirExpr::Cast { expr, .. }
+            | HirExpr::Unary { expr, .. }
+            | HirExpr::Load { ptr: expr, .. } => self.walk_expr(expr),
+            HirExpr::Binary { lhs, rhs, .. } => {
+                // The second operand of any binary operation (a comparison, a
+                // difference) has the type of the first.
+                let first = self.type_of(lhs);
+                self.coerce(&first, rhs);
+                self.walk_expr(lhs);
+                self.walk_expr(rhs);
+            }
+            HirExpr::Call { args, target, .. } => {
+                if *target == self.name {
+                    for (arg, param) in args.iter_mut().zip(&self.params) {
+                        self.coerce(param, arg);
+                    }
+                }
+                for arg in args {
+                    self.walk_expr(arg);
+                }
+            }
+            HirExpr::PtrOffset { base, .. } | HirExpr::FieldAccess { base, .. } => {
+                self.walk_expr(base)
+            }
+            HirExpr::Index { base, index, .. } => {
+                self.walk_expr(base);
+                self.walk_expr(index);
+            }
+            HirExpr::AggregateCopy { src, .. } => self.walk_expr(src),
+            HirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ty,
+            } => {
+                // The select's own type when it names a layout, else the
+                // first arm's: both arms then have one type.
+                let common = if self.variant_of(ty).is_some() {
+                    ty.clone()
+                } else {
+                    self.type_of(then_expr)
+                };
+                self.coerce(&common, then_expr);
+                self.coerce(&common, else_expr);
+                self.walk_expr(cond);
+                self.walk_expr(then_expr);
+                self.walk_expr(else_expr);
+            }
+        }
+    }
+}
