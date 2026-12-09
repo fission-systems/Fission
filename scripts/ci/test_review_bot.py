@@ -45,6 +45,16 @@ class ConfigTest(unittest.TestCase):
             self.assertGreater(int(config["budget_cents"][mode]), 0)
             self.assertGreater(int(config["deadline_minutes"][mode]), 0)
 
+    def test_prompt_keeps_a_partial_report_from_the_start(self):
+        _, system = bot.load_config()
+        section = system.split("## The report file", 1)[1].split("## Review", 1)[0]
+        for text in ("VERDICT: PENDING", "STATUS: IN PROGRESS", "Rewrite the whole file", "STATUS: DONE",
+                     "Never guess a verdict"):
+            self.assertIn(text, section)
+        # The section comes before both jobs, so it binds review and fix alike.
+        self.assertLess(system.index("## The report file"), system.index("## Review"))
+        self.assertLess(system.index("## Review"), system.index("## Fix"))
+
     def test_zero_budget_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             Path(tmp, "config.json").write_text('{"budget_cents": {"review": 0, "fix": 5}}')
@@ -162,6 +172,99 @@ class CommentTest(unittest.TestCase):
         text = bot.render_comment("fix", pr(), self.outcome(stop="budget_reached"), config)
         self.assertIn("stopped at its budget", text)
         self.assertIn("Commits returned: none", text)
+
+    def test_pending_report_after_budget_or_deadline_is_labelled_partial(self):
+        config, _ = bot.load_config()
+        report = "VERDICT: PENDING\nFINDINGS (worst first): HIGH a.rs:1 thing"
+        for stop in ("budget_reached", "deadline", "terminated"):
+            text = bot.render_comment("review", pr(), self.outcome(stop=stop, report=report), config)
+            self.assertIn("**Partial report: no final verdict.**", text, stop)
+            self.assertIn("(`VERDICT: PENDING`)", text)
+            self.assertIn("HIGH a.rs:1 thing", text)
+
+    def test_missing_verdict_and_fix_status_are_labelled_partial(self):
+        config, _ = bot.load_config()
+        text = bot.render_comment("review", pr(), self.outcome(stop="budget_reached", report="FINDINGS: x"), config)
+        self.assertIn("(no `VERDICT` line)", text)
+        text = bot.render_comment("fix", pr(), self.outcome(stop="deadline", report="STATUS: IN PROGRESS"), config)
+        self.assertIn("**Partial report: no final status.**", text)
+        self.assertIn("not as a completed fix", text)
+
+    def test_final_or_normal_reports_are_not_labelled(self):
+        config, _ = bot.load_config()
+        for stop, report in (("budget_reached", "VERDICT: NEEDS CHANGES\nx"), ("end_turn", "VERDICT: PENDING")):
+            text = bot.render_comment("review", pr(), self.outcome(stop=stop, report=report), config)
+            self.assertNotIn("Partial report", text, (stop, report))
+        text = bot.render_comment("review", pr(), self.outcome(stop="budget_reached", report=None), config)
+        self.assertNotIn("Partial report", text)
+        self.assertIn("produced no report", text)
+
+    def test_wrapped_up_session_with_pending_report_is_partial(self):
+        config, _ = bot.load_config()
+        text = bot.render_comment("review", pr(), self.outcome(report="VERDICT: PENDING", wrapped_up=True), config)
+        self.assertIn(f"At {bot.WRAP_UP_PERCENT}% of its budget", text)
+        self.assertIn("Partial report", text)
+
+    def test_partial_label_quotes_the_value_safely(self):
+        config, _ = bot.load_config()
+        text = bot.render_comment("review", pr(), self.outcome(stop="deadline", report="VERDICT: ask @someone `x`"),
+                                  config)
+        head = text.split("**Partial report", 1)[1].split("\n", 1)[0]
+        self.assertNotIn("@someone", head)
+        # Trailing markdown decoration is stripped; inner backticks become quotes.
+        self.assertIn("(`VERDICT: ask @\u200bsomeone 'x`)", head)
+
+    def test_token_line_next_to_the_cost(self):
+        config, _ = bot.load_config()
+        text = bot.render_comment("review", pr(), self.outcome(tokens="in 1,200 (cache read 3), out 4"), config)
+        self.assertIn("list cost $0.50", text)
+        self.assertIn("\nTokens: in 1,200 (cache read 3), out 4.\n", text)
+        self.assertNotIn("Tokens:", bot.render_comment("review", pr(), self.outcome(), config))
+
+
+class ReportStateTest(unittest.TestCase):
+    def test_states(self):
+        cases = [
+            ("review", "VERDICT: PENDING", ("pending", "PENDING")),
+            ("review", "**VERDICT:** NEEDS CHANGES\nmore", ("final", "NEEDS CHANGES")),
+            ("review", "intro\n> verdict: ready", ("final", "ready")),
+            ("review", "VERDICT: READY | NEEDS CHANGES", ("pending", "READY | NEEDS CHANGES")),
+            ("review", "no verdict here", ("missing", None)),
+            ("review", None, ("missing", None)),
+            ("fix", "## STATUS: DONE", ("final", "DONE")),
+            ("fix", "STATUS: IN PROGRESS", ("pending", "IN PROGRESS")),
+            ("fix", "VERDICT: READY", ("missing", None)),
+        ]
+        for mode, text, expected in cases:
+            self.assertEqual(bot.report_state(mode, text), expected, (mode, text))
+
+
+class UsageTest(unittest.TestCase):
+    def usage(self, **fields):
+        base = dict(input_tokens=None, output_tokens=None, cache_read_input_tokens=None, cache_creation=None,
+                    list_cost=None)
+        base.update(fields)
+        return NS(**base)
+
+    def test_full_usage(self):
+        usage = self.usage(input_tokens=12345, output_tokens=6789, cache_read_input_tokens=1000000,
+                           cache_creation=NS(ephemeral_5m_input_tokens=50000, ephemeral_1h_input_tokens=None),
+                           list_cost=NS(amount="206", currency="USD"))
+        self.assertEqual(bot.format_tokens(usage), "in 12,345 (cache read 1,000,000, cache write 50,000), out 6,789")
+        client = NS(beta=NS(sessions=NS(retrieve=lambda session_id: NS(usage=usage))))
+        self.assertEqual(bot.session_totals(client, "s"),
+                         ("$2.06", "in 12,345 (cache read 1,000,000, cache write 50,000), out 6,789"))
+
+    def test_unavailable_usage_prints_nothing(self):
+        self.assertIsNone(bot.format_tokens(None))
+        self.assertIsNone(bot.format_tokens(self.usage()))
+        self.assertIsNone(bot.format_tokens(self.usage(cache_read_input_tokens=5)))
+        client = NS(beta=NS(sessions=NS(retrieve=lambda session_id: NS(usage=None))))
+        self.assertEqual(bot.session_totals(client, "s"), (None, None))
+
+    def test_partial_usage_omits_missing_parts(self):
+        self.assertEqual(bot.format_tokens(self.usage(input_tokens=1, output_tokens=0)), "in 1, out 0")
+        self.assertEqual(bot.format_tokens(self.usage(output_tokens=2)), "out 2")
 
 
 class FakeStream:
@@ -474,8 +577,11 @@ class RunSessionTest(WithAnthropic):
             real(session_id=session_id, events=events)
 
         client.beta.sessions.events.send = send
-        client.beta.sessions.create = lambda **kwargs: NS(id="sesn_1")
-        client.beta.sessions.retrieve = lambda session_id: NS(status="idle", usage=None)
+        client.created = {}
+        client.beta.sessions.create = lambda **kwargs: client.created.update(kwargs) or NS(id="sesn_1")
+        client.beta.sessions.update = lambda session_id, budget: client.created.setdefault("raised", budget)
+        client.usage = None
+        client.beta.sessions.retrieve = lambda session_id: NS(status="idle", usage=client.usage)
         client.beta.environments = NS(list=lambda: [NS(id="env_1", metadata=mine, archived_at=None)])
         client.beta.agents = NS(list=lambda: [NS(id="agent_1", version=1, metadata=mine, archived_at=None)])
         report = NS(id="file_r", filename=bot.REPORT_NAME, created_at=datetime(2026, 12, 9, tzinfo=timezone.utc))
@@ -503,11 +609,92 @@ class RunSessionTest(WithAnthropic):
         self.assertIn("could not interrupt session sesn_1 (RuntimeError)", out.getvalue())
         self.assertNotIn("read-token", out.getvalue())
 
+    def test_session_starts_at_the_soft_cap_and_reports_usage(self):
+        client = self.client(streams=[[idle("budget_reached", event_id="sevt_b"), idle("end_turn")]])
+        client.usage = NS(input_tokens=10, output_tokens=20, cache_read_input_tokens=30, cache_creation=None,
+                          list_cost=NS(amount="199", currency="USD"))
+        outcome = self.run_it(client)
+        config, _ = bot.load_config()
+        hard = int(config["budget_cents"]["review"])
+        self.assertEqual(client.created["budget"], bot.budget_param(hard * bot.WRAP_UP_PERCENT // 100))
+        self.assertEqual(client.created["raised"], bot.budget_param(hard))
+        self.assertTrue(outcome.wrapped_up)
+        self.assertEqual((outcome.list_cost, outcome.tokens), ("$1.99", "in 10 (cache read 30), out 20"))
+
     def test_normal_end_sends_no_interrupt(self):
         client = self.client()
         outcome = self.run_it(client)
         self.assertEqual((outcome.stop, outcome.report), ("end_turn", "VERDICT: READY"))
+        self.assertFalse(outcome.wrapped_up)
+        self.assertIsNone(outcome.tokens)
         self.assertEqual(client.interrupts, 0)
+
+
+class WrapUpTest(WithAnthropic):
+    """At the soft cap the bot raises the budget once and asks for the report."""
+
+    def client(self, streams, history=(), update_error=None):
+        client = FakeClient(None, streams=streams, history=history)
+        client.updates = []
+
+        def update(session_id, budget):
+            client.updates.append(budget)
+            if update_error:
+                raise update_error
+            return NS(id=session_id)
+
+        client.beta.sessions.update = update
+        return client
+
+    def messages(self, client):
+        return [e for e in client.sent if e["type"] == "user.message"]
+
+    def test_soft_cap_raises_the_budget_and_asks_for_the_report(self):
+        client = self.client([[idle("budget_reached", event_id="sevt_b"),
+                               NS(type="agent.message", content=[NS(type="text", text="report written")]),
+                               idle("end_turn")]])
+        wrap_up = bot.WrapUp(client, "s", 200)
+        stop, last, _ = bot.drive(client, "s", None, deadline=1e18, wrap_up=wrap_up)
+        self.assertEqual((stop, last), ("end_turn", "report written"))
+        self.assertEqual(client.updates, [bot.budget_param(200)])
+        self.assertEqual(len(self.messages(client)), 1)
+        self.assertIn("Rewrite /mnt/session/outputs/report.md now", self.messages(client)[0]["content"][0]["text"])
+        self.assertTrue(wrap_up.done and not wrap_up.failed)
+
+    def test_second_budget_stop_is_final(self):
+        client = self.client([[idle("budget_reached", event_id="sevt_b1"), idle("budget_reached", event_id="sevt_b2")]])
+        wrap_up = bot.WrapUp(client, "s", 200)
+        stop, _, _ = bot.drive(client, "s", None, deadline=1e18, wrap_up=wrap_up)
+        self.assertEqual(stop, "budget_reached")
+        self.assertEqual(len(client.updates), 1)
+        self.assertEqual(len(self.messages(client)), 1)
+
+    def test_rejected_raise_stops_at_the_soft_cap_without_leaking_the_error(self):
+        client = self.client([[idle("budget_reached", event_id="sevt_b"), idle("end_turn")]],
+                             update_error=api_error("APIStatusError", 400))
+        wrap_up = bot.WrapUp(client, "s", 200)
+        with redirect_stdout(io.StringIO()) as out:
+            stop, _, _ = bot.drive(client, "s", None, deadline=1e18, wrap_up=wrap_up)
+        self.assertEqual(stop, "budget_reached")
+        self.assertTrue(wrap_up.failed)
+        self.assertEqual(self.messages(client), [])
+        self.assertIn("could not raise the budget of session s (APIStatusError)", out.getvalue())
+
+    def test_dropped_wrap_up_is_retried_after_reconnect(self):
+        stop_event = idle("budget_reached", event_id="sevt_b")
+        client = self.client([[stop_event], [idle("end_turn")]], history=[stop_event])
+        attempts = flaky(client, "user.message")
+        wrap_up = bot.WrapUp(client, "s", 200)
+        stop, _, _ = bot.drive(client, "s", None, deadline=1e18, wrap_up=wrap_up)
+        self.assertEqual(stop, "end_turn")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(self.messages(client)), 1)
+        self.assertTrue(wrap_up.done)
+
+    def test_without_wrap_up_budget_stop_is_final(self):
+        client = self.client([[idle("budget_reached", event_id="sevt_b"), idle("end_turn")]])
+        self.assertEqual(bot.drive(client, "s", None, deadline=1e18)[0], "budget_reached")
+        self.assertEqual(client.updates, [])
 
 
 class OutputFilesTest(unittest.TestCase):

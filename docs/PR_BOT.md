@@ -90,11 +90,31 @@ secrets to a run that whoever can comment starts.
   or stderr, and the job masks the token's base64 form in the log.
 - Reports are model output. The workflow defuses `@`-mentions before it posts
   them as a PR comment.
+- The agent creates `report.md` early and rewrites it after each finding or
+  check. A review starts it with `VERDICT: PENDING`; a fix starts it with
+  `STATUS: IN PROGRESS`. Whatever stops the session, the newest copy is a
+  usable partial report.
+- If the session stopped early (budget, deadline, or anything but a normal
+  end), or was asked to wrap up, and the report still has no final verdict,
+  the comment labels it **Partial report**. It quotes the line it found, or
+  says there is none, and never fills in a verdict.
+- The comment's first lines give the list cost and the session's cumulative
+  tokens from `sessions.retrieve(...).usage`, in this form:
+  `Tokens: in X (cache read Y, cache write Z), out W`. `in` counts uncached
+  input. A count the API does not report is left out, never shown as zero.
 
 ## Cost
 
 Each session has a hard list-cost cap (`budget_cents`: review $2.00, fix
-$8.00) and a deadline (review 90 min, fix 150 min). Runner runs add GitHub
+$8.00) and a deadline (review 90 min, fix 150 min). The session is created
+with a soft cap of 80% of that budget (`WRAP_UP_PERCENT` in the script).
+When it stops there (`budget_reached`), the bot does two things once: it
+raises the cap to the full budget (`sessions.update`, which is allowed while
+the session is idle), and it sends the agent a message to stop starting new
+checks, finish its report and end its turn. The comment notes that this
+happened. If the raise is refused, the session ends at the soft cap.
+An in-flight request can overshoot a cap: one review stopped at $2.06 on a
+$2.00 cap. Runner runs add GitHub
 Actions minutes (macOS minutes cost the most), not API spend. List cost is model tokens
 at list price plus $0.08 per session-hour. A session that reaches its cap
 pauses, and the comment says so. If the event loop ends with an error (a

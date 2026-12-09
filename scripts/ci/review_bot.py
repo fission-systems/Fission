@@ -83,6 +83,17 @@ RUNNER_MAIN_REF = "refs/bot/main"
 PROTECTED_BRANCH = re.compile(r"^(main|master|trunk|develop|gh-pages|release.*|hotfix.*|remote/.*|v[0-9].*)$")
 SAFE_BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 COMMENT_LIMIT = 60_000
+# A session starts with this share of its configured budget. When it stops
+# there (budget_reached), the bot raises the cap to the configured budget and
+# asks the agent to finish its report: the rest pays for writing it down.
+WRAP_UP_PERCENT = 80
+WRAP_UP_MESSAGE = (
+    "You have used about {percent}% of this session's budget. Stop starting new checks. "
+    "Rewrite /mnt/session/outputs/report.md now with everything you have: your final VERDICT "
+    "(review) or STATUS: DONE (fix), the findings, what you checked and what you did not run. "
+    "In fix mode, make sure /mnt/session/outputs/fix.bundle is the bundle you mean to hand back. "
+    "Then end your turn: the session stops for good at the budget."
+)
 MODES = ("review", "fix")
 
 
@@ -331,6 +342,8 @@ class Outcome:
     bundle: bytes | None
     list_cost: str | None
     denied: int
+    tokens: str | None = None
+    wrapped_up: bool = False
 
 
 def lookup(client) -> tuple[str, object]:
@@ -404,7 +417,7 @@ class _DriveState:
 
 
 def drive(client, session_id: str, kickoff: dict | None, deadline: float, tool_handler=None,
-          clock=time.monotonic, max_reconnects: int = 20) -> tuple[str, str, int]:
+          clock=time.monotonic, max_reconnects: int = 20, wrap_up=None) -> tuple[str, str, int]:
     """Stream until the session settles. Returns (stop reason, last message, denials).
 
     Runner calls block for minutes, and the stream may drop meanwhile. On every
@@ -477,6 +490,15 @@ def drive(client, session_id: str, kickoff: dict | None, deadline: float, tool_h
                 for waiting in getattr(stop_reason, "event_ids", None) or []:
                     if waiting not in state.answered and waiting in state.actions:
                         answer(state.actions[waiting])
+            elif reason == "budget_reached" and wrap_up is not None and not wrap_up.done:
+                # The soft cap: raise the budget once and ask for the report.
+                try:
+                    wrap_up()
+                except Exception as error:  # noqa: BLE001
+                    if is_reconnectable(error):
+                        raise
+                    wrap_up.give_up(error)
+                    return reason
             else:
                 return reason
         elif kind == "session.status_terminated":
@@ -536,6 +558,43 @@ def interrupt_quietly(client, session_id: str) -> None:
               "it runs until its budget or deadline")
 
 
+def soft_budget_cents(hard_cents: int) -> int:
+    return max(1, hard_cents * WRAP_UP_PERCENT // 100)
+
+
+def budget_param(cents: int) -> dict:
+    return {"type": "limit", "max_list_cost": {"amount": str(int(cents)), "currency": "USD"}}
+
+
+class WrapUp:
+    """At the soft cap: raise the session's budget to the configured cap, then
+    ask the agent to write its report. Runs at most once per session; a retry
+    after a dropped connection repeats both calls (the update is idempotent)."""
+
+    def __init__(self, client, session_id: str, hard_cents: int):
+        self.client = client
+        self.session_id = session_id
+        self.hard_cents = hard_cents
+        self.done = False
+        self.failed = False
+
+    def __call__(self) -> None:
+        self.client.beta.sessions.update(session_id=self.session_id, budget=budget_param(self.hard_cents))
+        text = WRAP_UP_MESSAGE.format(percent=WRAP_UP_PERCENT)
+        self.client.beta.sessions.events.send(
+            session_id=self.session_id,
+            events=[{"type": "user.message", "content": [{"type": "text", "text": text}]}],
+        )
+        self.done = True
+
+    def give_up(self, error: BaseException) -> None:
+        # Only the type: an API error's text can quote the request.
+        print(f"::warning::could not raise the budget of session {self.session_id} "
+              f"({type(error).__name__}); it stops at the soft cap")
+        self.done = True
+        self.failed = True
+
+
 def settle(client, session_id: str, deadline: float, clock=time.monotonic, sleep=time.sleep) -> str:
     """After the stream closed early: poll until the session is no longer running."""
     while clock() < deadline:
@@ -575,15 +634,45 @@ def fetch_outputs(client, session_id: str, names: tuple[str, ...], sleep=time.sl
     return {name: client.beta.files.download(file_id=item.id).read() for name, item in newest.items()}
 
 
-def list_cost(client, session_id: str) -> str | None:
-    session = client.beta.sessions.retrieve(session_id=session_id)
-    cost = getattr(getattr(session, "usage", None), "list_cost", None)
+def format_cost(cost) -> str | None:
     if cost is None:
         return None
     amount = getattr(cost, "amount", None)
     if amount is None:
-        return str(cost)
+        return None
     return f"${int(amount) / 100:.2f}"
+
+
+def format_tokens(usage) -> str | None:
+    """`in X (cache read Y, cache write Z), out W` from the session's cumulative
+    usage, or None when the session reports no token counts (never zeros)."""
+    if usage is None:
+        return None
+    count = lambda value: f"{int(value):,}"  # noqa: E731
+    input_tokens = getattr(usage, "input_tokens", None)
+    output_tokens = getattr(usage, "output_tokens", None)
+    if input_tokens is None and output_tokens is None:
+        return None
+    cache = []
+    cache_read = getattr(usage, "cache_read_input_tokens", None)
+    if cache_read is not None:
+        cache.append(f"cache read {count(cache_read)}")
+    creation = getattr(usage, "cache_creation", None)
+    parts = [getattr(creation, name, None) for name in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")]
+    if any(part is not None for part in parts):
+        cache.append(f"cache write {count(sum(part or 0 for part in parts))}")
+    text = []
+    if input_tokens is not None:
+        text.append(f"in {count(input_tokens)}" + (f" ({', '.join(cache)})" if cache else ""))
+    if output_tokens is not None:
+        text.append(f"out {count(output_tokens)}")
+    return ", ".join(text)
+
+
+def session_totals(client, session_id: str) -> tuple[str | None, str | None]:
+    """(list cost, token line) from the session's cumulative usage."""
+    usage = getattr(client.beta.sessions.retrieve(session_id=session_id), "usage", None)
+    return format_cost(getattr(usage, "list_cost", None)), format_tokens(usage)
 
 
 def run_session(client, config: dict, mode: str, task: str, pr: PullRequest, token: str,
@@ -595,10 +684,8 @@ def run_session(client, config: dict, mode: str, task: str, pr: PullRequest, tok
         environment_id=env_id,
         title=f"{repo}#{pr.number} {mode} {pr.head_sha[:10]}",
         metadata={"pr": str(pr.number), "head": pr.head_sha, "mode": mode},
-        budget={
-            "type": "limit",
-            "max_list_cost": {"amount": str(int(config["budget_cents"][mode])), "currency": "USD"},
-        },
+        # Start at the soft cap; WrapUp raises it to the configured budget.
+        budget=budget_param(soft_budget_cents(int(config["budget_cents"][mode]))),
         resources=[
             {
                 "type": "github_repository",
@@ -614,9 +701,11 @@ def run_session(client, config: dict, mode: str, task: str, pr: PullRequest, tok
     deadline = clock() + 60 * int(config["deadline_minutes"][mode])
     kickoff = {"type": "user.message", "content": [{"type": "text", "text": task}]}
     handler = runner_factory(session.id, deadline) if runner_factory else None
+    wrap_up = WrapUp(client, session.id, int(config["budget_cents"][mode]))
     settled = False
     try:
-        stop, last_message, denied = drive(client, session.id, kickoff, deadline, tool_handler=handler, clock=clock)
+        stop, last_message, denied = drive(client, session.id, kickoff, deadline, tool_handler=handler, clock=clock,
+                                           wrap_up=wrap_up)
         if stop == "stream_closed":
             stop = settle(client, session.id, deadline, clock=clock)
         settled = True
@@ -630,7 +719,9 @@ def run_session(client, config: dict, mode: str, task: str, pr: PullRequest, tok
     outputs = fetch_outputs(client, session.id, wanted)
     report = outputs.get(REPORT_NAME)
     report_text = report.decode("utf-8", "replace") if report else (last_message or None)
-    return Outcome(session.id, stop, report_text, outputs.get(BUNDLE_NAME), list_cost(client, session.id), denied)
+    cost, tokens = session_totals(client, session.id)
+    return Outcome(session.id, stop, report_text, outputs.get(BUNDLE_NAME), cost, denied, tokens=tokens,
+                   wrapped_up=wrap_up.done and not wrap_up.failed)
 
 
 # --------------------------------------------------------------------------
@@ -645,6 +736,25 @@ def neutralize_mentions(text: str) -> str:
     return MENTION.sub("@\u200b", text)
 
 
+FINAL_STATES = {"review": ("READY", "NEEDS CHANGES"), "fix": ("DONE",)}
+STATE_KEYS = {"review": "VERDICT", "fix": "STATUS"}
+
+
+def report_state(mode: str, text: str | None) -> tuple[str, str | None]:
+    """("final" | "pending" | "missing", the value found) for the report's first
+    VERDICT (review) or STATUS (fix) line. Anything but a final value is pending."""
+    key = STATE_KEYS[mode]
+    line = re.compile(rf"^[\s>*_#`-]*{key}[\s*_`]*:[\s*_`]*(.*?)[\s*_`]*$", re.I | re.M)
+    match = line.search(text or "")
+    if match is None:
+        return "missing", None
+    value = match.group(1).strip()
+    # "READY | NEEDS CHANGES" is the format line echoed back, not a verdict.
+    if value.upper().startswith(FINAL_STATES[mode]) and "|" not in value:
+        return "final", value
+    return "pending", value
+
+
 def render_comment(mode: str, pr: PullRequest, outcome: Outcome, config: dict) -> str:
     marker = f"{REVIEW_MARKER} head={pr.head_sha} -->" if mode == "review" else "<!-- fission-pr-bot:fix -->"
     link = f"https://platform.claude.com/workspaces/{config['console_workspace']}/sessions/{outcome.session_id}"
@@ -657,12 +767,28 @@ def render_comment(mode: str, pr: PullRequest, outcome: Outcome, config: dict) -
         + (f", list cost {outcome.list_cost}" if outcome.list_cost else "")
         + (f", {outcome.denied} tool call(s) denied" if outcome.denied else "")
         + f". [Session]({link})",
-        "",
     ]
+    if outcome.tokens:
+        lines.append(f"Tokens: {outcome.tokens}.")
+    lines.append("")
+    if outcome.wrapped_up:
+        lines += [f"At {WRAP_UP_PERCENT}% of its budget the session was asked to finish its report.", ""]
     if outcome.stop == "budget_reached":
         lines += ["The session stopped at its budget; the report may be incomplete.", ""]
     if outcome.stop == "deadline":
         lines += ["The session was interrupted at its deadline; the report may be incomplete.", ""]
+    state, value = report_state(mode, outcome.report)
+    if outcome.report and state != "final" and (outcome.stop != "end_turn" or outcome.wrapped_up):
+        key = STATE_KEYS[mode]
+        # The value is model output: no backticks, no mentions, kept short.
+        shown = neutralize_mentions(value.replace("`", "'"))[:80] if value else ""
+        found = f"`{key}: {shown}`" if shown else f"no `{key}` line"
+        lines += [
+            f"**Partial report: no final {key.lower()}.** The session stopped (`{outcome.stop}`) before it "
+            f"finished; below is the last report it saved ({found}). Read it as unfinished work, not as "
+            + ("READY or NEEDS CHANGES." if mode == "review" else "a completed fix."),
+            "",
+        ]
     if mode == "fix":
         lines += [
             "Commits returned: yes; the workflow checks them and pushes below."
