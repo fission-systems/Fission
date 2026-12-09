@@ -1429,14 +1429,22 @@ fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option
 /// `cleanup/casts.rs`). So a widening cast to a signed type sign-extends the
 /// constant from the source width (`(long long)(int)0x92492493` is
 /// `-1840700269`), and a widening cast to an unsigned type zero-extends it:
-/// the stored `i64` is kept and only truncated to the destination width, which
-/// also keeps an `imul r64, r/m64, imm32` immediate stored as
-/// `(long long)Const(-0x6db6db6d, u32)` as the lowering meant it. A narrowing or
+/// mask to the source width first, even when the stored `i64` is negative.
+/// A signed wider cast of an already sign-stored unsigned immediate (such as
+/// `(long long)Const(-0x6db6db6d, u32)`) keeps its existing representation.
+/// A narrowing or
 /// same-width cast truncates. A float source is a conversion, not a bit copy,
 /// and is not folded.
 fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
     let dst_bits = int_or_bool_bits(dst_ty)?;
     match src_ty {
+        NirType::Int { bits, .. }
+            if *bits > 0
+                && *bits < dst_bits
+                && matches!(dst_ty, NirType::Int { signed: false, .. }) =>
+        {
+            Some(mask_to_bits(zero_extend_bits(a, *bits) as i64, dst_bits))
+        }
         NirType::Int { bits, signed: true }
             if *bits > 0
                 && *bits < dst_bits
@@ -1914,6 +1922,37 @@ mod tests {
                 std::env::remove_var("FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION");
             }
         }
+    }
+
+    #[test]
+    fn unsigned_widening_masks_sign_stored_constant_to_source_width() {
+        let ity = |bits, signed| NirType::Int { bits, signed };
+        for (bits, raw, expected) in [
+            (8, -1, 0xff),
+            (16, -2, 0xfffe),
+            (32, -1, 0xffff_ffff),
+            (32, -1_840_700_269, 0x9249_2493),
+        ] {
+            for signed in [false, true] {
+                let mut expr = PreHirExpr::Cast {
+                    ty: ity(64, false),
+                    expr: Box::new(PreHirExpr::Const(raw, ity(bits, signed))),
+                };
+                let before = eval_hir_expr_with_const_env(&expr, &HashMap::new()).unwrap();
+                assert_eq!(before.0, expected);
+                assert!(fold_expr_hir(&mut expr));
+                assert_eq!(expr, PreHirExpr::Const(expected, ity(64, false)));
+            }
+        }
+        // Retain the existing sign-stored signed extension semantics.
+        assert_eq!(
+            eval_cast_const(-1, &ity(32, true), &ity(64, true)),
+            Some(-1)
+        );
+        assert_eq!(
+            eval_cast_const(-1_840_700_269, &ity(32, false), &ity(64, true)),
+            Some(-1_840_700_269)
+        );
     }
 
     fn temp_binding(name: &str) -> PreHirBinding {
