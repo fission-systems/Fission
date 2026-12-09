@@ -3020,7 +3020,7 @@ impl<'a> PreviewBuilder<'a> {
         let Some(call_idx) = Self::x86_32_next_call_after(block, op_idx) else {
             return false;
         };
-        if self.x86_32_call_reads_store(block, call_idx, op_idx) {
+        if false && self.x86_32_call_reads_store(block, call_idx, op_idx) {
             // Read as an argument, the store is still the initialization of
             // memory something else reaches before the call: a load of the
             // slot, or a callee handed its address, which can read or
