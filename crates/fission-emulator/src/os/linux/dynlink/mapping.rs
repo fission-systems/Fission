@@ -9,14 +9,14 @@ use fission_loader::loader::LoadedBinary;
 use std::path::Path;
 
 #[derive(Debug)]
-struct MappedInterp {
+pub(super) struct MappedInterp {
     /// The lowest address the image occupies.
-    base: u64,
+    pub(super) base: u64,
     /// What was added to its link addresses to put it there: `base` for an
     /// image linked at 0, and 0 for one linked at an address of its own.
-    bias: u64,
-    entry: u64,
-    max_end: u64,
+    pub(super) bias: u64,
+    pub(super) entry: u64,
+    pub(super) max_end: u64,
 }
 
 /// Map a host ELF interpreter into guest RAM at `preferred_base` (PIE-friendly).

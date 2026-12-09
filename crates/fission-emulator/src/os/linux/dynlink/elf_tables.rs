@@ -2,7 +2,7 @@
 
 use super::elf_read::Elf;
 use super::options::{EM_AARCH64, PT_DYNAMIC, PT_LOAD};
-use super::prepare::{DT_NEEDED, DT_NULL, DT_STRSZ, DT_STRTAB, elf64_machine};
+use super::prepare::{DT_NULL, DT_STRSZ, DT_STRTAB, elf64_machine};
 use super::reloc::{
     DT_GNU_HASH, DT_HASH, DT_JMPREL, DT_PLTREL, DT_PLTRELSZ, DT_REL, DT_RELA, DT_RELAENT,
     DT_RELASZ, DT_RELSZ, DT_SYMENT, DT_SYMTAB, R_AARCH64_ABS64, R_AARCH64_GLOB_DAT,

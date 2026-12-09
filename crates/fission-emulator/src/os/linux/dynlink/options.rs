@@ -1,6 +1,5 @@
 //! Dynlink types, process-wide options and lazy-bind marks/table.
 
-use super::prepare::{DF_BIND_NOW, DT_FLAGS_1, DT_NEEDED};
 use crate::pcode::state::MachineState;
 use fission_loader::loader::LoadedBinary;
 use serde::{Deserialize, Serialize};

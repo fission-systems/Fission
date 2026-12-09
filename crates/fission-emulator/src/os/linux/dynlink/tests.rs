@@ -1,18 +1,17 @@
 //! Unit tests for the dynlink module.
 
-use super::closure::{install_lazy_got, lib_search_paths, load_shared_libraries_with_paths};
+use super::closure::{install_lazy_got, load_shared_libraries_with_paths};
 use super::elf_read::{collect_global_symbols, parse_dt_needed};
 use super::elf_tables::{aarch64_dynamic_tables, apply_rela_aarch64};
 use super::mapping::map_interpreter;
 use super::options::{
-    DEFAULT_INTERP_BASE, DYNLINK_OPTIONS, DynlinkMode, DynlinkOptions, EM_AARCH64, EM_X86_64,
-    PLT_RESOLVER_STUB, PLT_RESOLVER_STUB_32, PT_DYNAMIC, PT_INTERP, PT_LOAD, PltLazyTable,
-    SHARED_LIB_BASE_START, is_resolved_got_target, lazy_mark_index, make_lazy_mark,
-    make_lazy_mark_32, set_dynlink_options,
+    DEFAULT_INTERP_BASE, DynlinkMode, EM_AARCH64, EM_X86_64, PLT_RESOLVER_STUB,
+    PLT_RESOLVER_STUB_32, PT_DYNAMIC, PT_LOAD, PltLazyTable, SHARED_LIB_BASE_START,
+    is_resolved_got_target, lazy_mark_index, make_lazy_mark, make_lazy_mark_32,
 };
 use super::prepare::{
-    DT_NEEDED, DT_NULL, DT_STRSZ, DT_STRTAB, STB_GLOBAL, STT_FUNC, elf64_has_pt_dynamic,
-    elf64_machine, parse_pt_interp, prepare_dynlink,
+    DT_NULL, DT_STRSZ, DT_STRTAB, STB_GLOBAL, STT_FUNC, elf64_has_pt_dynamic, elf64_machine,
+    parse_pt_interp, prepare_dynlink,
 };
 use super::reloc::{
     DT_GNU_HASH, DT_HASH, DT_RELA, DT_RELAENT, DT_RELASZ, DT_SYMENT, DT_SYMTAB, ET_DYN, ET_EXEC,

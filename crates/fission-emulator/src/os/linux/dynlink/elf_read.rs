@@ -17,7 +17,7 @@ use anyhow::Result;
 /// wrapped, wrong offset in an unchecked one. Here an offset that does not
 /// fit, or a range that is not in the file, is `None`.
 #[derive(Clone, Copy)]
-pub(super) struct Elf<'a>(&'a [u8]);
+pub(super) struct Elf<'a>(pub(super) &'a [u8]);
 
 /// The fields of a program header these readers use.
 struct ProgramHeader {
@@ -28,15 +28,15 @@ struct ProgramHeader {
 }
 
 impl<'a> Elf<'a> {
-    fn bytes(self, offset: usize, len: usize) -> Option<&'a [u8]> {
+    pub(super) fn bytes(self, offset: usize, len: usize) -> Option<&'a [u8]> {
         self.0.get(offset..offset.checked_add(len)?)
     }
 
-    fn u16(self, offset: usize) -> Option<u16> {
+    pub(super) fn u16(self, offset: usize) -> Option<u16> {
         Some(u16::from_le_bytes(self.bytes(offset, 2)?.try_into().ok()?))
     }
 
-    fn u32(self, offset: usize) -> Option<u32> {
+    pub(super) fn u32(self, offset: usize) -> Option<u32> {
         Some(u32::from_le_bytes(self.bytes(offset, 4)?.try_into().ok()?))
     }
 
@@ -45,19 +45,19 @@ impl<'a> Elf<'a> {
     }
 
     /// A 64-bit field holding a file offset or size, as a `usize`.
-    fn size(self, offset: usize) -> Option<usize> {
+    pub(super) fn size(self, offset: usize) -> Option<usize> {
         usize::try_from(self.u64(offset)?).ok()
     }
 
     /// Where entry `index` of a table at `base` with `entry_size`-byte
     /// entries starts.
-    fn entry(base: usize, index: usize, entry_size: usize) -> Option<usize> {
+    pub(super) fn entry(base: usize, index: usize, entry_size: usize) -> Option<usize> {
         base.checked_add(index.checked_mul(entry_size)?)
     }
 
     /// The NUL-terminated string at `offset`; `None` when it is outside the
     /// file or runs off its end.
-    fn cstr(self, offset: usize) -> Option<String> {
+    pub(super) fn cstr(self, offset: usize) -> Option<String> {
         let tail = self.0.get(offset..)?;
         let len = tail.iter().position(|&b| b == 0)?;
         Some(String::from_utf8_lossy(&tail[..len]).into_owned())

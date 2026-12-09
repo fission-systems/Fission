@@ -9,7 +9,7 @@ use super::elf_tables::apply_rela_aarch64;
 use super::mapping::map_interpreter;
 use super::options::{
     DEFAULT_INTERP_BASE, DYNLINK_OPTIONS, DynlinkInfo, DynlinkMode, EM_AARCH64, EM_X86_64,
-    PT_DYNAMIC, PT_INTERP, PT_LOAD, env_flag, lazy_bind_enabled,
+    PT_DYNAMIC, PT_INTERP, env_flag, lazy_bind_enabled,
 };
 use crate::pcode::state::MachineState;
 use anyhow::{Context, Result};

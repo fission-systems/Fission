@@ -6,11 +6,10 @@ use super::elf_read::{
 };
 use super::mapping::map_elf64_segments;
 use super::options::{
-    DYNLINK_OPTIONS, DynlinkOptions, EM_X86_64, LIB_BASE_STRIDE, LoadedLibIdentity,
-    MAX_SHARED_LIBS, PltLazyTable, SHARED_LIB_BASE_START, SymbolConflict, lazy_bind_enabled,
-    make_lazy_mark_for_arch,
+    DYNLINK_OPTIONS, EM_X86_64, LIB_BASE_STRIDE, LoadedLibIdentity, MAX_SHARED_LIBS, PltLazyTable,
+    SHARED_LIB_BASE_START, SymbolConflict, lazy_bind_enabled, make_lazy_mark_for_arch,
 };
-use super::prepare::{DT_NEEDED, STB_GLOBAL, elf64_machine};
+use super::prepare::{STB_GLOBAL, elf64_machine};
 use super::reloc::{ET_DYN, apply_rela_x86_64, apply_rela_x86_64_strict};
 use crate::pcode::state::MachineState;
 use anyhow::{Context, Result};
@@ -21,13 +20,13 @@ use std::path::PathBuf;
 
 #[derive(Default)]
 pub(super) struct SharedLoadResult {
-    loaded_libs: Vec<(String, u64)>,
-    identities: Vec<LoadedLibIdentity>,
-    hle_modeled_libs: Vec<String>,
-    cycles_detected: Vec<(String, String)>,
-    symbol_conflicts: Vec<SymbolConflict>,
-    bind_now_applied: bool,
-    globals: std::collections::HashMap<String, u64>,
+    pub(super) loaded_libs: Vec<(String, u64)>,
+    pub(super) identities: Vec<LoadedLibIdentity>,
+    pub(super) hle_modeled_libs: Vec<String>,
+    pub(super) cycles_detected: Vec<(String, String)>,
+    pub(super) symbol_conflicts: Vec<SymbolConflict>,
+    pub(super) bind_now_applied: bool,
+    pub(super) globals: std::collections::HashMap<String, u64>,
 }
 
 /// Configured target library roots only (`DynlinkOptions.lib_paths` then
@@ -377,9 +376,9 @@ fn build_global_symbol_scope(
 
 /// What the HLE GOT path keeps from the main image when the strict closure
 /// could not be satisfied.
-struct MainOnlyFixups {
-    globals: std::collections::HashMap<String, u64>,
-    hle_modeled_libs: Vec<String>,
+pub(super) struct MainOnlyFixups {
+    pub(super) globals: std::collections::HashMap<String, u64>,
+    pub(super) hle_modeled_libs: Vec<String>,
 }
 
 /// Lenient, main-image-only relocation used when there are no library roots

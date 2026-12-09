@@ -3,7 +3,7 @@
 use super::elf_read::{Elf, R_X86_64_IRELATIVE, STT_GNU_IFUNC};
 use super::elf_tables::{elf64_dynamic_symbol, elf64_dynamic_tables, sym_name, symtab_strtab};
 use super::options::EM_X86_64;
-use super::prepare::{DT_STRTAB, SHN_UNDEF, STB_WEAK, elf64_has_pt_dynamic, elf64_machine};
+use super::prepare::{SHN_UNDEF, STB_WEAK, elf64_has_pt_dynamic, elf64_machine};
 use crate::pcode::state::MachineState;
 use anyhow::{Context, Result};
 

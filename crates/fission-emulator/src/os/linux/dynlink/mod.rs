@@ -28,6 +28,7 @@ mod tests;
 pub use self::closure::{build_plt_lazy_table, install_lazy_got};
 pub use self::elf_read::parse_dt_needed;
 pub use self::elf_tables::apply_rela_aarch64;
+#[allow(unused_imports)]
 pub(crate) use self::elf_tables::{Aarch64DynamicTables, Elf64DynamicTables};
 pub use self::options::{
     DynlinkInfo, DynlinkMode, DynlinkOptions, LoadedLibIdentity, PLT_LAZY_MARK, PLT_LAZY_MARK_32,
@@ -35,6 +36,7 @@ pub use self::options::{
     is_resolved_got_target, lazy_bind_enabled, lazy_mark_index, make_lazy_mark, make_lazy_mark_32,
     make_lazy_mark_for_arch, set_dynlink_options,
 };
+#[allow(unused_imports)]
 pub(crate) use self::prepare::{dynlink_enabled, host_interp_candidate};
 pub use self::prepare::{
     parse_pt_interp, prepare_dynlink, prepare_dynlink_with_search_paths, should_skip_got_hle,
