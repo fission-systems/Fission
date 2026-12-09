@@ -65,6 +65,16 @@ impl Emulator {
         Ok(PreservedFpState { values })
     }
 
+    /// Snapshot the FP preservation contract when this target has a modeled
+    /// ordinary typed ABI. Unsupported ABIs are distinct from a failed read
+    /// of a supported profile: the latter must propagate as an error.
+    pub fn snapshot_preserved_fp_if_supported(&mut self) -> Result<Option<PreservedFpState>> {
+        if self.typed_abi().is_err() {
+            return Ok(None);
+        }
+        self.snapshot_preserved_fp().map(Some)
+    }
+
     /// Seed only preserved SIMD slices with nonzero, distinct byte patterns
     /// to expose zero-clobber bugs. Control registers must remain untouched.
     /// This is for independently constructed test callers, not live guests.
