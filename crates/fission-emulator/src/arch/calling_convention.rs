@@ -1,8 +1,14 @@
-use super::Endianness;
+use super::{Endianness, typed_abi::TypedAbi};
 
 /// Describes how a particular ABI passes arguments, receives return values,
 /// and manages the return address for HLE function interception.
 pub trait CallingConvention: Send + Sync {
+    /// Fixed-prototype typed call support; unknown ABIs refuse rather than
+    /// falling back to integer argument slots.
+    fn typed_abi(&self) -> Option<TypedAbi> {
+        None
+    }
+
     /// Names of the registers used for the first N integer arguments (in order).
     /// If the caller needs more args than this list covers, `stack_arg_offset` is used.
     fn arg_regs(&self) -> &[&'static str];
@@ -63,6 +69,9 @@ pub trait CallingConvention: Send + Sync {
 /// Integer args: RCX, RDX, R8, R9; shadow space = 0x20 bytes
 pub struct Win64Cc;
 impl CallingConvention for Win64Cc {
+    fn typed_abi(&self) -> Option<TypedAbi> {
+        Some(TypedAbi::Win64)
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["rax", "rcx", "rdx", "r8", "r9", "r10", "r11"]
     }
@@ -84,6 +93,9 @@ impl CallingConvention for Win64Cc {
 /// Integer args: RDI, RSI, RDX, RCX, R8, R9; no shadow space
 pub struct SysV64Cc;
 impl CallingConvention for SysV64Cc {
+    fn typed_abi(&self) -> Option<TypedAbi> {
+        Some(TypedAbi::SysV64)
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"]
     }
@@ -351,6 +363,9 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
 /// Integer args: X0–X7; return address in LR (X30)
 pub struct Aarch64Cc;
 impl CallingConvention for Aarch64Cc {
+    fn typed_abi(&self) -> Option<TypedAbi> {
+        Some(TypedAbi::Aapcs64)
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &[
             "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
