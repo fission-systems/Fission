@@ -2501,3 +2501,25 @@ fn trusted_scalar_fp_prototype_compares_real_return_and_rejects_wrong_tree() {
     hir.params.pop();
     assert!(observe(&mut harness, &hir).is_err());
 }
+
+#[test]
+fn typed_call_rejects_unanswered_guest_operations_without_poisoning_later_calls() {
+    use fission_dir::emu_driver::TypedCallOutcome;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+
+    // mov dx,0x60; in al,dx; ret; ret (a separate clean function).
+    let elf = build_x86_64_elf("typed_unanswered", &[0x66, 0xba, 0x60, 0, 0xec, 0xc3, 0xc3]);
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let arg = AbiValue::new(AbiType::F64, 1.25f64.to_bits().into()).unwrap();
+    let error = harness
+        .call_typed(TEST_CODE_VADDR, &[arg], Some(AbiType::F64))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("unanswered guest operations"),
+        "{error}"
+    );
+    assert!(matches!(
+        harness.call_typed(TEST_CODE_VADDR + 6, &[arg], Some(AbiType::F64)).unwrap(),
+        TypedCallOutcome::Returned(Some(value)) if value == arg
+    ));
+}
