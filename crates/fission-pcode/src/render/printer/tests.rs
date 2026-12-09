@@ -1597,7 +1597,7 @@ fn signed_compare_reads_a_narrower_unsigned_operand_at_the_comparison_width() {
     };
     assert_eq!(
         print_expr(&mixed),
-        "(long long)(ushort)x >= (long long)(ulonglong)y"
+        "(long long)(ushort)x >= (long long)(unsigned long long)y"
     );
 
     // An unsigned constant below the sign bit already prints as a signed
