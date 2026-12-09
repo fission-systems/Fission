@@ -1,6 +1,6 @@
 //! Explicit lane semantics for a typed vector evaluator. These primitives
-//! are shared by any future HIR/PreHIR vector expression integration; the
-//! current tree interpreter still refuses vectors rather than treating an
+//! are used by the explicit typed HIR/PreHIR vector tree evaluator; the
+//! scalar tree interpreter still refuses vectors rather than treating an
 //! opaque aggregate as a vector or coercing a wide value to i64.
 
 use anyhow::{Context, Result, bail, ensure};
