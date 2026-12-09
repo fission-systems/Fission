@@ -6,8 +6,8 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::Emulator;
 use crate::arch::typed_abi::{
-    AbiBytes, AbiLocation, AbiType, AbiValue, ArgumentLocation, PreservedFpRegister, TypedAbi,
-    TypedCallLayout, VariadicCallLayout,
+    AbiBytes, AbiLocation, AbiType, AbiValue, ArgumentLocation, HomogeneousAggregate,
+    PreservedFpRegister, Q, TypedAbi, TypedCallLayout, VariadicCallLayout,
 };
 
 /// Entry/exit snapshot with only the ABI-defined preserved bits.
@@ -98,7 +98,7 @@ impl Emulator {
     /// The supplied types must come from a trusted, complete prototype.
     pub fn typed_call_layout(&self, types: &[AbiType]) -> Result<TypedCallLayout> {
         ensure!(
-            types.iter().all(|ty| ty.bytes() <= 16),
+            types.iter().all(|ty| ty.fits_scalar_carrier()),
             "wide vectors require byte ABI values"
         );
         self.typed_byte_call_layout(types)
@@ -108,10 +108,19 @@ impl Emulator {
     /// SysV AMD64, not Win64 vectorcall or AAPCS64 SVE.
     pub fn typed_byte_call_layout(&self, types: &[AbiType]) -> Result<TypedCallLayout> {
         let abi = self.typed_abi()?;
-        ensure!(
-            abi == TypedAbi::SysV64 || types.iter().all(|ty| ty.bytes() <= 16),
-            "wide vector ABI requires SysV AMD64"
-        );
+        for ty in types {
+            match ty {
+                AbiType::Homogeneous(_) => ensure!(
+                    abi == TypedAbi::Aapcs64,
+                    "homogeneous aggregate requires ELF AAPCS64"
+                ),
+                AbiType::Vector256 | AbiType::Vector512 => ensure!(
+                    abi == TypedAbi::SysV64,
+                    "wide vector ABI requires SysV AMD64"
+                ),
+                _ => (),
+            }
+        }
         Ok(abi.layout(self.arch.cc.as_ref(), types))
     }
 
@@ -162,7 +171,10 @@ impl Emulator {
 
     fn read_typed_location(&mut self, loc: AbiLocation, ty: AbiType, sp: u64) -> Result<AbiValue> {
         let len = ty.bytes();
-        ensure!(len <= 16, "wide vector requires byte ABI return");
+        ensure!(
+            ty.fits_scalar_carrier(),
+            "wide or homogeneous value requires byte ABI return"
+        );
         let (space, offset) = self.typed_location(loc, len, sp)?;
         let raw = self.state.read_space(space, offset, len)?;
         let mut bytes = [0; 16];
@@ -257,6 +269,51 @@ impl Emulator {
         self.write_byte_frame(args, return_to, &layout)
     }
 
+    fn homogeneous_locations(&self, ty: AbiType, first: u8, count: u8) -> Result<Vec<(u64, u64)>> {
+        let AbiType::Homogeneous(agg) = ty else {
+            bail!("invalid homogeneous aggregate carrier");
+        };
+        ensure!(
+            self.typed_abi()? == TypedAbi::Aapcs64 && count as usize == agg.count(),
+            "invalid homogeneous aggregate register count"
+        );
+        let regs = Q
+            .get(first as usize..first as usize + agg.count())
+            .context("homogeneous aggregate exceeds vector bank")?;
+        regs.iter()
+            .map(|&reg| self.typed_location(AbiLocation::Register(reg), agg.member_bytes(), 0))
+            .collect()
+    }
+
+    fn write_homogeneous(&mut self, arg: &AbiBytes, first: u8, count: u8) -> Result<()> {
+        let AbiType::Homogeneous(agg) = arg.ty() else {
+            bail!("invalid homogeneous aggregate value");
+        };
+        let regs = self.homogeneous_locations(arg.ty(), first, count)?;
+        for ((space, offset), bytes) in regs
+            .into_iter()
+            .zip(arg.bytes().chunks_exact(agg.member_bytes()))
+        {
+            self.state.write_space(space, offset, bytes)?;
+        }
+        Ok(())
+    }
+
+    fn read_homogeneous(
+        &mut self,
+        agg: HomogeneousAggregate,
+        first: u8,
+        count: u8,
+    ) -> Result<AbiBytes> {
+        let ty = AbiType::Homogeneous(agg);
+        let regs = self.homogeneous_locations(ty, first, count)?;
+        let mut bytes = Vec::with_capacity(ty.bytes());
+        for (space, offset) in regs {
+            bytes.extend(self.state.read_space(space, offset, agg.member_bytes())?);
+        }
+        AbiBytes::new(ty, bytes).context("invalid homogeneous aggregate value")
+    }
+
     fn write_byte_frame(
         &mut self,
         args: &[AbiBytes],
@@ -272,6 +329,9 @@ impl Emulator {
             .context("typed call frame overflows address space")?;
         for (arg, &loc) in args.iter().zip(&layout.arguments) {
             match loc {
+                ArgumentLocation::HomogeneousRegisters { first, count } => {
+                    self.homogeneous_locations(arg.ty(), first, count)?;
+                }
                 ArgumentLocation::Direct(loc) => {
                     self.typed_location(loc, arg.bytes().len(), sp)?;
                 }
@@ -283,6 +343,10 @@ impl Emulator {
         self.set_call_frame(&[], return_to)?;
         for (arg, &loc) in args.iter().zip(&layout.arguments) {
             let destination = match loc {
+                ArgumentLocation::HomogeneousRegisters { first, count } => {
+                    self.write_homogeneous(arg, first, count)?;
+                    continue;
+                }
                 ArgumentLocation::Direct(loc) => loc,
                 ArgumentLocation::Indirect { copy_offset, .. } => AbiLocation::Stack(copy_offset),
             };
@@ -319,6 +383,12 @@ impl Emulator {
             .zip(layout.arguments)
             .map(|(&ty, loc)| {
                 let (loc, base) = match loc {
+                    ArgumentLocation::HomogeneousRegisters { first, count } => {
+                        let AbiType::Homogeneous(agg) = ty else {
+                            bail!("invalid homogeneous carrier");
+                        };
+                        return self.read_homogeneous(agg, first, count);
+                    }
                     ArgumentLocation::Direct(loc) => (loc, sp),
                     ArgumentLocation::Indirect { pointer, .. } => {
                         let address =
@@ -340,6 +410,9 @@ impl Emulator {
     /// Read/write fixed-prototype return carriers at their complete width.
     pub fn read_typed_byte_return(&mut self, ty: AbiType) -> Result<AbiBytes> {
         self.typed_byte_call_layout(&[ty])?;
+        if let AbiType::Homogeneous(agg) = ty {
+            return self.read_homogeneous(agg, 0, agg.count() as u8);
+        }
         let loc = self.typed_abi()?.return_location(self.arch.cc.as_ref(), ty);
         let (space, offset) = self.typed_location(loc, ty.bytes(), 0)?;
         AbiBytes::new(ty, self.state.read_space(space, offset, ty.bytes())?)
@@ -348,6 +421,9 @@ impl Emulator {
 
     pub fn write_typed_byte_return(&mut self, value: &AbiBytes) -> Result<()> {
         self.typed_byte_call_layout(&[value.ty()])?;
+        if let AbiType::Homogeneous(agg) = value.ty() {
+            return self.write_homogeneous(value, 0, agg.count() as u8);
+        }
         let loc = self
             .typed_abi()?
             .return_location(self.arch.cc.as_ref(), value.ty());
@@ -359,21 +435,14 @@ impl Emulator {
     /// pointer stored in an indirect argument slot rather than assuming a
     /// particular caller's temporary address.
     pub fn read_typed_args(&mut self, types: &[AbiType]) -> Result<Vec<AbiValue>> {
-        let layout = self.typed_call_layout(types)?;
-        let sp = self.read_register_u64(self.arch.sp_reg)?;
-        types
-            .iter()
-            .zip(layout.arguments)
-            .map(|(&ty, loc)| match loc {
-                ArgumentLocation::Direct(loc) => self.read_typed_location(loc, ty, sp),
-                ArgumentLocation::Indirect { pointer, .. } => {
-                    let address = self.read_typed_location(pointer, AbiType::I64, sp)?.bits as u64;
-                    ensure!(
-                        address % 16 == 0,
-                        "misaligned Win64 indirect vector argument"
-                    );
-                    self.read_typed_location(AbiLocation::Stack(0), ty, address)
-                }
+        self.typed_call_layout(types)?;
+        self.read_typed_byte_args(types)?
+            .into_iter()
+            .map(|arg| {
+                let mut bytes = [0; 16];
+                bytes[..arg.bytes().len()].copy_from_slice(arg.bytes());
+                AbiValue::new(arg.ty(), u128::from_le_bytes(bytes))
+                    .context("invalid scalar ABI value")
             })
             .collect()
     }
@@ -381,6 +450,7 @@ impl Emulator {
     /// Read only the defined bits of the return carrier, including all 128
     /// bits of a short SIMD result.
     pub fn read_typed_return(&mut self, ty: AbiType) -> Result<AbiValue> {
+        self.typed_call_layout(&[ty])?;
         let loc = self.typed_abi()?.return_location(self.arch.cc.as_ref(), ty);
         self.read_typed_location(loc, ty, 0)
     }
