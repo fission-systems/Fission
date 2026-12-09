@@ -1,0 +1,294 @@
+//! Fixed-prototype call layout for the little-endian 64-bit ABIs.
+//!
+//! Values are raw bits, not host floating-point values. The caller must supply
+//! an independently known prototype; this module does not infer one from a
+//! decompiled tree. Aggregates, variadic calls, x87 and AVX-width vectors are
+//! not represented here.
+
+use super::CallingConvention;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedAbi {
+    SysV64,
+    Aapcs64,
+    Win64,
+}
+
+/// The supported fundamental types; vector widths are storage widths, not
+/// lane types. Integer values use their low bits, independent of signedness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbiType {
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+    Vector64,
+    Vector128,
+}
+
+impl AbiType {
+    pub const fn bytes(self) -> usize {
+        match self {
+            Self::I8 => 1,
+            Self::I16 => 2,
+            Self::I32 | Self::F32 => 4,
+            Self::I64 | Self::F64 | Self::Vector64 => 8,
+            Self::Vector128 => 16,
+        }
+    }
+
+    fn uses_vector_register(self, abi: TypedAbi) -> bool {
+        match self {
+            Self::F32 | Self::F64 | Self::Vector128 => true,
+            // Win64 passes __m64 in integer slots.
+            Self::Vector64 => abi != TypedAbi::Win64,
+            _ => false,
+        }
+    }
+}
+
+/// A bit-exact scalar or short vector. No width is inferred from its contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbiValue {
+    pub ty: AbiType,
+    pub bits: u128,
+}
+
+impl AbiValue {
+    pub fn new(ty: AbiType, bits: u128) -> Option<Self> {
+        let width = ty.bytes() * 8;
+        if width < 128 && bits >> width != 0 {
+            return None;
+        }
+        Some(Self { ty, bits })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbiLocation {
+    Register(&'static str),
+    /// Byte offset from the callee's entry SP, including any return address
+    /// and mandatory home area.
+    Stack(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgumentLocation {
+    Direct(AbiLocation),
+    /// Win64 __m128: the argument slot contains a pointer to a caller-owned,
+    /// 16-byte aligned copy, not the vector itself.
+    Indirect {
+        pointer: AbiLocation,
+        copy_offset: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedCallLayout {
+    pub arguments: Vec<ArgumentLocation>,
+    /// Exclusive end of the caller-owned area, relative to entry SP.
+    pub stack_bytes: u64,
+    /// Required SP modulo 16 at callee entry (8 after x86 CALL, 0 on AArch64).
+    pub entry_sp_mod16: u64,
+}
+
+const XMM: &[&str] = &[
+    "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+];
+const Q: &[&str] = &["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7"];
+
+// Align the absolute address, not the offset: SysV entry RSP is 8 mod 16.
+fn align_offset(offset: u64, alignment: u64, entry_bias: u64) -> u64 {
+    (offset + entry_bias).next_multiple_of(alignment) - entry_bias
+}
+
+impl TypedAbi {
+    fn vector_registers(self) -> &'static [&'static str] {
+        match self {
+            Self::SysV64 => XMM,
+            Self::Win64 => &XMM[..4],
+            Self::Aapcs64 => Q,
+        }
+    }
+
+    /// The callee's fixed-prototype argument layout. The integer and vector
+    /// counters are independent on SysV/AAPCS64, positional on Win64.
+    pub(crate) fn layout(self, cc: &dyn CallingConvention, types: &[AbiType]) -> TypedCallLayout {
+        let gprs = cc.arg_regs();
+        let vector = self.vector_registers();
+        let entry_bias = if self == Self::Aapcs64 { 0 } else { 8 };
+        let mut stack = cc.stack_arg_offset(0);
+        let mut int_index = 0;
+        let mut fp_index = 0;
+        let mut direct = Vec::with_capacity(types.len());
+
+        for (position, &ty) in types.iter().enumerate() {
+            let indirect = self == Self::Win64 && ty == AbiType::Vector128;
+            let fp = !indirect && ty.uses_vector_register(self);
+            let bank = if fp { vector } else { gprs };
+            let index = if self == Self::Win64 {
+                position
+            } else if fp {
+                let index = fp_index;
+                fp_index += 1;
+                index
+            } else {
+                let index = int_index;
+                int_index += 1;
+                index
+            };
+            let location = if let Some(reg) = bank.get(index) {
+                AbiLocation::Register(reg)
+            } else {
+                let size = if indirect { 8 } else { ty.bytes() as u64 };
+                stack = align_offset(stack, size.max(8), entry_bias);
+                let offset = stack;
+                stack += size.max(8);
+                AbiLocation::Stack(offset)
+            };
+            direct.push((location, indirect));
+        }
+
+        // Copies live after every ordinary overflow slot, so they do not
+        // change the offsets of later (possibly stack-passed) arguments.
+        let arguments = direct
+            .into_iter()
+            .map(|(location, indirect)| {
+                if indirect {
+                    stack = align_offset(stack, 16, entry_bias);
+                    let copy_offset = stack;
+                    stack += 16;
+                    ArgumentLocation::Indirect {
+                        pointer: location,
+                        copy_offset,
+                    }
+                } else {
+                    ArgumentLocation::Direct(location)
+                }
+            })
+            .collect();
+        TypedCallLayout {
+            arguments,
+            stack_bytes: stack,
+            entry_sp_mod16: entry_bias,
+        }
+    }
+
+    pub(crate) fn return_location(self, cc: &dyn CallingConvention, ty: AbiType) -> AbiLocation {
+        AbiLocation::Register(if ty.uses_vector_register(self) {
+            self.vector_registers()[0]
+        } else {
+            cc.return_reg()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Aarch64Cc, SysV64Cc, Win64Cc};
+    use super::*;
+
+    fn reg(name: &'static str) -> ArgumentLocation {
+        ArgumentLocation::Direct(AbiLocation::Register(name))
+    }
+
+    fn stack(offset: u64) -> ArgumentLocation {
+        ArgumentLocation::Direct(AbiLocation::Stack(offset))
+    }
+
+    #[test]
+    fn independent_banks_and_full_width_vector_returns() {
+        use AbiType::*;
+        let types = [F32, I32, Vector128, I64, F64];
+        let sysv = TypedAbi::SysV64.layout(&SysV64Cc, &types);
+        assert_eq!(
+            sysv.arguments,
+            [
+                reg("xmm0"),
+                reg("rdi"),
+                reg("xmm1"),
+                reg("rsi"),
+                reg("xmm2")
+            ]
+        );
+        let arm = TypedAbi::Aapcs64.layout(&Aarch64Cc, &types);
+        assert_eq!(
+            arm.arguments,
+            [reg("q0"), reg("x0"), reg("q1"), reg("x1"), reg("q2")]
+        );
+        assert_eq!(
+            TypedAbi::SysV64.return_location(&SysV64Cc, Vector128),
+            AbiLocation::Register("xmm0")
+        );
+        assert_eq!(
+            TypedAbi::Aapcs64.return_location(&Aarch64Cc, F64),
+            AbiLocation::Register("q0")
+        );
+    }
+
+    #[test]
+    fn exhausted_vector_bank_does_not_consume_integer_registers() {
+        use AbiType::*;
+        let mut types = vec![F64; 9];
+        types.extend([I64, Vector128, F32]);
+        let sysv = TypedAbi::SysV64.layout(&SysV64Cc, &types);
+        assert_eq!(
+            &sysv.arguments[8..],
+            &[stack(8), reg("rdi"), stack(24), stack(40)]
+        );
+        assert_eq!(sysv.stack_bytes, 48);
+        let arm = TypedAbi::Aapcs64.layout(&Aarch64Cc, &types);
+        assert_eq!(
+            &arm.arguments[8..],
+            &[stack(0), reg("x0"), stack(16), stack(32)]
+        );
+        assert_eq!(arm.stack_bytes, 40);
+    }
+
+    #[test]
+    fn win64_position_and_indirect_copies_do_not_overlap_stack_args() {
+        use AbiType::*;
+        let layout = TypedAbi::Win64.layout(&Win64Cc, &[I32, F64, Vector128, F32, F64, Vector128]);
+        assert_eq!(
+            layout.arguments,
+            [
+                reg("rcx"),
+                reg("xmm1"),
+                ArgumentLocation::Indirect {
+                    pointer: AbiLocation::Register("r8"),
+                    copy_offset: 56
+                },
+                reg("xmm3"),
+                stack(40),
+                ArgumentLocation::Indirect {
+                    pointer: AbiLocation::Stack(48),
+                    copy_offset: 72
+                },
+            ]
+        );
+        assert_eq!(layout.stack_bytes, 88);
+        assert_eq!(
+            TypedAbi::Win64.return_location(&Win64Cc, Vector128),
+            AbiLocation::Register("xmm0")
+        );
+        assert_eq!(
+            TypedAbi::Win64.return_location(&Win64Cc, Vector64),
+            AbiLocation::Register("rax")
+        );
+    }
+
+    #[test]
+    fn raw_values_never_round_trip_through_host_floats_or_truncate_vectors() {
+        assert_eq!(
+            AbiValue::new(AbiType::F32, 0x7fc0_1234).unwrap().bits,
+            0x7fc0_1234
+        );
+        assert!(AbiValue::new(AbiType::F32, 1 << 32).is_none());
+        assert_eq!(
+            AbiValue::new(AbiType::Vector128, u128::MAX).unwrap().bits,
+            u128::MAX
+        );
+    }
+}
