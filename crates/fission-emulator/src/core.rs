@@ -2696,7 +2696,7 @@ impl Emulator {
                 })
                 .collect();
             for (address, old) in pending.iter().rev().chain(later_memory.iter().rev()) {
-                self.state.write_space(ram, *address, old)?;
+                self.state.restore_space(ram, *address, old)?;
             }
             for (space, address, old) in
                 pending_shadow.iter().rev().chain(later_shadow.iter().rev())
@@ -2723,7 +2723,7 @@ impl Emulator {
             for s in &between {
                 for delta in &s.memory_deltas {
                     self.state
-                        .write_space(ram, delta.address, &delta.new_value)?;
+                        .restore_space(ram, delta.address, &delta.new_value)?;
                 }
                 for delta in &s.shadow_deltas {
                     set_shadow(
@@ -2735,13 +2735,9 @@ impl Emulator {
                 }
             }
         }
-        // The restore itself is not execution; do not let it be recorded as such.
-        self.state.trace_mem_writes.clear();
-        self.state.trace_shadow_writes.clear();
-
         for delta in &snap.memory_deltas {
             self.state
-                .write_space(ram, delta.address, &delta.new_value)?;
+                .restore_space(ram, delta.address, &delta.new_value)?;
         }
         for delta in &snap.shadow_deltas {
             set_shadow(
@@ -2751,6 +2747,10 @@ impl Emulator {
                 delta.new_node,
             );
         }
+        // Shadow setters also trace writes. Drop the complete restore's
+        // trace, including the target snapshot's own deltas.
+        self.state.trace_mem_writes.clear();
+        self.state.trace_shadow_writes.clear();
         Ok(())
     }
 
@@ -3341,7 +3341,7 @@ impl Emulator {
         for ((space, offset, size), value) in registers {
             let mut bytes = value.to_bytes();
             bytes.resize(size as usize, 0);
-            self.state.write_space(space, offset, &bytes)?;
+            self.state.restore_space(space, offset, &bytes)?;
         }
         self.pc = snap.registers.pc;
         self.inst_count = snap.step_index;
@@ -3353,7 +3353,7 @@ impl Emulator {
         let enforce = std::mem::replace(&mut self.state.enforce_page_faults, false);
         let restored = self.ttd_restore_memory(&snap, came_from);
         self.state.enforce_page_faults = enforce;
-        // The rewind wrote old bytes through `write_space`, which does not
+        // The rewind restored old bytes through `restore_space`, which does not
         // tell the block cache: a block decoded from self-modified code, a
         // different ISA mode or a mapping the page map no longer has would
         // run on. Flushed whether or not the memory restore succeeded -- the
@@ -4529,6 +4529,44 @@ mod tests {
         let mut emu = fixture_emulator().with_ttd(u64::MAX);
         emu.record_ttd_snapshot();
         emu
+    }
+
+    #[test]
+    fn ttd_restores_shadow_overwritten_by_concrete_writes() {
+        let mut emu = fixture_emulator();
+        let ram = emu.state.ram_space();
+        let addr = emu.heap_alloc(16).unwrap();
+        let (reg, offset, size) = emu.lookup_register("RAX").unwrap();
+        emu.state.write_space(ram, addr, b"a").unwrap();
+        emu.state.set_shadow_memory(ram, addr, 7);
+        emu.state.set_shadow_memory(reg, offset, 9);
+        let mut emu = emu.with_ttd(u64::MAX);
+        emu.record_ttd_snapshot();
+
+        emu.state.write_space(ram, addr, b"b").unwrap();
+        emu.state
+            .write_space(reg, offset, &vec![0; size as usize])
+            .unwrap();
+        emu.inst_count = 1;
+        emu.record_ttd_snapshot();
+        assert_eq!(emu.state.get_shadow_memory(ram, addr), None);
+        assert_eq!(emu.state.get_shadow_memory(reg, offset), None);
+
+        for _ in 0..2 {
+            emu.ttd_seek(0).unwrap();
+            assert_eq!(emu.state.read_space(ram, addr, 1).unwrap(), b"a");
+            assert_eq!(emu.state.get_shadow_memory(ram, addr), Some(7));
+            assert_eq!(emu.state.get_shadow_memory(reg, offset), Some(9));
+            assert!(emu.state.trace_mem_writes.is_empty());
+            assert!(emu.state.trace_shadow_writes.is_empty());
+
+            emu.ttd_seek(1).unwrap();
+            assert_eq!(emu.state.read_space(ram, addr, 1).unwrap(), b"b");
+            assert_eq!(emu.state.get_shadow_memory(ram, addr), None);
+            assert_eq!(emu.state.get_shadow_memory(reg, offset), None);
+            assert!(emu.state.trace_mem_writes.is_empty());
+            assert!(emu.state.trace_shadow_writes.is_empty());
+        }
     }
 
     /// The guest writes `bytes` to stdout, one instruction retires, and a
