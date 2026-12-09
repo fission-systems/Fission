@@ -34,11 +34,16 @@ pub(super) fn compare_operand_type<'a>(
 /// operand is a value the lowering zero-extended to the comparison width, so
 /// it gets the signed type of the comparison width as well: C then
 /// zero-extends it as the p-code did, where the signed type of its own width
-/// would sign-extend it. A signed operand already compares signed.
+/// would sign-extend it. A signed operand already compares signed, and so
+/// does an unsigned constant below the comparison width's sign bit: it prints
+/// as a nonnegative decimal literal, whose C type is signed, with the value
+/// the p-code reads.
+///
+/// `operands` are `(lhs, its type)` and `(rhs, its type)`, the types from
+/// [`compare_operand_type`].
 pub(super) fn signed_compare_operand_casts(
     op: HirBinaryOp,
-    lhs: &NirType,
-    rhs: &NirType,
+    operands: [(&HirExpr, &NirType); 2],
 ) -> [Option<&'static str>; 2] {
     if !matches!(
         op,
@@ -46,26 +51,26 @@ pub(super) fn signed_compare_operand_casts(
     ) {
         return [None, None];
     }
-    let (
-        NirType::Int {
-            bits: lhs_bits,
-            signed: lhs_signed,
-        },
-        NirType::Int {
-            bits: rhs_bits,
-            signed: rhs_signed,
-        },
-    ) = (lhs, rhs)
+    let [
+        (_, NirType::Int { bits: lhs_bits, .. }),
+        (_, NirType::Int { bits: rhs_bits, .. }),
+    ] = operands
     else {
         return [None, None];
     };
-    let Some(signed_view) = signed_int_type_name((*lhs_bits).max(*rhs_bits)) else {
+    let bits = (*lhs_bits).max(*rhs_bits);
+    let Some(signed_view) = signed_int_type_name(bits) else {
         return [None, None];
     };
-    [
-        (!*lhs_signed).then_some(signed_view),
-        (!*rhs_signed).then_some(signed_view),
-    ]
+    operands.map(|(operand, ty)| {
+        let unsigned = matches!(ty, NirType::Int { signed: false, .. });
+        let reads_signed_already = matches!(
+            operand,
+            HirExpr::Const(value, _) if (0..i64::MAX).contains(value)
+                && (*value as u64) < (1u64 << (bits.min(64) - 1))
+        );
+        (unsigned && !reads_signed_already).then_some(signed_view)
+    })
 }
 
 /// The C spelling of the signed integer type `bits` wide.

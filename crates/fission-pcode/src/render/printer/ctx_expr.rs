@@ -234,8 +234,10 @@ pub(super) fn print_expr_prec_ctx(
             let operand_ty = |operand: &HirExpr| {
                 compare_operand_type(operand, |name| ctx.var_types.get(name).copied())
             };
-            let [lhs_cast, rhs_cast] =
-                signed_compare_operand_casts(*op, &operand_ty(lhs), &operand_ty(rhs));
+            let [lhs_cast, rhs_cast] = signed_compare_operand_casts(
+                *op,
+                [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))],
+            );
             let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast {
                 Some(cast) => format!(
                     "({cast}){}",

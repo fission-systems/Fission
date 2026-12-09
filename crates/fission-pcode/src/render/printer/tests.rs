@@ -1599,6 +1599,23 @@ fn signed_compare_reads_a_narrower_unsigned_operand_at_the_comparison_width() {
         print_expr(&mixed),
         "(long long)(ushort)x >= (long long)(ulonglong)y"
     );
+
+    // An unsigned constant below the sign bit already prints as a signed
+    // literal with the value the p-code reads; one at or above it does not.
+    let against = |value| HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Cast {
+            ty: int(32, false),
+            expr: Box::new(HirExpr::Var("x".into())),
+        }),
+        rhs: Box::new(HirExpr::Const(value, int(32, false))),
+        ty: NirType::Bool,
+    };
+    assert_eq!(print_expr(&against(5)), "(int)(uint)x < 5");
+    assert_eq!(
+        print_expr(&against(0xffff_ffff)),
+        "(int)(uint)x < (int)4294967295"
+    );
 }
 
 #[test]
