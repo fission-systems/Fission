@@ -908,6 +908,246 @@ fn conflicting_same_size_layouts_in_one_function_keep_their_members() {
     );
 }
 
+/// Two pointers to a 16-byte object each recovered no members; the body
+/// reads `count` through one and `flags` through the other, both at
+/// offset 0. `params_swapped` reverses the parameter order and
+/// `reads_swapped` the order of the two reads.
+fn fieldless_conflicting_reads_function(params_swapped: bool, reads_swapped: bool) -> HirFunction {
+    let mut names = vec!["p", "q"];
+    if params_swapped {
+        names.reverse();
+    }
+    let read = |param: &str| {
+        let field = if param == "p" { "count" } else { "flags" };
+        HirExpr::Cast {
+            ty: uint_ty(32),
+            expr: Box::new(HirExpr::FieldAccess {
+                base: Box::new(HirExpr::Var(param.to_string())),
+                field_name: field.to_string(),
+                offset: 0,
+                ty: uint_ty(32),
+            }),
+        }
+    };
+    let (first, second) = if reads_swapped {
+        ("q", "p")
+    } else {
+        ("p", "q")
+    };
+    HirFunction {
+        name: "read_two_fieldless".to_string(),
+        params: names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                aggregate_test_binding(
+                    name,
+                    NirType::Ptr(Box::new(fieldless_aggregate(16))),
+                    NirBindingOrigin::ParamIndex(index),
+                )
+            })
+            .collect(),
+        return_type: uint_ty(32),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: super::super::HirBinaryOp::Add,
+                lhs: Box::new(read(first)),
+                rhs: Box::new(read(second)),
+                ty: uint_ty(32),
+            }),
+            Default::default(),
+        )],
+        ..HirFunction::default()
+    }
+}
+
+/// #1502 (remaining item 1): references that recovered no members shared
+/// one shape per size, and a member read through one took the offset for
+/// the whole shape: the first read in statement order won and the other
+/// member was read but never declared. Each reference is the layout its
+/// own reads say; both members are declared, and the output does not
+/// depend on the order of the parameters or of the reads.
+#[test]
+fn fieldless_references_reading_different_members_keep_them_in_any_order() {
+    let mut shapes = BTreeSet::new();
+    let mut undeclared = Vec::new();
+    for params_swapped in [false, true] {
+        for reads_swapped in [false, true] {
+            let rendered = render_hir_function_with_global_decls(
+                &fieldless_conflicting_reads_function(params_swapped, reads_swapped),
+                &preview_options_with_global("unused"),
+            );
+            let define = |tag: &str| {
+                let start = rendered
+                    .find(&format!("{tag} {{"))
+                    .unwrap_or_else(|| panic!("no definition of {tag}: {rendered}"));
+                rendered[start..].split("};").next().unwrap().to_string()
+            };
+            // The type each parameter is declared with declares the member
+            // its body reads.
+            let mut placed = Vec::new();
+            for (param, member) in [("p", "count"), ("q", "flags")] {
+                let tag = ["struct s16_variant_2", "struct s16"]
+                    .into_iter()
+                    .find(|tag| rendered.contains(&format!("{tag} * {param}")))
+                    .unwrap_or_else(|| panic!("no declaration of {param}: {rendered}"));
+                if !define(tag).contains(&format!("uint {member};")) {
+                    undeclared.push(format!(
+                        "params_swapped={params_swapped} reads_swapped={reads_swapped}: \
+                         {param}->{member} is read but {tag} does not declare it\n{rendered}"
+                    ));
+                }
+                placed.push(format!("{param}: {tag}"));
+            }
+            assert!(!rendered.contains("undefined16"), "{rendered}");
+            if let Some(result) =
+                c11_diagnostics("fieldless_reads", &format!("{C_PRELUDE}{rendered}\n"))
+            {
+                if let Err(error) = result {
+                    undeclared.push(format!(
+                        "params_swapped={params_swapped} reads_swapped={reads_swapped}: \
+                         {error}\n{rendered}"
+                    ));
+                }
+            }
+            // Which parameter gets which type is a function of the
+            // members, not of the order.
+            let end = rendered.find("read_two_fieldless").unwrap();
+            let mut lines: Vec<String> = rendered[..end].lines().map(str::to_string).collect();
+            lines.sort();
+            lines.extend(placed);
+            shapes.insert(lines);
+        }
+    }
+    assert!(undeclared.is_empty(), "{}", undeclared.join("\n"));
+    assert_eq!(shapes.len(), 1, "{shapes:#?}");
+}
+
+/// Field-less references that read different offsets do not disagree:
+/// they stay one `struct s16` declaring both members, as before.
+#[test]
+fn fieldless_references_reading_different_offsets_stay_one_struct() {
+    let mut hir = fieldless_conflicting_reads_function(false, false);
+    // `q->flags` is read at offset 8 instead of 0.
+    let HirStmt::Return(Some(HirExpr::Binary { rhs, .. }), _) = &mut hir.body[0] else {
+        panic!("shape of the test function changed");
+    };
+    let HirExpr::Cast { expr, .. } = rhs.as_mut() else {
+        panic!("shape of the test function changed");
+    };
+    let HirExpr::FieldAccess { offset, .. } = expr.as_mut() else {
+        panic!("shape of the test function changed");
+    };
+    *offset = 8;
+    let rendered =
+        render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+    assert!(!rendered.contains("_variant_"), "{rendered}");
+    assert!(rendered.contains("uint count;"), "{rendered}");
+    assert!(rendered.contains("uint flags;"), "{rendered}");
+    assert!(rendered.contains("struct s16 * p"), "{rendered}");
+    assert!(rendered.contains("struct s16 * q"), "{rendered}");
+}
+
+/// Two members at one offset: the one that says more wins, whichever order
+/// they are met in; ties fall to the name.
+#[test]
+fn the_member_kept_at_an_offset_says_most_and_does_not_depend_on_order() {
+    let size_only = ("blob".to_string(), fieldless_aggregate(8));
+    let narrow = ("a".to_string(), uint_ty(16));
+    let wide = ("z".to_string(), uint_ty(64));
+    let unknown = ("0".to_string(), NirType::Unknown);
+    let candidates = [size_only, narrow, wide.clone(), unknown];
+    for first in 0..candidates.len() {
+        for second in 0..candidates.len() {
+            let mut members = Members::new();
+            for index in [first, second] {
+                aggregate_typedefs::keep_preferred_member(
+                    16,
+                    &mut members,
+                    0,
+                    candidates[index].clone(),
+                );
+            }
+            let mut flipped = Members::new();
+            for index in [second, first] {
+                aggregate_typedefs::keep_preferred_member(
+                    16,
+                    &mut flipped,
+                    0,
+                    candidates[index].clone(),
+                );
+            }
+            assert_eq!(members, flipped, "{first} {second}");
+        }
+    }
+    let mut members = Members::new();
+    for candidate in &candidates {
+        aggregate_typedefs::keep_preferred_member(16, &mut members, 0, candidate.clone());
+    }
+    assert_eq!(members[&0], wide, "the typed, wider member wins");
+}
+
+/// A field-less pointer that meets a variable which now has its own layout
+/// (`p = (T *)r; q = (T *)r`, `r` read through nothing) is spelled as the
+/// layout of the one it is assigned to, or cast to it: the output compiles
+/// with `-Werror` (no incompatible pointer types).
+#[test]
+fn fieldless_pointer_meeting_two_split_layouts_compiles() {
+    let fieldless = || NirType::Ptr(Box::new(fieldless_aggregate(16)));
+    let read = |param: &str, field: &str| HirExpr::Cast {
+        ty: uint_ty(32),
+        expr: Box::new(HirExpr::FieldAccess {
+            base: Box::new(HirExpr::Var(param.to_string())),
+            field_name: field.to_string(),
+            offset: 0,
+            ty: uint_ty(32),
+        }),
+    };
+    let assign = |target: &str| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(target.to_string()),
+        rhs: HirExpr::Cast {
+            ty: fieldless(),
+            expr: Box::new(HirExpr::Var("r".to_string())),
+        },
+    };
+    let hir = HirFunction {
+        name: "meet".to_string(),
+        params: vec![aggregate_test_binding(
+            "r",
+            fieldless(),
+            NirBindingOrigin::ParamIndex(0),
+        )],
+        locals: vec![
+            aggregate_test_binding("p", fieldless(), NirBindingOrigin::StackOffset(-8)),
+            aggregate_test_binding("q", fieldless(), NirBindingOrigin::StackOffset(-16)),
+        ],
+        return_type: uint_ty(32),
+        body: vec![
+            assign("p"),
+            assign("q"),
+            HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: super::super::HirBinaryOp::Add,
+                    lhs: Box::new(read("p", "count")),
+                    rhs: Box::new(read("q", "flags")),
+                    ty: uint_ty(32),
+                }),
+                Default::default(),
+            ),
+        ],
+        ..HirFunction::default()
+    };
+    let rendered =
+        render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+    assert!(rendered.contains("_variant_2"), "{rendered}");
+    if let Some(result) =
+        c11_diagnostics("fieldless_meets_split", &format!("{C_PRELUDE}{rendered}\n"))
+    {
+        assert!(result.is_ok(), "{}\n{rendered}", result.unwrap_err());
+    }
+}
+
 /// Layouts that never disagree stay one definition, spelled as before.
 #[test]
 fn compatible_same_size_layouts_still_merge_into_one_struct() {
