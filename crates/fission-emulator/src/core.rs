@@ -3412,7 +3412,7 @@ impl Emulator {
     /// Callers name registers in the map's own case or in its upper case
     /// (`arch` tables say `rsp`, Sleigh says `RSP`), so both are looked up
     /// directly first; the scan stays for anything else.
-    fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
+    pub(crate) fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
         if let Some(v) = self.register_map.get(name) {
             return Ok(*v);
         }
