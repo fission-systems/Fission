@@ -3,10 +3,15 @@ use cpp_demangle::Symbol as CppSymbol;
 use msvc_demangler::demangle as msvc_demangle;
 use rustc_demangle::demangle as rust_demangle;
 use std::collections::HashMap;
+use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 const SWIFT_BATCH_SIZE: usize = 256;
+const SWIFT_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_SWIFT_SYMBOL_BYTES: usize = 4096;
+const MAX_SWIFT_OUTPUT_BYTES: usize = 1024 * 1024;
 static SWIFT_AVAILABLE: OnceLock<bool> = OnceLock::new();
 
 /// Demangles a symbol name if possible.
@@ -104,6 +109,10 @@ fn demangle_without_swift(name: &str) -> String {
 /// `_T0` (Swift 4.0) and `_Tt[CPVOS]` (Swift 3 type names, as Objective-C
 /// bridging emits them), each with Mach-O's optional extra underscore.
 fn is_swift_symbol(name: &str) -> bool {
+    // Reject malformed symbol names that can break argv or line correspondence.
+    if name.len() > MAX_SWIFT_SYMBOL_BYTES || name.bytes().any(|b| b.is_ascii_control()) {
+        return false;
+    }
     // `$s`/`$S`, with or without Mach-O's extra underscore: ELF and COFF carry
     // the bare form, as do names already stripped of the underscore.
     let unprefixed = name.strip_prefix('_').unwrap_or(name);
@@ -131,14 +140,11 @@ fn swift_available() -> bool {
         // The tool prints its own banner (`LLVM version ...`). Left attached to
         // this process it lands on our stdout, in the middle of whatever JSON
         // the command is writing.
-        Command::new("swift")
-            .args(["demangle", "--version"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
+        run_swift_command(
+            Command::new("swift").args(["demangle", "--version"]),
+            SWIFT_TIMEOUT,
+        )
+        .is_some()
     })
 }
 
@@ -158,22 +164,26 @@ fn swift_demangle_batch(names: &[&str]) -> Vec<Option<String>> {
 
     let mut results = vec![None; names.len()];
     for (batch_index, batch) in names.chunks(SWIFT_BATCH_SIZE).enumerate() {
-        let Ok(output) = Command::new("swift")
-            .args(["demangle", "--compact", "--simplified"])
-            .args(batch)
-            .output()
-        else {
+        let Some(output) = run_swift_command(
+            Command::new("swift")
+                .args(["demangle", "--compact", "--simplified"])
+                .args(batch),
+            SWIFT_TIMEOUT,
+        ) else {
+            // An unavailable, hung or failing tool should not cost another
+            // deadline for every remaining batch in a large symbol table.
+            break;
+        };
+        let Ok(text) = std::str::from_utf8(&output) else {
             continue;
         };
-        if !output.status.success() {
+        let lines: Vec<_> = text.lines().collect();
+        if lines.len() != batch.len() {
+            // A missing or extra output line makes positional matching unsafe.
             continue;
         }
-
         let start = batch_index * SWIFT_BATCH_SIZE;
-        for (offset, line) in String::from_utf8_lossy(&output.stdout).lines().enumerate() {
-            let Some(name) = batch.get(offset) else {
-                break;
-            };
+        for (offset, (line, name)) in lines.into_iter().zip(batch).enumerate() {
             let demangled = line.trim();
             if !demangled.is_empty() && demangled != *name {
                 results[start + offset] = Some(demangled.to_string());
@@ -183,9 +193,77 @@ fn swift_demangle_batch(names: &[&str]) -> Vec<Option<String>> {
     results
 }
 
+/// Drain stdout concurrently (a full pipe must not deadlock the child) with a
+/// size and time bound. On failure kill and reap the direct child; do not join
+/// a reader which could still be waiting for a descendant's inherited pipe.
+fn run_swift_command(command: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let Some(stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let Ok(reader) = std::thread::Builder::new().spawn(move || {
+        let mut bytes = Vec::new();
+        stdout
+            .take(MAX_SWIFT_OUTPUT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok::<_, std::io::Error>(bytes)
+    }) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let start = Instant::now();
+    while start.elapsed() < timeout {
+        if reader.is_finished() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let bytes = reader.join().ok()?.ok()?;
+                    return (status.success() && bytes.len() <= MAX_SWIFT_OUTPUT_BYTES)
+                        .then_some(bytes);
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_swift_names_never_reach_the_tool() {
+        assert!(!is_swift_symbol("$s4Test\nforged"));
+        assert!(!is_swift_symbol("$s4Test\0"));
+        assert!(!is_swift_symbol(&format!(
+            "$s{}",
+            "a".repeat(MAX_SWIFT_SYMBOL_BYTES)
+        )));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_demangler_command_has_a_deadline() {
+        let start = Instant::now();
+        let result = run_swift_command(
+            Command::new("sh").args(["-c", "exec sleep 30"]),
+            Duration::from_millis(100),
+        );
+        assert!(result.is_none());
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
 
     /// A symbol that merely starts with `_T` is C, not Swift.
     #[test]
