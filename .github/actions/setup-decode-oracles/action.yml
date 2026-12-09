@@ -97,10 +97,14 @@ runs:
         echo "$objdump_version"
         grep -F 'LLVM version 18.1.3' <<< "$llvm_version"
         grep -F '2.42' <<< "$objdump_version"
-        # A single-target objdump would reject every foreign machine.
-        info=$("$DIR/bin/objdump" --info)
-        for machine in i386:x86-64 aarch64 armv7 mips:isa32r2 riscv:rv64 powerpc:common64; do
-          grep -qw -- "$machine" <<< "$info" || { echo "::error::objdump lacks $machine"; exit 1; }
+        # A single-target objdump would reject every foreign machine: decode
+        # four zero bytes as each one the test uses.
+        head -c 4 /dev/zero > "$DIR/zero.bin"
+        for machine in i386 i386:x86-64 aarch64 armv7 mips:isa32r2 riscv:rv64 powerpc:common64; do
+          if ! err=$("$DIR/bin/objdump" -D -b binary -m "$machine" "$DIR/zero.bin" 2>&1 >/dev/null) || [ -n "$err" ]; then
+            echo "::error::objdump cannot disassemble $machine: $err"
+            exit 1
+          fi
         done
         {
           echo "### Decode oracles"
