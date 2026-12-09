@@ -1636,6 +1636,32 @@ fn signed_compare_casts_nothing_when_the_comparison_width_is_unknown() {
     };
     assert_eq!(print_expr(&cmp), "(uint)narrow < wide");
 
+    // An untyped constant (the builder's zero for a sign test of an operand
+    // it had no type for) has no width of its own: the other operand's is the
+    // comparison's. Out of the signed range it needs the view too.
+    let sign_test = |value| HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Cast {
+            ty: int(32, false),
+            expr: Box::new(HirExpr::Var("narrow".into())),
+        }),
+        rhs: Box::new(HirExpr::Const(value, NirType::Unknown)),
+        ty: NirType::Bool,
+    };
+    assert_eq!(print_expr(&sign_test(0)), "(int)(uint)narrow < 0");
+    assert_eq!(
+        print_expr(&sign_test(0xffff_ffff)),
+        "(int)(uint)narrow < (int)4294967295"
+    );
+    // Two untyped constants have no width at all.
+    let constants = HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Const(0xffff_ffff, NirType::Unknown)),
+        rhs: Box::new(HirExpr::Const(0, NirType::Unknown)),
+        ty: NirType::Bool,
+    };
+    assert_eq!(print_expr(&constants), "4294967295 < 0");
+
     // With the binding the context printer knows the width (64), and reads
     // the narrower operand at it.
     let function = HirFunction {

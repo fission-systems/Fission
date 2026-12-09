@@ -27,17 +27,21 @@ pub(super) fn compare_operand_type<'a>(
 /// `INT_SLESSEQUAL`); C instead compares in the operands' converted type.
 ///
 /// The p-code reads both operands at one width, the comparison's. HIR keeps
-/// no width on a comparison, so it is the wider operand's, and only when both
-/// operands are integers of known width; otherwise it is not provable and
-/// nothing is cast. An unsigned operand of the comparison width is
-/// reinterpreted as the signed type of that width. A narrower unsigned
-/// operand is a value the lowering zero-extended to the comparison width, so
-/// it gets the signed type of the comparison width as well: C then
-/// zero-extends it as the p-code did, where the signed type of its own width
-/// would sign-extend it. A signed operand already compares signed, and so
-/// does an unsigned constant below the comparison width's sign bit: it prints
-/// as a nonnegative decimal literal, whose C type is signed, with the value
-/// the p-code reads.
+/// no width on a comparison, so it is the wider operand width. A constant
+/// the builder left untyped (the zero of a sign test, `x < 0`, takes its type
+/// from an operand that had none) has no width of its own and takes the
+/// other operand's. Any other operand of unknown width (a bare variable
+/// without a binding, a pointer) leaves the comparison width unprovable, and
+/// then nothing is cast.
+///
+/// An unsigned operand of the comparison width is reinterpreted as the signed
+/// type of that width. A narrower unsigned operand is a value the lowering
+/// zero-extended to the comparison width, so it gets the signed type of the
+/// comparison width as well: C then zero-extends it as the p-code did, where
+/// the signed type of its own width would sign-extend it. A signed operand
+/// already compares signed, and so does an unsigned or untyped constant in
+/// the signed range of the comparison width: it prints as a decimal literal,
+/// whose C type is signed, with the value the p-code reads.
 ///
 /// `operands` are `(lhs, its type)` and `(rhs, its type)`, the types from
 /// [`compare_operand_type`].
@@ -51,25 +55,31 @@ pub(super) fn signed_compare_operand_casts(
     ) {
         return [None, None];
     }
-    let [
-        (_, NirType::Int { bits: lhs_bits, .. }),
-        (_, NirType::Int { bits: rhs_bits, .. }),
-    ] = operands
-    else {
+    // `Some(Some(bits))` known width, `Some(None)` an untyped constant,
+    // `None` unknown.
+    let width = |(operand, ty): (&HirExpr, &NirType)| match ty {
+        NirType::Int { bits, .. } => Some(Some(*bits)),
+        _ if matches!(operand, HirExpr::Const(..)) => Some(None),
+        _ => None,
+    };
+    let [Some(lhs_bits), Some(rhs_bits)] = operands.map(width) else {
         return [None, None];
     };
-    let bits = (*lhs_bits).max(*rhs_bits);
+    let Some(bits) = lhs_bits.max(rhs_bits) else {
+        return [None, None];
+    };
     let Some(signed_view) = signed_int_type_name(bits) else {
         return [None, None];
     };
     operands.map(|(operand, ty)| {
-        let unsigned = matches!(ty, NirType::Int { signed: false, .. });
-        let reads_signed_already = matches!(
-            operand,
-            HirExpr::Const(value, _) if (0..i64::MAX).contains(value)
-                && (*value as u64) < (1u64 << (bits.min(64) - 1))
-        );
-        (unsigned && !reads_signed_already).then_some(signed_view)
+        let needs_view = match operand {
+            HirExpr::Const(value, _) if !matches!(ty, NirType::Int { signed: true, .. }) => {
+                let half = 1i128 << (bits.min(64) - 1);
+                !(-half..half).contains(&i128::from(*value))
+            }
+            _ => matches!(ty, NirType::Int { signed: false, .. }),
+        };
+        needs_view.then_some(signed_view)
     })
 }
 
