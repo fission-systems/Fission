@@ -5697,6 +5697,31 @@ mod global_decl_tests {
         assert_eq!(shapes.len(), 1, "{shapes:#?}");
     }
 
+    /// Field-less references that read different offsets do not disagree:
+    /// they stay one `struct s16` declaring both members, as before.
+    #[test]
+    fn fieldless_references_reading_different_offsets_stay_one_struct() {
+        let mut hir = fieldless_conflicting_reads_function(false, false);
+        // `q->flags` is read at offset 8 instead of 0.
+        let HirStmt::Return(Some(HirExpr::Binary { rhs, .. }), _) = &mut hir.body[0] else {
+            panic!("shape of the test function changed");
+        };
+        let HirExpr::Cast { expr, .. } = rhs.as_mut() else {
+            panic!("shape of the test function changed");
+        };
+        let HirExpr::FieldAccess { offset, .. } = expr.as_mut() else {
+            panic!("shape of the test function changed");
+        };
+        *offset = 8;
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+        assert!(!rendered.contains("_variant_"), "{rendered}");
+        assert!(rendered.contains("uint count;"), "{rendered}");
+        assert!(rendered.contains("uint flags;"), "{rendered}");
+        assert!(rendered.contains("struct s16 * p"), "{rendered}");
+        assert!(rendered.contains("struct s16 * q"), "{rendered}");
+    }
+
     /// Layouts that never disagree stay one definition, spelled as before.
     #[test]
     fn compatible_same_size_layouts_still_merge_into_one_struct() {
