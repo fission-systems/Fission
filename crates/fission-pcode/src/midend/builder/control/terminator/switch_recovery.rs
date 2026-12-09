@@ -565,8 +565,9 @@ impl<'a> PreviewBuilder<'a> {
             // would name a register nothing assigns. Only while the slot
             // cannot have been rewritten between the read and the end of the
             // block: once something may have, the slot no longer holds the
-            // value this read produced, and that value is only the name its
-            // definition was emitted under, or nothing the rebuild can say.
+            // value this read produced, and nothing here proves a name the
+            // value was emitted under is not redefined or clobbered before the
+            // branch, so the rebuild declines.
             PcodeOpcode::Load if def.inputs.len() == 2 => {
                 let site = LoweringSite {
                     block_idx: pcode_idx,
@@ -588,7 +589,7 @@ impl<'a> PreviewBuilder<'a> {
                             .is_some()
                     });
                     if is_frame_slot {
-                        return self.name_emitted_for_definition(vn, site, &def);
+                        return None;
                     }
                 } else if let Some((slot, _)) = self.with_lowering_site(site, |this| {
                     let slot_ty = this.memory_load_type_for_output(&def, vn);
