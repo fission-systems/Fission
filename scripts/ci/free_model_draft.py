@@ -27,8 +27,10 @@ Its edits are kept only if they stay in ALLOWED paths, small and text-only:
 - an issue whose body carries the hidden marker `<!-- free-task-kind:comment-only -->`
   (the task miner's documentation tasks) is behaviour-neutral by design: every
   added or removed line in a `*.rs` file must then be a comment or blank
-  (`comment_only_problems`). An added comment line that opens a code fence or an
-  indented code block is refused as well (rustdoc would run it as a doctest).
+  (`comment_only_problems`), unless the file's Rust tokens are unchanged
+  (`same_rust_tokens`: rustfmt split an item over lines to fit a comment inside it).
+  An added comment line that opens a code fence or an indented code block is
+  refused as well (rustdoc would run it as a doctest).
   Markdown is not restricted further.
 The same check runs again in the job that opens the PR.
 
@@ -111,7 +113,10 @@ def prompt(issue: dict) -> str:
     extra = ""
     if is_comment_only(issue):
         extra = ("- This issue is comment-only: every line you add or remove in a .rs file must be a comment\n"
-                 "  (// or /// or //!) or blank. The edits are checked mechanically and refused otherwise.\n")
+                 "  (// or /// or //!) or blank. The one exception is splitting an item over lines so that a\n"
+                 "  comment fits inside it (`Variant { field: T },` becomes one line per field, with a\n"
+                 "  trailing comma before `}`); the code tokens must stay exactly the same. The edits are\n"
+                 "  checked mechanically and refused otherwise.\n")
     return f"""You are drafting a fix for GitHub issue #{issue['number']} of the Fission repository, which is checked out
 in the current directory. Read AGENTS.md first and follow it.
 
@@ -253,10 +258,149 @@ def _doctest_risk(text: str) -> bool:
     return False
 
 
+_RAW_STRING = re.compile(r'(?:br|cr|r)(#*)"')
+_PREFIXED_STRING = re.compile(r'[bc]"')
+_NEVER_JOINT = set("{}()[],;")
+
+
+def rust_tokens(text: str) -> list[tuple[str, bool]] | None:
+    """The Rust source `text` as tokens with comments and whitespace dropped, or None
+    when it cannot be lexed (an unterminated comment or literal).
+
+    Comments (`//`, `///`, `//!`, nested `/* */`) act as whitespace, as they do for
+    rustc. A token is a whole string, byte string, raw string or char literal (its text
+    kept exactly), a lifetime, a run of identifier characters, or one punctuation
+    character. Like rustc's `Spacing::Joint`, a punctuation token records whether the
+    character before it was punctuation with nothing in between, so `& &x` and `&&x`
+    differ; delimiters, `,` and `;` never join, so they always record False."""
+    tokens: list[tuple[str, bool]] = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while depth:
+                if i >= n:
+                    return None
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+        elif raw := _RAW_STRING.match(text, i):
+            close = '"' + raw.group(1)
+            end = text.find(close, raw.end())
+            if end < 0:
+                return None
+            tokens.append((text[i:end + len(close)], False))
+            i = end + len(close)
+        elif c == '"' or _PREFIXED_STRING.match(text, i):
+            start, i = i, text.index('"', i) + 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            if i >= n:
+                return None
+            tokens.append((text[start:i + 1], False))
+            i += 1
+        elif c == "'" or text.startswith("b'", i):
+            # A char or byte literal (`'x'`, `'\n'`, `b'\''`) or a lifetime/label (`'a`).
+            q = i + 1 if c == "b" else i
+            if q + 1 < n and text[q + 1] == "\\":
+                end = text.find("'", q + 3)
+            elif q + 2 < n and text[q + 2] == "'":
+                end = q + 2
+            elif c == "b":
+                return None
+            else:
+                end = q
+                while end + 1 < n and _is_ident(text[end + 1]):
+                    end += 1
+            if end < 0:
+                return None
+            tokens.append((text[i:end + 1], False))
+            i = end + 1
+        elif _is_ident(c):
+            start = i
+            while i < n and _is_ident(text[i]):
+                i += 1
+            tokens.append((text[start:i], False))
+        else:
+            joint = (c not in _NEVER_JOINT and i > 0 and not _is_ident(text[i - 1]) and not text[i - 1].isspace()
+                     and text[i - 1] not in "\"'" and bool(tokens) and tokens[-1][0] == text[i - 1]
+                     and tokens[-1][0] not in _NEVER_JOINT)
+            tokens.append((c, joint))
+            i += 1
+    return tokens
+
+
+def _is_ident(c: str) -> bool:
+    return c.isalnum() or c == "_"
+
+
+_CLOSE = {"}": "{", ")": "(", "]": "["}
+
+
+def _without_brace_trailing_commas(tokens: list[tuple[str, bool]]) -> list[tuple[str, bool]] | None:
+    """Drop a `,` that only ends a `{ ... }` list, or None if the delimiters do not
+    balance. rustfmt adds one when it splits `Variant { field: T }` over lines (to
+    document the field, say), and there it changes nothing: struct fields, enum
+    variants, match arms, struct literals and `use` lists all accept it.
+
+    Kept everywhere else: before `)` or `]` (`(x,)` is a one-element tuple and `(x)` is
+    not), and anywhere inside a macro invocation or `macro_rules!` body, where a comma is
+    an input or output token that can change what the macro expands to. A group counts as
+    a macro group when `!` or `! name` comes right before its opening delimiter, and
+    everything nested in it counts too."""
+    out: list[tuple[str, bool]] = []
+    stack: list[tuple[str, bool]] = []  # (opener, inside a macro group)
+    for k, (text, joint) in enumerate(tokens):
+        if text in ("{", "(", "["):
+            prev = tokens[k - 1][0] if k else ""
+            prev2 = tokens[k - 2][0] if k > 1 else ""
+            macro = prev == "!" or (prev2 == "!" and bool(prev) and _is_ident(prev[0]))
+            stack.append((text, macro or bool(stack and stack[-1][1])))
+        elif text in _CLOSE:
+            if not stack or stack[-1][0] != _CLOSE[text]:
+                return None
+            opener, in_macro = stack.pop()
+            if text == "}" and not in_macro and out and out[-1] == (",", False):
+                out.pop()
+        out.append((text, joint))
+    return None if stack else out
+
+
+def same_rust_tokens(old: str, new: str) -> bool:
+    """Whether two versions of a Rust file differ only in comments, whitespace that
+    splits no token, and trailing commas before `}` outside macros: the layout rustfmt
+    produces when a comment is added inside a one-line item."""
+    a, b = rust_tokens(old), rust_tokens(new)
+    if a is None or b is None:
+        return False
+    a, b = _without_brace_trailing_commas(a), _without_brace_trailing_commas(b)
+    return a is not None and a == b
+
+
+def layout_only_paths(repo: Path) -> frozenset[str]:
+    """Staged `*.rs` files that exist at HEAD and in the index with the same Rust tokens."""
+    same = set()
+    for path in git(repo, "diff", "--cached", "--name-only", "--diff-filter=M", "--", "*.rs").splitlines():
+        old = subprocess.run(["git", "-C", str(repo), "show", f"HEAD:{path}"], capture_output=True, text=True)
+        new = subprocess.run(["git", "-C", str(repo), "show", f":{path}"], capture_output=True, text=True)
+        if old.returncode == 0 and new.returncode == 0 and same_rust_tokens(old.stdout, new.stdout):
+            same.add(path)
+    return frozenset(same)
+
+
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def comment_only_problems(diff: str) -> list[str]:
+def comment_only_problems(diff: str, layout_only: frozenset[str] = frozenset()) -> list[str]:
     """`git diff --cached -U0` of the model's edits. Every added or removed line in
     a `*.rs` file must be blank or a comment (`//`, `///`, `//!`, or inside `/* */`).
 
@@ -265,7 +409,11 @@ def comment_only_problems(diff: str) -> list[str]:
     only inside one hunk: a `*` continuation line whose `/*` is not part of the diff
     is refused (the safe side). Added and removed lines keep separate state. A
     comment-looking line inside a multi-line string literal cannot be told from a
-    comment here; the review of the draft PR covers that."""
+    comment here; the review of the draft PR covers that.
+
+    `layout_only` names files whose Rust tokens are unchanged (`same_rust_tokens`): a code
+    line there was only re-laid out, so it is not refused. The doctest check on added
+    comment lines still applies to those files."""
     problems, path, rust, header = [], "", False, False
     old_no = new_no = 0
     depth = {"+": 0, "-": 0}
@@ -288,7 +436,7 @@ def comment_only_problems(diff: str) -> list[str]:
             if ok and sign == "+" and _doctest_risk(text):
                 problems.append(f"{path}:{number}: added comment opens a code fence or code block "
                                 f"(it would run as a doctest): {text.strip()[:80]}")
-            if not ok:
+            if not ok and path not in layout_only:
                 problems.append(f"{path}:{number}: {'added' if sign == '+' else 'removed'} line is code, "
                                 f"not a comment: {text.strip()[:80]}")
             if sign == "+":
@@ -697,7 +845,8 @@ def main() -> int:
     problems = edit_problems(git(args.repo, "diff", "--cached", "--numstat"),
                              git(args.repo, "diff", "--cached", "--summary"), proc_macro_dirs(args.repo))
     if args.issue_json and is_comment_only(json.loads(args.issue_json.read_text())):
-        problems += comment_only_problems(git(args.repo, "diff", "--cached", "-U0"))[:MAX_REPORTED]
+        problems += comment_only_problems(git(args.repo, "diff", "--cached", "-U0"),
+                                          layout_only_paths(args.repo))[:MAX_REPORTED]
     if problems:
         raise SystemExit("edits refused: " + "; ".join(problems))
     print("edits accepted")

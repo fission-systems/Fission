@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -337,14 +338,89 @@ class CommentOnlyTests(unittest.TestCase):
         self.assertIn("comment-only", fmd.prompt(marked))
 
 
+class RustTokenTests(unittest.TestCase):
+    ENUM = "pub enum Dependency {\n    Evidence { id: EvidenceId },\n    Artifact(ArtifactRef),\n}\n"
+    SPLIT = ("pub enum Dependency {\n    Evidence {\n        /// The claim depended on.\n        id: EvidenceId,\n"
+             "    },\n    Artifact(ArtifactRef),\n}\n")
+
+    def test_rustfmt_splitting_a_variant_to_document_its_field_keeps_the_tokens(self):
+        self.assertTrue(fmd.same_rust_tokens(self.ENUM, self.SPLIT))
+
+    def test_a_changed_field_type_or_name_is_not_layout(self):
+        self.assertFalse(fmd.same_rust_tokens(self.ENUM, self.SPLIT.replace("EvidenceId", "ArtifactRef")))
+        self.assertFalse(fmd.same_rust_tokens(self.ENUM, self.SPLIT.replace("id:", "ident:")))
+
+    def test_comments_of_every_kind_are_whitespace(self):
+        self.assertTrue(fmd.same_rust_tokens("fn f() { x }", "/// doc\nfn f() { /* a /* nested */ b */ x // c\n}"))
+        self.assertTrue(fmd.same_rust_tokens("fn f() { x }", "//! module\nfn f() {\n    x\n}"))
+
+    def test_spacing_inside_punctuation_is_kept(self):
+        self.assertFalse(fmd.same_rust_tokens("fn f() { a && b }", "fn f() { a & & b }"))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { a && b }", "fn f() { a &/* c */& b }"))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { a - -b }", "fn f() { a --b }"))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { ab }", "fn f() { a b }"))
+        # Delimiters, `,` and `;` never form a longer token, so spacing next to them is layout.
+        self.assertTrue(fmd.same_rust_tokens("fn f() { g(&x); }", "fn f() { g( &x ) ; }"))
+
+    def test_a_trailing_comma_is_dropped_only_before_a_brace(self):
+        self.assertTrue(fmd.same_rust_tokens("fn f() { S { a } }", "fn f() { S { a, } }"))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { g((x)) }", "fn f() { g((x,)) }"))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { [x] }", "fn f() { [x,] }"))
+
+    def test_a_trailing_comma_inside_a_macro_is_kept(self):
+        self.assertFalse(fmd.same_rust_tokens("fn f() { m! { a } }", "fn f() { m! { a, } }"))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { m!(S { a }) }", "fn f() { m!(S { a, }) }"))
+        self.assertFalse(fmd.same_rust_tokens("macro_rules! m { () => { S { a } } }",
+                                              "macro_rules! m { () => { S { a, } } }"))
+
+    def test_literals_are_compared_exactly(self):
+        self.assertFalse(fmd.same_rust_tokens('fn f() { "a  b" }', 'fn f() { "a b" }'))
+        self.assertFalse(fmd.same_rust_tokens('fn f() { "a // b" }', 'fn f() { "a // c" }'))
+        self.assertFalse(fmd.same_rust_tokens('fn f() { r#"x "/* y"#; }', 'fn f() { r#"x "/* z"#; }'))
+        self.assertFalse(fmd.same_rust_tokens('fn f() { b"\\"" }', 'fn f() { b"\\"x" }'))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { '/' }", "fn f() { '*' }"))
+
+    def test_chars_lifetimes_and_byte_chars_lex(self):
+        tokens = fmd.rust_tokens("fn f<'a>(c: char) { let q = '\\''; let r = b'x'; let s = '\\u{1F600}'; }")
+        self.assertIn(("'a", False), tokens)
+        self.assertIn(("'\\''", False), tokens)
+        self.assertIn(("b'x'", False), tokens)
+        self.assertIn(("'\\u{1F600}'", False), tokens)
+
+    def test_unlexable_or_unbalanced_source_is_never_layout(self):
+        self.assertFalse(fmd.same_rust_tokens("fn f() {}", "fn f() {} /* open"))
+        self.assertFalse(fmd.same_rust_tokens('fn f() { "a }', 'fn f() { "a }'))
+        self.assertFalse(fmd.same_rust_tokens("fn f() { }", "fn f() { } }"))
+
+    def test_a_layout_only_file_skips_the_code_line_rule_but_not_the_doctest_rule(self):
+        diff = rs_diff("crates/c/src/lib.rs", (2, 2, ["-    Evidence { id: EvidenceId },", "+    Evidence {",
+                                                      "+        /// ```", "+        id: EvidenceId,", "+    },"]))
+        self.assertEqual(len(fmd.comment_only_problems(diff)), 5)  # four code lines and the fence
+        found = fmd.comment_only_problems(diff, frozenset({"crates/c/src/lib.rs"}))
+        self.assertEqual(len(found), 1)
+        self.assertIn("code fence", found[0])
+        self.assertEqual(len(fmd.comment_only_problems(diff, frozenset({"crates/c/src/other.rs"}))), 5)
+
+
+class WorkflowLabelTests(unittest.TestCase):
+    def test_the_labels_the_workflow_creates_match_labels_json(self):
+        root = Path(__file__).resolve().parents[2]
+        canonical = {label["name"]: label for label in json.loads((root / ".github/labels.json").read_text())}
+        workflow = (root / ".github/workflows/free-model-draft.yml").read_text()
+        created = re.findall(r'gh label create (\S+) [^\n]*--color (\w+) --force \\\n\s*--description "([^"]+)"', workflow)
+        self.assertEqual(sorted(name for name, _, _ in created), ["agent:blocked", "agent:deferred"])
+        for name, color, description in created:
+            self.assertEqual((color, description), (canonical[name]["color"], canonical[name]["description"]), name)
+
+
 class CommentOnlyCheckCommandTests(unittest.TestCase):
-    def run_check(self, body, new_text):
+    def run_check(self, body, new_text, base="pub fn f() -> u32 {\n    1\n}\n"):
         repo = Path(tempfile.mkdtemp())
         src = repo / "crates" / "c" / "src"
         src.mkdir(parents=True)
         for cmd in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
             subprocess.run(["git", "-C", str(repo), *cmd], check=True)
-        (src / "lib.rs").write_text("pub fn f() -> u32 {\n    1\n}\n")
+        (src / "lib.rs").write_text(base)
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
         subprocess.run(["git", "-C", str(repo), "commit", "-qm", "x"], check=True)
         (src / "lib.rs").write_text(new_text)
@@ -361,6 +437,16 @@ class CommentOnlyCheckCommandTests(unittest.TestCase):
         marked = "Add docs.\n" + fmd.COMMENT_ONLY_MARKER
         self.assertEqual(self.run_check(marked, self.DOC).returncode, 0)
         refused = self.run_check(marked, self.LOGIC)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("is code, not a comment", refused.stderr)
+
+    ENUM = "pub enum E {\n    A { id: u32 },\n}\n"
+
+    def test_comment_only_issue_accepts_rustfmt_splitting_an_item_for_a_comment(self):
+        marked = "Add docs.\n" + fmd.COMMENT_ONLY_MARKER
+        split = "pub enum E {\n    A {\n        /// The id.\n        id: u32,\n    },\n}\n"
+        self.assertEqual(self.run_check(marked, split, base=self.ENUM).returncode, 0)
+        refused = self.run_check(marked, split.replace("u32", "u64"), base=self.ENUM)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("is code, not a comment", refused.stderr)
 

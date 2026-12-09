@@ -153,6 +153,10 @@ within the budgets and failure classes below.
   An added comment line that opens a code fence (three or more backticks or
   tildes) or an indented code block is refused too, because rustdoc would run
   it as a doctest. `#[doc = ...]` is code, so it is refused.
+  One exception: a file whose Rust tokens are unchanged (`same_rust_tokens`:
+  comments and whitespace dropped, spacing inside punctuation kept, a trailing
+  comma before `}` ignored outside macros) may have code lines re-laid out, as
+  rustfmt does when a field doc comment goes inside `Variant { field: T }`.
   Markdown is not restricted further. The check runs in the model loop and
   again in the job that opens the PR.
 - Budgets, shared by model switches and repairs: at most 5 `opencode run`
@@ -177,8 +181,9 @@ within the budgets and failure classes below.
   After `RATE_LIMITED` or `PROVIDER_UNAVAILABLE` the issue gets `agent:deferred`
   with a comment (reason and time); the scheduler removes it after 6 hours. Any
   other failed draft gets `agent:blocked`, so it is not retried until a human
-  removes the label. Run `python3 scripts/check/sync_github_labels.py --apply`
-  once so the labels exist.
+  removes the label. Both jobs create their label first (`gh label create
+  --force`, values from `.github/labels.json`): a missing label used to fail
+  the step, so one issue was retried on every run.
 - Duplicate guard: before drafting, and again before opening the PR, the
   workflow does nothing if an open PR labelled `agent:free-draft` says
   `Fixes #<issue>` or an open PR comes from a branch `agent-free/issue-<issue>-*`.
