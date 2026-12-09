@@ -2,7 +2,13 @@
 
 use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
+mod opmask;
 mod wide_integer;
+
+pub(super) fn opmask_name(name: &str) -> Option<&'static str> {
+    opmask::descriptor(name).map(|(name, _, _, _)| name)
+}
+
 pub(super) fn wide_integer_shape(name: &str) -> Option<(&'static str, &'static [usize])> {
     wide_integer::descriptor(name).map(|(name, widths, _)| (name, widths))
 }
@@ -27,6 +33,7 @@ const X86_QNAN64: u64 = 0xFFF8_0000_0000_0000;
 
 pub(super) fn is_known(name: &str) -> bool {
     wide_integer::descriptor(name).is_some()
+        || opmask::descriptor(name).is_some()
         || matches!(
             name,
             "roundss"
@@ -111,6 +118,31 @@ pub(super) fn is_known(name: &str) -> bool {
 }
 
 pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode) -> bool {
+    if let Some((_, widths, _, pred)) = opmask::descriptor(name) {
+        let immediate = matches!(pred, opmask::Predicate::Immediate { .. });
+        if out.size != 8
+            || op.inputs.len() != if immediate { 4 } else { 3 }
+            || !widths.contains(&(op.inputs[1].size as usize))
+            || op.inputs[1].size != op.inputs[2].size
+        {
+            return false;
+        }
+        let (Ok(a), Ok(b)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
+            return false;
+        };
+        let imm = if immediate {
+            let Some(imm) = read_const_u64(op, 3).and_then(|v| u8::try_from(v).ok()) else {
+                return false;
+            };
+            Some(imm)
+        } else {
+            None
+        };
+        // The temporary is a full 64-bit mask, not an XMM/YMM/ZMM value.
+        return opmask::evaluate(name, &a, &b, imm).is_some_and(|mask| {
+            write_sse_result(emu, out, &mask.to_le_bytes(), UpperBitsPolicy::PreserveUpper)
+        });
+    }
     if let Some((_, widths, operands)) = wide_integer::descriptor(name) {
         use wide_integer::Operands;
         if !widths.contains(&(out.size as usize)) {
