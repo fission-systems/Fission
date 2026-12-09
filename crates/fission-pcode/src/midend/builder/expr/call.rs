@@ -11,7 +11,62 @@ fn callother_index(input: &Varnode) -> Option<u64> {
     }
 }
 
+/// Exact packed userops declared in x86 avx.sinc / avx512.sinc.
+/// The type describes the value returned by CALLOTHER, not the final
+/// destination register after SLEIGH's zero-extension or EVEX masking.
+fn packed_fp_result_type(language: Option<&str>, name: &str, op: &PcodeOp) -> Option<NirType> {
+    use fission_midend_core::vector::{LaneType, VectorType};
+
+    if !language.is_some_and(|id| id.starts_with("x86:LE:"))
+        || op.opcode != PcodeOpcode::CallOther
+    {
+        return None;
+    }
+    let [id, a, b] = op.inputs.as_slice() else {
+        return None;
+    };
+    if !id.is_constant {
+        return None;
+    }
+    let out = op.output.as_ref()?;
+    if a.size != out.size || b.size != out.size {
+        return None;
+    }
+
+    let (lane, zmm_only) = match name {
+        "vdivps_avx" | "vsubps_avx" => (LaneType::F32, false),
+        "vdivpd_avx" | "vsubpd_avx" => (LaneType::F64, false),
+        "vaddps_avx512vl" | "vsubps_avx512vl" | "vmulps_avx512vl" | "vdivps_avx512vl" => {
+            (LaneType::F32, false)
+        }
+        "vaddpd_avx512vl" | "vsubpd_avx512vl" | "vmulpd_avx512vl" | "vdivpd_avx512vl" => {
+            (LaneType::F64, false)
+        }
+        "vaddps_avx512f" | "vsubps_avx512f" | "vmulps_avx512f" | "vdivps_avx512f" => {
+            (LaneType::F32, true)
+        }
+        "vaddpd_avx512f" | "vsubpd_avx512f" | "vmulpd_avx512f" | "vdivpd_avx512f" => {
+            (LaneType::F64, true)
+        }
+        _ => return None,
+    };
+    if !matches!((zmm_only, out.size), (false, 16 | 32) | (true, 64)) {
+        return None;
+    }
+    let lanes = u8::try_from(out.size as usize / lane.bytes()).ok()?;
+    Some(NirType::Vector(VectorType::new(lane, lanes)?))
+}
+
 impl<'a> PreviewBuilder<'a> {
+    pub(in crate::midend::builder) fn packed_callother_result_type(
+        &self,
+        op: &PcodeOp,
+    ) -> Option<NirType> {
+        let index = u32::try_from(callother_index(op.inputs.first()?)?).ok()?;
+        let name = self.options.userops.get(&index)?;
+        packed_fp_result_type(self.options.language_id.as_deref(), name, op)
+    }
+
     pub(in crate::midend) fn lower_call(
         &mut self,
         op: &PcodeOp,
@@ -289,15 +344,16 @@ impl<'a> PreviewBuilder<'a> {
                 .map(|input| self.lower_varnode(input, visiting))
                 .collect::<Result<Vec<_>, _>>()?
         };
+        let ty = self
+            .packed_callother_result_type(op)
+            .filter(|_| args.len() == 2)
+            .or_else(|| op.output.as_ref().map(|out| type_from_size(out.size, false)))
+            .unwrap_or(NirType::Unknown);
         Ok(PreHirExpr::Call {
             origin: None,
             target,
             args,
-            ty: op
-                .output
-                .as_ref()
-                .map(|out| type_from_size(out.size, false))
-                .unwrap_or(NirType::Unknown),
+            ty,
         })
     }
 
@@ -335,4 +391,95 @@ impl<'a> PreviewBuilder<'a> {
             ty,
         })
     }
+}
+
+
+#[cfg(test)]
+mod packed_fp_tests {
+    use super::*;
+    use fission_midend_core::vector::{LaneType, VectorType};
+
+    fn callother(bytes: u32) -> PcodeOp {
+        let reg = |offset| Varnode {
+            space_id: fission_pcode_ir::space::REGISTER_SPACE_ID,
+            offset,
+            size: bytes,
+            is_constant: false,
+            constant_val: 0,
+        };
+        PcodeOp {
+            seq_num: 0,
+            address: 0x1000,
+            opcode: PcodeOpcode::CallOther,
+            output: Some(reg(0x100)),
+            inputs: vec![Varnode::constant(5, 4), reg(0x200), reg(0x300)],
+            // No disassembly text needed to infer the result shape.
+            asm_mnemonic: None,
+        }
+    }
+
+    #[test]
+    fn packed_fp_result_uses_spec_identity_and_checked_geometry() {
+        let language = Some("x86:LE:64:default");
+        for (name, bytes, lane, lanes) in [
+            ("vdivps_avx", 16, LaneType::F32, 4),
+            ("vsubpd_avx", 32, LaneType::F64, 4),
+            ("vaddps_avx512vl", 32, LaneType::F32, 8),
+            ("vmulpd_avx512f", 64, LaneType::F64, 8),
+        ] {
+            assert_eq!(
+                packed_fp_result_type(language, name, &callother(bytes)),
+                Some(NirType::Vector(VectorType::new(lane, lanes).unwrap()))
+            );
+        }
+        assert!(packed_fp_result_type(language, "vdivps_avx", &callother(64)).is_none());
+        assert!(packed_fp_result_type(language, "vaddps_avx512f", &callother(32)).is_none());
+        assert!(packed_fp_result_type(language, "vaddss_avx512f", &callother(64)).is_none());
+        assert!(packed_fp_result_type(language, "unknown", &callother(16)).is_none());
+        assert!(packed_fp_result_type(None, "vdivps_avx", &callother(16)).is_none());
+        assert!(
+            packed_fp_result_type(Some("AARCH64:LE:64:v8A"), "vdivps_avx", &callother(16))
+                .is_none()
+        );
+        let mut malformed = callother(16);
+        malformed.inputs[2].size = 8;
+        assert!(packed_fp_result_type(language, "vdivps_avx", &malformed).is_none());
+        malformed.inputs.pop();
+        assert!(packed_fp_result_type(language, "vdivps_avx", &malformed).is_none());
+    }
+
+    #[test]
+    fn resolved_userop_types_both_call_expression_and_materialized_result() {
+        let op = callother(32);
+        let pcode = fission_pcode_ir::pcode::PcodeFunction {
+            blocks: vec![fission_pcode_ir::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: op.address,
+                successors: vec![],
+                ops: vec![op.clone()],
+            }],
+        };
+        let mut options = MlilPreviewOptions {
+            language_id: Some("x86:LE:64:default".into()),
+            ..Default::default()
+        };
+        options.userops.insert(5, "vdivps_avx".into());
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let expected = NirType::Vector(VectorType::new(LaneType::F32, 8).unwrap());
+        let expr = builder
+            .lower_callother(
+                &op,
+                Some(vec![
+                    PreHirExpr::Var("a".into()),
+                    PreHirExpr::Var("b".into()),
+                ]),
+                &mut HashSet::default(),
+            )
+            .unwrap();
+        assert!(matches!(expr, PreHirExpr::Call { ty, .. } if ty == expected));
+        let binding =
+            builder.ensure_temp_binding_for_output(&op, op.output.as_ref().unwrap(), false);
+        assert_eq!(binding.ty, expected);
+    }
+
 }

@@ -1463,7 +1463,10 @@ impl<'a> PreviewBuilder<'a> {
             return binding;
         }
 
-        let ty = pcode_output_type_from_size(op.opcode, output.size);
+        let ty = self
+            .packed_callother_result_type(op)
+            .filter(|_| op.output.as_ref().is_some_and(|out| out == output))
+            .unwrap_or_else(|| pcode_output_type_from_size(op.opcode, output.size));
 
         let mut name = None;
         if is_register_space_id(output.space_id) {
