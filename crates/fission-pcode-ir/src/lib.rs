@@ -7,9 +7,9 @@
 //! change to the midend or to a lower-layer crate does not rebuild this code.
 //! See `docs/proposals/2026-10-29-pcode-crate-split.md`.
 
-// Same lint posture as when this code lived in `fission-pcode`: the moved modules
-// were written under these allows, and the split is not the place to change them.
-#![allow(clippy::all)]
+// Re-enable `clippy::correctness` and `clippy::suspicious` while keeping
+// style/complexity/perf allows from the original `fission-pcode` split.
+#![allow(clippy::style, clippy::complexity, clippy::perf)]
 #![allow(dead_code)]
 #![allow(unused_imports)]
 #![allow(unused_variables)]

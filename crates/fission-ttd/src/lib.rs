@@ -1,8 +1,9 @@
 //! Time-travel debugging primitives shared across dynamic backends.
 
-// CI runs `cargo clippy ... -D warnings`; keep rustc warnings strict via other crates / rustc defaults.
+// CI runs `cargo clippy ... -D warnings`; keep style/complexity/perf
+// suppressed while re-enabling `clippy::correctness` and `clippy::suspicious`.
 #![forbid(unsafe_code)]
-#![allow(clippy::all)]
+#![allow(clippy::style, clippy::complexity, clippy::perf)]
 
 mod capability;
 mod recorder;

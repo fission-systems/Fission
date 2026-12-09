@@ -14,7 +14,7 @@
 //!
 //! Canonical decompiler crates (`fission-pcode`, `fission-decompiler`, `fission-sleigh`) must not depend on this crate.
 
-#![allow(clippy::all)]
+#![allow(clippy::style, clippy::complexity, clippy::perf)]
 
 pub mod decode;
 mod runtime_status;
