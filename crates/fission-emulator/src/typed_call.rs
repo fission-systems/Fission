@@ -1,0 +1,172 @@
+//! Marshal a known fixed prototype into the real guest register and stack
+//! state. This API deliberately does not replace integer HLE call helpers or
+//! infer a prototype from the state it is meant to verify.
+
+use anyhow::{Context, Result, bail, ensure};
+
+use crate::Emulator;
+use crate::arch::typed_abi::{
+    AbiLocation, AbiType, AbiValue, ArgumentLocation, TypedAbi, TypedCallLayout,
+};
+
+impl Emulator {
+    fn typed_abi(&self) -> Result<TypedAbi> {
+        ensure!(
+            self.arch.pointer_size == 8 && !self.state.spaces_layout.big_endian,
+            "typed call ABI currently requires a little-endian 64-bit target"
+        );
+        let abi = self
+            .arch
+            .cc
+            .typed_abi()
+            .context("typed call ABI is not modeled for this calling convention")?;
+        // The AArch64 descriptor also covers non-ELF targets; do not apply
+        // the ELF stack rules to Darwin or Windows by accident.
+        if abi == TypedAbi::Aapcs64 && !self.binary.format.to_ascii_uppercase().contains("ELF") {
+            bail!("typed AAPCS64 calls currently require an ELF image");
+        }
+        Ok(abi)
+    }
+
+    /// Plan a non-variadic call before reserving its caller-owned stack area.
+    /// The supplied types must come from a trusted, complete prototype.
+    pub fn typed_call_layout(&self, types: &[AbiType]) -> Result<TypedCallLayout> {
+        Ok(self.typed_abi()?.layout(self.arch.cc.as_ref(), types))
+    }
+
+    fn typed_location(&self, loc: AbiLocation, len: usize, sp: u64) -> Result<(u64, u64)> {
+        match loc {
+            AbiLocation::Register(name) => {
+                let (space, offset, size) = self.register_location(name)?;
+                ensure!(
+                    len <= size as usize,
+                    "typed ABI carrier {name} is smaller than the value"
+                );
+                // All profiles supported by typed_abi() are little endian.
+                Ok((space, offset))
+            }
+            AbiLocation::Stack(offset) => {
+                let address = sp
+                    .checked_add(offset)
+                    .context("typed stack address overflow")?;
+                Ok((self.state.ram_space(), address))
+            }
+        }
+    }
+
+    fn write_typed_location(&mut self, loc: AbiLocation, value: AbiValue, sp: u64) -> Result<()> {
+        let len = value.ty.bytes();
+        let (space, offset) = self.typed_location(loc, len, sp)?;
+        // Preserve unspecified upper register bits. The ABI only promises
+        // the low bytes, not a particular upper-lane fill.
+        self.state
+            .write_space(space, offset, &value.bits.to_le_bytes()[..len])
+    }
+
+    fn read_typed_location(&mut self, loc: AbiLocation, ty: AbiType, sp: u64) -> Result<AbiValue> {
+        let len = ty.bytes();
+        let (space, offset) = self.typed_location(loc, len, sp)?;
+        let raw = self.state.read_space(space, offset, len)?;
+        let mut bytes = [0; 16];
+        bytes[..len].copy_from_slice(&raw);
+        Ok(AbiValue {
+            ty,
+            bits: u128::from_le_bytes(bytes),
+        })
+    }
+
+    /// Set up a known fixed-prototype call at the current callee entry SP.
+    /// The caller must first reserve `typed_call_layout(...).stack_bytes`
+    /// mapped writable bytes beginning at that SP and honor its alignment.
+    /// Like set_call_frame, this does not move SP or PC. Memory errors may
+    /// leave a partially written frame.
+    pub fn set_typed_call_frame(&mut self, args: &[AbiValue], return_to: u64) -> Result<()> {
+        let types: Vec<_> = args.iter().map(|v| v.ty).collect();
+        let layout = self.typed_call_layout(&types)?;
+        let sp = self.read_register_u64(self.arch.sp_reg)?;
+        ensure!(
+            sp % 16 == layout.entry_sp_mod16,
+            "misaligned typed call entry SP"
+        );
+        sp.checked_add(layout.stack_bytes)
+            .context("typed call frame overflows address space")?;
+        for (&arg, &loc) in args.iter().zip(&layout.arguments) {
+            ensure!(
+                AbiValue::new(arg.ty, arg.bits).is_some(),
+                "argument bits exceed declared ABI width"
+            );
+            match loc {
+                ArgumentLocation::Direct(loc) => {
+                    self.typed_location(loc, arg.ty.bytes(), sp)?;
+                }
+                ArgumentLocation::Indirect { pointer, .. } => {
+                    self.typed_location(pointer, 8, sp)?;
+                }
+            }
+        }
+        self.set_call_frame(&[], return_to)?;
+        for (&arg, &loc) in args.iter().zip(&layout.arguments) {
+            match loc {
+                ArgumentLocation::Direct(loc) => self.write_typed_location(loc, arg, sp)?,
+                ArgumentLocation::Indirect {
+                    pointer,
+                    copy_offset,
+                } => {
+                    self.write_typed_location(AbiLocation::Stack(copy_offset), arg, sp)?;
+                    let address = sp + copy_offset;
+                    self.write_typed_location(
+                        pointer,
+                        AbiValue {
+                            ty: AbiType::I64,
+                            bits: address.into(),
+                        },
+                        sp,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Observe fixed-prototype arguments at callee entry, using the actual
+    /// pointer stored in an indirect argument slot rather than assuming a
+    /// particular caller's temporary address.
+    pub fn read_typed_args(&mut self, types: &[AbiType]) -> Result<Vec<AbiValue>> {
+        let layout = self.typed_call_layout(types)?;
+        let sp = self.read_register_u64(self.arch.sp_reg)?;
+        types
+            .iter()
+            .zip(layout.arguments)
+            .map(|(&ty, loc)| match loc {
+                ArgumentLocation::Direct(loc) => self.read_typed_location(loc, ty, sp),
+                ArgumentLocation::Indirect { pointer, .. } => {
+                    let address = self.read_typed_location(pointer, AbiType::I64, sp)?.bits as u64;
+                    ensure!(
+                        address % 16 == 0,
+                        "misaligned Win64 indirect vector argument"
+                    );
+                    self.read_typed_location(AbiLocation::Stack(0), ty, address)
+                }
+            })
+            .collect()
+    }
+
+    /// Read only the defined bits of the return carrier, including all 128
+    /// bits of a short SIMD result.
+    pub fn read_typed_return(&mut self, ty: AbiType) -> Result<AbiValue> {
+        let loc = self.typed_abi()?.return_location(self.arch.cc.as_ref(), ty);
+        self.read_typed_location(loc, ty, 0)
+    }
+
+    /// Set a return value for a callee with a known fixed prototype.
+    pub fn write_typed_return(&mut self, value: AbiValue) -> Result<()> {
+        ensure!(
+            AbiValue::new(value.ty, value.bits).is_some(),
+            "return bits exceed declared ABI width"
+        );
+        let loc = self
+            .typed_abi()?
+            .return_location(self.arch.cc.as_ref(), value.ty);
+        self.write_typed_location(loc, value, 0)
+    }
+}
