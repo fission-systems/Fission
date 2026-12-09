@@ -99,12 +99,12 @@ impl Emulator {
     pub fn typed_call_layout(&self, types: &[AbiType]) -> Result<TypedCallLayout> {
         ensure!(
             types.iter().all(|ty| ty.fits_scalar_carrier()),
-            "wide vectors require byte ABI values"
+            "non-scalar values require byte ABI values"
         );
         self.typed_byte_call_layout(types)
     }
 
-    /// Fixed-prototype raw-byte ABI. Wide vectors are supported only for
+    /// Fixed-prototype raw-byte ABI. Wide vectors and x87 extended are supported only for
     /// SysV AMD64, not Win64 vectorcall or AAPCS64 SVE.
     pub fn typed_byte_call_layout(&self, types: &[AbiType]) -> Result<TypedCallLayout> {
         let abi = self.typed_abi()?;
@@ -114,9 +114,9 @@ impl Emulator {
                     abi == TypedAbi::Aapcs64,
                     "homogeneous aggregate requires ELF AAPCS64"
                 ),
-                AbiType::Vector256 | AbiType::Vector512 => ensure!(
+                AbiType::Vector256 | AbiType::Vector512 | AbiType::X87Extended => ensure!(
                     abi == TypedAbi::SysV64,
-                    "wide vector ABI requires SysV AMD64"
+                    "wide vector or x87 ABI requires SysV AMD64"
                 ),
                 _ => (),
             }
@@ -173,7 +173,7 @@ impl Emulator {
         let len = ty.bytes();
         ensure!(
             ty.fits_scalar_carrier(),
-            "wide or homogeneous value requires byte ABI return"
+            "non-scalar value requires byte ABI return"
         );
         let (space, offset) = self.typed_location(loc, len, sp)?;
         let raw = self.state.read_space(space, offset, len)?;
