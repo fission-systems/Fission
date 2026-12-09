@@ -153,13 +153,10 @@ fn a_relative_table_indexed_from_a_stack_reload_switches_on_the_index() {
 /// jump. The slot no longer holds the index at the end of the block, so the
 /// dispatch must not be spelled with the slot's local (it would switch on
 /// `0x1234`, which collapses the whole dispatch), and a load through `rsp`,
-/// which nothing assigns, is no selector either. The case bodies stay.
-///
-/// When the rebuild declines, the exact lowering stands: the switch is on the
-/// computed jump target (`switch (xVar..)`) with successor ordinals as labels,
-/// which is the known-wrong #2140 shape. The decline removes the unassigned
-/// read; it does not make this output right. This pins only that the declined
-/// rebuild is not replaced by a different wrong one.
+/// which nothing assigns, is no selector either. The index is the value the
+/// reload produced: the builder emits it into its own binding at the reload,
+/// before the store, and the switch is on that binding, with the table's slot
+/// numbers (0..5; slot i is `case i`, checked against the table) as labels.
 #[test]
 fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
     // See `x64_pe_stack_reload_store_switch.c`.
@@ -172,10 +169,34 @@ fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
         !code.contains("switch (local_"),
         "the slot was rewritten after the reload:\n{code}"
     );
-    for value in ["11", "22", "33", "44", "55", "66", "-7"] {
-        assert!(
-            code.contains(&format!("return {value};")),
-            "the case returning {value} must survive:\n{code}"
-        );
-    }
+    let (selector, cases) = switch_selector_and_cases(&code);
+    // The selector is the value the reload read, captured before the store
+    // (`xVarN = local_N; local_N = 4660;`), not the computed jump target.
+    let capture = code
+        .find(&format!("{selector} = local_"))
+        .unwrap_or_else(|| panic!("the selector must be the reloaded index:\n{code}"));
+    let store = code
+        .find("= 4660;")
+        .unwrap_or_else(|| panic!("the slot store is kept:\n{code}"));
+    assert!(
+        capture < store,
+        "the index is captured before the store:\n{code}"
+    );
+    let cases: Vec<_> = cases
+        .iter()
+        .map(|(label, body)| (label.as_str(), body.as_str()))
+        .collect();
+    assert_eq!(
+        cases,
+        [
+            ("0", "11"),
+            ("1", "22"),
+            ("2", "33"),
+            ("3", "44"),
+            ("4", "55"),
+            ("5", "66"),
+        ],
+        "{code}"
+    );
+    assert!(code.contains("return -7;"), "{code}");
 }

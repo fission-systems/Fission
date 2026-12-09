@@ -466,7 +466,51 @@ impl<'a> PreviewBuilder<'a> {
         Some(self.restore_table_base_literals(expr))
     }
 
+    /// the rebuilt expression for the value `vn` holds at `use_idx`, falling back to
+    /// the binding that value was emitted into when the rebuild declines.
+    ///
+    /// The rebuild declines where re-evaluating an expression at the dispatch
+    /// could read something that changed since (a frame slot rewritten after
+    /// the reload). A definition the SSA plan emitted into its own binding
+    /// has no such hazard: the binding was assigned at the definition and
+    /// holds that value wherever it is read, so naming it is exact. A value
+    /// with no binding still declines.
     fn rebuild_dispatch_value(
+        &mut self,
+        pcode_idx: usize,
+        use_idx: usize,
+        vn: &Varnode,
+        entry_constants: &[(Varnode, u64)],
+        visiting: &mut HashSet<VarnodeKey>,
+        depth: usize,
+    ) -> Option<PreHirExpr> {
+        if let Some(rebuilt) = self.rebuild_dispatch_expr(
+            pcode_idx,
+            use_idx,
+            vn,
+            entry_constants,
+            visiting,
+            depth,
+        ) {
+            return Some(rebuilt);
+        }
+        if vn.is_constant {
+            return None;
+        }
+        let block = &self.pcode.blocks[pcode_idx];
+        let def_idx = block.ops[..use_idx].iter().rposition(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+        })?;
+        if block.ops[def_idx].output.as_ref() != Some(vn) {
+            return None;
+        }
+        let name = self.ssa_emitted_definition(pcode_idx, def_idx)?;
+        Some(PreHirExpr::Var(name))
+    }
+
+    fn rebuild_dispatch_expr(
         &mut self,
         pcode_idx: usize,
         use_idx: usize,
