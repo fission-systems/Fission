@@ -2,8 +2,8 @@
 //!
 //! Values are raw bits, not host floating-point values. The caller must supply
 //! an independently known prototype; this module does not infer one from a
-//! decompiled tree. General nonhomogeneous aggregates and x87 remain unmodeled. Fixed-prototype
-//! SysV AMD64 additionally accepts 256/512-bit raw vector arguments.
+//! decompiled tree. General nonhomogeneous aggregates and x87 arithmetic remain unmodeled. Fixed-prototype
+//! SysV AMD64 additionally accepts 256/512-bit raw vectors and x87 extended values.
 
 use super::CallingConvention;
 
@@ -73,6 +73,8 @@ pub enum AbiType {
     Vector128,
     Vector256,
     Vector512,
+    /// 80-bit x87 extended precision payload, not the 16-byte C object slot.
+    X87Extended,
     Homogeneous(HomogeneousAggregate),
 }
 
@@ -86,12 +88,13 @@ impl AbiType {
             Self::Vector128 => 16,
             Self::Vector256 => 32,
             Self::Vector512 => 64,
+            Self::X87Extended => 10,
             Self::Homogeneous(agg) => agg.member_bytes() * agg.count(),
         }
     }
 
     pub const fn fits_scalar_carrier(self) -> bool {
-        !matches!(self, Self::Homogeneous(_)) && self.bytes() <= 16
+        !matches!(self, Self::Homogeneous(_) | Self::X87Extended) && self.bytes() <= 16
     }
 
     fn uses_vector_register(self, abi: TypedAbi) -> bool {
@@ -303,6 +306,15 @@ impl TypedAbi {
                 }
                 continue;
             }
+            if ty == AbiType::X87Extended {
+                // SysV X87/X87UP arguments are memory-class, with a
+                // 16-byte object slot containing ten meaningful bytes.
+                debug_assert_eq!(self, Self::SysV64);
+                stack = align_offset(stack, 16, entry_bias);
+                direct.push(ArgumentLocation::Direct(AbiLocation::Stack(stack)));
+                stack += 16;
+                continue;
+            }
             let indirect = self == Self::Win64 && ty == AbiType::Vector128;
             let fp = !indirect && ty.uses_vector_register(self);
             let bank = if fp { self.vector_registers(ty) } else { gprs };
@@ -419,7 +431,9 @@ impl TypedAbi {
     }
 
     pub(crate) fn return_location(self, cc: &dyn CallingConvention, ty: AbiType) -> AbiLocation {
-        AbiLocation::Register(if ty.uses_vector_register(self) {
+        AbiLocation::Register(if ty == AbiType::X87Extended {
+            "ST0"
+        } else if ty.uses_vector_register(self) {
             self.vector_registers(ty)[0]
         } else {
             cc.return_reg()
@@ -438,6 +452,31 @@ mod tests {
 
     fn stack(offset: u64) -> ArgumentLocation {
         ArgumentLocation::Direct(AbiLocation::Stack(offset))
+    }
+
+    #[test]
+    fn sysv_x87_extended_uses_memory_without_consuming_registers() {
+        use AbiType::*;
+        let types = [X87Extended, F64, I64, X87Extended];
+        let plan = TypedAbi::SysV64.layout(&SysV64Cc, &types);
+        assert_eq!(
+            plan.arguments,
+            [stack(8), reg("xmm0"), reg("rdi"), stack(24)]
+        );
+        assert_eq!(plan.stack_bytes, 40);
+        assert_eq!(plan.entry_sp_alignment, 16);
+        assert_eq!(
+            TypedAbi::SysV64.return_location(&SysV64Cc, X87Extended),
+            AbiLocation::Register("ST0")
+        );
+        assert!(AbiValue::new(X87Extended, 0).is_none());
+        assert!(AbiBytes::new(X87Extended, vec![0; 10]).is_some());
+        assert!(AbiBytes::new(X87Extended, vec![0; 16]).is_none());
+        assert!(
+            TypedAbi::SysV64
+                .variadic_layout(&SysV64Cc, &types, 4)
+                .is_none()
+        );
     }
 
     #[test]
