@@ -193,6 +193,9 @@ jobs:
         env:
           FISSION_LLVM_MC: ${{ steps.oracles.outputs.llvm-mc }}
           FISSION_OBJDUMP: ${{ steps.oracles.outputs.objdump }}
+          # TEMPORARY (reverted before review): one nightly-scale run.
+          FISSION_DECODE_DIFF_RANDOM: "100000"
+          FISSION_DECODE_DIFF_SHOW: "1"
         run: |
           set -euo pipefail
           cargo nextest run --locked --no-tests=fail -p fission-sleigh --test integration --run-ignored only \
