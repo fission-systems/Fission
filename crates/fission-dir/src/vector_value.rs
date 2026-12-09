@@ -25,6 +25,10 @@ pub enum LaneOp {
     BitAnd,
     BitOr,
     BitXor,
+    /// Per-lane P-code shifts; counts >= element width do not wrap.
+    Shl,
+    LogicalShr,
+    ArithmeticShr,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +36,9 @@ pub enum LanePredicate {
     Equal,
     NotEqual,
     SignedLess,
+    SignedLessEqual,
     UnsignedLess,
+    UnsignedLessEqual,
     FloatLess,
 }
 
@@ -146,6 +152,16 @@ impl VectorValue {
                     LaneOp::BitAnd => a & b,
                     LaneOp::BitOr => a | b,
                     LaneOp::BitXor => a ^ b,
+                    LaneOp::Shl => {
+                        if b >= (ty.bytes() * 8) as u64 { 0 } else { a << b }
+                    }
+                    LaneOp::LogicalShr => {
+                        if b >= (ty.bytes() * 8) as u64 { 0 } else { a >> b }
+                    }
+                    LaneOp::ArithmeticShr => {
+                        let count = b.min((ty.bytes() * 8 - 1) as u64);
+                        (sign_extend(a, ty) >> count) as u64
+                    }
                     LaneOp::Div => bail!("integer vector division requires explicit semantics"),
                 };
                 raw & lane_mask(ty)
@@ -154,6 +170,29 @@ impl VectorValue {
         }
         *ctx = next;
         Ok(result)
+    }
+
+    /// Lane negation is modular for integers and a sign-bit operation for FP.
+    /// It preserves NaN payloads (including signaling) and sticky flags.
+    pub fn negate(&self) -> Result<Self> {
+        let ty = self.ty.lane();
+        let mut result = self.clone();
+        for i in 0..self.ty.lanes() {
+            let bits = self.extract(i)?;
+            let bits = if ty.is_float() {
+                bits ^ (1u64 << (ty.bytes() * 8 - 1))
+            } else {
+                0u64.wrapping_sub(bits) & lane_mask(ty)
+            };
+            result.insert(i, bits)?;
+        }
+        Ok(result)
+    }
+
+    /// Bitwise complement is defined only on explicitly integer lanes.
+    pub fn bit_not(&self) -> Result<Self> {
+        ensure!(!self.ty.lane().is_float(), "FP complement requires integer reinterpretation");
+        Self::new(self.ty, self.bytes.iter().map(|b| !b).collect())
     }
 
     /// Explicit full-lane all-ones/zero comparison mask. FP comparisons
@@ -186,6 +225,8 @@ impl VectorValue {
                     LanePredicate::NotEqual => a != b,
                     LanePredicate::UnsignedLess => a < b,
                     LanePredicate::SignedLess => sign_extend(a, ty) < sign_extend(b, ty),
+                    LanePredicate::UnsignedLessEqual => a <= b,
+                    LanePredicate::SignedLessEqual => sign_extend(a, ty) <= sign_extend(b, ty),
                     LanePredicate::FloatLess => bail!("FP predicate on integer vector"),
                 }
             };

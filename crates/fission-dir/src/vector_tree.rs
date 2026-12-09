@@ -81,16 +81,26 @@ impl Env {
 }
 
 macro_rules! tree {
-    ($module:ident, $($ir:ident)::+, $function:ident, $expr:ident, $stmt:ident, $lvalue:ident, $op:ident) => {
+    ($module:ident, $($ir:ident)::+, $function:ident, $expr:ident, $stmt:ident, $lvalue:ident, $op:ident, $unary:ident) => {
         mod $module {
             use super::*;
-            use $($ir)::+::{$function, $expr, $stmt, $lvalue, $op};
+            use $($ir)::+::{$function, $expr, $stmt, $lvalue, $op, $unary};
 
             fn expression(e: &$expr, env: &mut Env, depth: usize) -> Result<VectorValue> {
                 ensure!(depth < 128, "vector expression nesting budget exceeded");
                 match e {
                     $expr::Var(name) => env.values.get(name).cloned()
                         .with_context(|| format!("undefined vector binding {name}")),
+                    $expr::Unary { op, expr, ty } => {
+                        let expected = env.shape(ty)?;
+                        let value = expression(expr, env, depth + 1)?;
+                        ensure!(value.ty() == expected, "vector unary result shape mismatch");
+                        match op {
+                            $unary::Neg => value.negate(),
+                            $unary::BitNot => value.bit_not(),
+                            _ => bail!("unsupported vector unary operation {op:?}"),
+                        }
+                    }
                     $expr::Binary { op, lhs, rhs, ty } => {
                         let shape = env.shape(ty)?;
                         let a = expression(lhs, env, depth + 1)?;
@@ -103,7 +113,11 @@ macro_rules! tree {
                             $op::And => env.binary(&a, &b, LaneOp::BitAnd)?,
                             $op::Or => env.binary(&a, &b, LaneOp::BitOr)?,
                             $op::Xor => env.binary(&a, &b, LaneOp::BitXor)?,
-                            $op::Eq | $op::Ne | $op::Lt | $op::Gt | $op::SLt | $op::SGt => {
+                            $op::Shl => env.binary(&a, &b, LaneOp::Shl)?,
+                            $op::Shr => env.binary(&a, &b, LaneOp::LogicalShr)?,
+                            $op::Sar => env.binary(&a, &b, LaneOp::ArithmeticShr)?,
+                            $op::Eq | $op::Ne | $op::Lt | $op::Le | $op::Gt | $op::Ge
+                            | $op::SLt | $op::SLe | $op::SGt | $op::SGe => {
                                 // FP predicates require instruction-specific signaling
                                 // exception semantics, not only full-lane mask bits.
                                 ensure!(!a.ty().lane().is_float(), "FP vector predicate flags unmodeled");
@@ -112,8 +126,12 @@ macro_rules! tree {
                                     $op::Ne => (&a, &b, LanePredicate::NotEqual),
                                     $op::Lt => (&a, &b, LanePredicate::UnsignedLess),
                                     $op::Gt => (&b, &a, LanePredicate::UnsignedLess),
+                                    $op::Le => (&a, &b, LanePredicate::UnsignedLessEqual),
+                                    $op::Ge => (&b, &a, LanePredicate::UnsignedLessEqual),
                                     $op::SLt => (&a, &b, LanePredicate::SignedLess),
                                     $op::SGt => (&b, &a, LanePredicate::SignedLess),
+                                    $op::SLe => (&a, &b, LanePredicate::SignedLessEqual),
+                                    $op::SGe => (&b, &a, LanePredicate::SignedLessEqual),
                                     _ => unreachable!(),
                                 };
                                 lhs.compare(rhs, pred)?
@@ -185,7 +203,8 @@ tree!(
     HirExpr,
     HirStmt,
     HirLValue,
-    HirBinaryOp
+    HirBinaryOp,
+    HirUnaryOp
 );
 tree!(
     prehir,
@@ -194,7 +213,8 @@ tree!(
     PreHirExpr,
     PreHirStmt,
     PreHirLValue,
-    PreHirBinaryOp
+    PreHirBinaryOp,
+    PreHirUnaryOp
 );
 
 /// Evaluate explicit vector HIR; FP requires a caller-supplied policy.
@@ -382,6 +402,63 @@ mod tests {
         assert_eq!(h, evaluate_prehir(&pre, &args, Some(fp)).unwrap());
         assert_eq!(h.returned, v(0x3f800001));
         assert!(h.fp.flags.inexact);
+    }
+
+    #[test]
+    fn vector_shifts_and_ordered_masks_preserve_lane_boundaries() {
+        let shape = VectorType::new(LaneType::I32, 8).unwrap();
+        let v = |bits: [u32; 8]| {
+            VectorValue::new(shape, bits.into_iter().flat_map(u32::to_le_bytes).collect()).unwrap()
+        };
+        let a = v([1, 0x8000_0000, 0x8000_0000, 3, 5, 0xffff_ffff, 4, 7]);
+        let b = v([0, 1, 32, 31, 33, u32::MAX, 4, 2]);
+        for (op, expected) in [
+            (HirBinaryOp::Shl, [1, 0, 0, 0x8000_0000, 0, 0, 64, 28]),
+            (HirBinaryOp::Shr, [1, 0x4000_0000, 0, 0, 0, 0, 0, 1]),
+            (HirBinaryOp::Sar, [1, 0xc000_0000, u32::MAX, 0, 0, u32::MAX, 0, 1]),
+            (HirBinaryOp::Le, [0, 0, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0]),
+            (HirBinaryOp::SLe, [0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0]),
+            (HirBinaryOp::Ge, [u32::MAX, u32::MAX, u32::MAX, 0, 0, u32::MAX, u32::MAX, u32::MAX]),
+            (HirBinaryOp::SGe, [u32::MAX, 0, 0, 0, 0, u32::MAX, u32::MAX, u32::MAX]),
+        ] {
+            let (hir, pre) = pair(shape, op);
+            let args = [a.clone(), b.clone()];
+            let h = evaluate_hir(&hir, &args, None).unwrap();
+            assert_eq!(h, evaluate_prehir(&pre, &args, None).unwrap());
+            assert_eq!(h.returned, v(expected), "{op:?}");
+        }
+    }
+
+    #[test]
+    fn vector_unary_negation_and_complement_are_explicitly_typed() {
+        use fission_midend_core::ir::HirUnaryOp;
+        let shape = VectorType::new(LaneType::I8, 16).unwrap();
+        let (mut hir, mut pre) = pair(shape, HirBinaryOp::Add);
+        let a = VectorValue::new(shape, (0..16).collect()).unwrap();
+        for (op, expected) in [
+            (HirUnaryOp::Neg, (0..16u8).map(|x| 0u8.wrapping_sub(x)).collect::<Vec<_>>()),
+            (HirUnaryOp::BitNot, (0..16u8).map(|x| !x).collect::<Vec<_>>()),
+        ] {
+            hir.body = vec![HirStmt::Return(
+                Some(HirExpr::Unary {
+                    op,
+                    expr: Box::new(HirExpr::Var("a".into())),
+                    ty: NirType::Vector(shape),
+                }),
+                Default::default(),
+            )];
+            pre.body = hir_stmts_to_prehir_stmts(hir.body.clone());
+            let args = [a.clone(), a.clone()];
+            let h = evaluate_hir(&hir, &args, None).unwrap();
+            assert_eq!(h, evaluate_prehir(&pre, &args, None).unwrap());
+            assert_eq!(h.returned.bytes(), expected.as_slice());
+        }
+        let fp_shape = VectorType::new(LaneType::F32, 2).unwrap();
+        let raw = [0x7fa0_0001u32, 0x8000_0000];
+        let fp = VectorValue::new(fp_shape, raw.into_iter().flat_map(u32::to_le_bytes).collect()).unwrap();
+        assert!(fp.bit_not().is_err());
+        assert_eq!(fp.negate().unwrap().extract(0).unwrap(), 0xffa0_0001);
+        assert_eq!(fp.negate().unwrap().extract(1).unwrap(), 0);
     }
 
     #[test]
