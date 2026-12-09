@@ -51,6 +51,7 @@ pub mod report;
 pub(crate) mod scalar_semantics;
 pub mod symbolic;
 pub mod typed_scalar;
+pub mod vector_value;
 
 #[cfg(test)]
 mod scalar_contract_tests;
