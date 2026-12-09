@@ -16,9 +16,11 @@ name: Free-model draft
 #   small; text-only; no workflow, script or build file; nothing in a
 #   proc-macro crate (cargo check would run it). An issue with the hidden
 #   `free-task-kind:comment-only` marker (the miner's Rust docs tasks) is
-#   stricter: every added or removed line in a .rs file must be a comment or
-#   blank, so the model cannot change logic. The check runs again in the
-#   job that opens the PR.
+#   stricter: only existing .rs files may change, each lexed whole, with
+#   identical code tokens and no doc change that can reach a code block
+#   (rustdoc runs those), so the model cannot change logic or add a doctest
+#   (scripts/ci/rust_comment_guard.py). The check runs again in the job that
+#   opens the PR.
 # - Build-error repair loop (scripts/ci/free_model_draft_loop.sh): when the
 #   edits touch Rust under crates/, the workflow, not the model, runs
 #   `cargo fmt` and `cargo check --locked -p <pkg> --all-targets` on the
