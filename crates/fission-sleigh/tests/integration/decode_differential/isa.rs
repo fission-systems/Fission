@@ -374,11 +374,74 @@ impl Isa {
     pub fn accepts_case(&self, bytes: &[u8]) -> bool {
         !bytes.is_empty() && bytes.len() <= self.case_len && bytes.len() % self.unit == 0
     }
+
+    /// x86 only: the prefixes that, rather than the opcode, decide whether
+    /// `bytes` is valid, as a key prefix for grouping divergences (`lock+`,
+    /// `rex2+`, `rexrex+`; empty elsewhere). From the bytes, because neither
+    /// oracle names them reliably (objdump prints no `{rex2}` once an APX
+    /// register shows the prefix was used).
+    pub fn prefix_family(&self, bytes: &[u8]) -> String {
+        if self.llvm_branch != LlvmBranch::X86 {
+            return String::new();
+        }
+        let long_mode = self.addr_bits == 64;
+        let (mut lock, mut rex) = (false, 0);
+        let mut at = 0;
+        while let Some(&byte) = bytes.get(at) {
+            match byte {
+                0xf0 => lock = true,
+                0x26 | 0x2e | 0x36 | 0x3e | 0x64 | 0x65 | 0x66 | 0x67 | 0xf2 | 0xf3 => {}
+                0x40..=0x4f if long_mode => rex += 1,
+                _ => break,
+            }
+            at += 1;
+        }
+        let mut family = String::new();
+        // 0xd5 is APX's REX2 in 64-bit mode (AAD, invalid there, otherwise).
+        if long_mode && bytes.get(at) == Some(&0xd5) {
+            family.push_str("rex2+");
+        }
+        if lock {
+            family.push_str("lock+");
+        }
+        // Only the REX right before the opcode counts; an earlier one is
+        // ignored (SDM Vol. 2A, 2.2.1).
+        if rex >= 2 {
+            family.push_str("rexrex+");
+        }
+        family
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x86_prefix_families_come_from_the_bytes() {
+        let x64 = by_name("x86_64").unwrap();
+        let x32 = by_name("i386").unwrap();
+        let family = |isa: &Isa, hex: &str| {
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            isa.prefix_family(&bytes)
+        };
+        assert_eq!(family(x64, "f0fc"), "lock+");
+        assert_eq!(family(x64, "26f004b6"), "lock+");
+        assert_eq!(family(x64, "d57500a4"), "rex2+");
+        assert_eq!(family(x64, "67d50089"), "rex2+");
+        assert_eq!(family(x64, "4f48094e"), "rexrex+");
+        assert_eq!(family(x64, "41f068b0"), "lock+");
+        assert_eq!(family(x64, "4148ff86"), "rexrex+");
+        assert_eq!(family(x64, "4889c8"), "");
+        // Not prefixes in 32-bit mode: INC/DEC and AAD.
+        assert_eq!(family(x32, "4f48094e"), "");
+        assert_eq!(family(x32, "d50a"), "");
+        assert_eq!(family(x32, "f2f04c5a"), "lock+");
+        assert_eq!(family(by_name("aarch64").unwrap(), "f0f0f0f0"), "");
+    }
 
     #[test]
     fn branch_predicates_take_branches_and_leave_look_alikes() {

@@ -283,7 +283,13 @@ fn run_isa(
         .zip(objdump)
         .map(|(((case, witness_of), llvm), objdump)| {
             let fission = fission.decode(&case.bytes, case.address);
-            let verdict = judge(&fission, &llvm, &objdump);
+            let verdict = match judge(&fission, &llvm, &objdump) {
+                Verdict::Diverged { kind, mnemonic } => Verdict::Diverged {
+                    kind,
+                    mnemonic: format!("{}{mnemonic}", isa.prefix_family(&case.bytes)),
+                },
+                other => other,
+            };
             Judged {
                 case,
                 witness_of,
