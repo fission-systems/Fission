@@ -125,30 +125,44 @@ impl SimProcedure for Strchr {
     }
 }
 
+// Bound the work of one HLE dispatch. A larger valid guest request is
+// unsupported, not a successful partial copy or fill.
+const HLE_MEMORY_LIMIT: u64 = 1 << 20;
+
+fn memory_operation_len(emu: &mut Emulator) -> Result<usize> {
+    let len = emu.read_arg(2)?;
+    anyhow::ensure!(
+        len <= HLE_MEMORY_LIMIT,
+        "memory HLE request of {len} bytes exceeds the {HLE_MEMORY_LIMIT}-byte budget"
+    );
+    Ok(len as usize)
+}
+
 pub struct Memcpy;
 impl SimProcedure for Memcpy {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
-        let dst = emu.read_arg(0).unwrap_or(0);
-        let src = emu.read_arg(1).unwrap_or(0);
-        let n = emu.read_arg(2).unwrap_or(0) as usize;
-        let n = n.min(1 << 20);
+        let dst = emu.read_arg(0)?;
+        let src = emu.read_arg(1)?;
+        let n = memory_operation_len(emu)?;
         if n > 0 {
-            let data = emu
-                .state
-                .read_space(emu.state.ram_space(), src, n)
-                .unwrap_or_else(|_| vec![0u8; n]);
-            // Propagate taint byte-wise when present.
-            for i in 0..n {
-                if let Some(node) = emu
-                    .state
-                    .get_shadow_memory(emu.state.ram_space(), src + i as u64)
-                {
+            let ram = emu.state.ram_space();
+            let data = emu.state.read_space(ram, src, n)?;
+            // Snapshot the source shadow before touching the destination:
+            // memmove shares this implementation and its ranges may overlap.
+            let shadow: Vec<_> = (0..n)
+                .filter_map(|i| {
                     emu.state
-                        .set_shadow_memory(emu.state.ram_space(), dst + i as u64, node);
-                }
+                        .get_shadow_memory(ram, src.wrapping_add(i as u64))
+                        .map(|node| (i, node))
+                })
+                .collect();
+            // A concrete write clears overwritten shadow. Install the copied
+            // nodes afterwards, leaving untainted source bytes untainted.
+            emu.state.write_space(ram, dst, &data)?;
+            for (i, node) in shadow {
+                emu.state
+                    .set_shadow_memory(ram, dst.wrapping_add(i as u64), node);
             }
-            emu.state
-                .write_space(emu.state.ram_space(), dst, &data[..n.min(data.len())])?;
         }
         tracing::info!("SimProcedure: memcpy(0x{:X}, 0x{:X}, {})", dst, src, n);
         emu.write_return_val(dst)?;
@@ -159,7 +173,7 @@ impl SimProcedure for Memcpy {
 pub struct Memmove;
 impl SimProcedure for Memmove {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
-        // Overlap-safe: buffer then write (same as memcpy for HLE purposes).
+        // Both concrete bytes and shadow are buffered before the write.
         Memcpy.run(emu)
     }
 }
@@ -167,10 +181,9 @@ impl SimProcedure for Memmove {
 pub struct Memset;
 impl SimProcedure for Memset {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
-        let dst = emu.read_arg(0).unwrap_or(0);
-        let c = emu.read_arg(1).unwrap_or(0) as u8;
-        let n = emu.read_arg(2).unwrap_or(0) as usize;
-        let n = n.min(1 << 20);
+        let dst = emu.read_arg(0)?;
+        let c = emu.read_arg(1)? as u8;
+        let n = memory_operation_len(emu)?;
         if n > 0 {
             let fill = vec![c; n];
             emu.state.write_space(emu.state.ram_space(), dst, &fill)?;
@@ -881,6 +894,56 @@ mod tests {
         let lang_id = load_spec.pair.language_id.as_str();
         let arch = ArchInfo::from_language_id(lang_id, Some(&binary)).unwrap();
         Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new())).unwrap()
+    }
+
+    #[test]
+    fn memcpy_and_overlapping_memmove_preserve_source_shadow() {
+        let mut emu = tiny_emu();
+        let ram = emu.state.ram_space();
+        let at = emu.heap_alloc(32).unwrap();
+        emu.state.write_space(ram, at, b"abcd").unwrap();
+        emu.state.set_shadow_memory(ram, at, 7);
+        emu.state.set_shadow_memory(ram, at + 2, 9);
+        emu.state.set_shadow_memory(ram, at + 9, 11);
+        emu.write_register_u64("RDI", at + 8).unwrap();
+        emu.write_register_u64("RSI", at).unwrap();
+        emu.write_register_u64("RDX", 4).unwrap();
+        Memcpy.run(&mut emu).unwrap();
+        assert_eq!(emu.state.read_space(ram, at + 8, 4).unwrap(), b"abcd");
+        assert_eq!(emu.state.get_shadow_memory(ram, at + 8), Some(7));
+        assert_eq!(emu.state.get_shadow_memory(ram, at + 9), None);
+        assert_eq!(emu.state.get_shadow_memory(ram, at + 10), Some(9));
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), at + 8);
+
+        emu.write_register_u64("RDI", at + 1).unwrap();
+        Memmove.run(&mut emu).unwrap();
+        assert_eq!(emu.state.read_space(ram, at, 5).unwrap(), b"aabcd");
+        assert_eq!(emu.state.get_shadow_memory(ram, at), Some(7));
+        assert_eq!(emu.state.get_shadow_memory(ram, at + 1), Some(7));
+        assert_eq!(emu.state.get_shadow_memory(ram, at + 2), None);
+        assert_eq!(emu.state.get_shadow_memory(ram, at + 3), Some(9));
+        assert_eq!(emu.state.get_shadow_memory(ram, at + 4), None);
+    }
+
+    #[test]
+    fn memory_hle_refuses_oversized_requests_and_unreadable_sources() {
+        let mut emu = tiny_emu();
+        let ram = emu.state.ram_space();
+        let at = emu.heap_alloc(32).unwrap();
+        emu.state.write_space(ram, at, b"sentinel").unwrap();
+        emu.write_register_u64("RDI", at).unwrap();
+        emu.write_register_u64("RSI", at).unwrap();
+        emu.write_register_u64("RDX", HLE_MEMORY_LIMIT + 1).unwrap();
+        assert!(Memcpy.run(&mut emu).is_err());
+        assert!(Memmove.run(&mut emu).is_err());
+        assert!(Memset.run(&mut emu).is_err());
+        assert_eq!(emu.state.read_space(ram, at, 8).unwrap(), b"sentinel");
+
+        emu.state.enforce_page_faults = true;
+        emu.write_register_u64("RSI", 0).unwrap();
+        emu.write_register_u64("RDX", 8).unwrap();
+        assert!(Memcpy.run(&mut emu).is_err());
+        assert_eq!(emu.state.read_space(ram, at, 8).unwrap(), b"sentinel");
     }
 
     fn guard_emu() -> Emulator {

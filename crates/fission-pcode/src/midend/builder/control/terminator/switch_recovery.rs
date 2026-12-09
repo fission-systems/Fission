@@ -563,35 +563,45 @@ impl<'a> PreviewBuilder<'a> {
             // A read of a frame slot is the local that slot is, as it is
             // everywhere else; spelled as a load through the stack pointer it
             // would name a register nothing assigns. Only while the slot
-            // cannot have been rewritten between the read and the end of the block.
-            PcodeOpcode::Load
-                if def.inputs.len() == 2
-                    && !block.ops[def_idx + 1..].iter().any(|op| {
-                        matches!(
-                            op.opcode,
-                            PcodeOpcode::Store
-                                | PcodeOpcode::Call
-                                | PcodeOpcode::CallInd
-                                | PcodeOpcode::CallOther
-                        )
-                    })
-                    && let Some((slot, _)) = self.with_lowering_site(
-                        LoweringSite {
-                            block_idx: pcode_idx,
-                            op_idx: def_idx,
-                        },
-                        |this| {
-                            let slot_ty = this.memory_load_type_for_output(&def, vn);
-                            this.try_stack_slot_lvalue_for_memory_op(&def, &def.inputs[1], slot_ty)
-                        },
-                    ) =>
-            {
-                Some(PreHirExpr::Var(slot))
+            // cannot have been rewritten between the read and the end of the
+            // block: once something may have, the slot no longer holds the
+            // value this read produced, and nothing here proves a name the
+            // value was emitted under is not redefined or clobbered before the
+            // branch, so the rebuild declines.
+            PcodeOpcode::Load if def.inputs.len() == 2 => {
+                let site = LoweringSite {
+                    block_idx: pcode_idx,
+                    op_idx: def_idx,
+                };
+                let slot_may_change = block.ops[def_idx + 1..].iter().any(|op| {
+                    matches!(
+                        op.opcode,
+                        PcodeOpcode::Store
+                            | PcodeOpcode::Call
+                            | PcodeOpcode::CallInd
+                            | PcodeOpcode::CallOther
+                    )
+                });
+                if slot_may_change {
+                    let is_frame_slot = self.with_lowering_site(site, |this| {
+                        this.resolve_stack_address_from_memory_op(&def)
+                            .or_else(|| this.resolve_stack_address(&def.inputs[1]))
+                            .is_some()
+                    });
+                    if is_frame_slot {
+                        return None;
+                    }
+                } else if let Some((slot, _)) = self.with_lowering_site(site, |this| {
+                    let slot_ty = this.memory_load_type_for_output(&def, vn);
+                    this.try_stack_slot_lvalue_for_memory_op(&def, &def.inputs[1], slot_ty)
+                }) {
+                    return Some(PreHirExpr::Var(slot));
+                }
+                Some(PreHirExpr::Load {
+                    ptr: Box::new(operand(self, 1, visiting)?),
+                    ty,
+                })
             }
-            PcodeOpcode::Load if def.inputs.len() == 2 => Some(PreHirExpr::Load {
-                ptr: Box::new(operand(self, 1, visiting)?),
-                ty,
-            }),
             _ => lower_at_use(self, visiting),
         }
     }

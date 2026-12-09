@@ -263,15 +263,117 @@ pub(super) fn collect_field_access_into_aggregate(
     let Some((size, fields)) = aggregate else {
         return;
     };
+    if fields.is_empty()
+        && let HirExpr::Var(name) = base
+    {
+        keep_preferred_member(
+            size,
+            aggs.var_reads.entry(name.clone()).or_default(),
+            offset,
+            (field_name.to_string(), field_ty.clone()),
+        );
+    }
     let shape = aggs.add_type(size, &fields);
     shape.read.insert((offset, field_name.to_string()));
     if matches!(base, HirExpr::Index { .. }) || fields.is_empty() {
         // An element read adds the member to the layout. So does a read
         // through a reference that recovered no members of its own: the read
-        // is all that says which layout it is.
-        shape
-            .accessed
-            .entry(offset)
-            .or_insert_with(|| (field_name.to_string(), field_ty.clone()));
+        // is all that says which layout it is. Two such reads of one offset
+        // by different names keep the preferred one, whichever came first.
+        keep_preferred_member(
+            size,
+            &mut shape.accessed,
+            offset,
+            (field_name.to_string(), field_ty.clone()),
+        );
+    }
+}
+
+/// How much a member type says: nothing recovered (or a member that would
+/// contain its own struct) < size-only bytes < a typed member; a pointer says
+/// what its pointee says. Wider says more than narrower.
+fn member_type_rank(size: u32, ty: &NirType) -> (u8, u32) {
+    match ty {
+        _ if field_would_be_self_referential(size, ty) => (0, 0),
+        NirType::Unknown => (0, 0),
+        NirType::Ptr(inner) => {
+            let (class, _) = member_type_rank(size, inner);
+            (class, type_byte_size(ty).unwrap_or(0))
+        }
+        NirType::Aggregate { size, fields } if fields.is_empty() => (1, *size),
+        other => (2, type_byte_size(other).unwrap_or(0)),
+    }
+}
+
+/// Put `member` at `offset` unless a member that is preferred to it is there:
+/// the one that says more (see `member_type_rank`), then the smaller name and
+/// type spelling. A total order on the members, so the choice between two of
+/// them at one offset is a function of the members, not of the order they
+/// were met in.
+pub(super) fn keep_preferred_member(
+    size: u32,
+    members: &mut Members,
+    offset: u32,
+    member: (String, NirType),
+) {
+    let rank = |member: &(String, NirType)| {
+        (
+            std::cmp::Reverse(member_type_rank(size, &member.1)),
+            member.0.clone(),
+            format!("{:?}", member.1),
+        )
+    };
+    match members.get(&offset) {
+        Some(held) if rank(held) <= rank(&member) => {}
+        _ => {
+            members.insert(offset, member);
+        }
+    }
+}
+
+/// A reference that recovered no members is the layout its reads say it is.
+///
+/// Field-less references of one size are one shape, so what two of them are
+/// read as at one offset (`p->count`, `q->flags`) could not both be declared:
+/// one member won, by statement order, and the other was read but declared in
+/// no type. A variable whose type recovered no members, and which the body
+/// reads members through, takes exactly those members as its own; the usual
+/// joining along value flow then decides, from the members, whether two such
+/// variables are one layout, and where they are not they print as two types.
+/// Types only: no expression, statement or effect changes.
+pub(super) fn give_fieldless_references_their_reads(hir: &mut HirFunction) {
+    let mut aggs = AggregateShapes {
+        return_type: Some(hir.return_type.clone()),
+        ..AggregateShapes::default()
+    };
+    for binding in hir.params.iter().chain(hir.locals.iter()) {
+        aggs.var_types
+            .insert(binding.name.clone(), binding.ty.clone());
+    }
+    collect_aggregate_typedefs_from_stmts(&hir.body, &mut aggs);
+    for initializer in hir
+        .locals
+        .iter()
+        .filter_map(|local| local.initializer.as_ref())
+    {
+        collect_aggregate_typedefs_from_expr(initializer, &mut aggs);
+    }
+    for binding in hir.params.iter_mut().chain(hir.locals.iter_mut()) {
+        let Some(reads) = aggs.var_reads.get(&binding.name) else {
+            continue;
+        };
+        let aggregate = match &mut binding.ty {
+            NirType::Ptr(inner) => inner.as_mut(),
+            other => other,
+        };
+        if let NirType::Aggregate { fields, .. } = aggregate
+            && fields.is_empty()
+        {
+            fields.extend(reads.iter().map(|(offset, (name, ty))| StructField {
+                offset: *offset,
+                ty: ty.clone(),
+                name: name.clone(),
+            }));
+        }
     }
 }

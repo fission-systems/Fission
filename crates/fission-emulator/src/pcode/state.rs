@@ -1052,6 +1052,23 @@ impl MachineState {
     /// Write concrete bytes into `space_id`. A concrete write clears the
     /// shadow of the bytes it overwrites.
     pub fn write_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_space_impl(space_id, addr, data, true)
+    }
+
+    /// Restore the concrete component of a TTD snapshot. Shadow changes are
+    /// restored separately from their ordered deltas, and the restore itself
+    /// must not append to the guest's trace.
+    pub(crate) fn restore_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_space_impl(space_id, addr, data, false)
+    }
+
+    fn write_space_impl(
+        &mut self,
+        space_id: u64,
+        addr: u64,
+        data: &[u8],
+        guest_write: bool,
+    ) -> Result<()> {
         if space_id == 0 {
             bail!("Attempted to write to const space");
         }
@@ -1063,7 +1080,7 @@ impl MachineState {
             crate::pcode::page_map::AccessKind::Write,
         )?;
 
-        if self.tracing_memory && space_id == self.spaces_layout.ram {
+        if guest_write && self.tracing_memory && space_id == self.spaces_layout.ram {
             // Read the old value before overwriting so TTD can reconstruct undo deltas.
             let old = if let Some(space) = self.spaces.get(&space_id) {
                 space
@@ -1091,14 +1108,43 @@ impl MachineState {
             self.unique_file.write(addr, data);
             return Ok(());
         }
-        // One lookup: every register and temporary write comes through here. `write` also clears the shadow
-        // of the bytes it writes. (A per-byte `clear_shadow` loop used to
-        // follow it, to trace the shadow it removed; it ran after `write` had
-        // already cleared it, so it never found any and only cost a page
-        // lookup per byte.)
-        self.spaces
-            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")))
-            .write(addr, data)?;
+        // Record the shadow that this concrete write will remove, *before*
+        // it removes it. Only visit symbolic pages; ordinary untainted stores
+        // and writes outside TTD recording do not pay a per-byte trace cost.
+        if guest_write
+            && self.tracing_memory
+            && (space_id == self.spaces_layout.ram || is_reg)
+            && let Some(space) = self.spaces.get(&space_id)
+        {
+            let ps = space.page_size as usize;
+            let mut done = 0;
+            while done < data.len() {
+                let current = addr.wrapping_add(done as u64);
+                let offset = (current & (space.page_size - 1)) as usize;
+                let take = (data.len() - done).min(ps - offset);
+                if let Some(MemoryPage::Symbolic { shadow, .. }) = space.get_page(current) {
+                    for (i, old) in shadow[offset..offset + take].iter().enumerate() {
+                        if let Some(node) = *old {
+                            self.trace_shadow_writes.push((
+                                space_id,
+                                current.wrapping_add(i as u64),
+                                Some(node),
+                                None,
+                            ));
+                        }
+                    }
+                }
+                done += take;
+            }
+        }
+        let space = self
+            .spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
+        if guest_write {
+            space.write(addr, data)?;
+        } else {
+            space.write_concrete_only(addr, data)?;
+        }
 
         // The host register file *is* register space, so keeping it current is
         // the whole of the bookkeeping -- there is no cache in front of it to
@@ -1312,6 +1358,33 @@ mod tests {
         );
         assert!(slow.ram_tlb.entries.iter().all(|e| e.generation == 0));
         let _ = AccessKind::Read;
+    }
+
+    #[test]
+    fn concrete_write_traces_shadow_clears_across_pages() {
+        let mut state = mapped_state();
+        let ram = state.ram_space();
+        let at = 0x10_0fff;
+        state.set_shadow_memory(ram, at, 7);
+        state.set_shadow_memory(ram, at + 2, 9);
+        state.set_shadow_memory(ram, at + 3, 11);
+        state.tracing_memory = true;
+        state.write_space(ram, at, b"abc").unwrap();
+        assert_eq!(
+            state.trace_shadow_writes,
+            [(ram, at, Some(7), None), (ram, at + 2, Some(9), None)]
+        );
+        assert_eq!(state.get_shadow_memory(ram, at), None);
+        assert_eq!(state.get_shadow_memory(ram, at + 2), None);
+        assert_eq!(state.get_shadow_memory(ram, at + 3), Some(11));
+
+        state.set_shadow_memory(ram, at, 7);
+        let shadow_trace_len = state.trace_shadow_writes.len();
+        let memory_trace_len = state.trace_mem_writes.len();
+        state.restore_space(ram, at, b"x").unwrap();
+        assert_eq!(state.get_shadow_memory(ram, at), Some(7));
+        assert_eq!(state.trace_shadow_writes.len(), shadow_trace_len);
+        assert_eq!(state.trace_mem_writes.len(), memory_trace_len);
     }
 
     /// A read the guest sized is refused before a buffer of that size exists:
