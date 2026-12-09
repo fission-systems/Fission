@@ -56,6 +56,14 @@ fn is_x86_prefix(token: &str) -> bool {
     X86_PREFIXES.contains(&token) || token == "rex" || token.starts_with("rex.")
 }
 
+/// A line made only of prefixes: `lock`, `rex.W`, or LLVM's `addr32\taddr32`
+/// for a prefix with nothing decodable after it.
+fn is_x86_prefix_line(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    let mut tokens = lower.split_whitespace().peekable();
+    tokens.peek().is_some() && tokens.all(is_x86_prefix)
+}
+
 fn strip_comment<'a>(isa: &Isa, text: &'a str) -> &'a str {
     let cut = isa
         .comments
@@ -233,7 +241,7 @@ fn block_instructions(isa: &Isa, output: &[String]) -> Vec<String> {
     let mut instructions = Vec::new();
     let mut prefix = String::new();
     for line in output {
-        if is_x86_prefix(&line.to_ascii_lowercase()) {
+        if is_x86_prefix_line(line) {
             prefix.push_str(line);
             prefix.push(' ');
         } else {
@@ -420,7 +428,10 @@ pub fn objdump_lines(stdout: &str) -> BTreeMap<u64, String> {
 }
 
 fn objdump_invalid(text: &str) -> bool {
+    // `%?` is objdump's name for a register field no register answers to
+    // (segment register 6 or 7, say): an encoding the CPU rejects.
     text.contains("(bad)")
+        || text.contains("%?")
         || text.contains("<UNDEFINED>")
         || [
             ".byte", ".short", ".hword", ".word", ".long", ".inst", ".insn",
@@ -436,22 +447,46 @@ pub fn objdump_answers(isa: &Isa, cases: &[Case], lines: &BTreeMap<u64, String>)
     cases
         .iter()
         .map(|case| {
-            let Some(text) = lines.get(&case.address) else {
+            let Some(first) = lines.get(&case.address) else {
                 return Answer::Unknown("objdump: no instruction starts at the case".into());
             };
-            let Some((&next, _)) = lines.range(case.address + 1..).next() else {
+            // objdump prints a prefix the instruction does not use (a REX
+            // before `cld`, `addr32` before `adc`) on a line of its own; to
+            // the CPU it is part of the next instruction.
+            let next_start = |after: u64| lines.range(after + 1..).next().map(|(&at, _)| at);
+            let Some(mut end) = next_start(case.address) else {
                 return Answer::Unknown("objdump: nothing printed after the case".into());
             };
-            let len = (next - case.address) as usize;
-            if objdump_invalid(text) || len > case.bytes.len() {
+            let mut text = first.clone();
+            while is_x86(isa)
+                && is_x86_prefix_line(strip_comment(isa, &text))
+                && end - case.address < case.bytes.len() as u64
+            {
+                text = format!("{text} {}", lines[&end]);
+                let Some(after) = next_start(end) else {
+                    return Answer::Unknown("objdump: nothing printed after the case".into());
+                };
+                end = after;
+            }
+            let len = (end - case.address) as usize;
+            if objdump_invalid(&text) || len > case.bytes.len() {
                 return Answer::Invalid;
             }
-            if is_x86(isa) && is_x86_prefix(strip_comment(isa, text)) {
+            if is_x86(isa) && is_x86_prefix_line(strip_comment(isa, &text)) {
                 return Answer::Unknown("objdump: a prefix printed on its own".into());
             }
-            valid_answer(isa, text, len, |_, operand| objdump_target(isa, operand))
+            valid_answer(isa, &text, len, |_, operand| objdump_target(isa, operand))
         })
         .collect()
+}
+
+/// Why an objdump run gave no listing.
+enum ObjdumpError {
+    /// Killed by a signal: objdump 2.42 aborts on an assertion for some
+    /// AArch64 encodings. Something in the image, not the setup.
+    Crashed(String),
+    /// Anything else (a bad machine name, a missing file): the setup.
+    Failed(String),
 }
 
 fn run_objdump_image(
@@ -460,25 +495,66 @@ fn run_objdump_image(
     image: &[u8],
     base: u64,
     tag: &str,
-) -> Result<String, String> {
+) -> Result<String, ObjdumpError> {
     let path = tools.scratch.join(format!("{}-{tag}.bin", isa.name));
-    std::fs::write(&path, image).map_err(|e| format!("write {}: {e}", path.display()))?;
+    std::fs::write(&path, image)
+        .map_err(|e| ObjdumpError::Failed(format!("write {}: {e}", path.display())))?;
     let output = Command::new(&tools.objdump)
         .args(["-D", "-z", "-b", "binary", "-m", isa.objdump_machine])
         .args(isa.objdump_args)
         .arg(format!("--adjust-vma={base:#x}"))
         .arg(&path)
         .output()
-        .map_err(|e| format!("run {}: {e}", tools.objdump.display()))?;
+        .map_err(|e| ObjdumpError::Failed(format!("run {}: {e}", tools.objdump.display())))?;
     let _ = std::fs::remove_file(&path);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let problem = format!(
+        "objdump ({}) exited with {}: {}",
+        isa.name,
+        output.status,
+        stderr.trim()
+    );
+    // No exit code: a signal ended it.
+    if output.status.code().is_none() {
+        return Err(ObjdumpError::Crashed(problem));
+    }
     if !output.status.success() || !stderr.trim().is_empty() {
-        return Err(format!(
-            "objdump ({}) exited with {}: {stderr}",
-            isa.name, output.status
-        ));
+        return Err(ObjdumpError::Failed(problem));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// objdump's answers for one run of consecutive slots. When objdump crashes
+/// the run is halved until the case that crashes it is alone; that case is
+/// Unknown (the oracle gave no answer) and the rest are still answered.
+fn objdump_run(
+    tools: &Tools,
+    isa: &Isa,
+    run: &[Case],
+    tag: &str,
+    answers: &mut Vec<Answer>,
+) -> Result<(), String> {
+    let image = objdump_image(isa, run);
+    match run_objdump_image(tools, isa, &image, run[0].address, tag) {
+        Ok(stdout) => {
+            answers.extend(objdump_answers(isa, run, &objdump_lines(&stdout)));
+            Ok(())
+        }
+        Err(ObjdumpError::Failed(problem)) => Err(problem),
+        Err(ObjdumpError::Crashed(problem)) if run.len() == 1 => {
+            let first = problem.lines().find(|l| !l.trim().is_empty());
+            answers.push(Answer::Unknown(format!(
+                "objdump crashed: {}",
+                first.unwrap_or(&problem)
+            )));
+            Ok(())
+        }
+        Err(ObjdumpError::Crashed(_)) => {
+            let (left, right) = run.split_at(run.len() / 2);
+            objdump_run(tools, isa, left, &format!("{tag}a"), answers)?;
+            objdump_run(tools, isa, right, &format!("{tag}b"), answers)
+        }
+    }
 }
 
 /// Runs of cases in consecutive slots, at most `OBJDUMP_CHUNK` long.
@@ -500,9 +576,7 @@ fn slot_runs<'a>(isa: &Isa, cases: &'a [Case]) -> Vec<&'a [Case]> {
 pub fn run_objdump(tools: &Tools, isa: &Isa, cases: &[Case]) -> Result<Vec<Answer>, String> {
     let mut answers = Vec::with_capacity(cases.len());
     for (i, run) in slot_runs(isa, cases).into_iter().enumerate() {
-        let image = objdump_image(isa, run);
-        let stdout = run_objdump_image(tools, isa, &image, run[0].address, &i.to_string())?;
-        answers.extend(objdump_answers(isa, run, &objdump_lines(&stdout)));
+        objdump_run(tools, isa, run, &i.to_string(), &mut answers)?;
     }
     Ok(answers)
 }

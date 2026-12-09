@@ -154,16 +154,59 @@ Disassembly of section .data:\n\
 }
 
 #[test]
-fn x86_objdump_lone_prefix_and_overrun_are_not_answers() {
+fn x86_objdump_lone_prefixes_and_overruns() {
     let isa = by_name("x86_64").unwrap();
-    let cases = cases(isa, &["40f0", "e8"]);
+    let cases = cases(isa, &["40f0", "e8", "4efc", "40", "8e30"]);
+    // objdump's listing format (`-b binary -m i386:x86-64`); the `rex.WRX`
+    // and `%?` lines are the shapes the CI's first run (2.42) printed.
     let stdout = "   10000:\t40                                              \trex\n\
    10001:\tf0 90                                           \tlock nop\n\
+   10003:\t90                                              \tnop\n\
    10020:\te8 90 90 90 90                                  \tcall   0x90919095\n\
-   10025:\t90                                              \tnop\n";
-    // `e8` alone is a truncated call: objdump reads the filler as its
-    // operand, so it runs past the case's one byte.
-    assert_eq!(objdump(isa, &cases, stdout), [E::Unknown, E::Invalid]);
+   10025:\t90                                              \tnop\n\
+   10040:\t4e                                              \trex.WRX\n\
+   10041:\tfc                                              \tcld\n\
+   10042:\t90                                              \tnop\n\
+   10060:\t40                                              \trex\n\
+   10061:\t90                                              \tnop\n\
+   10080:\t8e 30                                           \tmov    (%rax),%?\n\
+   10082:\t90                                              \tnop\n";
+    assert_eq!(
+        objdump(isa, &cases, stdout),
+        [
+            // The REX joins `lock nop`, which runs past the case's 2 bytes.
+            E::Invalid,
+            // `e8` alone is a truncated call: objdump reads the filler as
+            // its operand, so it runs past the case's one byte.
+            E::Invalid,
+            // An unused REX is part of the instruction after it.
+            valid(2, None, "cld"),
+            // A prefix and then nothing of the case: no answer.
+            E::Unknown,
+            // Segment register 6 does not exist.
+            E::Invalid,
+        ]
+    );
+}
+
+#[test]
+fn llvm_mc_prints_a_dangling_prefix_as_prefix_and_instruction() {
+    let isa = by_name("x86_64").unwrap();
+    let cases = cases(isa, &["6713d3"]);
+    let marker = "\tmovl\t$3994899797, %eax\n\tmovl\t$195948557, %ecx\n\tmovl\t$4005609473, %edx\n";
+    // Shaped after the CI's first run (LLVM 18.1.3), where `[0x67]` alone
+    // printed `addr32\taddr32` and was taken for a 1-byte instruction:
+    // `[0x67 0x13]` decodes to nothing, `[0x67 0x13 0xd3]` to `adcl` with
+    // the prefix on its own line.
+    let stdout = [
+        "\taddr32\taddr32\n",
+        marker,
+        marker,
+        "\taddr32\n\tadcl\t%ebx, %edx\n",
+        marker,
+    ]
+    .concat();
+    assert_eq!(llvm(isa, &cases, &stdout), [valid(3, None, "adcl")]);
 }
 
 #[test]
@@ -433,4 +476,43 @@ fn objdump_image_puts_each_case_in_its_slot() {
     assert_eq!(&image[32..], isa.marker);
     let runs = slot_runs(isa, &cases);
     assert_eq!(runs.len(), 1);
+}
+
+/// objdump 2.42 aborts on an assertion for some AArch64 encodings. A fake
+/// objdump that aborts whenever its image holds the byte 0xde (and prints an
+/// empty listing otherwise) must cost only the case holding it.
+#[cfg(unix)]
+#[test]
+fn an_objdump_crash_costs_only_the_case_that_causes_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let isa = by_name("aarch64").unwrap();
+    let scratch =
+        std::env::temp_dir().join(format!("fission-decode-diff-crash-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    let fake = scratch.join("objdump");
+    // The image is the last argument.
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\nfor f; do :; done\n\
+         if LC_ALL=C grep -q \"$(printf '\\336')\" \"$f\"; then kill -ABRT $$; fi\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tools = Tools {
+        llvm_mc: PathBuf::new(),
+        objdump: fake,
+        scratch: scratch.clone(),
+    };
+    let cases = cases(
+        isa,
+        &["1f2003d5", "00000014", "deadbeef", "c0035fd6", "1f2003d5"],
+    );
+    let answers = run_objdump(&tools, isa, &cases);
+    let _ = std::fs::remove_dir_all(&scratch);
+    let answers = answers.expect("a crash is not a setup failure");
+    assert_eq!(answers.len(), cases.len());
+    for (i, answer) in answers.iter().enumerate() {
+        let crashed = matches!(answer, Answer::Unknown(why) if why.starts_with("objdump crashed"));
+        assert_eq!(crashed, i == 2, "case {i}: {answer}");
+    }
 }
