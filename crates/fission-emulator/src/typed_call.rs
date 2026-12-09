@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::Emulator;
 use crate::arch::typed_abi::{
-    AbiLocation, AbiType, AbiValue, ArgumentLocation, TypedAbi, TypedCallLayout,
+    AbiLocation, AbiType, AbiValue, ArgumentLocation, TypedAbi, TypedCallLayout, VariadicCallLayout,
 };
 
 impl Emulator {
@@ -32,6 +32,18 @@ impl Emulator {
     /// The supplied types must come from a trusted, complete prototype.
     pub fn typed_call_layout(&self, types: &[AbiType]) -> Result<TypedCallLayout> {
         Ok(self.typed_abi()?.layout(self.arch.cc.as_ref(), types))
+    }
+
+    /// Plan an explicitly variadic call whose unnamed values are already
+    /// promoted. This never infers the fixed prefix from the argument values.
+    pub fn typed_variadic_call_layout(
+        &self,
+        types: &[AbiType],
+        fixed_count: usize,
+    ) -> Result<VariadicCallLayout> {
+        self.typed_abi()?
+            .variadic_layout(self.arch.cc.as_ref(), types, fixed_count)
+            .context("invalid variadic prefix or unpromoted unnamed argument")
     }
 
     fn typed_location(&self, loc: AbiLocation, len: usize, sp: u64) -> Result<(u64, u64)> {
@@ -83,6 +95,60 @@ impl Emulator {
     pub fn set_typed_call_frame(&mut self, args: &[AbiValue], return_to: u64) -> Result<()> {
         let types: Vec<_> = args.iter().map(|v| v.ty).collect();
         let layout = self.typed_call_layout(&types)?;
+        self.write_typed_frame(args, return_to, &layout)
+    }
+
+    /// Same entry-SP contract as set_typed_call_frame, with ABI-specific
+    /// hidden/copy register writes for a variadic function.
+    pub fn set_typed_variadic_call_frame(
+        &mut self,
+        args: &[AbiValue],
+        fixed_count: usize,
+        return_to: u64,
+    ) -> Result<()> {
+        let types: Vec<_> = args.iter().map(|v| v.ty).collect();
+        let plan = self.typed_variadic_call_layout(&types, fixed_count)?;
+        let sp = self.read_register_u64(self.arch.sp_reg)?;
+        // Resolve all additional carriers before touching the guest frame.
+        if plan.vector_register_count.is_some() {
+            self.typed_location(AbiLocation::Register("al"), 1, sp)?;
+        }
+        for &(_, reg) in &plan.integer_copies {
+            self.typed_location(AbiLocation::Register(reg), 8, sp)?;
+        }
+        self.write_typed_frame(args, return_to, &plan.frame)?;
+        for (index, reg) in plan.integer_copies {
+            let arg = args[index];
+            // Only the low 32 bits of a named float are defined; zero the
+            // other half of its GPR copy deterministically.
+            self.write_typed_location(
+                AbiLocation::Register(reg),
+                AbiValue {
+                    ty: AbiType::I64,
+                    bits: arg.bits,
+                },
+                sp,
+            )?;
+        }
+        if let Some(count) = plan.vector_register_count {
+            self.write_typed_location(
+                AbiLocation::Register("al"),
+                AbiValue {
+                    ty: AbiType::I8,
+                    bits: count.into(),
+                },
+                sp,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn write_typed_frame(
+        &mut self,
+        args: &[AbiValue],
+        return_to: u64,
+        layout: &TypedCallLayout,
+    ) -> Result<()> {
         let sp = self.read_register_u64(self.arch.sp_reg)?;
         ensure!(
             sp % 16 == layout.entry_sp_mod16,

@@ -1222,10 +1222,35 @@ impl EmulatorHarness {
         args: &[AbiValue],
         return_type: Option<AbiType>,
     ) -> Result<TypedCallOutcome> {
+        self.call_typed_with_prefix(address, args, return_type, None)
+    }
+
+    /// Machine-side variadic call with an independently known fixed prefix.
+    /// The unnamed tail must already have been promoted by the caller.
+    pub fn call_typed_variadic(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        fixed_count: usize,
+        return_type: Option<AbiType>,
+    ) -> Result<TypedCallOutcome> {
+        self.call_typed_with_prefix(address, args, return_type, Some(fixed_count))
+    }
+
+    fn call_typed_with_prefix(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        return_type: Option<AbiType>,
+        fixed_count: Option<usize>,
+    ) -> Result<TypedCallOutcome> {
         self.emu.clear_all_breakpoints();
         self.restore_baseline();
         let types: Vec<_> = args.iter().map(|arg| arg.ty).collect();
-        let layout = self.emu.typed_call_layout(&types)?;
+        let layout = match fixed_count {
+            Some(count) => self.emu.typed_variadic_call_layout(&types, count)?.frame,
+            None => self.emu.typed_call_layout(&types)?,
+        };
         let sp_reg = self.emu.arch.sp_reg;
         let sp = self.emu.read_register_u64(sp_reg)?;
         let bias = layout.entry_sp_mod16;
@@ -1235,7 +1260,12 @@ impl EmulatorHarness {
             .context("typed call stack reservation underflow")?
             & !15;
         self.emu.write_register_u64(sp_reg, entry + bias)?;
-        self.emu.set_typed_call_frame(args, SENTINEL_RET)?;
+        match fixed_count {
+            Some(count) => self
+                .emu
+                .set_typed_variadic_call_frame(args, count, SENTINEL_RET)?,
+            None => self.emu.set_typed_call_frame(args, SENTINEL_RET)?,
+        }
         self.emu.pc = address;
         let before = unanswered_counts(&self.emu.metrics);
         let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
