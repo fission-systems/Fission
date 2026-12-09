@@ -37,11 +37,19 @@ impl Drop for TempElf {
 
 /// Build a minimal valid x86-64 static ELF executable mapping `.text` at `0x401000`.
 fn build_x86_64_elf(tag: &str, code: &[u8]) -> TempElf {
-    let shstrtab: &[u8] = b"\0.text\0.shstrtab\0";
+    build_x86_64_elf_with_bss(tag, code, None)
+}
+
+/// [`build_x86_64_elf`] plus, when `bss` is `(address, size)`, a writable
+/// zero-initialized `.bss` of that extent: a `PT_LOAD` with no file bytes and
+/// a `SHT_NOBITS` section.
+fn build_x86_64_elf_with_bss(tag: &str, code: &[u8], bss: Option<(u64, u64)>) -> TempElf {
+    let shstrtab: &[u8] = b"\0.text\0.shstrtab\0.bss\0";
+    let section_count: u16 = if bss.is_some() { 4 } else { 3 };
     let code_off = 0x1000u64;
     let shstr_off = code_off + code.len() as u64;
     let shoff = (shstr_off + shstrtab.len() as u64 + 7) & !7;
-    let total_len = shoff as usize + 3 * 64;
+    let total_len = shoff as usize + usize::from(section_count) * 64;
     let mut buf = vec![0u8; total_len];
 
     // ELF64 header
@@ -57,9 +65,9 @@ fn build_x86_64_elf(tag: &str, code: &[u8]) -> TempElf {
     buf[40..48].copy_from_slice(&shoff.to_le_bytes()); // e_shoff
     buf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
     buf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
-    buf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+    buf[56..58].copy_from_slice(&(1 + u16::from(bss.is_some())).to_le_bytes()); // e_phnum
     buf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
-    buf[60..62].copy_from_slice(&3u16.to_le_bytes()); // e_shnum
+    buf[60..62].copy_from_slice(&section_count.to_le_bytes()); // e_shnum
     buf[62..64].copy_from_slice(&2u16.to_le_bytes()); // e_shstrndx
 
     // Single PT_LOAD RX segment covering [0x400000 .. 0x401000 + code.len())
@@ -73,6 +81,26 @@ fn build_x86_64_elf(tag: &str, code: &[u8]) -> TempElf {
     buf[p_off + 32..p_off + 40].copy_from_slice(&filesz.to_le_bytes());
     buf[p_off + 40..p_off + 48].copy_from_slice(&filesz.to_le_bytes());
     buf[p_off + 48..p_off + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+
+    if let Some((addr, size)) = bss {
+        let p = p_off + 56;
+        buf[p..p + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        buf[p + 4..p + 8].copy_from_slice(&6u32.to_le_bytes()); // PF_R | PF_W
+        buf[p + 16..p + 24].copy_from_slice(&addr.to_le_bytes());
+        buf[p + 24..p + 32].copy_from_slice(&addr.to_le_bytes());
+        // p_filesz stays 0: nothing in the file backs it.
+        buf[p + 40..p + 48].copy_from_slice(&size.to_le_bytes());
+        buf[p + 48..p + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+
+        let s3 = shoff as usize + 192;
+        buf[s3..s3 + 4].copy_from_slice(&17u32.to_le_bytes()); // sh_name -> ".bss"
+        buf[s3 + 4..s3 + 8].copy_from_slice(&8u32.to_le_bytes()); // SHT_NOBITS
+        buf[s3 + 8..s3 + 16].copy_from_slice(&3u64.to_le_bytes()); // SHF_WRITE | SHF_ALLOC
+        buf[s3 + 16..s3 + 24].copy_from_slice(&addr.to_le_bytes());
+        buf[s3 + 24..s3 + 32].copy_from_slice(&code_off.to_le_bytes());
+        buf[s3 + 32..s3 + 40].copy_from_slice(&size.to_le_bytes());
+        buf[s3 + 48..s3 + 56].copy_from_slice(&16u64.to_le_bytes());
+    }
 
     buf[code_off as usize..code_off as usize + code.len()].copy_from_slice(code);
     buf[shstr_off as usize..shstr_off as usize + shstrtab.len()].copy_from_slice(shstrtab);
@@ -2160,4 +2188,217 @@ fn inferred_extent_too_small_with_callee_escape_is_never_equivalent() {
     }
     assert_eq!(report.denominators.agreed_runs, 0);
     assert_denominators_consistent(&report);
+}
+
+/// A store wider than the machine's into zero-initialized memory writes zeros
+/// over zeros, which no byte comparison can see; the image's `.bss` is
+/// therefore seeded in some synthetic runs. The faithful store stays
+/// equivalent (the negative control); the over-wide one must diverge.
+#[test]
+fn an_over_wide_store_into_bss_is_not_hidden_by_its_zeros() {
+    const BSS: u64 = 0x60_0000;
+    // 89 3c 25 00 00 60 00    mov dword ptr [0x600000], edi
+    // 89 f8                   mov eax, edi
+    // c3                      ret
+    let code = [0x89, 0x3c, 0x25, 0x00, 0x00, 0x60, 0x00, 0x89, 0xf8, 0xc3];
+    let elf = build_x86_64_elf_with_bss("bss_store", &code, Some((BSS, 0x100)));
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let hir_storing = |name: &str, store_ty: NirType, rhs: HirExpr| {
+        make_hir(
+            name,
+            vec![binding("param_1", int_ty(32, false))],
+            Vec::new(),
+            int_ty(32, false),
+            vec![
+                HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Deref {
+                        ptr: Box::new(HirExpr::Const(BSS as i64, ptr_ty())),
+                        ty: store_ty,
+                    },
+                    rhs,
+                },
+                HirStmt::Return(
+                    Some(HirExpr::Var("param_1".to_string())),
+                    Default::default(),
+                ),
+            ],
+        )
+    };
+    let plan = RunPlan {
+        runs: 64,
+        ..RunPlan::default()
+    };
+
+    let faithful = hir_storing(
+        "bss_faithful",
+        int_ty(32, false),
+        HirExpr::Var("param_1".to_string()),
+    );
+    let ok = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&faithful),
+        &faithful,
+        &plan,
+        &grounding,
+    );
+    assert_eq!(ok.outcome, VerifyOutcome::Equivalent { checked: 64 });
+    assert!(
+        ok.synthetic_agreements() > 0 && ok.native_admissible_agreements() > 0,
+        "seeded runs are synthetic, the zero-start runs stay native-admissible: {:?}",
+        ok.denominators
+    );
+
+    let wide = hir_storing(
+        "bss_overwide",
+        int_ty(64, false),
+        HirExpr::Cast {
+            ty: int_ty(64, false),
+            expr: Box::new(HirExpr::Var("param_1".to_string())),
+        },
+    );
+    let bad = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&wide),
+        &wide,
+        &plan,
+        &grounding,
+    );
+    assert!(
+        matches!(bad.outcome, VerifyOutcome::Diverged(_)),
+        "a 64-bit store over a 32-bit one must diverge once .bss is not all zeros: {bad:?}"
+    );
+}
+
+/// Run `code` (over a `.bss` at 0x600000) against a tree whose body is
+/// `return <ret>;`, 64 synthetic runs.
+fn bss_probe(tag: &str, code: &[u8], ret: HirExpr) -> fission_dir::GroundTruthReport {
+    let elf = build_x86_64_elf_with_bss(tag, code, Some((0x60_0000, 0x100)));
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let hir = make_hir(
+        tag,
+        vec![binding("param_1", int_ty(32, false))],
+        Vec::new(),
+        int_ty(32, false),
+        vec![HirStmt::Return(Some(ret), Default::default())],
+    );
+    check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &RunPlan {
+            runs: 64,
+            ..RunPlan::default()
+        },
+        &grounding,
+    )
+}
+
+fn assert_seeded_divergence_is_synthetic(report: &fission_dir::GroundTruthReport) {
+    assert!(
+        matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "{:?}",
+        report.outcome
+    );
+    assert!(
+        report.native_admissible_divergences().is_empty(),
+        "a divergence that exists only under seeded .bss is labelled native-admissible: {:?}",
+        report.denominators
+    );
+    assert!(!report.synthetic_divergences().is_empty());
+}
+
+/// A vector read names its RAM operand directly, wider than eight bytes; the
+/// emulator's memory observer used to drop it.
+#[test]
+fn a_wide_machine_read_of_seeded_bss_is_synthetic() {
+    let zero = || HirExpr::Const(0, int_ty(32, false));
+    // movdqu xmm0,[0x600000]; movq rax,xmm0; ret
+    let sse_abs = [
+        0xf3, 0x0f, 0x6f, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+    ];
+    assert_seeded_divergence_is_synthetic(&bss_probe("wide_sse_abs", &sse_abs, zero()));
+    // movdqu xmm0,[rip+0x1feff8] (= 0x600000); movq rax,xmm0; ret
+    let sse_rip = [
+        0xf3, 0x0f, 0x6f, 0x05, 0xf8, 0xef, 0x1f, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+    ];
+    assert_seeded_divergence_is_synthetic(&bss_probe("wide_sse_rip", &sse_rip, zero()));
+    // vmovdqu ymm0,[0x600000]; movq rax,xmm0; ret
+    let avx = [
+        0xc5, 0xfe, 0x6f, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+    ];
+    assert_seeded_divergence_is_synthetic(&bss_probe("wide_avx_abs", &avx, zero()));
+}
+
+/// The same observer filter hid a machine write wider than eight bytes: the
+/// machine zeroes 16 bytes of `.bss` and the tree writes nothing, which only
+/// differs where the bytes were seeded.
+#[test]
+fn a_wide_machine_write_to_seeded_bss_is_seen() {
+    // pxor xmm0,xmm0; movdqu [0x600000],xmm0; xor eax,eax; ret
+    let code = [
+        0x66, 0x0f, 0xef, 0xc0, 0xf3, 0x0f, 0x7f, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x31, 0xc0,
+        0xc3,
+    ];
+    let report = bss_probe("wide_write", &code, HirExpr::Const(0, int_ty(32, false)));
+    assert_seeded_divergence_is_synthetic(&report);
+}
+
+/// Only the tree reads seeded `.bss` (the machine returns 0): the divergence
+/// is again an artifact of the seeding.
+#[test]
+fn a_tree_only_read_of_seeded_bss_is_synthetic() {
+    // xor eax,eax; ret
+    let code = [0x31, 0xc0, 0xc3];
+    let load = HirExpr::Load {
+        ptr: Box::new(HirExpr::Const(0x60_0000, ptr_ty())),
+        ty: int_ty(32, false),
+    };
+    assert_seeded_divergence_is_synthetic(&bss_probe("tree_only_read", &code, load));
+}
+
+/// The machine alone reads seeded `.bss` (the tree returns a constant): the
+/// divergence exists only because the bytes were seeded, so it must be a
+/// synthetic-model divergence, never a native-admissible one.
+#[test]
+fn a_machine_only_read_of_seeded_bss_is_synthetic() {
+    const BSS: u64 = 0x60_0000;
+    // 8b 04 25 00 00 60 00    mov eax, dword ptr [0x600000]
+    // c3                      ret
+    let code = [0x8b, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xc3];
+    let elf = build_x86_64_elf_with_bss("bss_read", &code, Some((BSS, 0x100)));
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let hir = make_hir(
+        "bss_read_elided",
+        vec![binding("param_1", int_ty(32, false))],
+        Vec::new(),
+        int_ty(32, false),
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, false))),
+            Default::default(),
+        )],
+    );
+    let report = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &RunPlan {
+            runs: 64,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    assert!(matches!(report.outcome, VerifyOutcome::Diverged(_)));
+    assert!(
+        report.native_admissible_divergences().is_empty(),
+        "a divergence that exists only under seeded .bss is labelled native-admissible: {report:?}"
+    );
+    assert!(!report.synthetic_divergences().is_empty());
 }

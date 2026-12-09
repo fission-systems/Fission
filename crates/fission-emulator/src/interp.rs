@@ -596,18 +596,18 @@ impl Emulator {
 
             // Memory named directly by a varnode -- a RIP-relative or absolute
             // address SLEIGH folded into a constant, so `mov byte [g], 1` is a
-            // COPY into RAM, never a STORE. The JIT reported every access of
-            // eight bytes or less from its space callbacks, whichever op made
-            // it; reporting only LOAD/STORE here hid those writes from
-            // `verify`'s harness, which then saw the machine leave a global
-            // untouched. Reads are reported now, with the values the op is
+            // COPY into RAM, never a STORE. Every width is reported, a 16- or
+            // 32-byte vector operand included (the value is its low eight
+            // bytes): reporting only LOAD/STORE, or only eight bytes or
+            // less, hid those accesses from `verify`'s harness, which then
+            // saw the machine leave a global untouched. Reads are reported now, with the values the op is
             // about to read; the write after the op.
             let direct_mem = if self.observe.mem
                 && facts.memory_varnode
                 && !matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
             {
                 let ram = self.state.ram_space();
-                let direct = |vn: &Varnode| !vn.is_constant && vn.space_id == ram && vn.size <= 8;
+                let direct = |vn: &Varnode| !vn.is_constant && vn.space_id == ram;
                 // A branch or call names its target by a RAM varnode; that is
                 // an address, not an access.
                 let skip = usize::from(matches!(
