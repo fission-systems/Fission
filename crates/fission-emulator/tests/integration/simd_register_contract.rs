@@ -1141,3 +1141,60 @@ fn avx512_rotate_and_ternary_logic_follow_lane_counts_and_masks() {
         dwords(&[0xcacacaca, 0xf0f0f0f0].repeat(8))
     );
 }
+
+#[test]
+fn x87_narrowing_stores_use_fcw_and_update_precision_status() {
+    // FST m32fp/m64fp [rax], both signs and every rounding mode.
+    for (opcode, width, halfway, one, sign_bit) in [
+        (0xd9, 4usize, 39, 0x3f800000u64, 31),
+        (0xdd, 8usize, 10, 0x3ff0000000000000u64, 63),
+    ] {
+        for negative in [false, true] {
+            for mode in 0u64..4 {
+                let mut emu = x64_machine(&[opcode, 0x10], 1);
+                emu.write_register_u64("RAX", DATA).unwrap();
+                emu.write_register_u64("MXCSR", 0x1f80).unwrap();
+                emu.write_register_u64("FPUControlWord", 0x037f | (mode << 10))
+                    .unwrap();
+                emu.write_register_u64("FPUStatusWord", 0x4204).unwrap();
+                emu.write_register_u64("C1", 1).unwrap();
+                let bits = (0x3fffu128 << 64)
+                    | (1u128 << 63)
+                    | (1u128 << halfway)
+                    | (u128::from(negative) << 79);
+                write_reg(&mut emu, "ST0", &bits.to_le_bytes()[..10]);
+                emu.run().unwrap();
+
+                let rounded_up = (!negative && mode == 2) || (negative && mode == 1);
+                let expected = one | (u64::from(negative) << sign_bit) | u64::from(rounded_up);
+                let ram = emu.state.ram_space();
+                assert_eq!(
+                    emu.state.read_space(ram, DATA, width).unwrap(),
+                    expected.to_le_bytes()[..width]
+                );
+                assert_eq!(
+                    emu.read_register_u64("FPUStatusWord").unwrap(),
+                    0x4024 | (u64::from(rounded_up) << 9)
+                );
+                assert_eq!(emu.read_register_u64("C1").unwrap(), u64::from(rounded_up));
+                assert_eq!(emu.read_register_u64("MXCSR").unwrap(), 0x1f80);
+                assert_eq!(read_reg(&mut emu, "ST0", 10), bits.to_le_bytes()[..10]);
+            }
+        }
+    }
+}
+
+#[test]
+fn x87_narrowing_store_refuses_unmasked_precision_exception() {
+    let mut emu = x64_machine(&[0xd9, 0x10], 1); // FST m32fp [rax]
+    emu.write_register_u64("RAX", DATA).unwrap();
+    emu.write_register_u64("FPUControlWord", 0x035f).unwrap();
+    emu.write_register_u64("FPUStatusWord", 0).unwrap();
+    let bits = (0x3fffu128 << 64) | (1u128 << 63) | (1u128 << 39);
+    write_reg(&mut emu, "ST0", &bits.to_le_bytes()[..10]);
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, DATA, &[0x5a; 4]).unwrap();
+    assert!(emu.run().is_err());
+    assert_eq!(emu.state.read_space(ram, DATA, 4).unwrap(), vec![0x5a; 4]);
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0);
+}
