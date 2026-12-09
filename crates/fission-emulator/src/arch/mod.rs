@@ -281,6 +281,15 @@ impl ArchInfo {
         }
     }
 
+    /// Big-endian ARM32 (AAPCS).
+    pub fn arm32be() -> Self {
+        Self {
+            name: "ARM:BE:32:v7",
+            endian: Endianness::Big,
+            ..Self::arm32()
+        }
+    }
+
     // ── MIPS ─────────────────────────────────────────────────────────────────
 
     /// MIPS32 big-endian (o32 ABI)
@@ -933,7 +942,8 @@ impl ArchInfo {
                 }
             }
             s if s.contains("AARCH64") || s.contains("AArch64") => ArchInfo::aarch64(),
-            s if s.contains("ARM:LE:32") || s.contains("ARM:BE:32") => ArchInfo::arm32(),
+            s if s.contains("ARM:LE:32") => ArchInfo::arm32(),
+            s if s.contains("ARM:BE:32") => ArchInfo::arm32be(),
             s if s.contains("MIPS:BE:32") => ArchInfo::mips32be(),
             s if s.contains("MIPS:LE:32") => ArchInfo::mips32le(),
             s if s.contains("PowerPC:BE:32") => ArchInfo::ppc32(),
@@ -1000,6 +1010,34 @@ impl ArchInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arm32_language_byte_order_selects_the_aapcs_return_pair() {
+        for (id, endian, words) in [
+            (
+                "ARM:LE:32:v7",
+                Endianness::Little,
+                [0x5566_7788_u64, 0x1122_3344],
+            ),
+            ("ARM:BE:32:v7", Endianness::Big, [0x1122_3344, 0x5566_7788]),
+            ("ARM:BE:32:v8", Endianness::Big, [0x1122_3344, 0x5566_7788]),
+        ] {
+            let arch = ArchInfo::from_language_id(id, None).unwrap();
+            assert_eq!(arch.endian, endian, "{id}");
+            assert_eq!(arch.pointer_size, 4);
+            let [low, high] = arch.cc.wide_return_regs(arch.endian).unwrap();
+            let read = |reg| match reg {
+                "r0" => words[0],
+                "r1" => words[1],
+                _ => panic!("unexpected return register {reg}"),
+            };
+            assert_eq!(
+                (read(high) << 32) | read(low),
+                0x1122_3344_5566_7788,
+                "{id}"
+            );
+        }
+    }
 
     /// Each SuperH variant keeps its own language id; SH-2E and SH4AL-DSP
     /// were reported as `sh3`.
