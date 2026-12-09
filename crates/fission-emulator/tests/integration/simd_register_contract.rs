@@ -923,3 +923,45 @@ fn avx2_and_avx512_byte_shuffle_preserve_128_bit_lane_boundaries() {
         assert_eq!(read_reg(&mut emu, "zmm0", 64), expected);
     }
 }
+
+#[test]
+fn aapcs64_classified_mixed_record_roundtrips_in_gprs_with_variadic_fp_tail() {
+    use fission_emulator::arch::typed_abi::{
+        AbiBytes, AbiType, AggregateField, classify_aapcs64_record,
+    };
+    let ty = classify_aapcs64_record(
+        16,
+        8,
+        &[
+            AggregateField {
+                offset: 0,
+                ty: AbiType::F64,
+            },
+            AggregateField {
+                offset: 8,
+                ty: AbiType::I32,
+            },
+        ],
+    )
+    .unwrap();
+    let record = AbiBytes::new(ty, (0..16u8).map(|i| i ^ 0x91).collect()).unwrap();
+    let arg = AbiBytes::new(AbiType::F64, 1.5f64.to_le_bytes().to_vec()).unwrap();
+    let args = [record.clone(), arg.clone()];
+    let mut emu = aarch64_machine(&0xd65f03c0u32.to_le_bytes(), 4);
+    let sp = (emu.read_register_u64("sp").unwrap() - 64) & !15;
+    emu.write_register_u64("sp", sp).unwrap();
+    emu.set_typed_variadic_byte_call_frame(&args, 1, 0).unwrap();
+    assert_eq!(read_reg(&mut emu, "x0", 8), &record.bytes()[..8]);
+    assert_eq!(read_reg(&mut emu, "x1", 8), &record.bytes()[8..]);
+    assert_eq!(read_reg(&mut emu, "q0", 8), arg.bytes());
+    assert_eq!(emu.read_typed_byte_args(&[ty, AbiType::F64]).unwrap(), args);
+    assert!(
+        emu.typed_variadic_byte_call_layout(&[ty, AbiType::F32], 1)
+            .is_err()
+    );
+    assert!(matches!(
+        emu.run_until_pc(0).unwrap(),
+        fission_emulator::RunOutcome::Returned
+    ));
+    assert_eq!(emu.read_typed_byte_return(ty).unwrap(), record);
+}
