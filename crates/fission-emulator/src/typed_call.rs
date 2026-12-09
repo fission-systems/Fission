@@ -110,9 +110,9 @@ impl Emulator {
         let abi = self.typed_abi()?;
         for ty in types {
             match ty {
-                AbiType::Homogeneous(_) => ensure!(
+                AbiType::Homogeneous(_) | AbiType::Composite(_) => ensure!(
                     abi == TypedAbi::Aapcs64,
-                    "homogeneous aggregate requires ELF AAPCS64"
+                    "record aggregate requires ELF AAPCS64"
                 ),
                 AbiType::Vector256 | AbiType::Vector512 | AbiType::X87Extended => ensure!(
                     abi == TypedAbi::SysV64,
@@ -134,6 +134,40 @@ impl Emulator {
         self.typed_abi()?
             .variadic_layout(self.arch.cc.as_ref(), types, fixed_count)
             .context("invalid variadic prefix or unpromoted unnamed argument")
+    }
+
+    /// Byte-exact variadic ELF AAPCS64 call with already-promoted unnamed
+    /// scalar values and independently classified by-value records.
+    pub fn typed_variadic_byte_call_layout(
+        &self,
+        types: &[AbiType],
+        fixed_count: usize,
+    ) -> Result<TypedCallLayout> {
+        ensure!(
+            self.typed_abi()? == TypedAbi::Aapcs64,
+            "byte variadic record ABI requires ELF AAPCS64"
+        );
+        let tail = types
+            .get(fixed_count..)
+            .context("invalid variadic prefix")?;
+        ensure!(
+            !tail
+                .iter()
+                .any(|ty| matches!(ty, AbiType::I8 | AbiType::I16 | AbiType::F32)),
+            "unpromoted variadic argument"
+        );
+        self.typed_byte_call_layout(types)
+    }
+
+    pub fn set_typed_variadic_byte_call_frame(
+        &mut self,
+        args: &[AbiBytes],
+        fixed_count: usize,
+        return_to: u64,
+    ) -> Result<()> {
+        let types = args.iter().map(AbiBytes::ty).collect::<Vec<_>>();
+        let layout = self.typed_variadic_byte_call_layout(&types, fixed_count)?;
+        self.write_byte_frame(args, return_to, &layout)
     }
 
     fn typed_location(&self, loc: AbiLocation, len: usize, sp: u64) -> Result<(u64, u64)> {
@@ -269,6 +303,49 @@ impl Emulator {
         self.write_byte_frame(args, return_to, &layout)
     }
 
+    fn composite_locations(
+        &self,
+        ty: AbiType,
+        first: u8,
+        count: u8,
+    ) -> Result<Vec<(u64, u64, usize)>> {
+        let AbiType::Composite(agg) = ty else {
+            bail!("invalid composite carrier");
+        };
+        ensure!(
+            self.typed_abi()? == TypedAbi::Aapcs64 && count as usize == agg.register_count(),
+            "invalid composite register count"
+        );
+        let bank = self.arch.cc.arg_regs();
+        let regs = bank
+            .get(first as usize..first as usize + count as usize)
+            .context("composite exceeds GPR bank")?;
+        regs.iter()
+            .enumerate()
+            .map(|(i, &name)| {
+                let len = (agg.size() - i * 8).min(8);
+                let (space, offset) = self.typed_location(AbiLocation::Register(name), len, 0)?;
+                Ok((space, offset, len))
+            })
+            .collect()
+    }
+    fn write_composite(&mut self, value: &AbiBytes, first: u8, count: u8) -> Result<()> {
+        let locations = self.composite_locations(value.ty(), first, count)?;
+        for ((space, offset, len), bytes) in locations.into_iter().zip(value.bytes().chunks(8)) {
+            ensure!(len == bytes.len(), "composite byte count mismatch");
+            self.state.write_space(space, offset, bytes)?;
+        }
+        Ok(())
+    }
+    fn read_composite(&mut self, ty: AbiType, first: u8, count: u8) -> Result<AbiBytes> {
+        let locations = self.composite_locations(ty, first, count)?;
+        let mut bytes = Vec::with_capacity(ty.bytes());
+        for (space, offset, len) in locations {
+            bytes.extend(self.state.read_space(space, offset, len)?);
+        }
+        AbiBytes::new(ty, bytes).context("invalid composite value")
+    }
+
     fn homogeneous_locations(&self, ty: AbiType, first: u8, count: u8) -> Result<Vec<(u64, u64)>> {
         let AbiType::Homogeneous(agg) = ty else {
             bail!("invalid homogeneous aggregate carrier");
@@ -332,6 +409,9 @@ impl Emulator {
                 ArgumentLocation::HomogeneousRegisters { first, count } => {
                     self.homogeneous_locations(arg.ty(), first, count)?;
                 }
+                ArgumentLocation::CompositeRegisters { first, count } => {
+                    self.composite_locations(arg.ty(), first, count)?;
+                }
                 ArgumentLocation::Direct(loc) => {
                     self.typed_location(loc, arg.bytes().len(), sp)?;
                 }
@@ -345,6 +425,10 @@ impl Emulator {
             let destination = match loc {
                 ArgumentLocation::HomogeneousRegisters { first, count } => {
                     self.write_homogeneous(arg, first, count)?;
+                    continue;
+                }
+                ArgumentLocation::CompositeRegisters { first, count } => {
+                    self.write_composite(arg, first, count)?;
                     continue;
                 }
                 ArgumentLocation::Direct(loc) => loc,
@@ -389,6 +473,9 @@ impl Emulator {
                         };
                         return self.read_homogeneous(agg, first, count);
                     }
+                    ArgumentLocation::CompositeRegisters { first, count } => {
+                        return self.read_composite(ty, first, count);
+                    }
                     ArgumentLocation::Direct(loc) => (loc, sp),
                     ArgumentLocation::Indirect { pointer, .. } => {
                         let address =
@@ -413,6 +500,9 @@ impl Emulator {
         if let AbiType::Homogeneous(agg) = ty {
             return self.read_homogeneous(agg, 0, agg.count() as u8);
         }
+        if let AbiType::Composite(agg) = ty {
+            return self.read_composite(ty, 0, agg.register_count() as u8);
+        }
         let loc = self.typed_abi()?.return_location(self.arch.cc.as_ref(), ty);
         let (space, offset) = self.typed_location(loc, ty.bytes(), 0)?;
         AbiBytes::new(ty, self.state.read_space(space, offset, ty.bytes())?)
@@ -423,6 +513,9 @@ impl Emulator {
         self.typed_byte_call_layout(&[value.ty()])?;
         if let AbiType::Homogeneous(agg) = value.ty() {
             return self.write_homogeneous(value, 0, agg.count() as u8);
+        }
+        if let AbiType::Composite(agg) = value.ty() {
+            return self.write_composite(value, 0, agg.register_count() as u8);
         }
         let loc = self
             .typed_abi()?
