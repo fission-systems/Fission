@@ -1758,7 +1758,7 @@ byte strings the decoder accepts) run from the same random state on the host
 CPU and in Fission's lift and interpreter, comparing every register, flag,
 vector register and buffer byte (ADR 0017 §2.1).</p>
 <p>The product contract in <code>product.rs</code> (<code>DirArtifact</code>, <code>DirCandidate</code>,
-assurance reports) and the native pure-region reconstructor (<code>native.rs</code>)
+assurance reports) and the native pure-region reconstructor (<code>native/</code>)
 have no user outside the crate. The one exception in <code>product.rs</code> is the
 foundation identity (<code>PcodeFoundation</code>, <code>FoundationIdentity</code>), which
 <code>fission-quotient</code> uses; it names the validated p-code a check ran against
