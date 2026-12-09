@@ -1,0 +1,161 @@
+//! Guest FP control/status encoding for same-width IEEE arithmetic.
+//! Not an instruction decoder: conversions, explicit rounding immediates,
+//! x87 precision control, FTZ/DAZ and trapping exception delivery are separate.
+use anyhow::{Result, ensure};
+
+use crate::softfloat::{FpContext, FpFlags, RoundingMode};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FpRegisters {
+    Mxcsr,
+    Arm,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FpEnvironment {
+    pub registers: FpRegisters,
+    control: u64,
+    pub status: u64,
+    pub rounding: RoundingMode,
+}
+
+impl FpEnvironment {
+    pub(crate) fn new(registers: FpRegisters, control: u64, status: u64) -> Result<Self> {
+        let rounding = match registers {
+            FpRegisters::Mxcsr => {
+                ensure!(control & !0xffff == 0, "reserved MXCSR bits");
+                ensure!(
+                    control & ((1 << 6) | (1 << 15)) == 0,
+                    "MXCSR DAZ/FTZ not implemented"
+                );
+                match (control >> 13) & 3 {
+                    0 => RoundingMode::NearestEven,
+                    1 => RoundingMode::TowardNegative,
+                    2 => RoundingMode::TowardPositive,
+                    _ => RoundingMode::TowardZero,
+                }
+            }
+            FpRegisters::Arm => {
+                // Conservatively refuse non-IEEE extensions and default-NaN,
+                // half-format and flush modes until they have their own model.
+                ensure!(
+                    control & !((3 << 22) | (0x1f << 8) | (1 << 15)) == 0,
+                    "unsupported FPCR mode"
+                );
+                match (control >> 22) & 3 {
+                    0 => RoundingMode::NearestEven,
+                    1 => RoundingMode::TowardPositive,
+                    2 => RoundingMode::TowardNegative,
+                    _ => RoundingMode::TowardZero,
+                }
+            }
+        };
+        Ok(Self {
+            registers,
+            control,
+            status,
+            rounding,
+        })
+    }
+
+    pub(crate) fn context(self) -> FpContext {
+        FpContext {
+            rounding: self.rounding,
+            ..Default::default()
+        }
+    }
+
+    /// Merge sticky status without altering unrelated bits or pretending an
+    /// enabled architectural exception was delivered. The caller refuses
+    /// the operation before committing its result if this returns an error.
+    pub(crate) fn finish(self, flags: FpFlags, denormal_operand: bool) -> Result<u64> {
+        let bit = |flag: bool, shift: u32| u64::from(flag) << shift;
+        match self.registers {
+            FpRegisters::Mxcsr => {
+                let raised = bit(flags.invalid, 0)
+                    | bit(denormal_operand, 1)
+                    | bit(flags.divide_by_zero, 2)
+                    | bit(flags.overflow, 3)
+                    | bit(flags.underflow, 4)
+                    | bit(flags.inexact, 5);
+                ensure!(
+                    raised & !(self.control >> 7) == 0,
+                    "unmasked MXCSR exception delivery not implemented"
+                );
+                Ok(self.status | raised)
+            }
+            FpRegisters::Arm => {
+                let raised = bit(flags.invalid, 0)
+                    | bit(flags.divide_by_zero, 1)
+                    | bit(flags.overflow, 2)
+                    | bit(flags.underflow, 3)
+                    | bit(flags.inexact, 4);
+                ensure!(
+                    raised & (self.control >> 8) == 0,
+                    "enabled FPCR exception delivery not implemented"
+                );
+                Ok(self.status | raised)
+            }
+        }
+    }
+}
+
+pub(crate) fn is_subnormal(size: u32, bits: u128) -> bool {
+    let (exp, frac) = match size {
+        2 => (5, 10),
+        4 => (8, 23),
+        8 => (11, 52),
+        _ => return false,
+    };
+    bits & (((1u128 << exp) - 1) << frac) == 0 && bits & ((1u128 << frac) - 1) != 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn register_rounding_encodings_and_sticky_flags_differ_by_isa() {
+        let flags = FpFlags {
+            divide_by_zero: true,
+            inexact: true,
+            ..Default::default()
+        };
+        let x86 =
+            FpEnvironment::new(FpRegisters::Mxcsr, 0x1f80 | (2 << 13), 0x1f81 | (2 << 13)).unwrap();
+        assert_eq!(x86.rounding, RoundingMode::TowardPositive);
+        assert_eq!(x86.finish(flags, true).unwrap(), x86.status | 0x26);
+        let arm = FpEnvironment::new(FpRegisters::Arm, 1 << 22, 1 << 27).unwrap();
+        assert_eq!(arm.rounding, RoundingMode::TowardPositive);
+        assert_eq!(arm.finish(flags, true).unwrap(), (1 << 27) | 0x12);
+        assert_eq!(
+            FpEnvironment::new(FpRegisters::Arm, 2 << 22, 0)
+                .unwrap()
+                .rounding,
+            RoundingMode::TowardNegative
+        );
+    }
+    #[test]
+    fn refuses_trap_and_flush_modes() {
+        let flags = FpFlags {
+            invalid: true,
+            ..Default::default()
+        };
+        assert!(FpEnvironment::new(FpRegisters::Mxcsr, 0x1f80 | (1 << 15), 0).is_err());
+        assert!(FpEnvironment::new(FpRegisters::Arm, 1 << 24, 0).is_err());
+        assert!(
+            FpEnvironment::new(FpRegisters::Mxcsr, 0x1f00, 0)
+                .unwrap()
+                .finish(flags, false)
+                .is_err()
+        );
+        assert!(
+            FpEnvironment::new(FpRegisters::Arm, 1 << 8, 0)
+                .unwrap()
+                .finish(flags, false)
+                .is_err()
+        );
+        assert!(is_subnormal(4, 1));
+        assert!(!is_subnormal(4, 0x00800000));
+        assert!(!is_subnormal(8, 0x8000000000000000));
+    }
+}
