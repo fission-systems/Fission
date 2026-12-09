@@ -890,7 +890,7 @@ impl Emulator {
                 } => {
                     if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
                         let op = flat[idx].clone();
-                        if !crate::arch::vector::answer_vector_userop(self, &op) {
+                        if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
                             let name = self
                                 .userop_map
                                 .get(&userop_id)

@@ -3,6 +3,7 @@
 use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
 mod opmask;
+mod packed_fp;
 mod wide_integer;
 
 pub(super) fn opmask_name(name: &str) -> Option<&'static str> {
@@ -12,6 +13,9 @@ pub(super) fn opmask_name(name: &str) -> Option<&'static str> {
 pub(super) fn wide_integer_shape(name: &str) -> Option<(&'static str, &'static [usize])> {
     wide_integer::descriptor(name).map(|(name, widths, _)| (name, widths))
 }
+
+pub(super) use packed_fp::answer as answer_packed_fp;
+pub(super) use packed_fp::shape as packed_fp_shape;
 
 use super::contract::{UpperBitsPolicy, VectorIsa, apply_vector_write};
 use super::{
@@ -34,6 +38,7 @@ const X86_QNAN64: u64 = 0xFFF8_0000_0000_0000;
 pub(super) fn is_known(name: &str) -> bool {
     wide_integer::descriptor(name).is_some()
         || opmask::descriptor(name).is_some()
+        || packed_fp::shape(name).is_some()
         || matches!(
             name,
             "roundss"
