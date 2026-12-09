@@ -2,6 +2,11 @@
 
 use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
+mod wide_integer;
+pub(super) fn wide_integer_shape(name: &str) -> Option<(&'static str, &'static [usize])> {
+    wide_integer::descriptor(name).map(|(name, widths, _)| (name, widths))
+}
+
 use super::contract::{UpperBitsPolicy, VectorIsa, apply_vector_write};
 use super::{
     read_bytes, read_const_u64, read_elem_u64, read_u64_le, sign_extend_esize, write_elem_u64,
@@ -21,90 +26,123 @@ const X86_QNAN32: u32 = 0xFFC0_0000;
 const X86_QNAN64: u64 = 0xFFF8_0000_0000_0000;
 
 pub(super) fn is_known(name: &str) -> bool {
-    matches!(
-        name,
-        "roundss"
-            | "roundsd"
-            | "roundps"
-            | "roundpd"
-            | "pshufb"
-            | "pshuflw"
-            | "pshufhw"
-            | "packsswb"
-            | "packssdw"
-            | "packusdw"
-            | "packuswb"
-            | "paddsb"
-            | "paddsw"
-            | "paddusb"
-            | "paddusw"
-            | "psubsb"
-            | "psubsw"
-            | "psubusb"
-            | "psubusw"
-            | "pmulhw"
-            | "pmulhuw"
-            | "pmulhrsw"
-            | "pmulld"
-            | "pmuldq"
-            | "pmaddwd"
-            | "pmaddubsw"
-            | "psadbw"
-            | "mpsadbw"
-            | "phaddw"
-            | "phaddd"
-            | "phaddsw"
-            | "phsubw"
-            | "phsubd"
-            | "phsubsw"
-            | "psignb"
-            | "psignw"
-            | "psignd"
-            | "pabsb"
-            | "pabsw"
-            | "pabsd"
-            | "psllw"
-            | "psraw"
-            | "pmovsxbw"
-            | "pmovsxbd"
-            | "pmovsxbq"
-            | "pmovsxwd"
-            | "pmovsxwq"
-            | "pmovsxdq"
-            | "pmovzxbw"
-            | "pmovzxbd"
-            | "pmovzxbq"
-            | "pmovzxwd"
-            | "pmovzxwq"
-            | "pmovzxdq"
-            | "pblendw"
-            | "blendps"
-            | "blendpd"
-            | "dpps"
-            | "dppd"
-            | "extractps"
-            | "insertps"
-            | "phminposuw"
-            | "movmskps"
-            | "movmskpd"
-            | "divps"
-            | "divpd"
-            | "sqrtps"
-            | "sqrtpd"
-            | "minps"
-            | "maxps"
-            | "minpd"
-            | "maxpd"
-            | "rcpps"
-            | "rcpss"
-            | "rsqrtps"
-            | "rsqrtss"
-            | "pavgb"
-            | "pavgw"
-    )
+    wide_integer::descriptor(name).is_some()
+        || matches!(
+            name,
+            "roundss"
+                | "roundsd"
+                | "roundps"
+                | "roundpd"
+                | "pshufb"
+                | "pshuflw"
+                | "pshufhw"
+                | "packsswb"
+                | "packssdw"
+                | "packusdw"
+                | "packuswb"
+                | "paddsb"
+                | "paddsw"
+                | "paddusb"
+                | "paddusw"
+                | "psubsb"
+                | "psubsw"
+                | "psubusb"
+                | "psubusw"
+                | "pmulhw"
+                | "pmulhuw"
+                | "pmulhrsw"
+                | "pmulld"
+                | "pmuldq"
+                | "pmaddwd"
+                | "pmaddubsw"
+                | "psadbw"
+                | "mpsadbw"
+                | "phaddw"
+                | "phaddd"
+                | "phaddsw"
+                | "phsubw"
+                | "phsubd"
+                | "phsubsw"
+                | "psignb"
+                | "psignw"
+                | "psignd"
+                | "pabsb"
+                | "pabsw"
+                | "pabsd"
+                | "psllw"
+                | "psraw"
+                | "pmovsxbw"
+                | "pmovsxbd"
+                | "pmovsxbq"
+                | "pmovsxwd"
+                | "pmovsxwq"
+                | "pmovsxdq"
+                | "pmovzxbw"
+                | "pmovzxbd"
+                | "pmovzxbq"
+                | "pmovzxwd"
+                | "pmovzxwq"
+                | "pmovzxdq"
+                | "pblendw"
+                | "blendps"
+                | "blendpd"
+                | "dpps"
+                | "dppd"
+                | "extractps"
+                | "insertps"
+                | "phminposuw"
+                | "movmskps"
+                | "movmskpd"
+                | "divps"
+                | "divpd"
+                | "sqrtps"
+                | "sqrtpd"
+                | "minps"
+                | "maxps"
+                | "minpd"
+                | "maxpd"
+                | "rcpps"
+                | "rcpss"
+                | "rsqrtps"
+                | "rsqrtss"
+                | "pavgb"
+                | "pavgw"
+        )
 }
 
 pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode) -> bool {
+    if let Some((_, widths, operands)) = wide_integer::descriptor(name) {
+        use wide_integer::Operands;
+        if !widths.contains(&(out.size as usize)) {
+            return false;
+        }
+        let expected_inputs = if operands == Operands::Unary { 2 } else { 3 };
+        if op.inputs.len() != expected_inputs {
+            return false;
+        }
+        let Ok(a) = read_bytes(emu, op, 1) else {
+            return false;
+        };
+        let result = match operands {
+            Operands::Unary => wide_integer::evaluate(name, &a, None, None),
+            Operands::Binary => {
+                let Ok(b) = read_bytes(emu, op, 2) else {
+                    return false;
+                };
+                wide_integer::evaluate(name, &a, Some(&b), None)
+            }
+            Operands::Immediate => {
+                let Some(imm) = read_const_u64(op, 2).and_then(|v| u8::try_from(v).ok()) else {
+                    return false;
+                };
+                wide_integer::evaluate(name, &a, None, Some(imm))
+            }
+        };
+        // SLEIGH owns the subsequent zext/mask write. The userop only
+        // supplies raw result bits to its declared output varnode.
+        return result
+            .is_some_and(|r| write_sse_result(emu, out, &r, UpperBitsPolicy::PreserveUpper));
+    }
     match name {
         "roundss" => {
             let (Ok(dst), Ok(src), Some(imm)) = (
