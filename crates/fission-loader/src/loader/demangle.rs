@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 const SWIFT_BATCH_SIZE: usize = 256;
+const SWIFT_MAX_SYMBOL_LEN: usize = 4096;
 static SWIFT_AVAILABLE: OnceLock<bool> = OnceLock::new();
 
 /// Demangles a symbol name if possible.
@@ -104,6 +105,14 @@ fn demangle_without_swift(name: &str) -> String {
 /// `_T0` (Swift 4.0) and `_Tt[CPVOS]` (Swift 3 type names, as Objective-C
 /// bridging emits them), each with Mach-O's optional extra underscore.
 fn is_swift_symbol(name: &str) -> bool {
+    // Reject oversized names or embedded control characters (`\0`, `\n`, `\r`)
+    // before passing untrusted binary symbols to an external `swift demangle`
+    // subprocess: a NUL byte fails the entire batch and newlines break
+    // 1-to-1 line alignment in `--compact` stdout.
+    if name.len() > SWIFT_MAX_SYMBOL_LEN || name.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+
     // `$s`/`$S`, with or without Mach-O's extra underscore: ELF and COFF carry
     // the bare form, as do names already stripped of the underscore.
     let unprefixed = name.strip_prefix('_').unwrap_or(name);
@@ -161,6 +170,7 @@ fn swift_demangle_batch(names: &[&str]) -> Vec<Option<String>> {
         let Ok(output) = Command::new("swift")
             .args(["demangle", "--compact", "--simplified"])
             .args(batch)
+            .stdin(Stdio::null())
             .output()
         else {
             continue;
@@ -226,6 +236,15 @@ mod tests {
         ] {
             assert!(!is_swift_symbol(not_swift), "{not_swift}");
         }
+    }
+
+    #[test]
+    fn rejects_control_chars_and_oversized_swift_symbols() {
+        assert!(!is_swift_symbol("_$s4main3foo\0yyF"));
+        assert!(!is_swift_symbol("_$s4main3foo\nyyF"));
+        assert!(!is_swift_symbol("_$s4main3foo\ryyF"));
+        let oversized = format!("$s{}", "a".repeat(SWIFT_MAX_SYMBOL_LEN));
+        assert!(!is_swift_symbol(&oversized));
     }
 
     #[test]

@@ -38,6 +38,11 @@ members = [
     "xtask",
 ]
 
+# Baseline workspace lints for crates migrating off `#![allow(clippy::all)]`
+# (see #2193). Crates opt in incrementally via `[lints] workspace = true`.
+[workspace.lints.clippy]
+correctness = "deny"
+
 # Every build profile is defined here and only here. `.cargo/config.toml`
 # used to define release, profiling, dev and test as well, and a profile in
 # a config file overrides Cargo.toml key by key: release said `lto = true`
