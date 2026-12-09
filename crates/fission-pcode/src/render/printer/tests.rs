@@ -1541,3 +1541,102 @@ fn signed_compare_preserves_the_sign_of_a_narrow_unsigned_register_view() {
     let printed = print_hir_function(&function);
     assert!(printed.contains("(long long)wide < 0"), "{printed}");
 }
+
+#[test]
+fn signed_compare_reads_a_narrower_unsigned_operand_at_the_comparison_width() {
+    // p-code `INT_SLESS(INT_ZEXT(b), 5:4)` lowered with the extension left
+    // implicit: the HIR operand is a `uchar` under a 32-bit comparison. The
+    // signed view must be the comparison's `int` (C zero-extends `b` into
+    // it, as the p-code did); `(signed char)b` would sign-extend b >= 0x80.
+    let int = |bits, signed| NirType::Int { bits, signed };
+    let narrow_cmp = |lhs: HirExpr| HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(lhs),
+        rhs: Box::new(HirExpr::Const(5, int(32, true))),
+        ty: NirType::Bool,
+    };
+    let function = HirFunction {
+        name: "narrow_bound".into(),
+        params: vec![NirBinding {
+            name: "b".into(),
+            ty: int(8, false),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Bool,
+        body: vec![HirStmt::Return(
+            Some(narrow_cmp(HirExpr::Var("b".into()))),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let printed = print_hir_function(&function);
+    assert!(printed.contains("(int)b < 5"), "{printed}");
+    assert!(!printed.contains("signed char"), "{printed}");
+
+    // The context-free printer reaches the same view through a typed node.
+    let typed_narrow = HirExpr::Cast {
+        ty: int(8, false),
+        expr: Box::new(HirExpr::Var("x".into())),
+    };
+    assert_eq!(print_expr(&narrow_cmp(typed_narrow)), "(int)(uchar)x < 5");
+
+    // Both operands unsigned, different widths: both read at the wider one.
+    let mixed = HirExpr::Binary {
+        op: HirBinaryOp::SGe,
+        lhs: Box::new(HirExpr::Cast {
+            ty: int(16, false),
+            expr: Box::new(HirExpr::Var("x".into())),
+        }),
+        rhs: Box::new(HirExpr::Cast {
+            ty: int(64, false),
+            expr: Box::new(HirExpr::Var("y".into())),
+        }),
+        ty: NirType::Bool,
+    };
+    assert_eq!(
+        print_expr(&mixed),
+        "(long long)(ushort)x >= (long long)(ulonglong)y"
+    );
+}
+
+#[test]
+fn signed_compare_casts_nothing_when_the_comparison_width_is_unknown() {
+    // A bare variable has no type without its binding, so the context-free
+    // printer cannot tell the comparison width and must not guess it from
+    // the other operand: `(int)` on a `uint` under a 64-bit comparison would
+    // sign-extend a value the p-code zero-extended.
+    let int = |bits, signed| NirType::Int { bits, signed };
+    let cmp = HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Cast {
+            ty: int(32, false),
+            expr: Box::new(HirExpr::Var("narrow".into())),
+        }),
+        rhs: Box::new(HirExpr::Var("wide".into())),
+        ty: NirType::Bool,
+    };
+    assert_eq!(print_expr(&cmp), "(uint)narrow < wide");
+
+    // With the binding the context printer knows the width (64), and reads
+    // the narrower operand at it.
+    let function = HirFunction {
+        name: "known_width".into(),
+        params: vec![NirBinding {
+            name: "wide".into(),
+            ty: int(64, true),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Bool,
+        body: vec![HirStmt::Return(Some(cmp), Default::default())],
+        ..Default::default()
+    };
+    let printed = print_hir_function(&function);
+    assert!(
+        printed.contains("(long long)(uint)narrow < wide"),
+        "{printed}"
+    );
+}

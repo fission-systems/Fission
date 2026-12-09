@@ -340,15 +340,20 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 (format!("{lhs_out} >> {rhs_str}"), prec)
             } else {
                 let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
-                let print_operand = |operand: &HirExpr, parent_prec| {
-                    if let Some(cast) = signed_compare_cast_type(*op, &expr_type(operand)) {
+                // No bindings here: a bare variable's type is unknown, so a
+                // comparison with one keeps its operands as they are.
+                let operand_ty = |operand: &HirExpr| compare_operand_type(operand, |_| None);
+                let [lhs_cast, rhs_cast] =
+                    signed_compare_operand_casts(*op, &operand_ty(lhs), &operand_ty(rhs));
+                let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast
+                {
+                    Some(cast) => {
                         format!("({cast}){}", print_expr_prec(operand, 110, depth + 1))
-                    } else {
-                        print_expr_prec(operand, parent_prec, depth + 1)
                     }
+                    None => print_expr_prec(operand, parent_prec, depth + 1),
                 };
-                let mut lhs_str = print_operand(lhs, prec);
-                let mut rhs_str = print_operand(rhs, rhs_parent_prec);
+                let mut lhs_str = print_operand(lhs, lhs_cast, prec);
+                let mut rhs_str = print_operand(rhs, rhs_cast, rhs_parent_prec);
                 // Same rule the ctx-aware path applies: a pointer cannot be an
                 // operand of `* / % & | ^ << >>`, and cannot sit on the right
                 // of `-` or opposite another pointer under `+`.
