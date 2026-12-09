@@ -1326,8 +1326,15 @@ impl EmulatorHarness {
         let fp_entry = self.emu.snapshot_preserved_fp()?;
         self.emu.pc = address;
         let before = unanswered_counts(&self.emu.metrics);
+        let unimplemented_before = self.emu.metrics.unimplemented_opcodes.clone();
         let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
-        let unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        let mut unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        for (opcode, count) in unanswered_since(
+            &unimplemented_before,
+            &self.emu.metrics.unimplemented_opcodes,
+        ) {
+            unanswered.insert(format!("{opcode} (unimplemented p-code opcode)"), count);
+        }
         if !unanswered.is_empty() {
             bail!("typed call reached unanswered guest operations: {unanswered:?}");
         }
@@ -1338,6 +1345,80 @@ impl EmulatorHarness {
             }
         }
         Ok(outcome)
+    }
+
+    /// Read mapped bytes of the unseeded baseline for a bounded typed
+    /// observation. Clear any seed left by an earlier independent run.
+    pub(crate) fn typed_observation_image(
+        &mut self,
+        addresses: &BTreeSet<u64>,
+    ) -> Result<Vec<(u64, u8)>> {
+        self.restore_baseline();
+        addresses
+            .iter()
+            .map(|&addr| {
+                self.baseline_byte(addr)
+                    .map(|byte| (addr, byte))
+                    .with_context(|| {
+                        format!("typed observation: unreadable initial byte {addr:#x}")
+                    })
+            })
+            .collect()
+    }
+
+    /// Strict leaf-only machine-side observation. No stack-frame exclusion,
+    /// calls, userops or syscalls are admitted by this initial memory tier.
+    /// Any reported write outside the independent address set refuses the
+    /// observation rather than silently ignoring a potential side effect.
+    pub(crate) fn call_typed_observed_leaf(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        return_type: AbiType,
+        addresses: &BTreeSet<u64>,
+    ) -> Result<(TypedCallOutcome, BTreeSet<u64>)> {
+        let flow = crate::call_sites::call_sites(&self.emu.binary, address)?;
+        anyhow::ensure!(
+            flow.calls.is_empty() && flow.tail_jumps.is_empty() && !flow.instructions.is_empty(),
+            "typed memory observation requires a decoded leaf function"
+        );
+        self.harness_observer().run = Some(ActiveRunObservers {
+            below_entry: 0..0,
+            frame_written: BTreeSet::new(),
+            first_undefined_read: None,
+            writes: Vec::new(),
+            read_pages: BTreeMap::new(),
+            seeded: Vec::new(),
+            read_seeded: false,
+        });
+        self.emu
+            .set_allowed_code_pcs(Some(Arc::new(flow.instructions)));
+        let userops_before = self.emu.metrics.userops.clone();
+        let syscalls_before = self.emu.metrics.syscalls.clone();
+        let result = self.call_typed(address, args, Some(return_type));
+        let observer = self.release_run().expect("typed leaf observer installed");
+        let outcome = result?;
+        anyhow::ensure!(
+            unanswered_since(&userops_before, &self.emu.metrics.userops).is_empty()
+                && self.emu.metrics.syscalls == syscalls_before,
+            "typed memory observation refuses userops or syscalls"
+        );
+        let mut written = BTreeSet::new();
+        if matches!(outcome, TypedCallOutcome::Returned(_)) {
+            for (start, size) in observer.writes {
+                let end = start
+                    .checked_add(u64::from(size))
+                    .context("typed observed write wraps address space")?;
+                for addr in start..end {
+                    anyhow::ensure!(
+                        addresses.contains(&addr),
+                        "typed memory observation: write outside declared ranges at {addr:#x}"
+                    );
+                    written.insert(addr);
+                }
+            }
+        }
+        Ok((outcome, written))
     }
 
     /// Read `len` bytes of RAM as the last [`Self::call`] left them -- the
