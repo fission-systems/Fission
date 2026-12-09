@@ -6,8 +6,33 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::Emulator;
 use crate::arch::typed_abi::{
-    AbiLocation, AbiType, AbiValue, ArgumentLocation, TypedAbi, TypedCallLayout, VariadicCallLayout,
+    AbiLocation, AbiType, AbiValue, ArgumentLocation, PreservedFpRegister, TypedAbi,
+    TypedCallLayout, VariadicCallLayout,
 };
+
+/// Entry/exit snapshot with only the ABI-defined preserved bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreservedFpState {
+    values: Vec<(PreservedFpRegister, u128)>,
+}
+
+impl PreservedFpState {
+    /// Name every changed preserved slice; reject cross-profile comparisons.
+    pub fn changed(&self, after: &Self) -> Result<Vec<&'static str>> {
+        ensure!(
+            self.values.len() == after.values.len(),
+            "different preserved FP profiles"
+        );
+        let mut changed = Vec::new();
+        for ((reg, before), (other, after)) in self.values.iter().zip(&after.values) {
+            ensure!(reg == other, "different preserved FP profiles");
+            if before != after {
+                changed.push(reg.name);
+            }
+        }
+        Ok(changed)
+    }
+}
 
 impl Emulator {
     fn typed_abi(&self) -> Result<TypedAbi> {
@@ -26,6 +51,47 @@ impl Emulator {
             bail!("typed AAPCS64 calls currently require an ELF image");
         }
         Ok(abi)
+    }
+
+    /// Capture actual guest register bytes, never truncated u64 reads of XMM.
+    pub fn snapshot_preserved_fp(&mut self) -> Result<PreservedFpState> {
+        let mut values = Vec::new();
+        for reg in self.typed_abi()?.preserved_fp_registers() {
+            let bits = self
+                .read_typed_location(AbiLocation::Register(reg.name), reg.ty, 0)?
+                .bits;
+            values.push((reg, bits & reg.mask));
+        }
+        Ok(PreservedFpState { values })
+    }
+
+    /// Seed only preserved SIMD slices with nonzero, distinct byte patterns
+    /// to expose zero-clobber bugs. Control registers must remain untouched.
+    /// This is for independently constructed test callers, not live guests.
+    pub fn seed_preserved_simd(&mut self) -> Result<()> {
+        for (i, reg) in self
+            .typed_abi()?
+            .preserved_fp_registers()
+            .into_iter()
+            .enumerate()
+        {
+            if !matches!(reg.ty, AbiType::Vector64 | AbiType::Vector128) {
+                continue;
+            }
+            let mut bytes = [0u8; 16];
+            for (j, byte) in bytes[..reg.ty.bytes()].iter_mut().enumerate() {
+                *byte = 1 + (i * 16 + j) as u8;
+            }
+            self.write_typed_location(
+                AbiLocation::Register(reg.name),
+                AbiValue {
+                    ty: reg.ty,
+                    bits: u128::from_le_bytes(bytes),
+                },
+                0,
+            )?;
+        }
+        Ok(())
     }
 
     /// Plan a non-variadic call before reserving its caller-owned stack area.

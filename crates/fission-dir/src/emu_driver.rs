@@ -1266,12 +1266,23 @@ impl EmulatorHarness {
                 .set_typed_variadic_call_frame(args, count, SENTINEL_RET)?,
             None => self.emu.set_typed_call_frame(args, SENTINEL_RET)?,
         }
+        // The typed harness constructs an ordinary ABI caller. Seed saved
+        // SIMD slices so a callee clearing a previously zero register cannot
+        // accidentally pass the preservation check.
+        self.emu.seed_preserved_simd()?;
+        let fp_entry = self.emu.snapshot_preserved_fp()?;
         self.emu.pc = address;
         let before = unanswered_counts(&self.emu.metrics);
         let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
         let unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
         if !unanswered.is_empty() {
             bail!("typed call reached unanswered guest operations: {unanswered:?}");
+        }
+        if matches!(outcome, RunOutcome::Returned) {
+            let changed = fp_entry.changed(&self.emu.snapshot_preserved_fp()?)?;
+            if !changed.is_empty() {
+                bail!("typed ordinary call changed preserved FP/SIMD state: {changed:?}");
+            }
         }
         match outcome {
             RunOutcome::Returned => Ok(TypedCallOutcome::Returned(
