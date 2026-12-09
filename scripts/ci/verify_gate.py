@@ -17,8 +17,9 @@ every `diverged` result with the checked-in baseline:
             entry that no longer reproduces; print equivalent / diverged /
             inconclusive counts per tier (and to $GITHUB_STEP_SUMMARY)
   baseline  print baseline lines for the current divergences
-  delta     report-only: per-function category changes between two result
-            directories (a base run and a head run)
+  delta     per-function category changes between two result directories
+            (a base run and a head run); --require-coverage rejects lost
+            equivalence, without treating an unsupported tier as a divergence
 
 Only `diverged` is a defect. `suspect` (the HIR runs a recovered prototype),
 `unsupported`, `inconclusive`, `harness` and a decompile `error` are counted
@@ -181,9 +182,18 @@ def load_results(out: Path) -> tuple[dict[tuple[str, str, str], str], dict[str, 
     metas = sorted(out.glob("*.meta.json"))
     if not metas:
         problems["<run>"].append(f"no results in {out}")
+    seen_binaries = set()
     for meta_path in metas:
         meta = json.loads(meta_path.read_text())
+        if not isinstance(meta, dict) or not isinstance(meta.get("binary"), str):
+            problems["<run>"].append(f"invalid metadata in {meta_path.name}")
+            continue
         binary = meta["binary"]
+        if binary in seen_binaries:
+            problems[binary].append("duplicate fixture metadata")
+            continue
+        seen_binaries.add(binary)
+        seen_addresses = set()
         if meta.get("exit_code") != 0:
             problems[binary].append(f"fission_cli verify exited {meta.get('exit_code')}")
         jsonl = meta_path.with_name(meta_path.name[: -len(".meta.json")] + ".verify.jsonl")
@@ -196,16 +206,30 @@ def load_results(out: Path) -> tuple[dict[tuple[str, str, str], str], dict[str, 
             except ValueError:
                 problems[binary].append("a verify line is not JSON")
                 continue
+            if not isinstance(record, dict):
+                problems[binary].append("a verify record is not an object")
+                continue
             address = record.get("address")
             if not isinstance(address, str) or not ADDRESS.fullmatch(address):
                 problems[binary].append(f"a record has no hex address: {address!r}")
                 continue
-            if isinstance(record.get("decompile"), dict):
-                results[(binary, address, "decompile")] = str(record["decompile"].get("category"))
-            for tier in TIERS:
-                result = record.get(tier)
-                if isinstance(result, dict):
-                    results[(binary, address, tier)] = str(result.get("category"))
+            if address in seen_addresses:
+                problems[binary].append(f"duplicate verify record at {address}")
+                continue
+            seen_addresses.add(address)
+            present = False
+            for tier in (*TIERS, "decompile"):
+                if tier not in record:
+                    continue
+                present = True
+                result = record[tier]
+                category = result.get("category") if isinstance(result, dict) else None
+                if category not in CATEGORIES:
+                    problems[binary].append(f"invalid {tier} category at {address}: {category!r}")
+                    continue
+                results[(binary, address, tier)] = category
+            if not present:
+                problems[binary].append(f"no verification tiers at {address}")
     return results, problems
 
 
@@ -305,7 +329,11 @@ def write_defects(out: Path, defects: Path, new: set[tuple[str, str, str]]) -> N
                 record = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(record, dict):
+                continue
             address = record.get("address")
+            if not isinstance(address, str):
+                continue
             tiers = [t for t in TIERS if (meta["binary"], address, t) in new]
             if tiers:
                 kept.append(json.dumps({k: v for k, v in record.items() if k not in TIERS or k in tiers}))
@@ -330,7 +358,8 @@ def cmd_baseline(args: argparse.Namespace) -> int:
 def cmd_delta(args: argparse.Namespace) -> int:
     base, base_problems = load_results(args.base)
     head, head_problems = load_results(args.head)
-    lines = ["## Verify delta (base → head, report-only)", ""]
+    mode = "coverage gate" if args.require_coverage else "report-only"
+    lines = [f"## Verify delta (base → head, {mode})", ""]
     for label, problems in (("base", base_problems), ("head", head_problems)):
         for binary, messages in sorted(problems.items()):
             lines.append(f"- {label} run problem `{binary}`: {'; '.join(messages)}")
@@ -349,9 +378,20 @@ def cmd_delta(args: argparse.Namespace) -> int:
         for (tier, before, after), n in sorted(changes.items()):
             lines.append(f"| {tier} | {before} | {after} | {n} |")
         lines += ["", "| fixture | address | tier | base | head |", "|---|---|---|---|---|", *examples]
+    status = 0
+    if args.require_coverage:
+        lost = [key for key, category in base.items()
+                if key[2] in TIERS and category == "equivalent"
+                and head.get(key) != "equivalent"]
+        if base_problems or head_problems or lost:
+            status = 1
+        lines.append(f"Coverage gate: {len(lost)} previously equivalent tier results lost.")
+        for binary, address, tier in sorted(lost)[:args.limit]:
+            lines.append(f"- **coverage regression** `{binary}` `{address}` {tier}: "
+                         f"{head.get((binary, address, tier), 'absent')}")
     print("\n".join(lines))
     write_summary(lines)
-    return 0
+    return status
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -388,6 +428,8 @@ def main(argv: list[str] | None = None) -> int:
     delta.add_argument("--base", type=Path, required=True)
     delta.add_argument("--head", type=Path, required=True)
     delta.add_argument("--limit", type=int, default=40, help="example rows to print")
+    delta.add_argument("--require-coverage", action="store_true",
+                       help="fail if a previously equivalent tier is no longer equivalent or is absent")
     delta.set_defaults(func=cmd_delta)
 
     args = parser.parse_args(argv)

@@ -24,6 +24,11 @@
 //! `fission_response_len`. [`handle`] is the same entry point for Rust
 //! callers and native tests.
 
+// init() sets process environment variables and relies on a single-threaded
+// WASI module. Do not silently build an atomics-enabled variant.
+#[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
+compile_error!("fission-wasm requires a single-threaded wasm32 target");
+
 use std::cell::RefCell;
 use std::sync::{Arc, Once};
 

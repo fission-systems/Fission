@@ -147,3 +147,35 @@ fn a_relative_table_indexed_from_a_stack_reload_switches_on_the_index() {
     );
     assert!(!code.contains("rsp"), "{code}");
 }
+
+/// A dispatch block that reloads the index from its frame slot (`mov rax,
+/// [rsp]`) and then writes that slot (`mov qword [rsp], 0x1234`) before the
+/// jump. The slot no longer holds the index at the end of the block, so the
+/// dispatch must not be spelled with the slot's local (it would switch on
+/// `0x1234`, which collapses the whole dispatch), and a load through `rsp`,
+/// which nothing assigns, is no selector either. The case bodies stay.
+///
+/// When the rebuild declines, the exact lowering stands: the switch is on the
+/// computed jump target (`switch (xVar..)`) with successor ordinals as labels,
+/// which is the known-wrong #2140 shape. The decline removes the unassigned
+/// read; it does not make this output right. This pins only that the declined
+/// rebuild is not replaced by a different wrong one.
+#[test]
+fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
+    // See `x64_pe_stack_reload_store_switch.c`.
+    let code = decompile_fixture("x64_pe_stack_reload_store_switch.pe", "0x140001000");
+    assert!(
+        !code.contains("rsp"),
+        "no read through an unassigned rsp:\n{code}"
+    );
+    assert!(
+        !code.contains("switch (local_"),
+        "the slot was rewritten after the reload:\n{code}"
+    );
+    for value in ["11", "22", "33", "44", "55", "66", "-7"] {
+        assert!(
+            code.contains(&format!("return {value};")),
+            "the case returning {value} must survive:\n{code}"
+        );
+    }
+}

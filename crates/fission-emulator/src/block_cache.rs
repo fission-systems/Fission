@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::interp::PreparedBlock;
 
+/// Bound the number of retained translations even when every guest PC is new.
+/// A block is only a decoded copy: evicting it never changes guest state.
+const MAX_CACHED_BLOCKS: usize = 8192;
+
 /// Guest addresses hashed with one multiply instead of SipHash: the keys are
 /// guest PCs and page bases the guest cannot choose to collide on any more
 /// than it can choose its own code layout, and the run loop hashes one or two
@@ -99,6 +103,16 @@ impl BlockCache {
 
     /// Cache a decoded block under its entry PC.
     pub fn insert(&mut self, pc: u64, block: Arc<PreparedBlock>) {
+        if self.blocks.len() >= MAX_CACHED_BLOCKS && !self.blocks.contains_key(&pc) {
+            // Amortize maintenance by dropping translations in a batch.
+            // Unlike invalidation, this does not change the code or mapping
+            // epoch. Keep written-page history: a block decoded after this
+            // eviction can still be stale when the original image is restored.
+            self.blocks.clear();
+            self.page_to_blocks.clear();
+            self.block_revisions.clear();
+            self.new_pages.clear();
+        }
         let mut pages: Vec<u64> = Vec::new();
         for insn in &block.insns {
             let first = insn.pc & !0xFFF;
@@ -284,6 +298,30 @@ mod tests {
             ops: Vec::new(),
         };
         Arc::new(PreparedBlock::new(vec![insn], 4, 1).expect("non-empty block"))
+    }
+
+    #[test]
+    fn cache_growth_is_bounded_and_eviction_preserves_restore_history() {
+        let mut cache = BlockCache::new();
+        let written = 0x1000;
+        cache.note_exec_write(written);
+        let epoch = cache.epoch();
+        for index in 0..MAX_CACHED_BLOCKS {
+            let pc = 0x10000 + index as u64 * 0x1000;
+            cache.insert(pc, block_at(pc, 2));
+        }
+        assert_eq!(cache.len(), MAX_CACHED_BLOCKS);
+        cache.insert(written, block_at(written, 2));
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.epoch(), epoch);
+        assert!(cache.lookup(0x10000).is_none());
+        assert!(!cache.has_page(0x10000));
+        assert!(cache.lookup(written).is_some());
+
+        // The earlier guest write is still tracked after capacity eviction.
+        assert_eq!(cache.drop_blocks_for_restore(|_| true), 1);
+        assert!(cache.lookup(written).is_none());
+        assert!(cache.is_empty());
     }
 
     #[test]
