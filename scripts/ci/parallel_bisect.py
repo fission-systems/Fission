@@ -99,9 +99,14 @@ def probe_speed(args) -> dict:
     measured, good = [], []
     for entry in entries[: speed_compare.BINARIES]:
         binary = corpus.fetch(entry, args.data)
-        measured.append((args.cli, binary, args.repo / "utils", caches / "measured"))
+        candidate = (args.cli, binary, args.repo / "utils", caches / "measured")
         if args.good_cli:
-            good.append((args.good_cli, binary, args.good_repo / "utils", caches / "good"))
+            baseline = (args.good_cli, binary, args.good_repo / "utils", caches / "good")
+            _, pair = speed_compare.paired_tasks(baseline, candidate)
+            good.append(pair[0])
+            measured.append(pair[1])
+        else:
+            measured.append(candidate)
     counts = speed_compare.costs(measured + good, jobs=speed_compare.default_jobs())
     total = sum(counts[: len(measured)])
     return {"instructions": total, **({"good_instructions": sum(counts[len(measured):])} if args.good_cli else {})}
