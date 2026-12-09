@@ -159,14 +159,13 @@ fn returned_movw_movt_pair_is_not_narrowed_to_its_movw_half() {
     );
 }
 
-/// KNOWN FAILING (#2060, not fixed by this PR): the pair sits in a loop LATCH
-/// and the loop HEADER reads the register. The latch's `movt` never shares the
-/// movw's name for the header's read (the header is reached through a back
-/// edge, outside what the same-block join proves), so the header loads from the
-/// movw half alone (`rd = 1000`, address 0x3e8) instead of 0x603e8. Same output
-/// on main.
+/// #2060: the pair sits in a loop LATCH and the loop HEADER reads the
+/// register as a load address. The latch's `movt` input is `rd & 0xffff`, which
+/// reads the movw half defined just above it, not the preheader's load that
+/// shares the name `rd`. The load-address role check used to key "load-derived"
+/// on that name, took the movt for a loaded integer and moved it to a fresh
+/// temp nothing reads, so the latch printed the movw half alone.
 #[test]
-#[ignore = "#2060: movw/movt pair in a loop latch read by the loop header prints the movw half only"]
 fn movw_movt_pair_in_a_loop_latch_reaches_the_header_reader() {
     let r = rd();
     let x = uniq(0x900, 4);
@@ -236,9 +235,9 @@ fn movw_movt_pair_in_a_loop_latch_reaches_the_header_reader() {
         ],
     };
     let code = render_mlil_preview(&func, "latch", 0x1000, &preview_options()).expect("render");
-    // 0x603e8 = 394216; the movw half alone is 1000.
+    // 0x603e8 = 394216; the movw half alone is 1000, the movt half 393216.
     assert!(
-        code.contains("394216") || code.contains("393216"),
+        code.contains("394216"),
         "the latch's full value 0x603e8 must reach the header's read, got:\n{code}"
     );
 }
