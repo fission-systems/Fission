@@ -257,6 +257,9 @@ impl<'a> PreviewBuilder<'a> {
             let Some(write) = self.ssa_emission.operation_bindings.get(site) else {
                 continue;
             };
+            if self.ssa_write_is_lane_web(pieces) {
+                continue;
+            }
             let Some(named) = pieces
                 .iter()
                 .map(|piece| {
