@@ -6,11 +6,13 @@
 //! saved registers, calls, FP control state, or an independently recovered
 //! signature in a stripped binary.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use fission_emulator::RunOutcome;
 use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
 use fission_midend_core::ir::{HirFunction, NirType};
 use fission_midend_prehir::PreHirFunction;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::emu_driver::{EmulatorHarness, TypedCallOutcome};
 use crate::eval::{self, World};
@@ -75,7 +77,7 @@ fn check_signature<'a>(
     Ok(())
 }
 
-fn tree_return(run: eval::Run, ty: AbiType) -> Result<AbiValue> {
+fn tree_return(run: &eval::Run, ty: AbiType) -> Result<AbiValue> {
     let raw = run
         .ret
         .ok_or_else(|| anyhow::anyhow!("typed return observation: tree did not return a value"))?;
@@ -84,23 +86,12 @@ fn tree_return(run: eval::Run, ty: AbiType) -> Result<AbiValue> {
     Ok(AbiValue { ty, bits })
 }
 
-/// Compare the raw return bits of independently supplied scalar ABI values
-/// in PreHIR, HIR and the real machine. Both tree signatures must match the
-/// external prototype's register/stack carrier classes before any execution.
-/// This currently accepts only scalar f32/f64 and integer/pointer carriers;
-/// the 128-bit machine API exists, but vectors have no typed tree value yet.
-///
-/// The tree evaluator has no call stubs or external memory in this mode.
-/// A body that needs those returns an error. This API is deliberately not
-/// plugged into the existing full ground-truth verdict pipeline.
-pub fn observe_typed_scalar_return(
-    harness: &mut EmulatorHarness,
-    address: u64,
+fn check_prototypes(
     prehir: &PreHirFunction,
     hir: &HirFunction,
     args: &[AbiValue],
     return_type: AbiType,
-) -> Result<TypedScalarReturnObservation> {
+) -> Result<()> {
     ensure!(
         prehir.variadic_fixed_arity.is_none()
             && hir.variadic_fixed_arity.is_none()
@@ -123,16 +114,40 @@ pub fn observe_typed_scalar_return(
         args,
         return_type,
     )?;
+    Ok(())
+}
+
+/// Compare the raw return bits of independently supplied scalar ABI values
+/// in PreHIR, HIR and the real machine. Both tree signatures must match the
+/// external prototype's register/stack carrier classes before any execution.
+/// This currently accepts only scalar f32/f64 and integer/pointer carriers;
+/// the 128-bit machine API exists, but vectors have no typed tree value yet.
+///
+/// The tree evaluator has no call stubs or external memory in this mode.
+/// A body that needs those returns an error. This API is deliberately not
+/// plugged into the existing full ground-truth verdict pipeline.
+pub fn observe_typed_scalar_return(
+    harness: &mut EmulatorHarness,
+    address: u64,
+    prehir: &PreHirFunction,
+    hir: &HirFunction,
+    args: &[AbiValue],
+    return_type: AbiType,
+) -> Result<TypedScalarReturnObservation> {
+    check_prototypes(prehir, hir, args, return_type)?;
     let raw = args
         .iter()
         .map(|arg| arg.bits as u64 as i64)
         .collect::<Vec<_>>();
     let world = World::default();
     let prehir = tree_return(
-        eval::prehir::run_typed_scalar(prehir, &raw, &world)?,
+        &eval::prehir::run_typed_scalar(prehir, &raw, &world)?,
         return_type,
     )?;
-    let hir = tree_return(eval::hir::run_typed_scalar(hir, &raw, &world)?, return_type)?;
+    let hir = tree_return(
+        &eval::hir::run_typed_scalar(hir, &raw, &world)?,
+        return_type,
+    )?;
 
     match harness.call_typed(address, args, Some(return_type))? {
         TypedCallOutcome::Returned(Some(machine)) => Ok(TypedScalarReturnObservation::Returned {
@@ -147,9 +162,179 @@ pub fn observe_typed_scalar_return(
     }
 }
 
+/// For a single caller-specified, bounded memory observation. Values and
+/// write footprints are compared independently, including same-value stores.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TypedScalarEffects {
+    pub returned: AbiValue,
+    pub memory: BTreeMap<u64, u8>,
+    pub written: BTreeSet<u64>,
+}
+
+#[derive(Debug)]
+pub enum TypedScalarEffectObservation {
+    Returned {
+        machine: TypedScalarEffects,
+        prehir: TypedScalarEffects,
+        hir: TypedScalarEffects,
+    },
+    NonReturning(RunOutcome),
+}
+
+impl TypedScalarEffectObservation {
+    /// Agreement only on this input and explicitly declared ranges, not
+    /// VerifyOutcome::Equivalent or a general effect/termination proof.
+    pub fn observed_effects_agree(&self) -> bool {
+        matches!(self, Self::Returned { machine, prehir, hir } if machine == prehir && machine == hir)
+    }
+}
+
+const MAX_OBSERVED_BYTES: usize = 64 * 1024;
+
+fn observed_addresses(ranges: &[Range<u64>]) -> Result<BTreeSet<u64>> {
+    let mut addresses = BTreeSet::new();
+    for range in ranges {
+        let len = range
+            .end
+            .checked_sub(range.start)
+            .context("reversed typed memory range")?;
+        ensure!(
+            len <= MAX_OBSERVED_BYTES as u64,
+            "typed memory observation range too large"
+        );
+        for address in range.clone() {
+            addresses.insert(address);
+            ensure!(
+                addresses.len() <= MAX_OBSERVED_BYTES,
+                "typed memory observation too large"
+            );
+        }
+    }
+    ensure!(
+        !addresses.is_empty(),
+        "typed memory observation needs nonempty ranges"
+    );
+    Ok(addresses)
+}
+
+fn tree_effects(
+    run: &eval::Run,
+    return_type: AbiType,
+    image: &[(u64, u8)],
+) -> Result<TypedScalarEffects> {
+    ensure!(
+        run.calls.is_empty() && !run.ended_in_no_return,
+        "typed memory tree is not a leaf"
+    );
+    let mut memory: BTreeMap<_, _> = image.iter().copied().collect();
+    let mut written = BTreeSet::new();
+    for (&addr, &byte) in &run.writes {
+        let previous = memory.get_mut(&addr).with_context(|| {
+            format!("typed memory tree write outside declared ranges at {addr:#x}")
+        })?;
+        *previous = byte;
+        written.insert(addr);
+    }
+    Ok(TypedScalarEffects {
+        returned: tree_return(run, return_type)?,
+        memory,
+        written,
+    })
+}
+
+/// Compare typed scalar return, final bytes and observed write footprints on
+/// independently supplied ranges of mapped memory. Both trees read the same
+/// unseeded initial bytes that the machine receives. Tree reads outside the
+/// supplied memory, reported writes outside it, calls, userops and syscalls
+/// are refused. Machine-side read footprints are not compared.
+/// This intentionally cannot exclude private stack writes or verify complete
+/// process state, FP status effects, or all admissible inputs.
+pub fn observe_typed_scalar_effects(
+    harness: &mut EmulatorHarness,
+    address: u64,
+    prehir: &PreHirFunction,
+    hir: &HirFunction,
+    args: &[AbiValue],
+    return_type: AbiType,
+    ranges: &[Range<u64>],
+) -> Result<TypedScalarEffectObservation> {
+    check_prototypes(prehir, hir, args, return_type)?;
+    let addresses = observed_addresses(ranges)?;
+    let image = harness.typed_observation_image(&addresses)?;
+    let raw = args
+        .iter()
+        .map(|arg| arg.bits as u64 as i64)
+        .collect::<Vec<_>>();
+    let world = World {
+        image: &image,
+        ..World::default()
+    };
+    let prehir = tree_effects(
+        &eval::prehir::run_typed_scalar(prehir, &raw, &world)?,
+        return_type,
+        &image,
+    )?;
+    let hir = tree_effects(
+        &eval::hir::run_typed_scalar(hir, &raw, &world)?,
+        return_type,
+        &image,
+    )?;
+    let (outcome, written) =
+        harness.call_typed_observed_leaf(address, args, return_type, &addresses)?;
+    match outcome {
+        TypedCallOutcome::Returned(Some(returned)) => {
+            let memory = addresses
+                .iter()
+                .map(|&addr| {
+                    let bytes = harness.read_memory(addr, 1)?;
+                    Ok((
+                        addr,
+                        *bytes
+                            .first()
+                            .context("typed memory read returned no byte")?,
+                    ))
+                })
+                .collect::<Result<BTreeMap<_, _>>>()?;
+            let machine = TypedScalarEffects {
+                returned,
+                memory,
+                written,
+            };
+            Ok(TypedScalarEffectObservation::Returned {
+                machine,
+                prehir,
+                hir,
+            })
+        }
+        TypedCallOutcome::Returned(None) => anyhow::bail!("typed memory machine returned no value"),
+        TypedCallOutcome::Other(outcome) => Ok(TypedScalarEffectObservation::NonReturning(outcome)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_footprint_detects_same_value_store_and_refuses_outside_writes() {
+        let image = [(0x10, 0), (0x11, 2)];
+        let mut run = eval::Run {
+            ret: Some(0),
+            ..Default::default()
+        };
+        let no_write = tree_effects(&run, AbiType::F32, &image).unwrap();
+        run.writes.insert(0x10, 0);
+        let wrote = tree_effects(&run, AbiType::F32, &image).unwrap();
+        assert_eq!(no_write.memory, wrote.memory);
+        assert_ne!(no_write, wrote);
+        run.writes.insert(0x12, 0);
+        assert!(tree_effects(&run, AbiType::F32, &image).is_err());
+        assert_eq!(
+            observed_addresses(&[0x10..0x12, 0x11..0x13]).unwrap(),
+            BTreeSet::from([0x10, 0x11, 0x12])
+        );
+        assert!(observed_addresses(&[0..(MAX_OBSERVED_BYTES as u64 + 1)]).is_err());
+    }
 
     #[test]
     fn supplied_carrier_is_not_inferred_from_the_tree_under_test() {
