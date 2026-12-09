@@ -507,7 +507,18 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let name = self.ssa_emitted_definition(pcode_idx, def_idx)?;
-        Some(PreHirExpr::Var(name))
+        // A later write of the same storage that shares the binding (one
+        // variable carried through the block) would overwrite the value
+        // before the dispatch reads it.
+        let block = &self.pcode.blocks[pcode_idx];
+        let shared = (def_idx + 1..block.ops.len()).any(|later| {
+            block.ops[later]
+                .output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+                && self.ssa_emitted_definition(pcode_idx, later).as_ref() == Some(&name)
+        });
+        (!shared).then_some(PreHirExpr::Var(name))
     }
 
     fn rebuild_dispatch_expr(
