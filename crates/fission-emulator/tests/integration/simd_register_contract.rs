@@ -1096,3 +1096,48 @@ fn vex_packed_fp_refuses_unmodeled_trap_without_register_write() {
     assert_eq!(read_reg(&mut emu, "zmm0", 64), vec![0x5a; 64]);
     assert_eq!(emu.read_register_u64("MXCSR").unwrap(), 0x1d80);
 }
+
+
+#[test]
+fn avx512_rotate_and_ternary_logic_follow_lane_counts_and_masks() {
+    let dwords = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+
+    // vprolvd zmm0{k1}{z},zmm1,zmm2
+    let mut emu = x64_machine(&[0x62, 0xf2, 0x75, 0xc9, 0x15, 0xc2], 1);
+    write_reg(&mut emu, "zmm0", &[0x5a; 64]);
+    write_reg(&mut emu, "zmm1", &dwords(&[0x80000001; 16]));
+    write_reg(
+        &mut emu,
+        "zmm2",
+        &dwords(&[0, 1, 31, 32, 33, u32::MAX, 2, 30].repeat(2)),
+    );
+    emu.write_register_u64("K1", 0x5555).unwrap();
+    emu.run().unwrap();
+    assert_eq!(
+        read_reg(&mut emu, "zmm0", 64),
+        dwords(&[0x80000001, 0, 0xc0000000, 0, 3, 0, 6, 0].repeat(2))
+    );
+
+    // vprorq xmm0,xmm1,65: counts wrap modulo 64 and upper bits zero.
+    let mut emu = x64_machine(&[0x62, 0xf1, 0xfd, 0x08, 0x72, 0xc1, 0x41], 1);
+    write_reg(&mut emu, "zmm0", &[0x5a; 64]);
+    write_reg(&mut emu, "xmm1", &qwords(&[0x8000000000000001, 1]));
+    emu.run().unwrap();
+    assert_eq!(
+        read_reg(&mut emu, "zmm0", 64),
+        qwords(&[0xc000000000000000, 0x8000000000000000, 0, 0, 0, 0, 0, 0])
+    );
+
+    // vpternlogd zmm0{k1},zmm1,zmm2,0xca: old destination is input A.
+    let mut emu = x64_machine(&[0x62, 0xf3, 0x75, 0x49, 0x25, 0xc2, 0xca], 1);
+    write_reg(&mut emu, "zmm0", &[0xf0; 64]);
+    write_reg(&mut emu, "zmm1", &[0xcc; 64]);
+    write_reg(&mut emu, "zmm2", &[0xaa; 64]);
+    emu.write_register_u64("K1", 0x5555).unwrap();
+    emu.run().unwrap();
+    assert_eq!(
+        read_reg(&mut emu, "zmm0", 64),
+        dwords(&[0xcacacaca, 0xf0f0f0f0].repeat(8))
+    );
+}

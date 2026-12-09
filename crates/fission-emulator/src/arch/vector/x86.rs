@@ -11,7 +11,9 @@ pub(super) fn opmask_name(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn wide_integer_shape(name: &str) -> Option<(&'static str, &'static [usize])> {
-    wide_integer::descriptor(name).map(|(name, widths, _)| (name, widths))
+    wide_integer::descriptor(name)
+        .map(|(name, widths, _)| (name, widths))
+        .or_else(|| wide_integer::ternary_shape(name))
 }
 
 pub(super) use packed_fp::answer as answer_packed_fp;
@@ -36,7 +38,7 @@ const X86_QNAN32: u32 = 0xFFC0_0000;
 const X86_QNAN64: u64 = 0xFFF8_0000_0000_0000;
 
 pub(super) fn is_known(name: &str) -> bool {
-    wide_integer::descriptor(name).is_some()
+    wide_integer_shape(name).is_some()
         || opmask::descriptor(name).is_some()
         || packed_fp::shape(name).is_some()
         || matches!(
@@ -147,6 +149,25 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
         return opmask::evaluate(name, &a, &b, imm).is_some_and(|mask| {
             write_sse_result(emu, out, &mask.to_le_bytes(), UpperBitsPolicy::PreserveUpper)
         });
+    }
+    if let Some((_, widths)) = wide_integer::ternary_shape(name) {
+        if !widths.contains(&(out.size as usize))
+            || op.inputs.len() != 5
+            || op.inputs[1..4].iter().any(|input| input.size != out.size)
+            || op.inputs[4].size != 1
+        {
+            return false;
+        }
+        let (Ok(a), Ok(b), Ok(c), Some(imm)) = (
+            read_bytes(emu, op, 1),
+            read_bytes(emu, op, 2),
+            read_bytes(emu, op, 3),
+            read_const_u64(op, 4).and_then(|v| u8::try_from(v).ok()),
+        ) else {
+            return false;
+        };
+        return wide_integer::ternary_logic(name, &a, &b, &c, imm)
+            .is_some_and(|r| write_sse_result(emu, out, &r, UpperBitsPolicy::PreserveUpper));
     }
     if let Some((_, widths, operands)) = wide_integer::descriptor(name) {
         use wide_integer::Operands;
