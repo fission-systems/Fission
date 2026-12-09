@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -335,6 +336,17 @@ class CommentOnlyTests(unittest.TestCase):
         self.assertTrue(fmd.is_comment_only(marked))
         self.assertNotIn("comment-only", fmd.prompt(plain))
         self.assertIn("comment-only", fmd.prompt(marked))
+
+
+class WorkflowLabelTests(unittest.TestCase):
+    def test_the_labels_the_workflow_creates_match_labels_json(self):
+        root = Path(__file__).resolve().parents[2]
+        canonical = {label["name"]: label for label in json.loads((root / ".github/labels.json").read_text())}
+        workflow = (root / ".github/workflows/free-model-draft.yml").read_text()
+        created = re.findall(r'gh label create (\S+) [^\n]*--color (\w+) --force \\\n\s*--description "([^"]+)"', workflow)
+        self.assertEqual(sorted(name for name, _, _ in created), ["agent:blocked", "agent:deferred"])
+        for name, color, description in created:
+            self.assertEqual((color, description), (canonical[name]["color"], canonical[name]["description"]), name)
 
 
 class CommentOnlyCheckCommandTests(unittest.TestCase):
