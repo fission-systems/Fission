@@ -484,14 +484,9 @@ impl<'a> PreviewBuilder<'a> {
         visiting: &mut HashSet<VarnodeKey>,
         depth: usize,
     ) -> Option<PreHirExpr> {
-        if let Some(rebuilt) = self.rebuild_dispatch_expr(
-            pcode_idx,
-            use_idx,
-            vn,
-            entry_constants,
-            visiting,
-            depth,
-        ) {
+        if let Some(rebuilt) =
+            self.rebuild_dispatch_expr(pcode_idx, use_idx, vn, entry_constants, visiting, depth)
+        {
             return Some(rebuilt);
         }
         if vn.is_constant {
