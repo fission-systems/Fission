@@ -121,6 +121,38 @@ class VerifyGateTests(unittest.TestCase):
         status, out = ws.check()
         self.assertEqual(status, 0, out)
 
+    def test_duplicate_record_cannot_hide_divergence(self):
+        ws = Workspace(self)
+        ws.results(BIN, [record("0x401000", ground_truth="diverged"), record("0x401000")])
+        ws.results(OTHER, [record("0x401000")])
+        status, out = ws.check()
+        self.assertEqual(status, 1, out)
+        self.assertIn("duplicate verify record", out)
+        self.assertIn("new divergence", out)
+
+    def test_invalid_records_fail_closed(self):
+        for invalid in ([], {"address": "0x401000"},
+                        {"address": "0x401000", "concrete": {"category": "typo"}},
+                        {"address": "0x401000", "concrete": None}):
+            with self.subTest(invalid=invalid):
+                ws = Workspace(self)
+                ws.results(BIN, [invalid])
+                ws.results(OTHER, [record("0x401000")])
+                self.assertEqual(ws.check()[0], 1)
+
+    def test_coverage_gate_rejects_lost_equivalence(self):
+        ws = Workspace(self)
+        ws.results(BIN, [record("0x401000"), record("0x401100")])
+        base = ws.out
+        ws.out = ws.root / "head"
+        ws.out.mkdir()
+        ws.results(BIN, [record("0x401000", concrete="unsupported")])
+        args = ["delta", "--base", str(base), "--head", str(ws.out), "--require-coverage"]
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}):
+            self.assertEqual(vg.main(args), 1)
+            ws.results(BIN, [record("0x401000"), record("0x401100")])
+            self.assertEqual(vg.main(args), 0)
+
     def test_a_crashed_or_missing_fixture_fails(self):
         ws = Workspace(self)
         ws.results(BIN, [record("0x401000")], exit_code=101)
