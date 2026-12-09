@@ -5504,6 +5504,115 @@ mod global_decl_tests {
         );
     }
 
+    /// Two pointers to a 16-byte object each recovered no members; the body
+    /// reads `count` through one and `flags` through the other, both at
+    /// offset 0. `params_swapped` reverses the parameter order and
+    /// `reads_swapped` the order of the two reads.
+    fn fieldless_conflicting_reads_function(
+        params_swapped: bool,
+        reads_swapped: bool,
+    ) -> HirFunction {
+        let mut names = vec!["p", "q"];
+        if params_swapped {
+            names.reverse();
+        }
+        let read = |param: &str| {
+            let field = if param == "p" { "count" } else { "flags" };
+            HirExpr::Cast {
+                ty: uint_ty(32),
+                expr: Box::new(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Var(param.to_string())),
+                    field_name: field.to_string(),
+                    offset: 0,
+                    ty: uint_ty(32),
+                }),
+            }
+        };
+        let (first, second) = if reads_swapped {
+            ("q", "p")
+        } else {
+            ("p", "q")
+        };
+        HirFunction {
+            name: "read_two_fieldless".to_string(),
+            params: names
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    aggregate_test_binding(
+                        name,
+                        NirType::Ptr(Box::new(fieldless_aggregate(16))),
+                        NirBindingOrigin::ParamIndex(index),
+                    )
+                })
+                .collect(),
+            return_type: uint_ty(32),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: super::super::HirBinaryOp::Add,
+                    lhs: Box::new(read(first)),
+                    rhs: Box::new(read(second)),
+                    ty: uint_ty(32),
+                }),
+                Default::default(),
+            )],
+            ..HirFunction::default()
+        }
+    }
+
+    /// #1502 (remaining item 1): references that recovered no members shared
+    /// one shape per size, and a member read through one took the offset for
+    /// the whole shape: the first read in statement order won and the other
+    /// member was read but never declared. Each reference is the layout its
+    /// own reads say; both members are declared, and the output does not
+    /// depend on the order of the parameters or of the reads.
+    #[test]
+    fn fieldless_references_reading_different_members_keep_them_in_any_order() {
+        let mut shapes = BTreeSet::new();
+        for params_swapped in [false, true] {
+            for reads_swapped in [false, true] {
+                let rendered = render_hir_function_with_global_decls(
+                    &fieldless_conflicting_reads_function(params_swapped, reads_swapped),
+                    &preview_options_with_global("unused"),
+                );
+                let define = |tag: &str| {
+                    let start = rendered
+                        .find(&format!("{tag} {{"))
+                        .unwrap_or_else(|| panic!("no definition of {tag}: {rendered}"));
+                    rendered[start..].split("};").next().unwrap().to_string()
+                };
+                // The type each parameter is declared with declares the member
+                // its body reads.
+                let mut placed = Vec::new();
+                for (param, member) in [("p", "count"), ("q", "flags")] {
+                    let tag = ["struct s16_variant_2", "struct s16"]
+                        .into_iter()
+                        .find(|tag| rendered.contains(&format!("{tag} * {param}")))
+                        .unwrap_or_else(|| panic!("no declaration of {param}: {rendered}"));
+                    assert!(
+                        define(tag).contains(&format!("uint {member};")),
+                        "{param}->{member} is read but {tag} does not declare it:\n{rendered}"
+                    );
+                    placed.push(format!("{param}: {tag}"));
+                }
+                assert!(!rendered.contains("undefined16"), "{rendered}");
+                if let Some(result) =
+                    c11_diagnostics("fieldless_reads", &format!("{C_PRELUDE}{rendered}\n"))
+                {
+                    assert!(result.is_ok(), "{}\n{rendered}", result.unwrap_err());
+                }
+                // Which parameter gets which type is a function of the
+                // members, not of the order.
+                let end = rendered.find("read_two_fieldless").unwrap();
+                let mut lines: Vec<String> = rendered[..end].lines().map(str::to_string).collect();
+                lines.sort();
+                lines.extend(placed);
+                shapes.insert(lines);
+            }
+        }
+        assert_eq!(shapes.len(), 1, "{shapes:#?}");
+    }
+
     /// Layouts that never disagree stay one definition, spelled as before.
     #[test]
     fn compatible_same_size_layouts_still_merge_into_one_struct() {
