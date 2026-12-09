@@ -87,11 +87,20 @@ pub fn load_msvc_signatures(signatures: &mut Vec<FunctionSignature>) {
     let Some(source) = ResourceProvider::global().pattern_file(&pattern_file) else {
         return;
     };
-    let crt_json = source
-        .read_to_string()
-        .unwrap_or_else(|e| panic!("Failed to read {}: {e}", source.describe()));
-    let crt_items: Vec<JsonCrtSignature> = serde_json::from_str(&crt_json)
-        .unwrap_or_else(|e| panic!("Failed to parse {}: {e}", source.describe()));
+    let crt_json = match source.read_to_string() {
+        Ok(json) => json,
+        Err(e) => {
+            tracing::warn!("Failed to read {}: {e}", source.describe());
+            return;
+        }
+    };
+    let crt_items: Vec<JsonCrtSignature> = match serde_json::from_str(&crt_json) {
+        Ok(items) => items,
+        Err(e) => {
+            tracing::warn!("Failed to parse {}: {e}", source.describe());
+            return;
+        }
+    };
     for item in crt_items {
         let pattern = match try_crt_pattern_to_vec(&item.pattern, &item.mask) {
             Ok(p) => p,
