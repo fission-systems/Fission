@@ -2715,3 +2715,71 @@ fn typed_scalar_effects_detect_missing_read_with_same_return_and_memory() {
         .is_err()
     );
 }
+
+#[test]
+fn typed_vector_tree_observes_full_machine_return_and_detects_wrong_lanes() {
+    use fission_dir::vector_tree::observe_integer_vector_return;
+    use fission_dir::vector_value::VectorValue;
+    use fission_midend_core::vector::{LaneType, VectorType};
+    use fission_midend_prehir::ir::hir_stmts_to_prehir_stmts;
+
+    // vpxor ymm0, ymm0, ymm1; ret
+    let elf = build_x86_64_elf("typed_vector_tree", &[0xc5, 0xfd, 0xef, 0xc1, 0xc3]);
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let shape = VectorType::new(LaneType::I8, 32).unwrap();
+    let ty = NirType::Vector(shape);
+    let mut hir = make_hir(
+        "xor_vector",
+        vec![binding("a", ty.clone()), binding("b", ty.clone())],
+        vec![],
+        ty.clone(),
+        vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Xor,
+                lhs: Box::new(HirExpr::Var("a".into())),
+                rhs: Box::new(HirExpr::Var("b".into())),
+                ty: ty.clone(),
+            }),
+            Default::default(),
+        )],
+    );
+    hir.is_64bit = true;
+    let pre = PreHirFunction {
+        params: hir.params.iter().map(to_prehir_binding).collect(),
+        body: hir_stmts_to_prehir_stmts(hir.body.clone()),
+        return_type: ty,
+        is_64bit: true,
+        ..Default::default()
+    };
+    let args = [
+        VectorValue::new(shape, (0..32u8).collect()).unwrap(),
+        VectorValue::new(shape, (0..32u8).map(|i| i.wrapping_mul(7) | 0x80).collect()).unwrap(),
+    ];
+    let matched =
+        observe_integer_vector_return(&mut harness, TEST_CODE_VADDR, &pre, &hir, &args, shape)
+            .unwrap();
+    assert!(matched.return_agrees(), "{matched:?}");
+
+    if let HirStmt::Return(Some(HirExpr::Binary { op, .. }), _) = &mut hir.body[0] {
+        *op = HirBinaryOp::Or;
+    } else {
+        unreachable!();
+    }
+    let wrong =
+        observe_integer_vector_return(&mut harness, TEST_CODE_VADDR, &pre, &hir, &args, shape)
+            .unwrap();
+    assert!(!wrong.return_agrees(), "{wrong:?}");
+
+    let wrong_shape = VectorType::new(LaneType::I16, 16).unwrap();
+    assert!(
+        observe_integer_vector_return(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &pre,
+            &hir,
+            &args,
+            wrong_shape
+        )
+        .is_err()
+    );
+}
