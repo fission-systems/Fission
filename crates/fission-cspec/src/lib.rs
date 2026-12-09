@@ -47,10 +47,12 @@ pub use register_model::{
     register_namer_for_abi, register_namer_from_options,
 };
 mod entry_arity;
+mod entry_fp;
 pub use entry_arity::{
     ArgumentTransfer, EntryRegisterParamUse, ForwardedArgumentSlots,
     infer_entry_register_param_arity, infer_entry_register_param_use,
 };
+pub use entry_fp::{EntryFpEvidence, EntryFpRead, infer_entry_fp_reads};
 mod stack_frame;
 pub use stack_frame::{call_stack_alignment, summarize_callee_stack_frame};
 mod slaspec_cache;
