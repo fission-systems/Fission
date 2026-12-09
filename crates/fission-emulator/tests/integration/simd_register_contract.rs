@@ -827,3 +827,32 @@ fn aapcs64_hva_spill_is_whole_aggregate_and_leaves_no_vector_slots() {
     emu.write_typed_byte_return(&hva).unwrap();
     assert_eq!(emu.read_typed_byte_return(ty).unwrap(), hva);
 }
+
+#[test]
+fn sysv_x87_extended_argument_and_return_preserve_ten_payload_bytes() {
+    use fission_emulator::arch::{
+        SysV64Cc, Win64Cc,
+        typed_abi::{AbiBytes, AbiType},
+    };
+    // fld tbyte ptr [rsp+8]; ret
+    let mut emu = x64_machine(&[0xdb, 0x6c, 0x24, 0x08, 0xc3], 16);
+    emu.arch.cc = Box::new(SysV64Cc);
+    let ty = AbiType::X87Extended;
+    let sp = ((emu.read_register_u64("rsp").unwrap() - 64) & !15) + 8;
+    emu.write_register_u64("rsp", sp).unwrap();
+    let input = AbiBytes::new(ty, vec![1, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]).unwrap();
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, sp + 18, &[0xa5; 6]).unwrap();
+    emu.set_typed_byte_call_frame(std::slice::from_ref(&input), 0)
+        .unwrap();
+    assert_eq!(emu.state.read_space(ram, sp + 18, 6).unwrap(), [0xa5; 6]);
+    assert_eq!(emu.read_typed_byte_args(&[ty]).unwrap(), [input.clone()]);
+    assert!(emu.read_typed_return(ty).is_err());
+    assert!(matches!(
+        emu.run_until_pc(0).unwrap(),
+        fission_emulator::RunOutcome::Returned
+    ));
+    assert_eq!(emu.read_typed_byte_return(ty).unwrap(), input);
+    emu.arch.cc = Box::new(Win64Cc);
+    assert!(emu.typed_byte_call_layout(&[ty]).is_err());
+}
