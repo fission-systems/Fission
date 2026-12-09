@@ -1,6 +1,7 @@
-//! Lower-layer IR and midend substrate crates (`fission-pcode-ir`,
-//! `fission-midend-core`, `fission-cspec`) must remain independent of higher
+//! Lower-layer midend substrate crates (`fission-midend-core`,
+//! `fission-cspec`) must remain independent of higher
 //! decompiler, analysis, runtime, and CLI layers (ADR 0012 / #2193).
+//! The `fission-pcode-ir` leaf rule is covered elsewhere.
 //!
 //! Read directly from workspace `Cargo.toml` manifests (normal, build, and
 //! target dependencies; dev-dependencies excluded) so the check is a pure
@@ -10,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Lower-layer substrate crates whose dependency cones must stay small.
-const SUBSTRATE_CRATES: &[&str] = &["fission-cspec", "fission-midend-core", "fission-pcode-ir"];
+const SUBSTRATE_CRATES: &[&str] = &["fission-cspec", "fission-midend-core"];
 
 /// Higher-layer crates that substrate crates must never reach.
 const FORBIDDEN_HIGHER_LAYERS: &[&str] = &[
@@ -43,7 +44,9 @@ fn path_dependencies(manifest: &str) -> BTreeSet<String> {
             let table = line.trim_matches(|c| c == '[' || c == ']');
             in_deps = table == "dependencies"
                 || table == "build-dependencies"
-                || (table.starts_with("target.") && table.ends_with(".dependencies"));
+                || (table.starts_with("target.")
+                    && (table.ends_with(".dependencies")
+                        || table.ends_with(".build-dependencies")));
             continue;
         }
         if in_deps
@@ -100,4 +103,24 @@ fn substrate_crates_do_not_reach_higher_layers() {
             "{crate_name} must not reach higher-layer crates: {forbidden:?}"
         );
     }
+}
+
+#[test]
+fn manifest_parser_reads_target_build_dependencies_and_skips_dev() {
+    let manifest = r#"
+[dependencies]
+a = { path = "../a" }
+[target.'cfg(unix)'.dependencies]
+b = { path = "../b" }
+[target.'cfg(unix)'.build-dependencies]
+c = { path = "../c" }
+[build-dependencies]
+d = { path = "../d" }
+[dev-dependencies]
+e = { path = "../e" }
+[target.'cfg(unix)'.dev-dependencies]
+f = { path = "../f" }
+"#;
+    let deps: Vec<_> = path_dependencies(manifest).into_iter().collect();
+    assert_eq!(deps, ["a", "b", "c", "d"]);
 }
