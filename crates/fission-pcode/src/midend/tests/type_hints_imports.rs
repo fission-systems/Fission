@@ -6048,3 +6048,213 @@ fn x86_32_long_chain_without_the_stack_pointer_is_a_held_argument() {
         "a value read from no esp is no argument:\n{rendered}"
     );
 }
+
+fn zz3_ins(address: u64, ops: Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)>) -> Vec<PcodeOp> {
+    ops.into_iter()
+        .map(|(opcode, output, inputs)| PcodeOp {
+            seq_num: 0,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        })
+        .collect()
+}
+
+fn zz3_entry(tail: Vec<PcodeOp>) -> Vec<PcodeOp> {
+    let (eax, ecx, edx, ebx, esp, ebp, esi) = (
+        reg(0x0, 4),
+        reg(0x4, 4),
+        reg(0x8, 4),
+        reg(0xc, 4),
+        reg(0x10, 4),
+        reg(0x14, 4),
+        reg(0x18, 4),
+    );
+    let push = |a: u64, v: Varnode, t: u64| {
+        zz3_ins(
+            a,
+            vec![
+                (PcodeOpcode::Copy, Some(uniq(t, 4)), vec![v]),
+                (
+                    PcodeOpcode::IntSub,
+                    Some(reg(0x10, 4)),
+                    vec![reg(0x10, 4), cst(4, 4)],
+                ),
+                (
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 4), reg(0x10, 4), uniq(t, 4)],
+                ),
+            ],
+        )
+    };
+    let mut v = vec![
+        push(0x401000, ebp.clone(), 0x41500),
+        zz3_ins(
+            0x401001,
+            vec![(PcodeOpcode::Copy, Some(ebp.clone()), vec![esp.clone()])],
+        ),
+        zz3_ins(
+            0x401003,
+            vec![(
+                PcodeOpcode::IntSub,
+                Some(esp.clone()),
+                vec![esp.clone(), cst(0x80, 4)],
+            )],
+        ),
+        zz3_ins(
+            0x401009,
+            vec![(PcodeOpcode::Copy, Some(eax.clone()), vec![ebx])],
+        ),
+        push(0x40100b, eax, 0x41600),
+        zz3_ins(
+            0x40100c,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x7600, 4)),
+                    vec![cst(8, 4), esp.clone()],
+                ),
+                (
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 4), uniq(0x7600, 4), ecx],
+                ),
+            ],
+        ),
+        zz3_ins(
+            0x401010,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x6600, 4)),
+                    vec![ebp.clone(), cst(-0x1c, 4)],
+                ),
+                (
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 4), uniq(0x6600, 4), esp.clone()],
+                ),
+            ],
+        ),
+        zz3_ins(
+            0x401013,
+            vec![(
+                PcodeOpcode::IntSub,
+                Some(esp.clone()),
+                vec![esp.clone(), edx],
+            )],
+        ),
+        zz3_ins(
+            0x401015,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x6600, 4)),
+                    vec![ebp, cst(-0x1c, 4)],
+                ),
+                (
+                    PcodeOpcode::Load,
+                    Some(uniq(0x17300, 4)),
+                    vec![cst(3, 4), uniq(0x6600, 4)],
+                ),
+                (PcodeOpcode::Copy, Some(esp.clone()), vec![uniq(0x17300, 4)]),
+            ],
+        ),
+        zz3_ins(
+            0x401018,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x7600, 4)),
+                    vec![cst(8, 4), esp],
+                ),
+                (
+                    PcodeOpcode::Load,
+                    Some(uniq(0x17300, 4)),
+                    vec![cst(3, 4), uniq(0x7600, 4)],
+                ),
+                (PcodeOpcode::Copy, Some(esi.clone()), vec![uniq(0x17300, 4)]),
+            ],
+        ),
+        zz3_ins(
+            0x40101c,
+            vec![(
+                PcodeOpcode::Store,
+                None,
+                vec![cst(3, 4), cst(0x404000, 4), esi],
+            )],
+        ),
+    ];
+    v.push(tail);
+    v.into_iter().flatten().collect()
+}
+
+fn zz3_func(blocks: Vec<(u64, Vec<PcodeOp>, Vec<u32>)>) -> PcodeFunction {
+    let mut seq = 0;
+    PcodeFunction {
+        blocks: blocks
+            .into_iter()
+            .enumerate()
+            .map(|(i, (start_address, mut ops, successors))| {
+                for op in ops.iter_mut() {
+                    op.seq_num = seq;
+                    seq += 1;
+                }
+                PcodeBasicBlock {
+                    index: i as u32,
+                    start_address,
+                    successors,
+                    ops,
+                }
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn zz3_dump_entry_loss() {
+    let esp = reg(0x10, 4);
+    let ret = zz3_ins(
+        0x401022,
+        vec![
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x7f000, 4)),
+                vec![cst(3, 4), esp.clone()],
+            ),
+            (PcodeOpcode::IntAdd, Some(esp.clone()), vec![esp, cst(4, 4)]),
+            (PcodeOpcode::Return, None, vec![uniq(0x7f000, 4)]),
+        ],
+    );
+    let one = zz3_func(vec![(0x401000, zz3_entry(ret), vec![])]);
+    let entry = zz3_entry(zz3_ins(
+        0x401022,
+        vec![(PcodeOpcode::Branch, None, vec![cst(0x401030, 4)])],
+    ));
+    let mut tail = zz3_ins(
+        0x401030,
+        vec![(
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 4), cst(0x404004, 4), reg(0xc, 4)],
+        )],
+    );
+    tail.extend(zz3_ins(
+        0x401036,
+        vec![
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x7700, 4)),
+                vec![cst(3, 4), cst(0x405000, 4)],
+            ),
+            (PcodeOpcode::BranchInd, None, vec![uniq(0x7700, 4)]),
+        ],
+    ));
+    let two = zz3_func(vec![(0x401000, entry, vec![1]), (0x401030, tail, vec![])]);
+    let a = render_x86_32_import_caller(&one, &PreviewTypeContext::default());
+    let b = render_x86_32_import_caller(&two, &PreviewTypeContext::default());
+    panic!("DUMP-BEGIN\n== one block\n{a}\n== tail jump\n{b}\nDUMP-END");
+}
