@@ -982,6 +982,22 @@ impl<'a> PreviewBuilder<'a> {
         self.trace_materialize_owner_repartition_summary();
 
         if preview_builder_diag_enabled() {
+            // Entry FP evidence is not yet a source-level prototype. Report
+            // the carrier/lane facts without manufacturing scalar/vector types
+            // or a source order for independent register-bank ABIs.
+            if !self.suppress_entry_register_params {
+                let evidence = crate::midend::cspec::infer_entry_fp_reads(
+                    self.pcode,
+                    self.register_namer(),
+                    self.options.is_big_endian,
+                );
+                if !evidence.reads.is_empty() {
+                    eprintln!(
+                        "[DIAG] entry_fp_reads fn={name} addr=0x{address:x} positional_slots={} reads={:?}",
+                        evidence.positional_slots, evidence.reads
+                    );
+                }
+            }
             let violations = self.scan_cover_violations();
             if !violations.is_empty() {
                 eprintln!(

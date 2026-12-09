@@ -6,7 +6,7 @@
 //! does not prove the original argument was a scalar rather than a vector.
 
 use crate::{CallingConvention, RegisterNamer};
-use fission_pcode_ir::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOpcode, Varnode};
+use fission_pcode_ir::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use fission_pcode_ir::space::{is_register_space_id, is_unique_space_id};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -70,6 +70,46 @@ fn bytes(vn: &Varnode) -> Option<(bool, std::ops::Range<u64>)> {
     ))
 }
 
+/// Snapshot byte origins before any destination write, including when a
+/// register alias overlaps the source. Unknown bytes are preserved as holes.
+fn source_bytes(state: &State, vn: &Varnode) -> Vec<Option<Origin>> {
+    if let Some((register, range)) = bytes(vn) {
+        range
+            .map(|address| state.get(&(register, address)).copied())
+            .collect()
+    } else {
+        vec![None; vn.size as usize]
+    }
+}
+
+/// Little-endian bit-preserving operations only. Width checks bound both
+/// allocation and provenance; an invalid or unfamiliar shape kills the output.
+fn preserved_bytes(state: &State, op: &PcodeOp) -> Option<Vec<Option<Origin>>> {
+    let output = op.output.as_ref()?;
+    if !(1..=64).contains(&output.size)
+        || op.inputs.iter().any(|v| !(1..=64).contains(&v.size))
+    {
+        return None;
+    }
+    match (op.opcode, op.inputs.as_slice()) {
+        (PcodeOpcode::Copy, [source]) if output.size == source.size => {
+            Some(source_bytes(state, source))
+        }
+        (PcodeOpcode::SubPiece, [source, offset]) if offset.is_constant => {
+            let start = usize::try_from(offset.constant_val).ok()?;
+            let end = start.checked_add(output.size as usize)?;
+            let source = source_bytes(state, source);
+            Some(source.get(start..end)?.to_vec())
+        }
+        (PcodeOpcode::Piece, [high, low]) if high.size + low.size == output.size => {
+            let mut result = source_bytes(state, low);
+            result.extend(source_bytes(state, high));
+            Some(result)
+        }
+        _ => None,
+    }
+}
+
 fn transfer(block: &PcodeBasicBlock, mut state: State, reads: &mut BTreeSet<EntryFpRead>) -> State {
     let mut last_address = None;
     for (index, op) in block.ops.iter().enumerate() {
@@ -124,25 +164,7 @@ fn transfer(block: &PcodeBasicBlock, mut state: State, reads: &mut BTreeSet<Entr
             }
         }
         if let Some((register, range)) = op.output.as_ref().and_then(bytes) {
-            // Snapshot the source before killing an overlapping destination.
-            // Only exact COPY preserves identities; arithmetic, loads, etc.
-            // cannot be assumed to preserve an incoming value.
-            let copied = if op.opcode == PcodeOpcode::Copy
-                && op.inputs.len() == 1
-                && op
-                    .output
-                    .as_ref()
-                    .is_some_and(|o| o.size == op.inputs[0].size)
-                && op.inputs[0].size <= 64
-            {
-                bytes(&op.inputs[0]).map(|(r, source)| {
-                    source
-                        .map(|address| state.get(&(r, address)).copied())
-                        .collect::<Vec<_>>()
-                })
-            } else {
-                None
-            };
+            let copied = preserved_bytes(&state, op);
             state.retain(|&(r, address), _| r != register || !range.contains(&address));
             if let Some(copied) = copied {
                 for (addr, origin) in range.zip(copied) {
@@ -159,9 +181,9 @@ fn transfer(block: &PcodeBasicBlock, mut state: State, reads: &mut BTreeSet<Entr
 
 /// Must-provenance FP-lane reads over the explicitly supplied function CFG.
 /// At a join, a byte is live only when every reachable incoming edge carries
-/// the same entry byte. Only equal-width COPY is propagated. Unreachable
-/// blocks, call clobbers, memory spills, unresolved micro-CFGs and implicit
-/// fallthroughs are not guessed. Positive evidence is not a full prototype:
+/// the same entry byte. Equal-width COPY and bounded little-endian
+/// PIECE/SUBPIECE are propagated. Unreachable blocks, call clobbers, memory
+/// spills, unresolved micro-CFGs and implicit fallthroughs are not guessed. Positive evidence is not a full prototype:
 /// scalar vs vector, source argument order and return types remain unknown.
 pub fn infer_entry_fp_reads(
     pcode: &PcodeFunction,
@@ -243,7 +265,6 @@ pub fn infer_entry_fp_reads(
 mod tests {
     use super::*;
     use crate::{NirRenderOptions, test_maps::sync_preview_cspec};
-    use fission_pcode_ir::pcode::{PcodeBasicBlock, PcodeOp};
     use fission_pcode_ir::space::REGISTER_SPACE_ID;
 
     fn namer(abi: CallingConvention) -> RegisterNamer {
@@ -339,6 +360,54 @@ mod tests {
                 vec![Varnode::constant(0, 4)],
             ),
         ];
+        assert!(infer_entry_fp_reads(&f, &namer, false).reads.is_empty());
+    }
+
+    #[test]
+    fn split_and_join_preserve_only_the_original_contiguous_bytes() {
+        let namer = namer(CallingConvention::SystemVAmd64);
+        let a = namer.float_param_offsets[0];
+        let b = namer.float_param_offsets[1];
+        let tmp = a + 0x10000;
+        let mut f = function(vec![
+            op(
+                PcodeOpcode::SubPiece,
+                Some(reg(tmp, 4)),
+                vec![reg(a, 16), Varnode::constant(4, 4)],
+            ),
+            op(
+                PcodeOpcode::SubPiece,
+                Some(reg(tmp + 4, 4)),
+                vec![reg(a, 16), Varnode::constant(0, 4)],
+            ),
+            // PIECE's first operand is the high half, second the low half.
+            op(
+                PcodeOpcode::Piece,
+                Some(reg(tmp, 8)),
+                vec![reg(tmp, 4), reg(tmp + 4, 4)],
+            ),
+            op(
+                PcodeOpcode::FloatNeg,
+                Some(reg(tmp + 16, 8)),
+                vec![reg(tmp, 8)],
+            ),
+        ]);
+        assert_eq!(
+            infer_entry_fp_reads(&f, &namer, false).reads,
+            [EntryFpRead {
+                bank_index: 0,
+                lane_byte_offset: 0,
+                bytes: 8
+            }]
+        );
+        // Combining bytes from different carriers must not manufacture an FP lane.
+        f.blocks[0].ops[1].inputs[0] = reg(b, 16);
+        assert!(infer_entry_fp_reads(&f, &namer, false).reads.is_empty());
+        f.blocks[0].ops[1].inputs[0] = reg(a, 16);
+        // Out-of-range and nonconstant offsets kill the derived provenance.
+        f.blocks[0].ops[0].inputs[1] = Varnode::constant(16, 4);
+        assert!(infer_entry_fp_reads(&f, &namer, false).reads.is_empty());
+        f.blocks[0].ops[0].inputs[1] = reg(b, 4);
         assert!(infer_entry_fp_reads(&f, &namer, false).reads.is_empty());
     }
 
