@@ -3,8 +3,8 @@ use super::*;
 use crate::midend::builder::entry_analysis::{
     stack_pointer_constant_adjustment, x86_caller_cleanup_after,
 };
-use crate::midend::builder::memory::signed_const_displacement;
 use fission_midend_core::ir::sanitize_c_identifier;
+use fission_pcode_ir::block_cfg::signed_const_displacement;
 
 mod unwalked;
 
@@ -16,12 +16,12 @@ fn resolve_add_op_stack_address(
         return None;
     }
     if let Some((base, offset)) = builder.resolve_stack_address(&add.inputs[0]) {
-        return crate::midend::cfg::const_offset(&add.inputs[1])
-            .map(|delta| (base, offset + delta));
+        return signed_const_displacement(&add.inputs[1])
+            .and_then(|delta| offset.checked_add(delta).map(|sum| (base, sum)));
     }
     if let Some((base, offset)) = builder.resolve_stack_address(&add.inputs[1]) {
-        return crate::midend::cfg::const_offset(&add.inputs[0])
-            .map(|delta| (base, offset + delta));
+        return signed_const_displacement(&add.inputs[0])
+            .and_then(|delta| offset.checked_add(delta).map(|sum| (base, sum)));
     }
     None
 }
@@ -4511,6 +4511,44 @@ fn writes_merge_at_call(reaching_writes: usize, path_values: &[PreHirExpr]) -> b
 #[cfg(test)]
 mod writes_merge_tests {
     use super::*;
+
+    #[test]
+    fn add_op_stack_address_sign_extends_width_four_displacement() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let mut options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            calling_convention: CallingConvention::X86_32,
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let esp = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x10,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let (base, offset) = builder.resolve_stack_address(&esp).expect("stack register");
+        let mut add = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntAdd,
+            address: 0x1000,
+            output: None,
+            inputs: vec![esp, Varnode::constant(0xffff_fbd4, 4)],
+            asm_mnemonic: None,
+        };
+        assert_eq!(
+            resolve_add_op_stack_address(&builder, &add),
+            Some((base, offset - 0x42c))
+        );
+        add.inputs.swap(0, 1);
+        assert_eq!(
+            resolve_add_op_stack_address(&builder, &add),
+            Some((base, offset - 0x42c))
+        );
+    }
 
     fn u64_ty() -> NirType {
         NirType::Int {
