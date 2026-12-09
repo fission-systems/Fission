@@ -370,6 +370,24 @@ pub fn const_offset(vn: &Varnode) -> Option<i64> {
     }
 }
 
+/// Interpret the constant as a signed displacement at the varnode's width.
+/// Use `const_offset` instead for raw addresses, sizes and unsigned constants.
+pub fn signed_const_displacement(vn: &Varnode) -> Option<i64> {
+    let raw = const_offset(vn)?;
+    let bits = vn.size.checked_mul(8)?;
+    if !(1..64).contains(&bits) {
+        return Some(raw);
+    }
+    let mask = (1_u64 << bits) - 1;
+    let value = (raw as u64) & mask;
+    let sign_bit = 1_u64 << (bits - 1);
+    Some(if value & sign_bit == 0 {
+        value as i64
+    } else {
+        (value | !mask) as i64
+    })
+}
+
 /// Return the code address targeted by branch varnode `vn`, if it can be determined.
 pub fn branch_target_address(vn: &Varnode) -> Option<u64> {
     if vn.is_constant {

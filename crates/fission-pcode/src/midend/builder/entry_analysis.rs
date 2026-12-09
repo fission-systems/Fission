@@ -1,5 +1,6 @@
 use super::*;
 use crate::midend::cspec::RegisterNamer;
+use fission_pcode_ir::block_cfg::signed_const_displacement;
 use std::collections::VecDeque;
 
 pub(super) fn collect_entry_register_param_aliases(
@@ -370,7 +371,7 @@ pub(super) fn infer_entry_stack_layout(
             };
             let reg_name = register_namer.hw_name_at(reg_input.offset, reg_input.size);
             if matches!(reg_name.as_deref(), Some("esp") | Some("rsp"))
-                && let Some(k) = const_offset(const_input)
+                && let Some(k) = signed_const_displacement(const_input)
             {
                 pending_rsp_add = Some((VarnodeKey::from(output), k));
             }
@@ -485,11 +486,11 @@ pub(super) fn infer_frame_relative_rsp_offsets(
                         && op.inputs[index].size == output.size
                 })?;
                 let mut delta = if op.opcode == PcodeOpcode::PtrAdd && op.inputs.len() >= 3 {
-                    const_offset(op.inputs.get(1)?)?
+                    signed_const_displacement(op.inputs.get(1)?)?
                         .checked_mul(const_offset(op.inputs.get(2)?)?)?
                 } else {
                     let offset_index = (0..op.inputs.len()).find(|&index| index != base_index)?;
-                    const_offset(op.inputs.get(offset_index)?)?
+                    signed_const_displacement(op.inputs.get(offset_index)?)?
                 };
                 if matches!(op.opcode, PcodeOpcode::IntSub | PcodeOpcode::PtrSub) {
                     if base_index != 0 {
@@ -1357,6 +1358,56 @@ mod tests {
         };
         apply_preview_cspec(&mut options);
         options
+    }
+
+    #[test]
+    fn negative_width_four_lea_bias_is_signed() {
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let temp = tmp(0x8000, 4);
+        let pcode = pcode(vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(temp.clone()),
+                vec![esp, imm(0xffff_fbd4, 4)],
+            ),
+            op(1, PcodeOpcode::Copy, Some(ebp), vec![temp]),
+        ]);
+        let (_, established, bias, _) = infer_entry_stack_layout(&pcode, &x86_32_options(), None);
+        assert!(established);
+        assert_eq!(bias, -0x42c + 4);
+    }
+
+    #[test]
+    fn fixed_frame_stack_coordinate_reads_negative_width_four_displacement() {
+        let esp = reg(0x10, 4);
+        let eax = reg(0, 4);
+        let pcode = pcode(vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(esp.clone()),
+                vec![esp, imm(0xffff_fbd4, 4)],
+            ),
+            op(1, PcodeOpcode::Copy, Some(eax), vec![imm(1, 4)]),
+        ]);
+        let offsets = infer_frame_relative_rsp_offsets(
+            &pcode,
+            &x86_32_options(),
+            &[Vec::new()],
+            0x42c,
+            false,
+            0,
+        )
+        .expect("fixed stack coordinate");
+        assert_eq!(
+            offsets[&LoweringSite {
+                block_idx: 0,
+                op_idx: 1
+            }],
+            0
+        );
     }
 
     /// Classic MSVC 32-bit `__chkstk`, resolved via `type_context.
