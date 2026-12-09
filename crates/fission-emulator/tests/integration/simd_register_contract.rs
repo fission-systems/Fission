@@ -856,3 +856,41 @@ fn sysv_x87_extended_argument_and_return_preserve_ten_payload_bytes() {
     emu.arch.cc = Box::new(Win64Cc);
     assert!(emu.typed_byte_call_layout(&[ty]).is_err());
 }
+
+#[test]
+fn live_mxcsr_controls_addsd_rounding_and_inexact_status() {
+    // addsd xmm0,xmm1; 1 + 2^-53: halfway between adjacent doubles.
+    let code = [0xf2, 0x0f, 0x58, 0xc1];
+    let mut emu = x64_machine(&code, 1);
+    assert_eq!(emu.read_register_u64("MXCSR").unwrap(), 0x1f80);
+    emu.write_register_u64("MXCSR", 0x1f80 | (2 << 13) | 1)
+        .unwrap();
+    write_reg(&mut emu, "xmm0", &0x3ff0000000000000u64.to_le_bytes());
+    write_reg(&mut emu, "xmm1", &0x3ca0000000000000u64.to_le_bytes());
+    emu.run().unwrap();
+    assert_eq!(
+        read_reg(&mut emu, "xmm0", 8),
+        0x3ff0000000000001u64.to_le_bytes()
+    );
+    assert_eq!(
+        emu.read_register_u64("MXCSR").unwrap(),
+        0x1f80 | (2 << 13) | 0x21
+    );
+}
+
+#[test]
+fn live_fpcr_controls_fadd_and_preserves_fpsr_sticky_state() {
+    // fadd d0,d0,d1; same halfway case, Arm's upward encoding differs.
+    let mut emu = aarch64_machine(&0x1e612800u32.to_le_bytes(), 1);
+    emu.write_register_u64("FPCR", 1 << 22).unwrap();
+    emu.write_register_u64("FPSR", 1 << 27).unwrap();
+    write_reg(&mut emu, "q0", &0x3ff0000000000000u64.to_le_bytes());
+    write_reg(&mut emu, "q1", &0x3ca0000000000000u64.to_le_bytes());
+    emu.run().unwrap();
+    assert_eq!(
+        read_reg(&mut emu, "q0", 8),
+        0x3ff0000000000001u64.to_le_bytes()
+    );
+    assert_eq!(emu.read_register_u64("FPCR").unwrap(), 1 << 22);
+    assert_eq!(emu.read_register_u64("FPSR").unwrap(), (1 << 27) | 0x10);
+}
