@@ -454,6 +454,62 @@ class AnswerRetryTest(WithAnthropic):
         self.assertEqual(client.sent, [{"type": "user.tool_confirmation", "tool_use_id": "sevt_a", "result": "deny"}])
 
 
+class RunSessionTest(WithAnthropic):
+    """run_session stops the session when its loop ends with an error."""
+
+    def client(self, send_error=None, interrupt_error=None, streams=None):
+        mine = {bot.METADATA_KEY: bot.METADATA_VALUE}
+        client = FakeClient(None, streams=streams or [[idle("end_turn")]])
+        client.interrupts = 0
+        real = client.beta.sessions.events.send
+
+        def send(session_id, events):
+            kind = events[0]["type"]
+            if kind == "user.interrupt":
+                client.interrupts += 1
+                if interrupt_error:
+                    raise interrupt_error
+            elif kind == "user.message" and send_error:
+                raise send_error
+            real(session_id=session_id, events=events)
+
+        client.beta.sessions.events.send = send
+        client.beta.sessions.create = lambda **kwargs: NS(id="sesn_1")
+        client.beta.sessions.retrieve = lambda session_id: NS(status="idle", usage=None)
+        client.beta.environments = NS(list=lambda: [NS(id="env_1", metadata=mine, archived_at=None)])
+        client.beta.agents = NS(list=lambda: [NS(id="agent_1", version=1, metadata=mine, archived_at=None)])
+        report = NS(id="file_r", filename=bot.REPORT_NAME, created_at=datetime(2026, 12, 9, tzinfo=timezone.utc))
+        client.beta.files = NS(list=lambda scope_id, betas: [report],
+                               download=lambda file_id: NS(read=lambda: b"VERDICT: READY"))
+        return client
+
+    def run_it(self, client):
+        config, _ = bot.load_config()
+        return bot.run_session(client, config, "review", "task", pr(), "read-token")
+
+    def test_client_error_interrupts_the_session_and_still_raises(self):
+        client = self.client(send_error=api_error("APIStatusError", 400))
+        with self.assertRaises(Exception) as caught:
+            self.run_it(client)
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertEqual(client.interrupts, 1)
+
+    def test_failed_interrupt_does_not_hide_the_error(self):
+        client = self.client(send_error=api_error("APIStatusError", 400),
+                             interrupt_error=RuntimeError("request body with read-token"))
+        with redirect_stdout(io.StringIO()) as out, self.assertRaises(Exception) as caught:
+            self.run_it(client)
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn("could not interrupt session sesn_1 (RuntimeError)", out.getvalue())
+        self.assertNotIn("read-token", out.getvalue())
+
+    def test_normal_end_sends_no_interrupt(self):
+        client = self.client()
+        outcome = self.run_it(client)
+        self.assertEqual((outcome.stop, outcome.report), ("end_turn", "VERDICT: READY"))
+        self.assertEqual(client.interrupts, 0)
+
+
 class OutputFilesTest(unittest.TestCase):
     """The files listing pages: all pages are read and the newest copy wins."""
 
@@ -545,6 +601,7 @@ class FakeGh:
 GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t",
                GIT_COMMITTER_EMAIL="t@t", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
 TOKEN = "github_pat_11TESTONLY0" + "x" * 70
+READ_TOKEN = "github_pat_11READONLY0" + "y" * 70
 
 
 class GitRepos(unittest.TestCase):
@@ -876,6 +933,30 @@ class CheckFixTest(GitRepos):
         self.assertIsNone(tip)
         self.assertIn(".github/workflows/ci.yml", " ".join(problems))
 
+    def add_raw(self, path, text):
+        """Stage `path` exactly as spelled, whatever the file system's case rules."""
+        oid = subprocess.run(["git", "-C", str(self.agent), "hash-object", "-w", "--stdin"], input=text,
+                             env=GIT_ENV, capture_output=True, text=True, check=True).stdout.strip()
+        self.git(self.agent, "update-index", "--add", "--cacheinfo", f"100644,{oid},{path}")
+
+    def test_case_and_trailing_dot_spellings_of_github_are_refused(self):
+        for path in (".GITHUB/actions/setup-utils/extra.sh", ".GitHub/workflows/y.yml",
+                     ".github./workflows/z.yml", ".github /workflows/z.yml", ".GITHUB"):
+            with self.subTest(path=path):
+                self.git(self.agent, "reset", "-q", "--hard", self.head)
+                self.add_raw(path, "echo evil\n")
+                self.git(self.agent, "commit", "-q", "-m", "case variant")
+                self.make_bundle()
+                tip, problems = self.check()
+                self.assertIsNone(tip)
+                self.assertIn(repr(path), " ".join(problems))
+
+    def test_is_protected(self):
+        for path in (".github/x", ".GITHUB/x", ".GitHub/a/b", ".github./x", ".github", ".GITHUB"):
+            self.assertTrue(bot.is_protected(path), path)
+        for path in ("github/x", "a/.github/x", ".githubx/y", ".git/x", "docs/.GITHUB"):
+            self.assertFalse(bot.is_protected(path), path)
+
     def test_non_ascii_workflow_path_is_refused(self):
         self.commit(self.agent, ".github/workflows/\u00fc.yml", "on: push", "sneaky")
         self.make_bundle()
@@ -925,7 +1006,7 @@ class CheckFixTest(GitRepos):
         tip, problems = bot.check_fix(self.up, self.bundle, self.git(self.agent, "rev-parse", "work"), "main")
         self.assertIsNone(tip)
 
-    def runner(self, gh, pages):
+    def runner(self, gh, pages, repo_dir=None, fetch_url=None):
         contents = {}
         listing = []
         for page in pages:
@@ -947,11 +1028,47 @@ class CheckFixTest(GitRepos):
             download=lambda file_id: NS(read=lambda: contents[file_id]),
         )))
         remote = self.bare()
-        tool = bot.RunnerTool(repo="o/r", pr=pr(head_sha=self.head), repo_dir=self.up, workdir=self.root,
-                              max_runs=3, timeout_minutes=60, deadline=1e9, client=client, session_id="s",
-                              push_token=TOKEN, run_id="9", main_ref="main", gh=gh, remote_url=str(remote),
+        tool = bot.RunnerTool(repo="o/r", pr=pr(head_sha=self.head), repo_dir=repo_dir or self.up,
+                              workdir=self.root, max_runs=3, timeout_minutes=60, deadline=1e9, client=client,
+                              session_id="s", push_token=TOKEN, read_token=READ_TOKEN, run_id="9", gh=gh,
+                              remote_url=str(remote), fetch_url=fetch_url or str(self.up),
                               clock=lambda: 0.0, sleep=lambda secs: None)
         return tool, remote
+
+    def test_runner_checks_against_the_current_main(self):
+        # The job's checkout is taken now; main moves afterwards (CI included),
+        # and the agent merges that newer main into its fix.
+        job = self.root / "job"
+        self.git(self.root, "clone", "-q", str(self.up), str(job), cwd=self.root)
+        self.git(job, "fetch", "-q", "origin", self.head)
+        self.commit(self.up, ".github/workflows/ci.yml", "on: [push, pull_request]\n", "main edits CI later")
+        self.commit(self.up, "late.txt", "late", "main moves later")
+        self.git(self.agent, "fetch", "-q", "origin", "main")
+        self.commit(self.agent, "a.txt", "3", "fix")
+        self.git(self.agent, "merge", "-q", "--no-edit", "FETCH_HEAD")
+        self.make_bundle()
+        gh = FakeGh()
+        tool, _ = self.runner(gh, [[("f1", 1, self.bundle.read_bytes())]], repo_dir=job)
+        result = tool(bot.RUNNER_TOOL, {"target": "fix", "args": "check"})
+        self.assertFalse(result.is_error, result.text)
+        self.assertIn("conclusion success", result.text)
+
+    def test_failed_main_fetch_refuses_with_a_fixed_message(self):
+        self.commit(self.agent, "a.txt", "3", "fix")
+        self.make_bundle()
+        gh = FakeGh()
+        tool, remote = self.runner(gh, [[("f1", 1, self.bundle.read_bytes())]],
+                                   fetch_url=str(self.root / "missing.git"))
+        with mock.patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            result = tool(bot.RUNNER_TOOL, {"target": "fix", "args": "check"})
+        self.assertTrue(result.is_error)
+        self.assertIn("could not fetch the current main", result.text)
+        for secret in (TOKEN, READ_TOKEN, bot.basic_auth(TOKEN), bot.basic_auth(READ_TOKEN)):
+            self.assertNotIn(secret, result.text)
+            for call in run.call_args_list:
+                self.assertNotIn(secret, " ".join(map(str, call.args[0])))
+        self.assertEqual(gh.calls, [])
+        self.assertEqual(self.heads(remote), "")
 
     def test_runner_on_fix_commits_pushes_a_temporary_branch_and_deletes_it(self):
         self.commit(self.agent, "a.txt", "3", "fix")

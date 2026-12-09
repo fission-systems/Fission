@@ -49,6 +49,7 @@ import base64
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -64,7 +65,11 @@ MOUNT_PATH = "/workspace/Fission"
 REPORT_NAME = "report.md"
 BUNDLE_NAME = "fix.bundle"
 BUNDLE_BRANCH = "work"
-PROTECTED_PREFIXES = (".github/",)
+# Top-level directories a fix may only bring in main's version of. Matched on
+# the first path component after casefolding and dropping trailing dots and
+# spaces, because case-insensitive (macOS, Windows) checkouts put
+# `.GITHUB/x` and `.github./x` at `.github/x`.
+PROTECTED_DIRS = (".github",)
 RUNNER_TOOL = "run_cargo_on_runner"
 RUNNER_OSES = {"linux": "ubuntu-24.04", "macos": "macos-15", "windows": "windows-2025"}
 RUNNER_SUBCOMMANDS = {"nextest", "test", "check", "clippy", "build", "fmt", "doc"}
@@ -72,6 +77,8 @@ RUNNER_SUBCOMMANDS = {"nextest", "test", "check", "clippy", "build", "fmt", "doc
 RUNNER_FORBIDDEN_PREFIXES = ("+", "-Z", "--config", "--manifest-path", "--target-dir", "--frozen-config")
 RUNNER_LOG_TAIL = 12_000
 MAIN_BRANCH = "main"
+# Where the runner tool fetches the current main before it checks a bundle.
+RUNNER_MAIN_REF = "refs/bot/main"
 # Head branches a fix is never pushed to, whatever the PR says.
 PROTECTED_BRANCH = re.compile(r"^(main|master|trunk|develop|gh-pages|release.*|hotfix.*|remote/.*|v[0-9].*)$")
 SAFE_BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
@@ -406,7 +413,8 @@ def drive(client, session_id: str, kickoff: dict | None, deadline: float, tool_h
     once the history shows an answer; a failed send is retried after the
     reconnect, with the cached result, so a runner run is never repeated.
     Note: the deadline is checked when an event arrives or the stream drops,
-    not on a timer; a silent stream is bounded by the job's timeout.
+    not on a timer; a silent stream is bounded by the job's timeout. A read
+    timeout would not fire: SSE pings keep arriving (the SDK drops them).
     """
     state = _DriveState()
     reconnects = 0
@@ -518,6 +526,16 @@ def drive(client, session_id: str, kickoff: dict | None, deadline: float, tool_h
             return "stream_closed", state.last_message, state.denied
 
 
+def interrupt_quietly(client, session_id: str) -> None:
+    """Best effort, while another error is already on its way out: never raise,
+    never print the error text (it may quote a request)."""
+    try:
+        interrupt(client, session_id)
+    except Exception as error:  # noqa: BLE001
+        print(f"::warning::could not interrupt session {session_id} ({type(error).__name__}); "
+              "it runs until its budget or deadline")
+
+
 def settle(client, session_id: str, deadline: float, clock=time.monotonic, sleep=time.sleep) -> str:
     """After the stream closed early: poll until the session is no longer running."""
     while clock() < deadline:
@@ -596,9 +614,18 @@ def run_session(client, config: dict, mode: str, task: str, pr: PullRequest, tok
     deadline = clock() + 60 * int(config["deadline_minutes"][mode])
     kickoff = {"type": "user.message", "content": [{"type": "text", "text": task}]}
     handler = runner_factory(session.id, deadline) if runner_factory else None
-    stop, last_message, denied = drive(client, session.id, kickoff, deadline, tool_handler=handler, clock=clock)
-    if stop == "stream_closed":
-        stop = settle(client, session.id, deadline, clock=clock)
+    settled = False
+    try:
+        stop, last_message, denied = drive(client, session.id, kickoff, deadline, tool_handler=handler, clock=clock)
+        if stop == "stream_closed":
+            stop = settle(client, session.id, deadline, clock=clock)
+        settled = True
+    finally:
+        if not settled:
+            # An error (a 4xx, an unexpected transport error) or a cancel got
+            # out of the loop: stop the session rather than let it run on to
+            # its budget with nobody answering.
+            interrupt_quietly(client, session.id)
     wanted = (REPORT_NAME, BUNDLE_NAME) if mode == "fix" else (REPORT_NAME,)
     outputs = fetch_outputs(client, session.id, wanted)
     report = outputs.get(REPORT_NAME)
@@ -665,8 +692,19 @@ def is_ancestor(repo_dir: Path, older: str, newer: str) -> bool:
     return subprocess.run(["git", "-C", str(repo_dir), "merge-base", "--is-ancestor", older, newer]).returncode == 0
 
 
-def tree_entries(repo_dir: Path, rev: str, prefix: str) -> dict[str, str]:
-    """{path: "mode oid"} for every file under `prefix` in `rev` (NUL-separated, never quoted)."""
+def fold_component(name: str) -> str:
+    return name.casefold().rstrip(" .")
+
+
+def is_protected(path: str) -> bool:
+    """Does `path` live under a protected directory on some checkout?"""
+    # Also a top-level entry with no slash: a `.GITHUB` file or symlink lands
+    # on the protected directory of a case-insensitive checkout.
+    return fold_component(path.partition("/")[0]) in PROTECTED_DIRS
+
+
+def tree_entries(repo_dir: Path, rev: str, matches=is_protected) -> dict[str, str]:
+    """{path: "mode oid"} for every file in `rev` that `matches` (NUL-separated, never quoted)."""
     out = subprocess.run(["git", "-C", str(repo_dir), "-c", "core.quotePath=false", "ls-tree", "-r", "-z", rev],
                          check=True, capture_output=True).stdout.decode("utf-8", "surrogateescape")
     entries = {}
@@ -674,7 +712,7 @@ def tree_entries(repo_dir: Path, rev: str, prefix: str) -> dict[str, str]:
         if not record:
             continue
         meta, path = record.split("\t", 1)
-        if path.startswith(prefix):
+        if matches(path):
             mode, _kind, oid = meta.split()
             entries[path] = f"{mode} {oid}"
     return entries
@@ -695,8 +733,9 @@ def check_fix(repo_dir: Path, bundle: Path, head_sha: str, main_ref: str,
     - every merge brings in only main (its other parents are on main);
     - net over head..tip, every protected path that changed holds main's own
       version at the tip (or is absent, as on main). Merges are not exempt,
-      and paths are compared NUL-separated, so neither an evil merge nor a
-      quoted non-ASCII path gets a protected change through.
+      paths are compared NUL-separated and the protected directory is matched
+      case-insensitively (is_protected), so neither an evil merge, a quoted
+      non-ASCII path nor a `.GITHUB/` spelling gets a protected change through.
     - when `branch` is given, it is a branch a fix may be pushed to.
     """
     problems: list[str] = []
@@ -719,10 +758,10 @@ def check_fix(repo_dir: Path, bundle: Path, head_sha: str, main_ref: str,
         for parent in parents[1:]:
             if not is_ancestor(repo_dir, parent, main_ref):
                 problems.append(f"merge {commit[:10]} brings in {parent[:10]}, which is not on main")
-    changed = [path for path in changed_paths(repo_dir, head_sha, tip) if path.startswith(PROTECTED_PREFIXES)]
+    changed = [path for path in changed_paths(repo_dir, head_sha, tip) if is_protected(path)]
     if changed:
-        at_tip = tree_entries(repo_dir, tip, ".github/")
-        on_main = tree_entries(repo_dir, main_ref, ".github/")
+        at_tip = tree_entries(repo_dir, tip)
+        on_main = tree_entries(repo_dir, main_ref)
         for path in changed:
             if at_tip.get(path) != on_main.get(path):
                 problems.append(f"changes {path!r}, and not to main's version")
@@ -763,10 +802,10 @@ def git_credential_env(token: str, base: dict | None = None) -> dict[str, str]:
 
 
 def git_with_token(repo_dir: Path, token: str, *args: str) -> subprocess.CompletedProcess:
-    """Run git with the token in its environment. Never raises on failure:
-    the caller reports a fixed message, not this command's output."""
-    return subprocess.run(["git", "-C", str(repo_dir), *args], env=git_credential_env(token),
-                          capture_output=True, text=True)
+    """Run git with the token (if any) in its environment. Never raises on
+    failure: the caller reports a fixed message, not this command's output."""
+    env = git_credential_env(token) if token else dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    return subprocess.run(["git", "-C", str(repo_dir), *args], env=env, capture_output=True, text=True)
 
 
 def redact(text: str, *secrets: str) -> str:
@@ -831,8 +870,8 @@ class RunnerTool:
 
     def __init__(self, *, repo: str, pr: PullRequest, repo_dir: Path, workdir: Path, max_runs: int,
                  timeout_minutes: int, deadline: float, client=None, session_id: str = "",
-                 push_token: str = "", run_id: str = "local", main_ref: str = "origin/main", gh=run_gh,
-                 remote_url: str = "", clock=time.monotonic, sleep=time.sleep):
+                 push_token: str = "", read_token: str = "", run_id: str = "local", gh=run_gh,
+                 remote_url: str = "", fetch_url: str = "", clock=time.monotonic, sleep=time.sleep):
         self.repo = repo
         self.pr = pr
         self.repo_dir = repo_dir
@@ -843,10 +882,11 @@ class RunnerTool:
         self.client = client
         self.session_id = session_id
         self.push_token = push_token
+        self.read_token = read_token
         self.run_id = run_id
-        self.main_ref = main_ref
         self.gh = gh
         self.remote_url = remote_url or f"https://github.com/{repo}"
+        self.fetch_url = fetch_url or self.remote_url
         self.clock = clock
         self.sleep = sleep
         self.runs = 0
@@ -918,9 +958,15 @@ class RunnerTool:
         data = self.latest_bundle()
         if data is None:
             return "", f"no /mnt/session/outputs/{BUNDLE_NAME} found yet; write the bundle first"
+        # Main as it is now, not as the job's checkout saw it: the agent may
+        # have merged a newer main, and the .github rule compares with main.
+        fetched = git_with_token(self.repo_dir, self.read_token or self.push_token, "fetch", "--quiet",
+                                 "--no-tags", self.fetch_url, f"+refs/heads/{MAIN_BRANCH}:{RUNNER_MAIN_REF}")
+        if fetched.returncode != 0:
+            return "", f"could not fetch the current {MAIN_BRANCH} to check the bundle against; nothing ran"
         bundle = self.workdir / f"{request_id}.bundle"
         bundle.write_bytes(data)
-        tip, problems = check_fix(self.repo_dir, bundle, self.pr.head_sha, self.main_ref)
+        tip, problems = check_fix(self.repo_dir, bundle, self.pr.head_sha, RUNNER_MAIN_REF)
         if tip is None:
             return "", "; ".join(problems)
         return tip, None
@@ -1064,6 +1110,9 @@ def cmd_run(args) -> int:
     if push_token:
         # The Actions log masks the secret itself, not this encoding of it.
         print(f"::add-mask::{basic_auth(push_token)}")
+    # A cancelled job gets SIGINT, then SIGTERM: turn SIGTERM into SystemExit
+    # too, so run_session's cleanup interrupts the session (best effort).
+    signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     client = make_client()
     runner_config = config["runner"]
     workdir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "pr-bot-runner"
@@ -1074,7 +1123,8 @@ def cmd_run(args) -> int:
             repo=repo, pr=pr, repo_dir=Path(args.repo_dir), workdir=workdir,
             max_runs=int(runner_config["max_runs"]), timeout_minutes=int(runner_config["timeout_minutes"]),
             deadline=deadline, client=client, session_id=session_id,
-            push_token=push_token, run_id=os.environ.get("GITHUB_RUN_ID", "local"),
+            push_token=push_token, read_token=os.environ.get("REPO_READ_TOKEN", ""),
+            run_id=os.environ.get("GITHUB_RUN_ID", "local"),
         )
 
     outcome = run_session(client, config, args.mode, task, pr, os.environ["REPO_READ_TOKEN"],

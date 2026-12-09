@@ -49,7 +49,10 @@ secrets to a run that whoever can comment starts.
     as `cargo xtask remote` does. Never on main: a run dispatched on main
     would put PR code in main's cache scope. The commit is the PR head
     (`target: head`), or the agent's own commits (`target: fix`) after
-    `check-fix` passes on the agent's newest bundle.
+    `check-fix` passes on the agent's newest bundle. Before that check the
+    job fetches the current `main` (read token, in the environment), so a fix
+    that merged a `main` newer than the job's checkout is judged against it;
+    if the fetch fails, the run is refused with a fixed message.
   - The branch is deleted after the run. An `if: always()` step deletes any
     of this run's branches a cancel or timeout left behind; the run id in the
     name keeps it from touching other runs' branches.
@@ -73,7 +76,9 @@ secrets to a run that whoever can comment starts.
     `main`'s own version at the tip (merges included, paths compared
     NUL-separated, so neither an evil merge nor a quoted non-ASCII path gets
     through; an honest merge of `main` that brings in `main`'s own CI
-    changes passes);
+    changes passes). The top-level name is matched case-insensitively and
+    without trailing dots or spaces, so `.GITHUB/...` or `.github./...`,
+    which a macOS or Windows checkout puts under `.github/`, counts too;
   - the PR targets `main` and its head branch is not `main`, `master`,
     `release*`, `hotfix*`, `gh-pages`, `remote/*`, `v<digit>*` or an unusual
     name.
@@ -92,10 +97,15 @@ Each session has a hard list-cost cap (`budget_cents`: review $2.00, fix
 $8.00) and a deadline (review 90 min, fix 150 min). Runner runs add GitHub
 Actions minutes (macOS minutes cost the most), not API spend. List cost is model tokens
 at list price plus $0.08 per session-hour. A session that reaches its cap
-pauses, and the comment says so. A cancelled workflow run does not stop its
-session, so runs on one PR queue instead of cancelling. The deadline is
+pauses, and the comment says so. If the event loop ends with an error (a
+4xx, an unexpected transport error) or the job is cancelled (SIGINT, then
+SIGTERM), the script sends the session a `user.interrupt` on its way out.
+That is best effort: a cancel's grace period may end before the call does,
+so runs on one PR still queue instead of cancelling. The deadline is
 checked whenever an event arrives or the stream drops, not on a timer: a
 session that goes silent is bounded by the job's `timeout-minutes` instead.
+A read timeout would not help, because the server's SSE pings keep the
+connection busy (the SDK drops them after they arrive).
 
 The cost of a typical run has not been measured yet; record it here after the
 first runs.
