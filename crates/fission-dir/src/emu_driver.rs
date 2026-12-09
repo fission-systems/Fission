@@ -1867,6 +1867,10 @@ impl EmulatorHarness {
             .filter_map(|&name| self.emu.read_register_u64(name).ok().map(|val| (name, val)))
             .collect();
 
+        // Use the same ABI-owned FP/SIMD preservation masks as the typed
+        // harness, without modifying the caller's actual initial state.
+        let entry_fp = self.emu.snapshot_preserved_fp_if_supported()?;
+
         let below_entry = frame_spec.private_below.clone();
         let instructions_arc = Arc::new(flow.instructions.clone());
         {
@@ -2016,6 +2020,10 @@ impl EmulatorHarness {
                 {
                     clobbered.push((*name).to_string());
                 }
+            }
+            if let Some(before) = entry_fp {
+                let after = self.emu.snapshot_preserved_fp()?;
+                clobbered.extend(before.changed(&after)?.into_iter().map(str::to_string));
             }
             (delta, clobbered)
         } else {

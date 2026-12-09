@@ -2089,6 +2089,55 @@ fn callee_saved_clobber_is_never_counted_as_agreement() {
     assert_denominators_consistent(&report);
 }
 
+/// The ordinary ground-truth path must check ABI-preserved MXCSR control
+/// bits, but not reject a callee for changing volatile FP exception status.
+#[test]
+fn mxcsr_control_clobber_is_not_agreement_but_status_is_volatile() {
+    for (tag, mxcsr, control_changed) in [
+        ("mxcsr_control", 0x3f80u32, true),
+        ("mxcsr_status", 0x1f81u32, false),
+    ] {
+        // sub rsp,8; mov dword ptr [rsp],imm32; ldmxcsr [rsp];
+        // add rsp,8; mov eax,edi; ret
+        let mut code = vec![0x48, 0x83, 0xec, 0x08, 0xc7, 0x04, 0x24];
+        code.extend(mxcsr.to_le_bytes());
+        code.extend([0x0f, 0xae, 0x14, 0x24, 0x48, 0x83, 0xc4, 0x08, 0x89, 0xf8, 0xc3]);
+        let elf = build_x86_64_elf(tag, &code);
+        let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+        let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+        let hir = make_hir(
+            tag,
+            vec![binding("param_1", int_ty(32, true))],
+            Vec::new(),
+            int_ty(32, true),
+            vec![HirStmt::Return(
+                Some(HirExpr::Var("param_1".to_string())),
+                Default::default(),
+            )],
+        );
+        let report = check_admissible_case(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &to_prehir(&hir),
+            &hir,
+            &AdmissibleCase {
+                args: &[0x55],
+                initial_memory: &[],
+            },
+            &grounding,
+        );
+        if control_changed {
+            assert!(matches!(report.outcome, VerifyOutcome::Inconclusive { .. }));
+            assert_eq!(report.denominators.abi_violation_runs, 1);
+            assert_eq!(report.denominators.agreed_runs, 0);
+        } else {
+            assert_eq!(report.outcome, VerifyOutcome::Equivalent { checked: 1 });
+            assert_eq!(report.denominators.abi_violation_runs, 0);
+        }
+        assert_denominators_consistent(&report);
+    }
+}
+
 /// The tree reads a frame byte nothing wrote while the machine does not: a
 /// divergence, and it must be counted as one.
 /// `mov eax, edi; ret`
