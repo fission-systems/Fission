@@ -965,3 +965,42 @@ fn aapcs64_classified_mixed_record_roundtrips_in_gprs_with_variadic_fp_tail() {
     ));
     assert_eq!(emu.read_typed_byte_return(ty).unwrap(), record);
 }
+
+#[test]
+fn avx_integer_compare_and_minmax_keep_signedness_and_evex_mask() {
+    // Assembled with GNU as: vpminsb xmm0,xmm1,xmm2;
+    // vpcmpgtq ymm0,ymm1,ymm2; vpmaxuq zmm0{k1}{z},zmm1,zmm2.
+    let mut emu = x64_machine(&[0xc4, 0xe2, 0x71, 0x38, 0xc2], 1);
+    write_reg(&mut emu, "zmm0", &[0xff; 64]);
+    write_reg(&mut emu, "zmm1", &[0x80; 64]);
+    write_reg(&mut emu, "zmm2", &[0x7f; 64]);
+    emu.run().unwrap();
+    assert_eq!(
+        read_reg(&mut emu, "zmm0", 64),
+        [vec![0x80; 16], vec![0; 48]].concat()
+    );
+
+    let bytes = |v: &[i64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let a = bytes(&[i64::MIN, -1, 0, i64::MAX, -2, 3, 1, -9]);
+    let b = bytes(&[0, -1, -1, i64::MIN, -3, 4, 2, -9]);
+    let mut emu = x64_machine(&[0xc4, 0xe2, 0x75, 0x37, 0xc2], 1);
+    write_reg(&mut emu, "zmm0", &[0x5a; 64]);
+    write_reg(&mut emu, "zmm1", &a);
+    write_reg(&mut emu, "zmm2", &b);
+    emu.run().unwrap();
+    assert_eq!(
+        read_reg(&mut emu, "zmm0", 64),
+        bytes(&[0, 0, -1, -1, 0, 0, 0, 0])
+    );
+
+    let mut emu = x64_machine(&[0x62, 0xf2, 0xf5, 0xc9, 0x3f, 0xc2], 1);
+    write_reg(&mut emu, "zmm0", &[0x5a; 64]);
+    write_reg(&mut emu, "zmm1", &a);
+    write_reg(&mut emu, "zmm2", &b);
+    emu.write_register_u64("K1", 0x55).unwrap();
+    emu.run().unwrap();
+    assert_eq!(
+        read_reg(&mut emu, "zmm0", 64),
+        bytes(&[i64::MIN, 0, -1, 0, -2, 0, 2, 0])
+    );
+}
