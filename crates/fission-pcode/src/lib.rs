@@ -30,7 +30,17 @@ pub mod prelude;
 pub mod render;
 
 // Re-export main P-code types
-pub use pcode::*;
+pub use pcode::{
+    BackendIntrinsicCapabilities, CheckedIntrinsicCall, CheckedIntrinsicOutcome,
+    ContractViolation, FlatFormatError, ImplementationAvailability, IntrinsicControlEffect,
+    IntrinsicDeclaration, IntrinsicEffects, IntrinsicEnvironmentEffect, IntrinsicIdentity,
+    IntrinsicMemoryEffect, IntrinsicOrderingEffect, IntrinsicRegisterEffect, IntrinsicRegistry,
+    IntrinsicScope, IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint,
+    OperandDecl, PcodeBasicBlock, PcodeFunction, PcodeInputContract, PcodeOp, PcodeOpCategory,
+    PcodeOpcode, PcodeOutputContract, PcodeShapeContract, PcodeValidationError,
+    SemanticProvenance, ValidatedPcodeFunction, Varnode, graph, intrinsic, ir, language_family, optimizer,
+    pcode_has_indirect_control_flow,
+};
 
 // Re-export midend surface (public names historically exported via `nir`).
 pub use midend::{

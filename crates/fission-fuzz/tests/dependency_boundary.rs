@@ -57,7 +57,7 @@ fn path_dependencies(manifest: &str) -> BTreeSet<String> {
             let table = line.trim_matches(|c| c == '[' || c == ']');
             in_deps = table == "dependencies"
                 || table == "build-dependencies"
-                || (table.starts_with("target.") && table.ends_with(".dependencies"));
+                || (table.starts_with("target.") && (table.ends_with(".dependencies") || table.ends_with(".build-dependencies")));
             continue;
         }
         if in_deps
@@ -129,4 +129,56 @@ fn the_manifest_reader_sees_target_tables_and_skips_dev_dependencies() {
          [target.'cfg(unix)'.dependencies]\nc = { path = \"../c\" }\n",
     );
     assert_eq!(deps, BTreeSet::from(["a".to_string(), "c".to_string()]));
+}
+
+#[test]
+fn dynamic_and_lifting_do_not_reach_the_static_side() {
+    let graph = workspace_graph();
+    for owner in ["fission-dynamic", "fission-sleigh", "fission-emulator"] {
+        let reached = reachable(&graph, owner);
+        let forbidden: Vec<_> = reached
+            .iter()
+            .filter(|d| FORBIDDEN.contains(&d.as_str()))
+            .collect();
+        assert!(forbidden.is_empty(), "{owner} reaches {forbidden:?}");
+    }
+}
+
+#[test]
+fn canonical_static_owners_do_not_reach_dynamic_consumers() {
+    let graph = workspace_graph();
+    let dynamic = [
+        "fission-cli",
+        "fission-dynamic",
+        "fission-emulator",
+        "fission-fuzz",
+        "fission-ttd",
+        "fission-wasm",
+    ];
+    for owner in [
+        "fission-pcode-ir",
+        "fission-pcode",
+        "fission-midend-core",
+        "fission-midend-normalize",
+        "fission-midend-prehir",
+        "fission-midend-structuring",
+        "fission-static",
+        "fission-decompiler",
+    ] {
+        let reached = reachable(&graph, owner);
+        let forbidden: Vec<_> = reached
+            .iter()
+            .filter(|d| dynamic.contains(&d.as_str()))
+            .collect();
+        assert!(forbidden.is_empty(), "{owner} reaches {forbidden:?}");
+    }
+}
+
+#[test]
+fn pcode_ir_is_a_workspace_leaf() {
+    let graph = workspace_graph();
+    assert!(
+        graph["fission-pcode-ir"].is_empty(),
+        "pcode-ir must remain independent of workspace implementation crates"
+    );
 }
