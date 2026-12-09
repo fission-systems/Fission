@@ -136,6 +136,11 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
     ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+        if self.join_web.aborted.get().is_some() {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web rebuild discarded",
+            ));
+        }
         let block_idx = self.pcode_block_idx(block.index as usize);
         if let Some(cached) = self.lowered_block_stmts_cache.get(&block_idx) {
             return Ok(cached.as_ref().clone());

@@ -479,7 +479,7 @@ Runs nightly and on manual dispatch (not on every push to `main`):
 - Native Win32 Debugger (Windows)
 - Heavy Build (macOS)
 - Full Tests (Linux, extended) and Compile Surface (all features)
-- MSRV check and code coverage
+- Code coverage
 
 Because the Windows debugger tests run only here, dispatch it on a branch
 that touches them and check that job before calling the change verified.

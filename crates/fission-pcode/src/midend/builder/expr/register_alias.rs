@@ -634,6 +634,12 @@ impl<'a> PreviewBuilder<'a> {
                 op: def_idx as u32,
             };
             if let Some(pieces) = self.scalar_ssa.operation_outputs.get(&site) {
+                // A write that is a lane web's assignment carries the whole
+                // output under the web's one binding.
+                if let Some(name) = self.ssa_lane_web_write_name(pieces) {
+                    carriers.push((name, vn.size));
+                    return carriers;
+                }
                 for piece in pieces {
                     let Some(value) = self.scalar_ssa.value(piece.value) else {
                         continue;
