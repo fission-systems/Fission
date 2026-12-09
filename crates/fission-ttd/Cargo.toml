@@ -12,3 +12,6 @@ categories = ["development-tools::debugging"]
 
 [dependencies]
 fission-core = { path = "../fission-core" }
+
+[lints]
+workspace = true
