@@ -140,7 +140,8 @@ mod tests {
     #[test]
     fn crt_pattern_with_mask_wildcard() {
         // mask "??" means wildcard
-        let result = try_crt_pattern_to_vec("48 83 EC 28 48 85 C9", "FF FF FF ?? FF FF FF").unwrap();
+        let result =
+            try_crt_pattern_to_vec("48 83 EC 28 48 85 C9", "FF FF FF ?? FF FF FF").unwrap();
         assert!(result[3].is_wildcard(), "mask wildcard should be wildcard");
         assert_eq!(result[0], PatternByte::exact(0x48));
     }
@@ -148,7 +149,8 @@ mod tests {
     #[test]
     fn crt_pattern_with_pat_wildcard() {
         // pattern "??" means wildcard regardless of mask
-        let result = try_crt_pattern_to_vec("48 85 C9 74 ?? 48 83 EC", "FF FF FF FF ?? FF FF FF").unwrap();
+        let result =
+            try_crt_pattern_to_vec("48 85 C9 74 ?? 48 83 EC", "FF FF FF FF ?? FF FF FF").unwrap();
         assert!(
             result[4].is_wildcard(),
             "pattern wildcard should be wildcard"
