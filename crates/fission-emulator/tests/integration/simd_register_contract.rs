@@ -772,3 +772,58 @@ fn sysv_wide_vector_spills_require_full_entry_alignment_and_round_trip() {
     emu.arch.cc = Box::new(Win64Cc);
     assert!(emu.typed_byte_call_layout(&types).is_err());
 }
+
+#[test]
+fn aapcs64_hfa_members_use_separate_fp_registers_and_return_same_class() {
+    use fission_emulator::arch::typed_abi::{
+        AbiBytes, AbiType, HomogeneousAggregate, HomogeneousMember,
+    };
+    let ty = AbiType::Homogeneous(HomogeneousAggregate::new(HomogeneousMember::F64, 2).unwrap());
+    let code = [0x1e612800u32, 0xd65f03c0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let mut emu = aarch64_machine(&code, 16);
+    let sp = emu.read_register_u64("sp").unwrap() & !15;
+    emu.write_register_u64("sp", sp).unwrap();
+    let value =
+        |a: f64, b: f64| AbiBytes::new(ty, [a.to_le_bytes(), b.to_le_bytes()].concat()).unwrap();
+    let input = value(2.0, 3.5);
+    emu.set_typed_byte_call_frame(std::slice::from_ref(&input), 0)
+        .unwrap();
+    assert_eq!(emu.read_typed_byte_args(&[ty]).unwrap(), [input]);
+    // fadd d0,d0,d1; ret. The second member is retained.
+    assert!(matches!(
+        emu.run_until_pc(0).unwrap(),
+        fission_emulator::RunOutcome::Returned
+    ));
+    assert_eq!(emu.read_typed_byte_return(ty).unwrap(), value(5.5, 3.5));
+}
+
+#[test]
+fn aapcs64_hva_spill_is_whole_aggregate_and_leaves_no_vector_slots() {
+    use fission_emulator::arch::typed_abi::{
+        AbiBytes, AbiType, HomogeneousAggregate, HomogeneousMember,
+    };
+    let mut emu = aarch64_machine(&[], 16);
+    let ty =
+        AbiType::Homogeneous(HomogeneousAggregate::new(HomogeneousMember::Vector128, 2).unwrap());
+    let sp = (emu.read_register_u64("sp").unwrap() - 128) & !15;
+    emu.write_register_u64("sp", sp).unwrap();
+    let mut args = (0..7)
+        .map(|i| AbiBytes::new(AbiType::F64, vec![i; 8]).unwrap())
+        .collect::<Vec<_>>();
+    let hva = AbiBytes::new(ty, (0..32).map(|i| i ^ 0xc5).collect()).unwrap();
+    args.push(hva.clone());
+    args.push(AbiBytes::new(AbiType::F32, vec![0x55; 4]).unwrap());
+    let types = args.iter().map(AbiBytes::ty).collect::<Vec<_>>();
+    write_reg(&mut emu, "q7", &[0x77; 16]);
+    emu.set_typed_byte_call_frame(&args, 0).unwrap();
+    assert_eq!(read_reg(&mut emu, "q7", 16), [0x77; 16]);
+    let ram = emu.state.ram_space();
+    assert_eq!(emu.state.read_space(ram, sp, 32).unwrap(), hva.bytes());
+    assert_eq!(emu.state.read_space(ram, sp + 32, 4).unwrap(), [0x55; 4]);
+    assert_eq!(emu.read_typed_byte_args(&types).unwrap(), args);
+    emu.write_typed_byte_return(&hva).unwrap();
+    assert_eq!(emu.read_typed_byte_return(ty).unwrap(), hva);
+}
