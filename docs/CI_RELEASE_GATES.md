@@ -280,8 +280,8 @@ the baseline, so the PR run reproduces every entry.
 
 ## Toolchain
 
-Proposed, pending owner approval: Fission promises no minimum supported Rust
-version (MSRV). No manifest declares `rust-version`, and CI is the only
+Fission promises no minimum supported Rust version (MSRV); the owner decided
+this on 2026-12-09 (#1178). No manifest declares `rust-version`, and CI is the only
 toolchain contract: it runs `stable`. The practical floor is at least Rust 1.88
 (1.89 with the `sentry` feature), set by let-chains and locked dependencies, and
 nothing checks it. An MSRV check was removed (#1178) because, without a declared
