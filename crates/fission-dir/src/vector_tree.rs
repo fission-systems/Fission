@@ -2,7 +2,8 @@
 //!
 //! This uses the actual PreHIR/HIR expression and binding types, not opaque
 //! aggregates or an i64 carrier. It is deliberately not the general concrete
-//! tier: memory, scalar/vector conversion, calls and control flow are refused.
+//! tier: only explicit bounded vector memory is admitted; calls, control flow
+//! and scalar/vector conversion are refused.
 
 use crate::emu_driver::{EmulatorHarness, TypedByteCallOutcome};
 use crate::vector_value::{LaneOp, LanePredicate, VectorValue};
@@ -13,7 +14,8 @@ use fission_emulator::arch::{DefaultNan, NanPolicy};
 use fission_emulator::softfloat::FpContext;
 use fission_midend_core::ir::NirType;
 use fission_midend_core::vector::VectorType;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 #[derive(Debug, Clone, Copy)]
 pub struct VectorFpPolicy {
@@ -29,10 +31,39 @@ pub struct VectorTreeResult {
     pub fp: FpContext,
 }
 
+/// An independently typed vector argument or a pointer to that exact shape.
+/// Pointer bindings are immutable, and only direct loads/stores are admitted.
+#[derive(Debug, Clone)]
+pub enum VectorTreeInput {
+    Vector(VectorValue),
+    Pointer {
+        address: u64,
+        pointee: VectorType,
+    },
+}
+
+/// Effects for a bounded leaf observation; not a whole-function proof.
+#[derive(Debug, PartialEq, Eq)]
+pub struct VectorMemoryEffects {
+    pub returned: VectorValue,
+    pub memory: BTreeMap<u64, u8>,
+    pub written: BTreeSet<u64>,
+    pub read: BTreeSet<u64>,
+}
+
+struct TreeRun {
+    effects: VectorMemoryEffects,
+    fp: FpContext,
+}
+
 struct Env {
     types: BTreeMap<String, VectorType>,
     values: BTreeMap<String, VectorValue>,
     fp: Option<VectorFpPolicy>,
+    pointers: BTreeMap<String, (u64, VectorType)>,
+    memory: BTreeMap<u64, u8>,
+    written: BTreeSet<u64>,
+    read: BTreeSet<u64>,
 }
 
 impl Env {
@@ -50,7 +81,7 @@ impl Env {
     fn declare(&mut self, name: &str, ty: &NirType) -> Result<()> {
         let shape = self.shape(ty)?;
         ensure!(
-            self.types.insert(name.into(), shape).is_none(),
+            !self.pointers.contains_key(name) && self.types.insert(name.into(), shape).is_none(),
             "duplicate vector binding {name}"
         );
         Ok(())
@@ -62,6 +93,40 @@ impl Env {
             "vector assignment shape mismatch for {name}"
         );
         self.values.insert(name.into(), value);
+        Ok(())
+    }
+
+    fn pointer(&self, name: &str, shape: VectorType) -> Result<u64> {
+        let &(address, pointee) = self.pointers.get(name).context("unknown vector pointer")?;
+        ensure!(pointee == shape, "vector pointer shape mismatch");
+        Ok(address)
+    }
+
+    fn access(&self, address: u64, shape: VectorType) -> Result<Range<u64>> {
+        let end = address
+            .checked_add(shape.bytes() as u64)
+            .context("vector memory address wraps")?;
+        let range = address..end;
+        ensure!(
+            range.clone().all(|addr| self.memory.contains_key(&addr)),
+            "vector memory access outside declared image"
+        );
+        Ok(range)
+    }
+
+    fn load(&mut self, address: u64, shape: VectorType) -> Result<VectorValue> {
+        let range = self.access(address, shape)?;
+        let bytes = range.clone().map(|addr| self.memory[&addr]).collect();
+        self.read.extend(range);
+        VectorValue::new(shape, bytes)
+    }
+
+    fn store(&mut self, address: u64, value: &VectorValue) -> Result<()> {
+        let range = self.access(address, value.ty())?;
+        for (addr, byte) in range.zip(value.bytes().iter().copied()) {
+            self.memory.insert(addr, byte);
+            self.written.insert(addr);
+        }
         Ok(())
     }
 
@@ -86,11 +151,32 @@ macro_rules! tree {
             use super::*;
             use $($ir)::+::{$function, $expr, $stmt, $lvalue, $op, $unary};
 
+            fn address(e: &$expr, shape: VectorType, env: &Env) -> Result<u64> {
+                // Pointer offsets are byte displacements; other arithmetic,
+                // address-of and pointer casts have no admitted contract.
+                match e {
+                    $expr::Var(name) => env.pointer(name, shape),
+                    $expr::PtrOffset { base, offset } => {
+                        let $expr::Var(name) = base.as_ref() else {
+                            bail!("nested vector pointer expression");
+                        };
+                        env.pointer(name, shape)?.checked_add_signed(*offset)
+                            .context("vector pointer offset wraps")
+                    }
+                    _ => bail!("unsupported vector memory address"),
+                }
+            }
+
             fn expression(e: &$expr, env: &mut Env, depth: usize) -> Result<VectorValue> {
                 ensure!(depth < 128, "vector expression nesting budget exceeded");
                 match e {
                     $expr::Var(name) => env.values.get(name).cloned()
                         .with_context(|| format!("undefined vector binding {name}")),
+                    $expr::Load { ptr, ty } => {
+                        let shape = env.shape(ty)?;
+                        let address = address(ptr, shape, env)?;
+                        env.load(address, shape)
+                    }
                     $expr::Unary { op, expr, ty } => {
                         let expected = env.shape(ty)?;
                         let value = expression(expr, env, depth + 1)?;
@@ -153,16 +239,33 @@ macro_rules! tree {
                 }
             }
 
-            pub(super) fn run(func: &$function, args: &[VectorValue], fp: Option<VectorFpPolicy>) -> Result<VectorTreeResult> {
+            pub(super) fn run(func: &$function, args: &[VectorTreeInput], fp: Option<VectorFpPolicy>,
+                image: &[(u64, u8)]) -> Result<TreeRun> {
                 ensure!(!func.is_big_endian && func.variadic_fixed_arity.is_none(),
                     "vector tree requires fixed, little-endian prototype");
                 ensure!(args.len() == func.params.len(), "vector argument count mismatch");
-                let mut env = Env { types: BTreeMap::new(), values: BTreeMap::new(), fp };
+                let mut env = Env {
+                    types: BTreeMap::new(), values: BTreeMap::new(), fp,
+                    pointers: BTreeMap::new(), memory: image.iter().copied().collect(),
+                    written: BTreeSet::new(), read: BTreeSet::new(),
+                };
                 let ret_shape = env.shape(&func.return_type)?;
                 for (param, arg) in func.params.iter().zip(args) {
-                    env.declare(&param.name, &param.ty)?;
                     ensure!(param.initializer.is_none(), "vector parameter initializer unsupported");
-                    env.assign(&param.name, arg.clone())?;
+                    match arg {
+                        VectorTreeInput::Vector(value) => {
+                            env.declare(&param.name, &param.ty)?;
+                            env.assign(&param.name, value.clone())?;
+                        }
+                        VectorTreeInput::Pointer { address, pointee } => {
+                            ensure!(param.ty == NirType::Ptr(Box::new(NirType::Vector(*pointee))),
+                                "vector pointer prototype mismatch");
+                            env.shape(&NirType::Vector(*pointee))?;
+                            ensure!(!env.types.contains_key(&param.name)
+                                && env.pointers.insert(param.name.clone(), (*address, *pointee)).is_none(),
+                                "duplicate vector pointer binding");
+                        }
+                    }
                 }
                 for local in &func.locals {
                     env.declare(&local.name, &local.ty)?;
@@ -179,11 +282,20 @@ macro_rules! tree {
                             let value = expression(rhs, &mut env, 0)?;
                             env.assign(name, value)?;
                         }
+                        $stmt::Assign { lhs: $lvalue::Deref { ptr, ty }, rhs, .. } => {
+                            let shape = env.shape(ty)?;
+                            let address = address(ptr, shape, &env)?;
+                            let value = expression(rhs, &mut env, 0)?;
+                            ensure!(value.ty() == shape, "vector store shape mismatch");
+                            env.store(address, &value)?;
+                        }
                         $stmt::Return(Some(expr), _) => {
                             let returned = expression(expr, &mut env, 0)?;
                             ensure!(returned.ty() == ret_shape, "vector return shape mismatch");
-                            return Ok(VectorTreeResult {
-                                returned,
+                            return Ok(TreeRun {
+                                effects: VectorMemoryEffects {
+                                    returned, memory: env.memory, written: env.written, read: env.read,
+                                },
                                 fp: env.fp.map_or_else(FpContext::default, |p| p.context),
                             });
                         }
@@ -227,7 +339,12 @@ pub fn evaluate_hir(
         !func.has_unknown_arity_prototype,
         "unknown vector prototype"
     );
-    hir::run(func, args, fp)
+    let args: Vec<_> = args.iter().cloned().map(VectorTreeInput::Vector).collect();
+    let run = hir::run(func, &args, fp, &[])?;
+    Ok(VectorTreeResult {
+        returned: run.effects.returned,
+        fp: run.fp,
+    })
 }
 
 /// Evaluate explicit vector PreHIR independently through the same lane contract.
@@ -236,7 +353,12 @@ pub fn evaluate_prehir(
     args: &[VectorValue],
     fp: Option<VectorFpPolicy>,
 ) -> Result<VectorTreeResult> {
-    prehir::run(func, args, fp)
+    let args: Vec<_> = args.iter().cloned().map(VectorTreeInput::Vector).collect();
+    let run = prehir::run(func, &args, fp, &[])?;
+    Ok(VectorTreeResult {
+        returned: run.effects.returned,
+        fp: run.fp,
+    })
 }
 
 fn abi_type(shape: VectorType) -> AbiType {
@@ -310,6 +432,93 @@ pub fn observe_integer_vector_return(
     }
 }
 
+#[derive(Debug)]
+pub enum VectorEffectObservation {
+    Returned {
+        machine: VectorMemoryEffects,
+        prehir: VectorMemoryEffects,
+        hir: VectorMemoryEffects,
+    },
+    NonReturning(RunOutcome),
+}
+
+impl VectorEffectObservation {
+    pub fn observed_effects_agree(&self) -> bool {
+        matches!(self, Self::Returned { machine, prehir, hir } if machine == prehir && machine == hir)
+    }
+}
+
+/// Observe full integer vector return bytes, final bytes in independently
+/// supplied mapped ranges, and distinct read/write footprints. The machine
+/// must be a decoded leaf. Does not compare access order, multiplicity, calls
+/// or FP status; out-of-range memory accesses are refused instead of hidden.
+pub fn observe_integer_vector_effects(
+    harness: &mut EmulatorHarness,
+    address: u64,
+    prehir: &fission_midend_prehir::PreHirFunction,
+    hir: &fission_midend_core::ir::HirFunction,
+    args: &[VectorTreeInput],
+    return_shape: VectorType,
+    ranges: &[Range<u64>],
+) -> Result<VectorEffectObservation> {
+    ensure!(
+        hir.is_64bit && prehir.is_64bit && !hir.has_unknown_arity_prototype,
+        "vector memory observation requires a known 64-bit prototype"
+    );
+    ensure!(
+        !return_shape.lane().is_float()
+            && hir.return_type == NirType::Vector(return_shape)
+            && prehir.return_type == hir.return_type,
+        "vector memory return shape differs from trusted integer prototype"
+    );
+    let addresses = crate::typed_scalar::observed_addresses(ranges)?;
+    let image = harness.typed_observation_image(&addresses)?;
+    let prehir = prehir::run(prehir, args, None, &image)?.effects;
+    let hir = hir::run(hir, args, None, &image)?.effects;
+    let raw = args
+        .iter()
+        .map(|arg| {
+            match arg {
+                VectorTreeInput::Vector(value) => {
+                    AbiBytes::new(abi_type(value.ty()), value.bytes().to_vec())
+                }
+                VectorTreeInput::Pointer { address, .. } => {
+                    AbiBytes::new(AbiType::I64, address.to_le_bytes().to_vec())
+                }
+            }
+            .context("invalid vector memory ABI carrier")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let (outcome, written, read) =
+        harness.call_typed_bytes_observed_leaf(address, &raw, abi_type(return_shape), &addresses)?;
+    match outcome {
+        TypedByteCallOutcome::Returned(Some(returned)) => {
+            ensure!(
+                returned.ty() == abi_type(return_shape),
+                "machine vector carrier mismatch"
+            );
+            let mut memory = BTreeMap::new();
+            for &addr in &addresses {
+                let bytes = harness.read_memory(addr, 1)?;
+                let byte = *bytes.first().context("missing observed vector memory byte")?;
+                memory.insert(addr, byte);
+            }
+            Ok(VectorEffectObservation::Returned {
+                machine: VectorMemoryEffects {
+                    returned: VectorValue::new(return_shape, returned.bytes().to_vec())?,
+                    memory,
+                    written,
+                    read,
+                },
+                prehir,
+                hir,
+            })
+        }
+        TypedByteCallOutcome::Returned(None) => bail!("machine returned no vector"),
+        TypedByteCallOutcome::Other(outcome) => Ok(VectorEffectObservation::NonReturning(outcome)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,6 +569,30 @@ mod tests {
             ..Default::default()
         };
         (hir, pre)
+    }
+
+    #[test]
+    fn bounded_vector_memory_tracks_same_value_accesses() {
+        let shape = VectorType::new(LaneType::I8, 32).unwrap();
+        let mut env = Env {
+            types: BTreeMap::new(),
+            values: BTreeMap::new(),
+            fp: None,
+            pointers: BTreeMap::new(),
+            memory: (0x100..0x120).map(|a| (a, 0)).collect(),
+            written: BTreeSet::new(),
+            read: BTreeSet::new(),
+        };
+        let zero = VectorValue::new(shape, vec![0; 32]).unwrap();
+        assert_eq!(env.load(0x100, shape).unwrap(), zero);
+        assert_eq!(env.read.len(), 32);
+        let before = env.memory.clone();
+        env.store(0x100, &zero).unwrap();
+        assert_eq!(env.memory, before);
+        assert_eq!(env.written.len(), 32);
+        assert!(env.store(0x101, &zero).is_err());
+        assert!(env.load(u64::MAX - 15, shape).is_err());
+        assert_eq!(env.memory, before);
     }
 
     #[test]

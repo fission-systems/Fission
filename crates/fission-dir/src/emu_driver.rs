@@ -1401,6 +1401,36 @@ impl EmulatorHarness {
         return_type: AbiType,
         addresses: &BTreeSet<u64>,
     ) -> Result<(TypedCallOutcome, BTreeSet<u64>, BTreeSet<u64>)> {
+        self.observe_typed_leaf(
+            address,
+            addresses,
+            |harness| harness.call_typed(address, args, Some(return_type)),
+            |outcome| matches!(outcome, TypedCallOutcome::Returned(_)),
+        )
+    }
+
+    pub(crate) fn call_typed_bytes_observed_leaf(
+        &mut self,
+        address: u64,
+        args: &[AbiBytes],
+        return_type: AbiType,
+        addresses: &BTreeSet<u64>,
+    ) -> Result<(TypedByteCallOutcome, BTreeSet<u64>, BTreeSet<u64>)> {
+        self.observe_typed_leaf(
+            address,
+            addresses,
+            |harness| harness.call_typed_bytes(address, args, Some(return_type)),
+            |outcome| matches!(outcome, TypedByteCallOutcome::Returned(_)),
+        )
+    }
+
+    fn observe_typed_leaf<T>(
+        &mut self,
+        address: u64,
+        addresses: &BTreeSet<u64>,
+        call: impl FnOnce(&mut Self) -> Result<T>,
+        returned: impl FnOnce(&T) -> bool,
+    ) -> Result<(T, BTreeSet<u64>, BTreeSet<u64>)> {
         let flow = crate::call_sites::call_sites(&self.emu.binary, address)?;
         anyhow::ensure!(
             flow.calls.is_empty() && flow.tail_jumps.is_empty() && !flow.instructions.is_empty(),
@@ -1421,7 +1451,7 @@ impl EmulatorHarness {
             .set_allowed_code_pcs(Some(Arc::new(flow.instructions)));
         let userops_before = self.emu.metrics.userops.clone();
         let syscalls_before = self.emu.metrics.syscalls.clone();
-        let result = self.call_typed(address, args, Some(return_type));
+        let result = call(self);
         let observer = self.release_run().expect("typed leaf observer installed");
         let outcome = result?;
         anyhow::ensure!(
@@ -1431,7 +1461,7 @@ impl EmulatorHarness {
         );
         let mut written = BTreeSet::new();
         let mut read = BTreeSet::new();
-        if matches!(outcome, TypedCallOutcome::Returned(_)) {
+        if returned(&outcome) {
             if let Some(slot) = &observer.typed_return_slot {
                 anyhow::ensure!(
                     !addresses.iter().any(|addr| slot.contains(addr)),
