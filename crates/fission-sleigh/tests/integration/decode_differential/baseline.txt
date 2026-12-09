@@ -1,0 +1,20 @@
+# Known divergences between Fission's SLEIGH decoder and two independent
+# decoders that agree with each other (llvm-mc and GNU objdump); see mod.rs.
+#
+# One line per divergence group:
+#   <isa> <kind> <mnemonic> <witness> <reason>
+#   isa       x86_64 | i386 | aarch64 | armv7 | thumbv7 | mips32be | mips32le |
+#             riscv64 | ppc64be (isa.rs)
+#   kind      accepts  Fission decodes bytes both oracles reject
+#             rejects  Fission rejects bytes both oracles decode
+#             length   the oracles agree on a length Fission does not give
+#             target   the oracles agree on a direct target Fission does not give
+#             panic    Fission panicked
+#   mnemonic  Fission's mnemonic, lower case (for `rejects`, LLVM's); a
+#             trailing `*` covers a family (`vfmadd*`)
+#   witness   one byte string that shows it, hex; it is decoded at the start
+#             of the ISA's fixed slots every run, whatever the case count
+#   reason    why, briefly; a spec bug names its candidate fix
+#
+# The gate fails on a divergence no line covers, and on a line whose witness
+# no longer diverges as the line says: a fix removes its line.

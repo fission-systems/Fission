@@ -1,0 +1,121 @@
+name: Decode oracles
+description: "Install pinned llvm-mc and multi-arch GNU objdump (CI-only oracles, never Rust dependencies); outputs their paths for FISSION_LLVM_MC / FISSION_OBJDUMP"
+
+# The decode differential (crates/fission-sleigh/tests/integration/
+# decode_differential) checks Fission's SLEIGH decoder against two
+# independent decoders, LLVM's and GNU binutils'. Both are external programs
+# the test runs as processes: nothing is linked into Fission or shipped with
+# it (binutils is GPL; it only ever runs here, in CI).
+#
+# Pinned to Ubuntu 24.04's release-pocket packages, which never change once
+# published (updates go to other pockets): llvm-18 and libllvm18 1:18.1.3-1,
+# binutils-multiarch 2.42-4ubuntu2. The .debs are downloaded from Launchpad,
+# checked against the SHA-256 Launchpad publishes for them (taken from its API,
+# binaryFileUrls with include_meta, on 2026-12-09), unpacked with dpkg-deb
+# (not installed: no apt index, no dependency resolution, nothing that can
+# drift) and run through wrappers that point the loader at their libraries.
+# The runner image's own libraries (libc, libstdc++, libedit, libffi, libxml2,
+# libzstd, zlib, libsframe) satisfy the rest.
+#
+# The cache holds the three .debs (about 53 MB), keyed by the pinned hashes,
+# and every .deb is checked against its hash after a restore as well as after
+# a download. Linux x86-64 only.
+
+inputs:
+  dir:
+    description: "Directory the tools are unpacked into"
+    required: false
+    default: ${{ runner.temp }}/decode-oracles
+
+outputs:
+  llvm-mc:
+    description: "Path of the llvm-mc wrapper"
+    value: ${{ steps.check.outputs.llvm-mc }}
+  objdump:
+    description: "Path of the objdump wrapper"
+    value: ${{ steps.check.outputs.objdump }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Refuse an unsupported runner
+      if: runner.os != 'Linux' || runner.arch != 'X64'
+      shell: bash
+      run: |
+        echo "::error::setup-decode-oracles pins the Linux x86-64 packages only (runner: $RUNNER_OS $RUNNER_ARCH)"
+        exit 1
+    - name: Restore the packages
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.dir }}/debs
+        key: decode-oracles-llvm-18.1.3-1-binutils-2.42-4ubuntu2-${{ runner.os }}-${{ runner.arch }}-24c6a9d7-826621c8-a120cd57
+    - name: Download the packages
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$DIR/debs"
+        for deb in llvm-18_18.1.3-1_amd64.deb libllvm18_18.1.3-1_amd64.deb binutils-multiarch_2.42-4ubuntu2_amd64.deb; do
+          curl --fail --location --retry 3 --proto '=https' "https://launchpad.net/ubuntu/+archive/primary/+files/$deb" -o "$DIR/debs/$deb"
+        done
+    - name: Check, unpack and wrap the tools
+      id: check
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: |
+        set -euo pipefail
+        cd "$DIR/debs"
+        sha256sum --check --strict <<'EOF'
+        24c6a9d7b763c2b9ce3199012eca7366cada3e41978ecee022e9d44a110a9c6d  llvm-18_18.1.3-1_amd64.deb
+        826621c8e678dd27b4f5c3a9b26d10aae50d5de2d95575695a17c91014f5eaa5  libllvm18_18.1.3-1_amd64.deb
+        a120cd572f8affa5587e2291960816c32550e086109a935d827491ca97140323  binutils-multiarch_2.42-4ubuntu2_amd64.deb
+        EOF
+        root="$DIR/root"
+        rm -rf "$root" "$DIR/bin"
+        mkdir -p "$root" "$DIR/bin"
+        for deb in *.deb; do
+          dpkg-deb -x "$deb" "$root"
+        done
+        libs="$root/usr/lib/llvm-18/lib:$root/usr/lib/x86_64-linux-gnu"
+        cat > "$DIR/bin/llvm-mc" <<EOF
+        #!/bin/sh
+        LD_LIBRARY_PATH="$libs\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" exec "$root/usr/lib/llvm-18/bin/llvm-mc" "\$@"
+        EOF
+        cat > "$DIR/bin/objdump" <<EOF
+        #!/bin/sh
+        LD_LIBRARY_PATH="$libs\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}" exec "$root/usr/bin/x86_64-linux-gnu-objdump" "\$@"
+        EOF
+        chmod +x "$DIR/bin/llvm-mc" "$DIR/bin/objdump"
+        # The versions the run used, in its log and summary.
+        llvm_version=$("$DIR/bin/llvm-mc" --version)
+        objdump_version=$("$DIR/bin/objdump" --version | head -n 1)
+        echo "$llvm_version"
+        echo "$objdump_version"
+        grep -F 'LLVM version 18.1.3' <<< "$llvm_version"
+        grep -F '2.42' <<< "$objdump_version"
+        # A single-target objdump would reject every foreign machine.
+        info=$("$DIR/bin/objdump" --info)
+        for machine in i386:x86-64 aarch64 armv7 mips:isa32r2 riscv:rv64 powerpc:common64; do
+          grep -qw -- "$machine" <<< "$info" || { echo "::error::objdump lacks $machine"; exit 1; }
+        done
+        {
+          echo "### Decode oracles"
+          echo '```'
+          echo "$llvm_version"
+          echo "$objdump_version"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+        echo "llvm-mc=$DIR/bin/llvm-mc" >> "$GITHUB_OUTPUT"
+        echo "objdump=$DIR/bin/objdump" >> "$GITHUB_OUTPUT"
+    # Saved only once the hashes passed, and not from a merge-queue ref
+    # (deleted after the merge; nothing could restore it).
+    - name: Save the packages
+      if: steps.cache.outputs.cache-hit != 'true' && !startsWith(github.ref, 'refs/heads/gh-readonly-queue/')
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ inputs.dir }}/debs
+        key: decode-oracles-llvm-18.1.3-1-binutils-2.42-4ubuntu2-${{ runner.os }}-${{ runner.arch }}-24c6a9d7-826621c8-a120cd57
