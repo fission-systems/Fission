@@ -528,3 +528,79 @@ fn vector_contract_rejects_unsupported_widths_endianness_and_unknown_policies() 
         "big-endian emulator must refuse little-endian SIMD handlers"
     );
 }
+
+#[test]
+fn typed_aarch64_call_uses_independent_gpr_and_simd_banks() {
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+
+    // fadd d0,d0,d1; ret. x0 is unrelated to v0/v1.
+    let code = [0x1e612800u32, 0xd65f03c0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>();
+    let mut emu = aarch64_machine(&code, 16);
+    let sp = emu.read_register_u64("sp").unwrap() & !15;
+    emu.write_register_u64("sp", sp).unwrap();
+    let args = [
+        AbiValue::new(AbiType::F64, 2.0f64.to_bits().into()).unwrap(),
+        AbiValue::new(AbiType::I64, 0x1234).unwrap(),
+        AbiValue::new(AbiType::F64, 3.5f64.to_bits().into()).unwrap(),
+    ];
+    emu.set_typed_call_frame(&args, 0).unwrap();
+    assert_eq!(emu.read_register_u64("x0").unwrap(), 0x1234);
+    assert_eq!(
+        emu.read_typed_args(&[AbiType::F64, AbiType::I64, AbiType::F64])
+            .unwrap(),
+        args
+    );
+    assert!(matches!(
+        emu.run_until_pc(0).unwrap(),
+        fission_emulator::RunOutcome::Returned
+    ));
+    assert_eq!(
+        emu.read_typed_return(AbiType::F64).unwrap().bits,
+        u128::from(5.5f64.to_bits())
+    );
+}
+
+#[test]
+fn typed_win64_indirect_vector_is_a_caller_copy_not_xmm_argument() {
+    use fission_emulator::arch::{
+        Win64Cc,
+        typed_abi::{AbiType, AbiValue},
+    };
+
+    // Test the Win64 calling-convention marshaller against the actual x86-64
+    // SLA register map without requiring a Windows loader for this unit.
+    let mut emu = x64_machine(&[0xc3], 16);
+    emu.arch.cc = Box::new(Win64Cc);
+    let sp = ((emu.read_register_u64("rsp").unwrap() - 256) & !15) + 8;
+    emu.write_register_u64("rsp", sp).unwrap();
+    let args = [
+        AbiValue::new(AbiType::I64, 0x1234).unwrap(),
+        AbiValue::new(AbiType::F32, 0x8000_0000).unwrap(),
+        AbiValue::new(
+            AbiType::Vector128,
+            0x1234_5678_abcd_ef00_ffff_eeee_aaaa_bbbb,
+        )
+        .unwrap(),
+    ];
+    emu.set_typed_call_frame(&args, 0).unwrap();
+    assert_eq!(emu.read_register_u64("rcx").unwrap(), 0x1234);
+    assert_eq!(read_reg(&mut emu, "xmm1", 4), 0x8000_0000u32.to_le_bytes());
+    let address = emu.read_register_u64("r8").unwrap();
+    assert_eq!(address % 16, 0);
+    assert_eq!(address, sp + 40);
+    let ram = emu.state.ram_space();
+    assert_eq!(
+        emu.state.read_space(ram, address, 16).unwrap(),
+        args[2].bits.to_le_bytes()
+    );
+    assert_eq!(
+        emu.read_typed_args(&[AbiType::I64, AbiType::F32, AbiType::Vector128])
+            .unwrap(),
+        args
+    );
+    emu.write_typed_return(args[2]).unwrap();
+    assert_eq!(read_reg(&mut emu, "xmm0", 16), args[2].bits.to_le_bytes());
+}
