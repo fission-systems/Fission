@@ -15,14 +15,14 @@
 //!
 //! The compatibility API rounds to nearest-even. Explicit context APIs
 //! expose all four IEEE rounding modes and sticky IEEE arithmetic flags
-//! for binary16/32/64. Mapping these to guest control/status registers,
+//! for binary16/32/64 and canonical x87 extended values. Mapping these to guest control/status registers,
 //! traps, DAZ and FTZ is separate from the arithmetic core.
 //!
-//! Formats: IEEE binary16, binary32 and binary64 are computed natively. The
-//! x87 80-bit extended format is decoded, encoded, compared and converted
-//! exactly, but its arithmetic is carried out in binary64 and widened back
-//! (a documented approximation: the 64-bit significand does not fit the
-//! 128-bit intermediate the division and square root need).
+//! Formats: IEEE binary16, binary32, binary64 and canonical x87 extended80
+//! values use native significand precision; x87 division and square root
+//! use bounded long arithmetic without truncating to binary64. The x87
+//! precision-control field, tag stack and hardware-specific NaN selection
+//! are not modeled by this arithmetic layer.
 
 use std::cmp::Ordering;
 
@@ -468,9 +468,21 @@ fn div(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContex
             inf(fmt, sign)
         }
         (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
-            let num = ma << DIV_SHIFT;
-            let q = num / mb;
-            let sticky = u128::from(num % mb != 0);
+            let (q, sticky) = if fmt == Format::X87 {
+                // Produce quotient bits without constructing a 136-bit
+                // numerator. The remainder always stays below mb (< 2^64).
+                let mut q = ma / mb;
+                let mut rem = ma % mb;
+                for _ in 0..DIV_SHIFT {
+                    rem <<= 1;
+                    q = (q << 1) | (rem / mb);
+                    rem %= mb;
+                }
+                (q, u128::from(rem != 0))
+            } else {
+                let num = ma << DIV_SHIFT;
+                (num / mb, u128::from(num % mb != 0))
+            };
             round_pack_context(fmt, sign, ea - eb - DIV_SHIFT as i32, q | sticky, ctx)
         }
         _ => {
@@ -494,6 +506,30 @@ fn isqrt(n: u128) -> u128 {
     }
 }
 
+// Digit-by-digit square root of m << shift, whose radicand can exceed
+// u128. The partial root and remainder are at most 70 bits here.
+fn sqrt_shifted(m: u128, shift: u32) -> (u128, bool) {
+    let pairs = (bit_len(m) as u32 + shift).div_ceil(2);
+    let mut root = 0u128;
+    let mut rem = 0u128;
+    for pair in (0..pairs).rev() {
+        let bit = 2 * pair;
+        let digit = if bit >= shift {
+            (m >> (bit - shift)) & 3
+        } else {
+            0
+        };
+        rem = (rem << 2) | digit;
+        let trial = (root << 2) | 1;
+        root <<= 1;
+        if rem >= trial {
+            rem -= trial;
+            root |= 1;
+        }
+    }
+    (root, rem == 0)
+}
+
 fn sqrt_unpacked(fmt: Format, a: Unpacked, dn: DefaultNan, ctx: &mut FpContext) -> u128 {
     match a.class {
         Class::Zero => zero(fmt, a.sign),
@@ -504,13 +540,18 @@ fn sqrt_unpacked(fmt: Format, a: Unpacked, dn: DefaultNan, ctx: &mut FpContext) 
                 m <<= 1;
                 e -= 1;
             }
-            let radicand = m << SQRT_SHIFT;
-            let root = isqrt(radicand);
-            let exact = root * root == radicand;
+            let shift = if fmt == Format::X87 { 74 } else { SQRT_SHIFT };
+            let (root, exact) = if fmt == Format::X87 {
+                sqrt_shifted(m, shift)
+            } else {
+                let radicand = m << shift;
+                let root = isqrt(radicand);
+                (root, root * root == radicand)
+            };
             round_pack_context(
                 fmt,
                 false,
-                (e - SQRT_SHIFT as i32) / 2,
+                (e - shift as i32) / 2,
                 root | u128::from(!exact),
                 ctx,
             )
@@ -544,7 +585,13 @@ fn compare(fmt: Format, a: u128, b: u128) -> Option<Ordering> {
     })
 }
 
-/// A binary operation in one native format. x87 is carried out in binary64.
+/// Reject x87 unsupported encodings (unnormals and pseudo-specials).
+/// Pseudo-denormals are accepted and normalize upon arithmetic.
+fn unsupported_x87(fmt: Format, bits: u128) -> bool {
+    fmt == Format::X87 && ((bits >> 64) & 0x7fff) != 0 && bits & (1u128 << 63) == 0
+}
+
+/// A binary operation at the format's native precision.
 pub fn binop(
     op: FloatBinOp,
     fmt: Format,
@@ -553,25 +600,18 @@ pub fn binop(
     a: u128,
     b: u128,
 ) -> u128 {
-    if fmt == Format::X87 {
+    if unsupported_x87(fmt, a) || unsupported_x87(fmt, b) {
         return match op {
-            FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div => {
-                let (x, y) = (
-                    convert(Format::X87, Format::Double, a),
-                    convert(Format::X87, Format::Double, b),
-                );
-                let r = binop(op, Format::Double, policy, dn, x, y);
-                convert(Format::Double, Format::X87, r)
-            }
-            _ => compare_op(op, Format::X87, a, b),
+            FloatBinOp::NotEqual => 1,
+            FloatBinOp::Equal | FloatBinOp::Less | FloatBinOp::LessEqual => 0,
+            _ => default_nan(fmt, dn),
         };
     }
     native_binop(op, fmt, policy, dn, a, b, &mut FpContext::default())
 }
 
-/// Explicit rounding and sticky flags for native IEEE arithmetic.
-/// Comparison flag semantics depend on the ISA's quiet/signaling predicate,
-/// and x87 arithmetic is not exact; refuse both in this API.
+/// Explicit rounding and sticky flags at native precision. Comparison flags
+/// depend on the ISA's quiet/signaling predicate and are not admitted here.
 pub fn binop_with_context(
     op: FloatBinOp,
     fmt: Format,
@@ -581,13 +621,15 @@ pub fn binop_with_context(
     b: u128,
     ctx: &mut FpContext,
 ) -> Option<u128> {
-    if fmt == Format::X87
-        || !matches!(
-            op,
-            FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div
-        )
-    {
+    if !matches!(
+        op,
+        FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div
+    ) {
         return None;
+    }
+    if unsupported_x87(fmt, a) || unsupported_x87(fmt, b) {
+        ctx.flags.invalid = true;
+        return Some(default_nan(fmt, dn));
     }
     Some(native_binop(op, fmt, policy, dn, a, b, ctx))
 }
@@ -637,10 +679,6 @@ fn compare_op(op: FloatBinOp, fmt: Format, a: u128, b: u128) -> u128 {
 /// Square root. A NaN input comes back quieted; the root of a negative
 /// number is the guest's default NaN.
 pub fn sqrt(fmt: Format, dn: DefaultNan, a: u128) -> u128 {
-    if fmt == Format::X87 {
-        let r = sqrt(Format::Double, dn, convert(Format::X87, Format::Double, a));
-        return convert(Format::Double, Format::X87, r);
-    }
     sqrt_with_context(fmt, dn, a, &mut FpContext::default()).expect("native format")
 }
 
@@ -650,8 +688,9 @@ pub fn sqrt_with_context(
     a: u128,
     ctx: &mut FpContext,
 ) -> Option<u128> {
-    if fmt == Format::X87 {
-        return None;
+    if unsupported_x87(fmt, a) {
+        ctx.flags.invalid = true;
+        return Some(default_nan(fmt, dn));
     }
     if is_nan(fmt, a) {
         ctx.flags.invalid |= is_snan(fmt, a);
@@ -1009,7 +1048,10 @@ mod tests {
             sqrt_with_context(Format::Single, DefaultNan::Negative, 0x40000000, &mut ctx),
             Some(0x3fb504f3)
         );
-        assert!(sqrt_with_context(Format::X87, DefaultNan::Negative, 0, &mut ctx).is_none());
+        assert_eq!(
+            sqrt_with_context(Format::X87, DefaultNan::Negative, 0, &mut ctx),
+            Some(0)
+        );
     }
 
     use super::*;
@@ -1259,6 +1301,57 @@ mod tests {
             convert(Format::Single, Format::Half, f32_bits(65519.0)),
             0x7bff
         );
+    }
+
+    #[test]
+    fn x87_full_significand_and_exponent_arithmetic() {
+        let x = |exp: u128, sig: u128| (exp << 64) | sig;
+        let one = x(0x3fff, 0x8000000000000000);
+        let one_ulp = x(0x3fc0, 0x8000000000000000); // 2^-63
+        let three = x(0x4000, 0xc000000000000000);
+        let two = x(0x4000, 0x8000000000000000);
+        let mut ctx = FpContext::default();
+        let run = |op, a, b, ctx: &mut FpContext| {
+            binop_with_context(
+                op,
+                Format::X87,
+                NanPolicy::FirstOperand,
+                DefaultNan::Negative,
+                a,
+                b,
+                ctx,
+            )
+            .unwrap()
+        };
+        assert_eq!(run(FloatBinOp::Add, one, one_ulp, &mut ctx), one + 1);
+        assert_eq!(run(FloatBinOp::Sub, one + 1, one, &mut ctx), one_ulp);
+        assert_eq!(run(FloatBinOp::Mul, one + 1, two, &mut ctx), two + 1);
+        let huge = x(0x5000, 0x8000000000000000);
+        assert_eq!(run(FloatBinOp::Mul, huge, two, &mut ctx), huge + (1 << 64));
+        assert_eq!(run(FloatBinOp::Div, huge, huge, &mut ctx), one);
+        assert_eq!(ctx.flags, FpFlags::default());
+        assert_eq!(
+            run(FloatBinOp::Div, one, three, &mut ctx),
+            x(0x3ffd, 0xaaaaaaaaaaaaaaab)
+        );
+        assert!(ctx.flags.inexact);
+        ctx.rounding = RoundingMode::TowardZero;
+        assert_eq!(
+            run(FloatBinOp::Div, one, three, &mut ctx),
+            x(0x3ffd, 0xaaaaaaaaaaaaaaaa)
+        );
+        assert_eq!(
+            sqrt_with_context(Format::X87, DefaultNan::Negative, two, &mut ctx),
+            Some(x(0x3fff, 0xb504f333f9de6484))
+        );
+        ctx.rounding = RoundingMode::TowardPositive;
+        assert_eq!(
+            sqrt_with_context(Format::X87, DefaultNan::Negative, two, &mut ctx),
+            Some(x(0x3fff, 0xb504f333f9de6485))
+        );
+        ctx.flags = FpFlags::default();
+        let _ = run(FloatBinOp::Add, (0x3fff_u128 << 64) | 1, one, &mut ctx);
+        assert!(ctx.flags.invalid);
     }
 
     #[test]
