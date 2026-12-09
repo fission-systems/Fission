@@ -2,7 +2,7 @@
 //!
 //! Values are raw bits, not host floating-point values. The caller must supply
 //! an independently known prototype; this module does not infer one from a
-//! decompiled tree. Aggregates, variadic calls, x87 and AVX-width vectors are
+//! decompiled tree. Aggregates, x87 and AVX-width vectors are
 //! not represented here.
 
 use super::CallingConvention;
@@ -94,6 +94,19 @@ pub struct TypedCallLayout {
     pub entry_sp_mod16: u64,
 }
 
+/// Variadic calling metadata additional to the ordinary register/stack slots.
+/// The unnamed tail must already have undergone the language's default
+/// argument promotions; this ABI layer never guesses source signedness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariadicCallLayout {
+    pub frame: TypedCallLayout,
+    /// SysV AMD64 AL: exact number of vector registers used (an allowed
+    /// upper bound). None on ABIs without this hidden argument.
+    pub vector_register_count: Option<u8>,
+    /// Win64 duplicates register-passed floating arguments in positional GPRs.
+    pub integer_copies: Vec<(usize, &'static str)>,
+}
+
 const XMM: &[&str] = &[
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
 ];
@@ -174,6 +187,50 @@ impl TypedAbi {
             stack_bytes: stack,
             entry_sp_mod16: entry_bias,
         }
+    }
+
+    /// ELF AAPCS64 uses the same argument slots for the unnamed tail;
+    /// this deliberately does not cover Darwin or Windows ARM64 varargs.
+    pub(crate) fn variadic_layout(
+        self,
+        cc: &dyn CallingConvention,
+        types: &[AbiType],
+        fixed_count: usize,
+    ) -> Option<VariadicCallLayout> {
+        let tail = types.get(fixed_count..)?;
+        if tail
+            .iter()
+            .any(|ty| matches!(ty, AbiType::I8 | AbiType::I16 | AbiType::F32))
+        {
+            return None;
+        }
+        let frame = self.layout(cc, types);
+        let vector_register_count = (self == Self::SysV64).then(|| {
+            frame
+                .arguments
+                .iter()
+                .filter(|loc| {
+                    matches!(loc, ArgumentLocation::Direct(AbiLocation::Register(name))
+                    if XMM.contains(name))
+                })
+                .count() as u8
+        });
+        let integer_copies = if self == Self::Win64 {
+            types
+                .iter()
+                .enumerate()
+                .take(cc.arg_regs().len())
+                .filter(|(_, ty)| matches!(ty, AbiType::F32 | AbiType::F64))
+                .map(|(i, _)| (i, cc.arg_regs()[i]))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Some(VariadicCallLayout {
+            frame,
+            vector_register_count,
+            integer_copies,
+        })
     }
 
     pub(crate) fn return_location(self, cc: &dyn CallingConvention, ty: AbiType) -> AbiLocation {
@@ -276,6 +333,50 @@ mod tests {
         assert_eq!(
             TypedAbi::Win64.return_location(&Win64Cc, Vector64),
             AbiLocation::Register("rax")
+        );
+    }
+
+    #[test]
+    fn variadic_register_metadata_and_promoted_tail() {
+        use AbiType::*;
+        let types = [F32, I64, F64, Vector128, F64];
+        let win = TypedAbi::Win64
+            .variadic_layout(&Win64Cc, &types, 2)
+            .unwrap();
+        assert_eq!(win.integer_copies, [(0, "rcx"), (2, "r8")]);
+        assert_eq!(win.vector_register_count, None);
+        assert_eq!(win.frame, TypedAbi::Win64.layout(&Win64Cc, &types));
+        let sysv = TypedAbi::SysV64
+            .variadic_layout(&SysV64Cc, &types, 2)
+            .unwrap();
+        assert_eq!(sysv.vector_register_count, Some(4));
+        assert!(sysv.integer_copies.is_empty());
+        assert_eq!(
+            TypedAbi::SysV64
+                .variadic_layout(&SysV64Cc, &[F64; 10], 0)
+                .unwrap()
+                .vector_register_count,
+            Some(8)
+        );
+        let arm = TypedAbi::Aapcs64
+            .variadic_layout(&Aarch64Cc, &types, 2)
+            .unwrap();
+        assert_eq!(arm.frame, TypedAbi::Aapcs64.layout(&Aarch64Cc, &types));
+        assert_eq!(arm.vector_register_count, None);
+        assert!(
+            TypedAbi::Win64
+                .variadic_layout(&Win64Cc, &[F32], 0)
+                .is_none()
+        );
+        assert!(
+            TypedAbi::SysV64
+                .variadic_layout(&SysV64Cc, &[I16], 0)
+                .is_none()
+        );
+        assert!(
+            TypedAbi::Aapcs64
+                .variadic_layout(&Aarch64Cc, &[I64], 2)
+                .is_none()
         );
     }
 
