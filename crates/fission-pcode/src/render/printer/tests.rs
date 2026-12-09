@@ -1487,3 +1487,57 @@ fn a_label_last_in_a_block_is_followed_by_an_empty_statement() {
         );
     }
 }
+
+#[test]
+fn signed_compare_preserves_the_sign_of_a_narrow_unsigned_register_view() {
+    let int = |bits, signed| NirType::Int { bits, signed };
+    let narrow = HirExpr::Cast {
+        ty: int(32, false),
+        expr: Box::new(HirExpr::Var("wide".into())),
+    };
+    let cmp = |op| HirExpr::Binary {
+        op,
+        lhs: Box::new(narrow.clone()),
+        rhs: Box::new(HirExpr::Const(0, int(32, true))),
+        ty: NirType::Bool,
+    };
+    let mut function = HirFunction {
+        name: "signed_bound".into(),
+        params: vec![NirBinding {
+            name: "wide".into(),
+            ty: int(64, false),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Bool,
+        ..Default::default()
+    };
+    for (op, symbol) in [
+        (HirBinaryOp::SLt, "<"),
+        (HirBinaryOp::SLe, "<="),
+        (HirBinaryOp::SGt, ">"),
+        (HirBinaryOp::SGe, ">="),
+    ] {
+        let expr = cmp(op);
+        let expected = format!("(int)(uint)wide {symbol} 0");
+        assert_eq!(print_expr(&expr), expected);
+        function.body = vec![HirStmt::Return(Some(expr), Default::default())];
+        let printed = print_hir_function(&function);
+        assert!(printed.contains(&expected), "{printed}");
+    }
+    // A nonsigned relational opcode must not get the signed reinterpretation.
+    assert_eq!(print_expr(&cmp(HirBinaryOp::Ge)), "(uint)wide >= 0");
+    // Context knows an unsigned binding's own width even with a bare Var.
+    function.body = vec![HirStmt::Return(
+        Some(HirExpr::Binary {
+            op: HirBinaryOp::SLt,
+            lhs: Box::new(HirExpr::Var("wide".into())),
+            rhs: Box::new(HirExpr::Const(0, int(64, true))),
+            ty: NirType::Bool,
+        }),
+        Default::default(),
+    )];
+    let printed = print_hir_function(&function);
+    assert!(printed.contains("(long long)wide < 0"), "{printed}");
+}

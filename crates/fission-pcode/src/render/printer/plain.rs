@@ -339,10 +339,16 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 };
                 (format!("{lhs_out} >> {rhs_str}"), prec)
             } else {
-                let lhs_str = print_expr_prec(lhs, prec, depth + 1);
                 let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
-                let mut lhs_str = lhs_str;
-                let mut rhs_str = print_expr_prec(rhs, rhs_parent_prec, depth + 1);
+                let print_operand = |operand: &HirExpr, parent_prec| {
+                    if let Some(cast) = signed_compare_cast_type(*op, &expr_type(operand)) {
+                        format!("({cast}){}", print_expr_prec(operand, 110, depth + 1))
+                    } else {
+                        print_expr_prec(operand, parent_prec, depth + 1)
+                    }
+                };
+                let mut lhs_str = print_operand(lhs, prec);
+                let mut rhs_str = print_operand(rhs, rhs_parent_prec);
                 // Same rule the ctx-aware path applies: a pointer cannot be an
                 // operand of `* / % & | ^ << >>`, and cannot sit on the right
                 // of `-` or opposite another pointer under `+`.

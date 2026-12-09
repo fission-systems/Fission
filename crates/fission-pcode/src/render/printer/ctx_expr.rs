@@ -230,9 +230,27 @@ pub(super) fn print_expr_prec_ctx(
         }
         HirExpr::Binary { op, lhs, rhs, .. } => {
             let prec = binary_precedence(*op);
-            let mut lhs_str = print_expr_prec_ctx(lhs, prec, depth + 1, ctx);
             let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
-            let mut rhs_str = print_expr_prec_ctx(rhs, rhs_parent_prec, depth + 1, ctx);
+            let operand_ty = |operand: &HirExpr| match operand {
+                HirExpr::Var(name) => ctx
+                    .var_types
+                    .get(name.as_str())
+                    .map(|ty| (*ty).clone())
+                    .unwrap_or(NirType::Unknown),
+                other => expr_type(other),
+            };
+            let print_operand = |operand: &HirExpr, parent_prec| {
+                if let Some(cast) = signed_compare_cast_type(*op, &operand_ty(operand)) {
+                    format!(
+                        "({cast}){}",
+                        print_expr_prec_ctx(operand, 110, depth + 1, ctx)
+                    )
+                } else {
+                    print_expr_prec_ctx(operand, parent_prec, depth + 1, ctx)
+                }
+            };
+            let mut lhs_str = print_operand(lhs, prec);
+            let mut rhs_str = print_operand(rhs, rhs_parent_prec);
 
             // `if (local_4 == 258)` where local_4 holds WaitForSingleObject's
             // result: name the literal after the group that return carries.

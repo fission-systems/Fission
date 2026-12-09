@@ -6,6 +6,41 @@ use crate::render::lang::decode_string_literal;
 use std::borrow::Cow;
 use std::fmt::Write;
 
+/// Signed p-code comparisons interpret each integer operand at its own
+/// width. A C relational operator instead follows the operand types; an
+/// unsigned cast or binding must therefore be viewed as signed first.
+pub(super) fn signed_compare_cast_type(op: HirBinaryOp, ty: &NirType) -> Option<&'static str> {
+    if !matches!(
+        op,
+        HirBinaryOp::SLt | HirBinaryOp::SLe | HirBinaryOp::SGt | HirBinaryOp::SGe
+    ) {
+        return None;
+    }
+    match ty {
+        NirType::Int {
+            bits: 8,
+            signed: false,
+        } => Some("signed char"),
+        NirType::Int {
+            bits: 16,
+            signed: false,
+        } => Some("short"),
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        } => Some("int"),
+        NirType::Int {
+            bits: 64,
+            signed: false,
+        } => Some("long long"),
+        NirType::Int {
+            bits: 128,
+            signed: false,
+        } => Some("__int128"),
+        _ => None,
+    }
+}
+
 pub(super) fn binary_precedence(op: HirBinaryOp) -> u8 {
     match op {
         HirBinaryOp::LogicalOr => 10,
