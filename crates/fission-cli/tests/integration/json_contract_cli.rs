@@ -308,10 +308,19 @@ fn drop_a_pinned_key(pinned: &Value, value: &mut Value) -> Option<String> {
     remove(value, &path).then(|| path.join("/"))
 }
 
-/// The external FID bundle is optional. Omit only the count expectation
-/// when the output explicitly reports no bundle and the count is absent.
-/// Keep the pinned field intact on disk and check all other keys.
-fn skip_unavailable_fid_count(name: &str, output: &Value, pinned_shape: &mut Value) -> bool {
+/// The external FID bundle is an external test input (ADR 0022). Omit only
+/// the count expectation when the output reports no bundle and the count is
+/// absent, and only on a run that did not promise the bundle: CI jobs that
+/// install it set `FISSION_REQUIRE_TEST_INPUTS=1` (`setup-utils` verifies the
+/// 228 packs first), and there a missing count is a failure whatever the code
+/// under test reports about its own resources. The pinned field stays intact
+/// on disk and every other key is still checked.
+fn skip_unavailable_fid_count(
+    name: &str,
+    output: &Value,
+    pinned_shape: &mut Value,
+    inputs_required: bool,
+) -> bool {
     let resources = &output["identity"]["resources"];
     if name != "info_identity"
         || resources["fid_present"] != false
@@ -319,6 +328,12 @@ fn skip_unavailable_fid_count(name: &str, output: &Value, pinned_shape: &mut Val
     {
         return false;
     }
+    assert!(
+        !inputs_required,
+        "{} is set, so the FID databases are installed, but `info --identity` reports no \
+         FID bundle (fid_present=false, no fid_bf_count): FID resource resolution regressed",
+        fission_core::test_inputs::REQUIRE_ENV
+    );
     let fields = pinned_shape
         .pointer_mut("/object/identity/object/resources/object")
         .and_then(Value::as_object_mut)
@@ -342,7 +357,8 @@ fn missing_fid_bundle_relaxes_only_the_unavailable_count() {
     assert!(skip_unavailable_fid_count(
         "info_identity",
         &absent,
-        &mut adjusted
+        &mut adjusted,
+        false
     ));
     let mut broken = Vec::new();
     violations(&adjusted, &shape(&absent), "", &mut broken);
@@ -365,11 +381,21 @@ fn missing_fid_bundle_relaxes_only_the_unavailable_count() {
     assert!(!skip_unavailable_fid_count(
         "info_identity",
         &missing_with_bundle,
-        &mut adjusted
+        &mut adjusted,
+        false
     ));
     let mut broken = Vec::new();
     violations(&adjusted, &shape(&missing_with_bundle), "", &mut broken);
     assert!(broken.iter().any(|v| v.ends_with("/fid_bf_count: removed")));
+}
+
+#[test]
+#[should_panic(expected = "FID resource resolution regressed")]
+fn missing_fid_count_fails_when_the_bundle_is_promised() {
+    let complete = json!({"identity":{"resources":{"fid_present":true,"fid_bf_count":3}}});
+    let mut pinned = shape(&complete);
+    let absent = json!({"identity":{"resources":{"fid_present":false}}});
+    skip_unavailable_fid_count("info_identity", &absent, &mut pinned, true);
 }
 
 fn check_contract(name: &str, args: &[String]) {
@@ -399,7 +425,12 @@ fn check_contract(name: &str, args: &[String]) {
             )
         }))
         .expect("pinned shape is JSON");
-    skip_unavailable_fid_count(name, &output, &mut pinned["shape"]);
+    skip_unavailable_fid_count(
+        name,
+        &output,
+        &mut pinned["shape"],
+        fission_core::test_inputs::required(),
+    );
     let pinned_shape = &pinned["shape"];
 
     let mut broken = Vec::new();
