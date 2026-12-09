@@ -159,14 +159,8 @@ fn returned_movw_movt_pair_is_not_narrowed_to_its_movw_half() {
     );
 }
 
-/// #2060: the pair sits in a loop LATCH and the loop HEADER reads the
-/// register as a load address. The latch's `movt` input is `rd & 0xffff`, which
-/// reads the movw half defined just above it, not the preheader's load that
-/// shares the name `rd`. The load-address role check used to key "load-derived"
-/// on that name, took the movt for a loaded integer and moved it to a fresh
-/// temp nothing reads, so the latch printed the movw half alone.
-#[test]
-fn movw_movt_pair_in_a_loop_latch_reaches_the_header_reader() {
+/// preheader `rd = load`, header reads `rd` as a load address, latch `movw/movt rd`.
+fn latch_function() -> PcodeFunction {
     let r = rd();
     let x = uniq(0x900, 4);
     let c = uniq(0x980, 1);
@@ -234,10 +228,55 @@ fn movw_movt_pair_in_a_loop_latch_reaches_the_header_reader() {
             },
         ],
     };
+    func
+}
+
+/// #2060: the pair sits in a loop LATCH and the loop HEADER reads the
+/// register as a load address. The latch's `movt` input is `rd & 0xffff`, which
+/// reads the movw half defined just above it, not the preheader's load that
+/// shares the name `rd`. The load-address role check used to key "load-derived"
+/// on that name, took the movt for a loaded integer and moved it to a fresh
+/// temp nothing reads, so the latch printed the movw half alone.
+#[test]
+fn movw_movt_pair_in_a_loop_latch_reaches_the_header_reader() {
+    let func = latch_function();
     let code = render_mlil_preview(&func, "latch", 0x1000, &preview_options()).expect("render");
     // 0x603e8 = 394216; the movw half alone is 1000, the movt half 393216.
     assert!(
         code.contains("394216"),
         "the latch's full value 0x603e8 must reach the header's read, got:\n{code}"
+    );
+}
+
+/// The load-address role check keeps protecting what it exists for. The loop
+/// header reads `rd` as a load address and the latch's movt is a definition of
+/// that same web, so it is let through: nothing it reads is load-derived. The
+/// preheader's own definition is a loaded integer taking the pointer's name,
+/// and is still refused.
+#[test]
+fn load_address_role_exempts_only_the_definition_that_is_not_load_derived() {
+    let func = latch_function();
+    let options = preview_options();
+    let mut builder = PreviewBuilder::new(&func, &options, None);
+    builder.load_address_bindings.insert("rd".to_string());
+    builder.load_value_bindings.insert("rd".to_string());
+    let int = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    // block 2 (latch), op 4: the movt `rd = hi:16 | (rd & 0xffff)`.
+    let movt_rhs = PreHirExpr::Var("rd".to_string());
+    assert!(
+        !builder.materialized_lhs_conflicts_with_load_address_role("rd", &movt_rhs, (2, 4)),
+        "the movt reads the movw above it, not the loaded value that shares its name"
+    );
+    // block 0 (preheader), op 1: `rd = load`.
+    let load_rhs = PreHirExpr::Load {
+        ptr: Box::new(PreHirExpr::Const(0x5000, int.clone())),
+        ty: int,
+    };
+    assert!(
+        builder.materialized_lhs_conflicts_with_load_address_role("rd", &load_rhs, (0, 1)),
+        "a loaded integer taking the pointer's name must still be refused"
     );
 }

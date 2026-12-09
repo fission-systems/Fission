@@ -260,7 +260,7 @@ impl<'a> PreviewBuilder<'a> {
     /// such a definition: the loop header reads it as an address through a
     /// phi, and the preheader's load that shares its name is not an input.
     /// Anything the SSA facts cannot resolve keeps the name-based verdict.
-    pub(super) fn materialized_lhs_conflicts_with_load_address_role(
+    pub(crate) fn materialized_lhs_conflicts_with_load_address_role(
         &self,
         lhs_name: &str,
         rhs: &PreHirExpr,
