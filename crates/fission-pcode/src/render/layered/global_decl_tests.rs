@@ -2139,6 +2139,136 @@ fn split_layouts_meeting_anywhere_with_an_expected_type_are_cast() {
     );
 }
 
+/// `sum_two_layouts` with a body of the caller's choosing: `header` (`len`)
+/// and `descriptor` (`cap`) split into two layouts of one size, both read.
+fn split_layout_function_with(name: &str, mut body: Vec<HirStmt>) -> HirFunction {
+    let mut hir = conflicting_layout_function(false);
+    hir.name = name.to_string();
+    let ret = hir.body.pop().expect("the summing return");
+    body.push(ret);
+    hir.body = body;
+    hir
+}
+
+fn call_stmt(target: &str, args: Vec<HirExpr>) -> HirStmt {
+    HirStmt::Expr(
+        HirExpr::Call {
+            origin: None,
+            target: target.into(),
+            args,
+            ty: uint_ty(32),
+        },
+        Default::default(),
+    )
+}
+
+/// Two split layouts reach one slot of a call to another function. Printed as
+/// before, the arguments' pointer types differ, no prototype can be derived
+/// and the extern is `uint consume();`, parameters unknown, although the arity
+/// is known. The slot takes one layout (the lowest variant, whatever order
+/// the arguments come in) and the other arguments are cast to it, so the extern
+/// has a typed prototype and the call needs no implicit conversion. Type-only;
+/// the call keeps its arguments, order and count.
+#[test]
+fn split_layouts_reaching_one_callee_slot_are_cast_to_one_prototype() {
+    for swapped in [false, true] {
+        let mut args = vec!["header", "descriptor"];
+        if swapped {
+            args.reverse();
+        }
+        let hir = split_layout_function_with(
+            "caller",
+            args.iter()
+                .map(|name| call_stmt("consume", vec![HirExpr::Var(name.to_string())]))
+                .collect(),
+        );
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+        assert!(!rendered.contains("consume();"), "{rendered}");
+        let header = declared_type(&rendered, "header");
+        let descriptor = declared_type(&rendered, "descriptor");
+        assert_ne!(header, descriptor, "{rendered}");
+        let (slot, slot_name, other_name) = if descriptor.contains("_variant_") {
+            (&header, "header", "descriptor")
+        } else {
+            (&descriptor, "descriptor", "header")
+        };
+        assert!(
+            rendered.contains(&format!("extern uint consume({slot} *);")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("consume(({slot} *){other_name});")),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("consume({slot_name});")),
+            "{rendered}"
+        );
+        if let Some(result) = c11_diagnostics("callee_slot", &format!("{C_PRELUDE}{rendered}\n")) {
+            assert!(result.is_ok(), "{}\n{rendered}", result.unwrap_err());
+        }
+    }
+}
+
+/// A callee with a declared prototype keeps its own parameter types: nothing
+/// is cast to a layout the declaration does not name.
+#[test]
+fn a_declared_callee_gets_no_layout_cast() {
+    let hir = split_layout_function_with(
+        "caller",
+        ["header", "descriptor"]
+            .iter()
+            .map(|name| call_stmt("consume", vec![HirExpr::Var(name.to_string())]))
+            .collect(),
+    );
+    let mut options = preview_options_with_global("unused");
+    options
+        .declared_signatures
+        .insert("consume".to_string(), "uint consume(void *)".to_string());
+    let rendered = render_hir_function_with_global_decls(&hir, &options);
+    assert!(
+        rendered.contains("extern uint consume(void *);"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("consume(header);"), "{rendered}");
+    assert!(rendered.contains("consume(descriptor);"), "{rendered}");
+}
+
+/// A self-call argument that is a select with no type of its own still has
+/// to match the parameter it fills. Its arms were made to agree with each
+/// other (the else arm cast to the then arm's layout), so the select as a
+/// whole had the then arm's layout and a parameter of the other layout got an
+/// incompatible pointer. The arms are cast to the parameter's type instead.
+#[test]
+fn an_untyped_select_passed_to_a_self_call_is_cast_to_the_parameter() {
+    let select = HirExpr::Select {
+        cond: Box::new(HirExpr::Var("header".into())),
+        then_expr: Box::new(HirExpr::Var("descriptor".into())),
+        else_expr: Box::new(HirExpr::Var("header".into())),
+        ty: NirType::Unknown,
+    };
+    let hir = split_layout_function_with(
+        "sum_two_layouts",
+        vec![call_stmt(
+            "sum_two_layouts",
+            vec![select, HirExpr::Var("descriptor".into())],
+        )],
+    );
+    let rendered =
+        render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+    let header = declared_type(&rendered, "header");
+    assert!(
+        rendered.contains(&format!(
+            "sum_two_layouts(header ? ({header} *)descriptor : header, descriptor)"
+        )),
+        "{rendered}"
+    );
+    if let Some(result) = c11_diagnostics("select_self_call", &format!("{C_PRELUDE}{rendered}\n")) {
+        assert!(result.is_ok(), "{}\n{rendered}", result.unwrap_err());
+    }
+}
+
 /// A cast already there is replaced, not wrapped.
 #[test]
 fn a_cast_to_a_third_layout_is_one_cast_to_the_destination() {
