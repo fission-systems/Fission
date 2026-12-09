@@ -972,7 +972,7 @@ fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> PreparedPri
     printable
         .locals
         .retain(|binding| !decls.contains_key(&binding.name));
-    give_fieldless_references_their_reads(&mut printable);
+    // give_fieldless_references_their_reads(&mut printable);
     let aggregate_typedefs = collect_referenced_aggregate_typedefs(&printable, decls.values());
     PreparedPrint {
         printable,
