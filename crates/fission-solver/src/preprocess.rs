@@ -9,8 +9,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::ast::{MAX_BITVECTOR_WIDTH, Sort, SymExpr, SymNodeId};
-use crate::validate::{ValidationError, validate_assertions};
+use crate::ast::{Sort, SymExpr, SymNodeId, MAX_BITVECTOR_WIDTH};
+use crate::validate::{validate_assertions, ValidationError};
 
 /// A preprocessed query and diagnostic counters.
 #[derive(Debug)]
@@ -75,11 +75,28 @@ fn substitute(
                     count += 1;
                 }
             }
-            Add(a, b) | Sub(a, b) | Mul(a, b) | Udiv(a, b) | Urem(a, b)
-            | Sdiv(a, b) | Srem(a, b) | Smod(a, b) | And(a, b) | Or(a, b)
-            | Xor(a, b) | Shl(a, b) | Lshr(a, b) | Ashr(a, b) | Eq(a, b)
-            | Neq(a, b) | Ult(a, b) | Ule(a, b) | Slt(a, b) | Sle(a, b)
-            | Sgt(a, b) | Concat(a, b) => {
+            Add(a, b)
+            | Sub(a, b)
+            | Mul(a, b)
+            | Udiv(a, b)
+            | Urem(a, b)
+            | Sdiv(a, b)
+            | Srem(a, b)
+            | Smod(a, b)
+            | And(a, b)
+            | Or(a, b)
+            | Xor(a, b)
+            | Shl(a, b)
+            | Lshr(a, b)
+            | Ashr(a, b)
+            | Eq(a, b)
+            | Neq(a, b)
+            | Ult(a, b)
+            | Ule(a, b)
+            | Slt(a, b)
+            | Sle(a, b)
+            | Sgt(a, b)
+            | Concat(a, b) => {
                 work.push(a.as_mut());
                 work.push(b.as_mut());
             }
@@ -181,7 +198,10 @@ mod tests {
         let a = SymExpr::new_eq(x.clone(), SymExpr::new_const(1, 8));
         let b = SymExpr::new_eq(x.clone(), SymExpr::new_const(2, 8));
         let fp = SymExpr::FIsNan(Box::new(SymExpr::FpBitcast {
-            expr: Box::new(SymExpr::Concat(Box::new(x), Box::new(SymExpr::new_const(0, 8)))),
+            expr: Box::new(SymExpr::Concat(
+                Box::new(x),
+                Box::new(SymExpr::new_const(0, 8)),
+            )),
             to_float: true,
         }));
         let assertions = vec![a, b, fp];

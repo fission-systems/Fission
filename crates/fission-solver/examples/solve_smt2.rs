@@ -82,11 +82,17 @@ fn main() {
         let prepared = if preprocess {
             let before = Instant::now();
             let result = fission_solver::preprocess::preprocess_bv_assertions(&script.assertions);
-            fields.push(format!("\"preprocess_us\":{}", before.elapsed().as_micros()));
+            fields.push(format!(
+                "\"preprocess_us\":{}",
+                before.elapsed().as_micros()
+            ));
             match result {
                 Ok(query) => {
                     fields.push(format!("\"preprocess_pins\":{}", query.pins));
-                    fields.push(format!("\"preprocess_substitutions\":{}", query.substitutions));
+                    fields.push(format!(
+                        "\"preprocess_substitutions\":{}",
+                        query.substitutions
+                    ));
                     fields.push(format!(
                         "\"preprocess_rewritten_assertions\":{}",
                         query.rewritten_assertions
@@ -94,7 +100,10 @@ fn main() {
                     Some(query)
                 }
                 Err(error) => {
-                    fields.push(format!("\"preprocess_error\":{}", json_string(&error.to_string())));
+                    fields.push(format!(
+                        "\"preprocess_error\":{}",
+                        json_string(&error.to_string())
+                    ));
                     None
                 }
             }
@@ -109,9 +118,11 @@ fn main() {
             .iter()
             .map(|(name, var)| (name.clone(), solver.register_node(var.clone())))
             .collect();
-        let assertions = prepared.as_ref().map_or(script.assertions.as_slice(), |query| {
-            query.assertions.as_slice()
-        });
+        let assertions = prepared
+            .as_ref()
+            .map_or(script.assertions.as_slice(), |query| {
+                query.assertions.as_slice()
+            });
         for assertion in assertions {
             solver.assert(assertion.clone());
         }
