@@ -790,7 +790,7 @@ fn symbolic_float_operations_without_full_ieee_circuits_are_unknown() {
 
 #[test]
 fn non_ieee_float_width_is_unknown() {
-    let value = SymExpr::new_float_var("half", 16);
+    let value = SymExpr::new_float_var("unsupported", 24);
     let mut solver = Solver::new();
     solver.assert(SymExpr::new_fisnan(value));
     assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Unknown);

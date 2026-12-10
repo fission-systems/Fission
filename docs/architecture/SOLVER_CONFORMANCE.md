@@ -64,13 +64,32 @@ the narrow pure-BV certificate/affine optimizers, and wide scalar enumeration
 are outside this extension. Multiplication and division remain subject to
 the existing lowering and SAT budgets; exhaustive wide validation is pending.
 
-## Symbolic IEEE 754 value predicates (binary32 and binary64)
+## Symbolic FP value predicates (binary16/32/64/128 and x87 extended80)
 
 `FEq`, `FNeq`, `FLt` and `FLe` now lower to exact AIG circuits. NaNs
 are unordered, including signaling NaNs; numeric inequality is the negation
 of numeric equality. Both signs of zero compare equal, infinities and
 subnormal values retain their IEEE numerical order. Raw payload equality
 (`Eq`) remains distinct from numeric equality (`FEq`).
+
+The value theory supports binary16, binary32, binary64, binary128, and the
+x87 80-bit stored format. The public `FloatLayout` describes each format;
+`classify_le_bytes` distinguishes raw zero, subnormal, normal, infinity,
+quiet/signaling NaN, and x87 pseudo-denormal/unsupported encodings.
+The helpers `new_fiszero`, `new_fisinf`, `new_fissubnormal`,
+`new_fisnormal` and `new_fisunsupported` compose symbolic predicates.
+FP80/FP128 registered variable payloads are recovered losslessly through
+`get_wide_model_value`. Literal-only concatenations from
+`new_bv_from_le_bytes` are accepted as matching raw FP80/FP128 constants;
+arbitrary symbolic BV operands remain invalid.
+
+For x87, the explicit integer bit J is at bit 63, exponent at bits 64–78,
+sign at bit 79. Per Intel SDM vol. 1 §8.2.2, E=0,J=1 is a pseudo-denormal
+representing the same value as E=1,J=1; numeric comparison and numeric
+normal classification use the effective exponent. E!=0,J=0 is an unsupported
+encoding, not a genuine NaN. In the **masked-invalid value abstraction** it is
+unordered (FEq/FLt/FLe false, FNeq true), while FIsNan remains false.
+No denormal/invalid exception, exception mask or trap is modeled here.
 
 The SMT-LIB recorder exports the predicates and the existing `FIsNan`,
 `FNeg`, `FAbs` circuits as replayable bitvector terms. Float variables
@@ -79,15 +98,18 @@ operand expansion rather than building unbounded strings.
 
 Independent checks:
 - Pinned symbolic comparisons against native IEEE value definitions on
-  800 boundary pairs (3,200 predicate checks), plus unconstrained identities.
-- Z3 native `fp.eq`, `fp.lt`, `fp.leq` and negated `fp.eq`: two
-  independent encodings (AIG/CNF and the SMT-LIB exporter), two widths,
-  four predicates, counterexample queries over all operand payloads.
+  800 binary32/64 boundary pairs (3,200 predicate checks), plus unconstrained
+  identities. Additional independently ranked binary16/80/128 boundary pairs
+  include signed zero, extrema, pseudo-denormal aliases and invalid x87 patterns.
+- Z3 native value predicates and class predicates: two independent
+  encodings (AIG/CNF and the SMT-LIB exporter), five formats, ten predicates,
+  100 counterexample queries over all input payloads. The x87 oracle uses
+  native FP(15,64) with an independently interpreted explicit integer bit.
 - Packed lane predicate mask composition and exported-script replay.
 
 Scope: numeric predicate results only, not FP exceptions, sticky flags,
-DAZ/FTZ or rounding environments. No new symbolic arithmetic, binary16,
-ext80, or binary128 is claimed. The separate pure-BV
+DAZ/FTZ or rounding environments. No new symbolic arithmetic or conversions are claimed; host arithmetic
+folding remains binary32/64 only. The separate pure-BV
 certificate API continues to refuse FP operations.
 
 ## Unsupported Operations

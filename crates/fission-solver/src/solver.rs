@@ -1370,7 +1370,7 @@ impl Solver {
         }
     }
 
-    /// Retrieve the full-width witness of a registered 65..=512-bit variable.
+    /// Retrieve the full-width witness of a registered 65..=512-bit BV or FP80/FP128 variable.
     /// Never truncates or returns a stale model.
     pub fn get_wide_model_value(&self, var_id: SymNodeId) -> Option<&WideModelValue> {
         self.published_model()?.wide_entries.get(&var_id)

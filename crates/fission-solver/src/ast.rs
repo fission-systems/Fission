@@ -12,7 +12,7 @@ pub(crate) static VAR_COUNTER: AtomicU32 = AtomicU32::new(1);
 pub enum Sort {
     /// A bitvector whose width is measured in bits.
     BitVector(u32),
-    /// IEEE floating-point value stored as a bit-pattern payload; width is 32 or 64 bits.
+    /// Floating-point bit-pattern payload: binary16/32/64/128 or x87 extended80.
     Float(u32),
     /// An array mapping a domain sort to a range sort
     Array { domain: Box<Sort>, range: Box<Sort> },
@@ -204,6 +204,110 @@ pub enum SymExpr {
     },
 }
 
+/// Layout of the symbolic floating-point value theory, independent of the
+/// narrower host-arithmetic folding formats below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FloatLayout {
+    pub width: u32,
+    pub exponent_bits: u32,
+    pub fraction_bits: u32,
+    pub explicit_integer_bit: bool,
+}
+
+/// Raw encoding classification. Pseudo-denormals are distinct encodings
+/// of normal values; unsupported x87 encodings are not IEEE NaNs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatClass {
+    Zero,
+    Subnormal,
+    PseudoDenormal,
+    Normal,
+    Infinity,
+    QuietNaN,
+    SignalingNaN,
+    Unsupported,
+}
+
+impl FloatLayout {
+    pub const fn from_width(width: u32) -> Option<Self> {
+        let (exponent_bits, fraction_bits, explicit_integer_bit) = match width {
+            16 => (5, 10, false),
+            32 => (8, 23, false),
+            64 => (11, 52, false),
+            80 => (15, 63, true),
+            128 => (15, 112, false),
+            _ => return None,
+        };
+        Some(Self {
+            width,
+            exponent_bits,
+            fraction_bits,
+            explicit_integer_bit,
+        })
+    }
+
+    pub const fn exponent_lsb(self) -> u32 {
+        self.fraction_bits + self.explicit_integer_bit as u32
+    }
+
+    fn positive_infinity(self) -> SymExpr {
+        let exp = ((1u128 << self.exponent_bits) - 1) << self.exponent_lsb();
+        self.positive_literal(exp)
+    }
+
+    fn min_positive_normal(self) -> SymExpr {
+        self.positive_literal(1u128 << self.exponent_lsb())
+    }
+
+    fn positive_literal(self, exponent: u128) -> SymExpr {
+        let raw = exponent
+            | if self.explicit_integer_bit {
+                1u128 << self.fraction_bits
+            } else {
+                0
+            };
+        SymExpr::new_bv_from_le_bytes(&raw.to_le_bytes()[..(self.width / 8) as usize], self.width)
+            .expect("supported float layout")
+    }
+
+    /// Classify a concrete little-endian payload without host FP arithmetic.
+    /// The input must have exactly the format's storage length.
+    pub fn classify_le_bytes(self, bytes: &[u8]) -> Option<FloatClass> {
+        // Reject externally constructed layouts that do not describe a supported format.
+        if Self::from_width(self.width)? != self || bytes.len() != (self.width / 8) as usize {
+            return None;
+        }
+        let mut raw = [0u8; 16];
+        raw[..bytes.len()].copy_from_slice(bytes);
+        let raw = u128::from_le_bytes(raw);
+        let exp_max = (1u128 << self.exponent_bits) - 1;
+        let exp = (raw >> self.exponent_lsb()) & exp_max;
+        let frac = raw & ((1u128 << self.fraction_bits) - 1);
+        let integer = !self.explicit_integer_bit || raw & (1u128 << self.fraction_bits) != 0;
+        Some(if exp == 0 {
+            if self.explicit_integer_bit && integer {
+                FloatClass::PseudoDenormal
+            } else if frac == 0 {
+                FloatClass::Zero
+            } else {
+                FloatClass::Subnormal
+            }
+        } else if !integer {
+            FloatClass::Unsupported
+        } else if exp == exp_max {
+            if frac == 0 {
+                FloatClass::Infinity
+            } else if frac & (1u128 << (self.fraction_bits - 1)) != 0 {
+                FloatClass::QuietNaN
+            } else {
+                FloatClass::SignalingNaN
+            }
+        } else {
+            FloatClass::Normal
+        })
+    }
+}
+
 /// Supported IEEE 754 binary floating-point formats for concrete folding.
 ///
 /// Unsupported widths (such as 16, 80, or 128 bits) are rejected rather than
@@ -353,7 +457,7 @@ impl ConcreteFloat {
     }
 }
 
-/// Format of a float or matching bit-pattern operand, when supported (`Binary32`
+/// Host-folding format of a float or matching bit-pattern operand (`Binary32`
 /// or `Binary64`); returns `None` rather than inferring `Binary64` on unknown widths.
 pub fn checked_float_format(e: &SymExpr) -> Option<FloatFormat> {
     match e.get_sort() {
@@ -710,9 +814,8 @@ impl SymExpr {
         Self::new_slt(b, a)
     }
 
-    /// Construct a float-sorted variable. IEEE circuits currently require a
-    /// 32- or 64-bit payload; other widths are preserved cleanly in `get_sort()`
-    /// and rejected by [`checked_float_format`] / folding constructors.
+    /// Construct a float-sorted variable. Symbolic value predicates support
+    /// the layouts in [`FloatLayout`]; host arithmetic folding is narrower.
     pub fn new_float_var(name: &str, width_bits: u32) -> Self {
         let id = VAR_COUNTER.fetch_add(1, Ordering::SeqCst);
         Self::Var {
@@ -764,7 +867,7 @@ impl SymExpr {
         match a {
             Self::Const {
                 val,
-                size: size @ (32 | 64),
+                size: size @ (16 | 32 | 64),
             } => Self::Const {
                 val: (val ^ (1u64 << (size - 1))) & bitvector_mask(size),
                 size,
@@ -778,7 +881,7 @@ impl SymExpr {
         match a {
             Self::Const {
                 val,
-                size: size @ (32 | 64),
+                size: size @ (16 | 32 | 64),
             } => Self::Const {
                 val: val & !(1u64 << (size - 1)) & bitvector_mask(size),
                 size,
@@ -865,6 +968,47 @@ impl SymExpr {
 
     pub fn new_fisnan(a: SymExpr) -> Self {
         Self::new_fisnan_with_profile(a, FpFoldProfile::STRICT_IEEE754_RNE)
+    }
+
+    /// Numeric class predicates expressed using the existing FP value theory.
+    /// The raw x87 pseudo-denormal representation is numerically normal;
+    /// invalid encodings do not satisfy any ordered numeric class.
+    pub fn new_fiszero(a: SymExpr) -> Option<Self> {
+        let layout = FloatLayout::from_width(a.get_bit_width())?;
+        Some(Self::new_feq(a, Self::new_const(0, layout.width)))
+    }
+
+    pub fn new_fisinf(a: SymExpr) -> Option<Self> {
+        let layout = FloatLayout::from_width(a.get_bit_width())?;
+        Some(Self::new_feq(Self::new_fabs(a), layout.positive_infinity()))
+    }
+
+    pub fn new_fissubnormal(a: SymExpr) -> Option<Self> {
+        let layout = FloatLayout::from_width(a.get_bit_width())?;
+        let abs = Self::new_fabs(a);
+        Some(Self::new_and(
+            Self::new_flt(Self::new_const(0, layout.width), abs.clone()),
+            Self::new_flt(abs, layout.min_positive_normal()),
+        ))
+    }
+
+    pub fn new_fisnormal(a: SymExpr) -> Option<Self> {
+        let layout = FloatLayout::from_width(a.get_bit_width())?;
+        let abs = Self::new_fabs(a);
+        Some(Self::new_and(
+            Self::new_fle(layout.min_positive_normal(), abs.clone()),
+            Self::new_flt(abs, layout.positive_infinity()),
+        ))
+    }
+
+    /// True for unsupported x87 raw encodings (E != 0, J = 0).
+    /// Ordinary IEEE formats have no such encodings.
+    pub fn new_fisunsupported(a: SymExpr) -> Option<Self> {
+        FloatLayout::from_width(a.get_bit_width())?;
+        Some(Self::new_not(Self::Or(
+            Box::new(Self::new_feq(a.clone(), a.clone())),
+            Box::new(Self::new_fisnan(a)),
+        )))
     }
 
     /// Elaborate and validate `self` standalone, returning its checked sort.
