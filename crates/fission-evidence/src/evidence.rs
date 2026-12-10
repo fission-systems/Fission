@@ -97,7 +97,9 @@ pub struct ArtifactRef {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Dependency {
+    /// Another evidence claim this one depends on.
     Evidence { id: EvidenceId },
+    /// A stored artifact this one was read from.
     Artifact(ArtifactRef),
 }
 
@@ -117,7 +119,9 @@ impl std::fmt::Display for EvidenceId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Lifecycle {
+    /// The claim is still put forward.
     Active,
+    /// The claim was withdrawn with the given reason.
     Withdrawn { reason: String },
 }
 
@@ -127,13 +131,20 @@ pub enum Lifecycle {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationStatus {
+    /// No checking has been recorded.
     #[default]
     Unchecked,
+    /// Checking observed agreement.
     ObservedAgreement,
+    /// Checking validated the claim by replay.
     ReplayValidated,
+    /// The claim was proven under its stated assumptions.
     ProvenUnderAssumptions,
+    /// Checking refuted the claim.
     Refuted,
+    /// The checking outcome is unknown.
     Unknown,
+    /// The claim is not supported by checking.
     Unsupported,
 }
 
@@ -141,8 +152,11 @@ pub enum VerificationStatus {
 /// field are the same claim and have the same [`EvidenceId`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
+    /// What the claim is about.
     pub entity: Entity,
+    /// The relation claimed between entity and value.
     pub predicate: Predicate,
+    /// The value the predicate relates the entity to.
     pub value: Value,
     pub source: SourceKind,
     pub scope: Scope,
