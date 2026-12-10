@@ -4264,6 +4264,8 @@ pub enum GuestTrap {
     InvalidInstruction { pc: u64 },
     #[error("pending x87 floating-point exception (#MF) at {pc:#x}, FSW={status:#06x}")]
     X87FloatingPoint { pc: u64, status: u16 },
+    #[error("x86 general-protection exception (#GP) at {pc:#x}")]
+    X86GeneralProtection { pc: u64 },
 }
 
 /// A guest memory access that faulted: what a CPU reports and what Linux

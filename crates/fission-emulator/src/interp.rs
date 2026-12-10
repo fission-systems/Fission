@@ -1055,6 +1055,17 @@ impl Emulator {
             }
             return Ok(());
         }
+        if matches!(userop_name.as_str(), "_fxsave" | "_fxsave64" | "_fxrstor" | "_fxrstor64") {
+            anyhow::ensure!(
+                input_vals.len() == 1 && output_size == 0,
+                "invalid FX state userop"
+            );
+            return self.fx_state_userop(
+                input_vals[0],
+                userop_name.starts_with("_fxrstor"),
+                userop_name.ends_with("64"),
+            );
+        }
         self.callother_result = 0;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
