@@ -479,12 +479,7 @@ pub(crate) struct GroundArrayEquality {
 }
 
 impl GroundArrayEquality {
-    pub(crate) fn new(
-        left: SymExpr,
-        right: SymExpr,
-        domain: u32,
-        range: u32,
-    ) -> (Self, SymExpr) {
+    pub(crate) fn new(left: SymExpr, right: SymExpr, domain: u32, range: u32) -> (Self, SymExpr) {
         let indicator = SymExpr::new_var("array_eq", 1);
         let witness = SymExpr::new_var("array_eq_witness", domain);
         (
@@ -579,8 +574,8 @@ pub(crate) fn ground_extensionality(
         if visits > MAX_TREE_NODES {
             return Err("array extensionality traversal budget exceeded");
         }
-        if let SymExpr::ArraySelect { array, index }
-        | SymExpr::ArrayStore { array, index, .. } = term
+        if let SymExpr::ArraySelect { array, index } | SymExpr::ArrayStore { array, index, .. } =
+            term
         {
             if let Some(shape) = ground_array_shape(array) {
                 add_index(shape, index)?;
@@ -619,10 +614,7 @@ pub(crate) fn ground_extensionality(
             let (guard, relation) = if disequality {
                 (eq.indicator.clone(), SymExpr::Neq(a, b))
             } else {
-                (
-                    SymExpr::new_not(eq.indicator.clone()),
-                    SymExpr::Eq(a, b),
-                )
+                (SymExpr::new_not(eq.indicator.clone()), SymExpr::Eq(a, b))
             };
             axioms.push(SymExpr::Or(Box::new(guard), Box::new(relation)));
             Ok(())

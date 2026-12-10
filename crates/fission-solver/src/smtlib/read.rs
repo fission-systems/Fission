@@ -24,7 +24,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::ast::{FpConversion, FpOperation, FpRounding, SymExpr};
-use crate::theory::array::{GroundArrayEquality, ground_extensionality};
+use crate::theory::array::{ground_extensionality, GroundArrayEquality};
 
 /// A script read back: its declarations and assertions in order.
 #[derive(Debug, Clone, Default)]
@@ -508,8 +508,15 @@ impl Reader {
                 if self.sorts.contains_key(name)
                     || matches!(
                         name,
-                        "Bool" | "RoundingMode" | "BitVec" | "FloatingPoint" | "Array"
-                            | "Float16" | "Float32" | "Float64" | "Float128"
+                        "Bool"
+                            | "RoundingMode"
+                            | "BitVec"
+                            | "FloatingPoint"
+                            | "Array"
+                            | "Float16"
+                            | "Float32"
+                            | "Float64"
+                            | "Float128"
                     )
                 {
                     return error(*at, "duplicate or builtin sort");
@@ -566,7 +573,9 @@ impl Reader {
                     let array_checkpoint = self.array_equalities.borrow().len();
                     let term = self.function_body(placeholders, body);
                     self.conversions.borrow_mut().truncate(checkpoint);
-                    self.array_equalities.borrow_mut().truncate(array_checkpoint);
+                    self.array_equalities
+                        .borrow_mut()
+                        .truncate(array_checkpoint);
                     if TermSort::of(&term?) != result {
                         return error(*at, "define-fun result sort mismatch");
                     }
