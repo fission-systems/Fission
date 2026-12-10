@@ -1,7 +1,7 @@
 //! Solve SMT-LIB files from scratch and print one JSON line per file.
 //!
 //! ```text
-//! cargo run --release -p fission-solver --example solve_smt2 -- [--conflicts N] FILE...
+//! cargo run --release -p fission-solver --example solve_smt2 -- [--conflicts N] [--preprocess-bv] FILE...
 //! ```
 //!
 //! Each file gets a fresh `Solver`: every assertion is lowered and the
@@ -37,10 +37,13 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut budget = None;
     let mut files = Vec::new();
+    let mut preprocess = false;
     while let Some(arg) = args.next() {
         if arg == "--conflicts" {
             let value = args.next().expect("--conflicts takes a number");
             budget = Some(value.parse::<u64>().expect("--conflicts takes a number"));
+        } else if arg == "--preprocess-bv" {
+            preprocess = true;
         } else {
             files.push(arg);
         }
@@ -76,6 +79,28 @@ fn main() {
         fields.push(format!("\"assertions\":{}", script.assertions.len()));
 
         let started = Instant::now();
+        let prepared = if preprocess {
+            let before = Instant::now();
+            let result = fission_solver::preprocess::preprocess_bv_assertions(&script.assertions);
+            fields.push(format!("\"preprocess_us\":{}", before.elapsed().as_micros()));
+            match result {
+                Ok(query) => {
+                    fields.push(format!("\"preprocess_pins\":{}", query.pins));
+                    fields.push(format!("\"preprocess_substitutions\":{}", query.substitutions));
+                    fields.push(format!(
+                        "\"preprocess_rewritten_assertions\":{}",
+                        query.rewritten_assertions
+                    ));
+                    Some(query)
+                }
+                Err(error) => {
+                    fields.push(format!("\"preprocess_error\":{}", json_string(&error.to_string())));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let mut solver = Solver::new();
         solver.set_conflict_budget(budget);
         solver.set_analysis_profiling(true);
@@ -84,7 +109,10 @@ fn main() {
             .iter()
             .map(|(name, var)| (name.clone(), solver.register_node(var.clone())))
             .collect();
-        for assertion in &script.assertions {
+        let assertions = prepared.as_ref().map_or(script.assertions.as_slice(), |query| {
+            query.assertions.as_slice()
+        });
+        for assertion in assertions {
             solver.assert(assertion.clone());
         }
         let result = solver.check_sat();
