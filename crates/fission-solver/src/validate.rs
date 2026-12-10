@@ -120,6 +120,15 @@ pub struct DagNode {
     pub sort: Sort,
     pub is_pure_bv: bool,
     pub height: usize,
+    /// Const or concatenation exclusively of literal bit patterns.
+    is_raw_literal: bool,
+}
+
+impl DagNode {
+    fn is_float_literal(&self) -> bool {
+        matches!(self.op, DagOp::Const { .. })
+            || (matches!(self.sort, Sort::BitVector(80 | 128)) && self.is_raw_literal)
+    }
 }
 
 /// Explicit resource bounds enforced during iterative validation and DAG
@@ -673,11 +682,17 @@ impl ValidatedDag {
                 })
             }
         };
+        let is_raw_literal = match &op {
+            DagOp::Const { .. } => true,
+            DagOp::Concat(a, b) => self.node(*a).is_raw_literal && self.node(*b).is_raw_literal,
+            _ => false,
+        };
         self.nodes.push(DagNode {
             op: op.clone(),
             sort,
             is_pure_bv,
             height,
+            is_raw_literal,
         });
         self.intern.insert(op, id);
         self.stats.unique_nodes += 1;
@@ -1318,12 +1333,12 @@ impl ValidatedDag {
                         }
                         (Sort::Float(wt), Sort::Float(wf)) if wt == wf => Sort::Float(*wt),
                         (Sort::Float(wt), Sort::BitVector(wf))
-                            if wt == wf && matches!(nf.op, DagOp::Const { .. }) =>
+                            if wt == wf && nf.is_float_literal() =>
                         {
                             Sort::Float(*wt)
                         }
                         (Sort::BitVector(wt), Sort::Float(wf))
-                            if wt == wf && matches!(nt.op, DagOp::Const { .. }) =>
+                            if wt == wf && nt.is_float_literal() =>
                         {
                             Sort::Float(*wf)
                         }
@@ -1573,7 +1588,7 @@ fn expect_bv_sort(
 fn expect_float_like_node(node: &DagNode, op: &'static str) -> Result<u32, ValidationError> {
     match &node.sort {
         Sort::Float(bits) => Ok(*bits),
-        Sort::BitVector(bits) if matches!(node.op, DagOp::Const { .. }) => Ok(*bits),
+        Sort::BitVector(bits) if node.is_float_literal() => Ok(*bits),
         Sort::BitVector(_) => Err(ValidationError::InvalidFloatOperand {
             op,
             sort: node.sort.clone(),
@@ -1595,16 +1610,8 @@ fn validate_eq_neq_nodes(
     match (sa, sb) {
         (Sort::BitVector(_), Sort::BitVector(_)) => Ok(()),
         (Sort::Float(wa), Sort::Float(wb)) if wa == wb => Ok(()),
-        (Sort::Float(wa), Sort::BitVector(wb))
-            if wa == wb && matches!(nb.op, DagOp::Const { .. }) =>
-        {
-            Ok(())
-        }
-        (Sort::BitVector(wa), Sort::Float(wb))
-            if wa == wb && matches!(na.op, DagOp::Const { .. }) =>
-        {
-            Ok(())
-        }
+        (Sort::Float(wa), Sort::BitVector(wb)) if wa == wb && nb.is_float_literal() => Ok(()),
+        (Sort::BitVector(wa), Sort::Float(wb)) if wa == wb && na.is_float_literal() => Ok(()),
         (Sort::Float(wa), Sort::Float(wb))
         | (Sort::Float(wa), Sort::BitVector(wb))
         | (Sort::BitVector(wa), Sort::Float(wb))

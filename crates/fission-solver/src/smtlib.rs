@@ -19,7 +19,7 @@
 //!   index or stored value whose width differs from the array's sort is
 //!   refused: SMT-LIB has no such term, so there is nothing to compare with.
 //! * Shift amounts of a different width than the value and unsupported
-//!   FP arithmetic are refused rather than approximated. IEEE binary32/64
+//!   FP arithmetic are refused rather than approximated. Supported IEEE/x87 value
 //!   predicates and raw sign operations print as exact bitvector terms.
 //!
 //! [`parse_script`] reads this fragment back, so a printed query can be
@@ -145,7 +145,9 @@ impl Printer {
             Var { sort, .. } => {
                 let width = match sort {
                     Sort::BitVector(width) => width,
-                    Sort::Float(width) if matches!(width, 32 | 64) => width,
+                    Sort::Float(width) if crate::ast::FloatLayout::from_width(*width).is_some() => {
+                        width
+                    }
                     _ => return Err(Unsupported(format!("a variable of sort {sort:?}"))),
                 };
                 if *width == 0 {
@@ -201,7 +203,7 @@ impl Printer {
             }
             FNeg(a) | FAbs(a) => {
                 let (a, w) = self.bitvector(a)?;
-                let (_, _, sign) = float_masks(w)?;
+                let sign = float_sign_mask(w)?;
                 let t = if matches!(expr, FNeg(..)) {
                     format!("(bvxor {a} (_ bv{sign} {w}))")
                 } else {
@@ -220,10 +222,23 @@ impl Printer {
                 if a.len().saturating_add(b.len()) > MAX_FP_EXPORT_OPERAND_BYTES {
                     return Err(Unsupported("FP predicate export operand budget".into()));
                 }
-                let (_, _, sign) = float_masks(w)?;
                 let nan_a = float_nan_term(&a, w)?;
                 let nan_b = float_nan_term(&b, w)?;
-                let ordered = format!("(bvnot (bvor {nan_a} {nan_b}))");
+                let mut unordered = format!("(bvor {nan_a} {nan_b})");
+                if w == 80 {
+                    unordered = format!(
+                        "(bvor {unordered} (bvor {} {}))",
+                        float_invalid_term(&a),
+                        float_invalid_term(&b)
+                    );
+                }
+                let ordered = format!("(bvnot {unordered})");
+                let (a, b, w) = if w == 80 {
+                    (float80_numeric_term(&a), float80_numeric_term(&b), 79)
+                } else {
+                    (a, b, w)
+                };
+                let sign = 1u128 << (w - 1);
                 let zero = |v: &str| {
                     format!(
                         "(ite (= (bvand {v} (_ bv{} {w})) (_ bv0 {w})) #b1 #b0)",
@@ -454,25 +469,39 @@ impl Printer {
 
 const MAX_FP_EXPORT_OPERAND_BYTES: usize = 64 * 1024;
 
-/// IEEE payload masks used by the replayable QF_BV encoding. Float
-/// variables are declared as bitvectors, preserving all NaN payloads.
-fn float_masks(width: u32) -> Result<(u64, u64, u64), Unsupported> {
-    let fraction = match width {
-        32 => 23,
-        64 => 52,
-        _ => return Err(Unsupported(format!("unsupported FP width {width}"))),
-    };
-    let sign = 1u64 << (width - 1);
-    let mantissa = (1u64 << fraction) - 1;
-    Ok(((sign - 1) & !mantissa, mantissa, sign))
+/// Raw sign mask, without reducing binary128 to a u64 payload.
+fn float_sign_mask(width: u32) -> Result<u128, Unsupported> {
+    crate::ast::FloatLayout::from_width(width)
+        .map(|_| 1u128 << (width - 1))
+        .ok_or_else(|| Unsupported(format!("unsupported FP width {width}")))
 }
 
 fn float_nan_term(value: &str, width: u32) -> Result<String, Unsupported> {
-    let (exp, mantissa, _) = float_masks(width)?;
+    let layout = crate::ast::FloatLayout::from_width(width)
+        .ok_or_else(|| Unsupported(format!("unsupported FP width {width}")))?;
     if value.len() > MAX_FP_EXPORT_OPERAND_BYTES {
         return Err(Unsupported("FP predicate export operand budget".into()));
     }
-    Ok(format!("(bvand (ite (= (bvand {value} (_ bv{exp} {width})) (_ bv{exp} {width})) #b1 #b0) (bvnot (ite (= (bvand {value} (_ bv{mantissa} {width})) (_ bv0 {width})) #b1 #b0)))"))
+    let exp = ((1u128 << layout.exponent_bits) - 1) << layout.exponent_lsb();
+    let fraction = (1u128 << layout.fraction_bits) - 1;
+    let nan = format!("(bvand (ite (= (bvand {value} (_ bv{exp} {width})) (_ bv{exp} {width})) #b1 #b0) (bvnot (ite (= (bvand {value} (_ bv{fraction} {width})) (_ bv0 {width})) #b1 #b0)))");
+    Ok(if layout.explicit_integer_bit {
+        format!("(bvand {nan} ((_ extract 63 63) {value}))")
+    } else {
+        nan
+    })
+}
+
+fn float_invalid_term(value: &str) -> String {
+    format!("(bvand (bvnot ((_ extract 63 63) {value})) (bvnot (ite (= ((_ extract 78 64) {value}) (_ bv0 15)) #b1 #b0)))")
+}
+
+/// Map a raw x87 encoding to a 79-bit implicit-integer value. Unsupported
+/// encodings are excluded by the unordered predicate above.
+fn float80_numeric_term(value: &str) -> String {
+    let exp = format!("((_ extract 78 64) {value})");
+    let pseudo = format!("(bvand (ite (= {exp} (_ bv0 15)) #b1 #b0) ((_ extract 63 63) {value}))");
+    format!("(concat ((_ extract 79 79) {value}) (concat (ite (= {pseudo} #b1) (_ bv1 15) {exp}) ((_ extract 62 0) {value})))")
 }
 
 #[cfg(test)]

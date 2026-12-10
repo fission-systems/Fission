@@ -1,4 +1,4 @@
-use crate::ast::{bitvector_mask, Sort, SymExpr, SymNodeId};
+use crate::ast::{bitvector_mask, FloatLayout, Sort, SymExpr, SymNodeId};
 use crate::validate::{
     sort_bit_width, validate_expr, DagNodeId, DagOp, ValidationError, MAX_EXPR_DEPTH,
 };
@@ -1395,6 +1395,7 @@ impl AigManager {
                                 || *width
                                     > match sort {
                                         Sort::BitVector(_) => crate::ast::MAX_BITVECTOR_WIDTH,
+                                        Sort::Float(80 | 128) => *width,
                                         _ => 64,
                                     } =>
                         {
@@ -1934,7 +1935,7 @@ impl AigManager {
             DagOp::FEq(a, b) | DagOp::FNeq(a, b) | DagOp::FLt(a, b) | DagOp::FLe(a, b) => {
                 let a = self.float_operand_bits(bits_of(&self.dag_lowered, a));
                 let b = self.float_operand_bits(bits_of(&self.dag_lowered, b));
-                if a.len() != b.len() || !matches!(a.len(), 32 | 64) {
+                if a.len() != b.len() || FloatLayout::from_width(a.len() as u32).is_none() {
                     self.note_unsupported(
                         "float predicate operand formats differ or are unsupported".into(),
                     );
@@ -1942,7 +1943,13 @@ impl AigManager {
                 }
                 let a_nan = self.add_float_is_nan(&a);
                 let b_nan = self.add_float_is_nan(&b);
-                let ordered = self.add_or(a_nan, b_nan).not();
+                let a_invalid = self.add_float_invalid(&a);
+                let b_invalid = self.add_float_invalid(&b);
+                let nan = self.add_or(a_nan, b_nan);
+                let invalid = self.add_or(a_invalid, b_invalid);
+                let ordered = self.add_or(nan, invalid).not();
+                let a = self.float_numeric_payload(&a);
+                let b = self.float_numeric_payload(&b);
                 let a_zero = self.add_eq(&a[..a.len() - 1], &[]);
                 let b_zero = self.add_eq(&b[..b.len() - 1], &[]);
                 let both_zero = self.add_and(a_zero, b_zero);
@@ -2039,18 +2046,12 @@ impl AigManager {
         }
     }
 
-    /// The IEEE bit pattern of a float operand, as lowered. Only binary32 and
-    /// binary64 have circuits, so any other width is noted. The bits always
-    /// match the operand's sort unless something was noted already -- a width
-    /// outside 1..=64 bits, a variable aliased at two sorts, `Ite` branches of
-    /// different float formats -- and a noted answer is `Unknown`, so they
-    /// need no repair here.
+    /// Bit pattern of a supported symbolic float operand. Unsupported widths
+    /// taint the query; callers must never treat the placeholder as a verdict.
     fn float_operand_bits(&mut self, bits: Vec<AigLit>) -> Vec<AigLit> {
         let width = bits.len();
-        if width != 32 && width != 64 {
-            self.note_unsupported(format!(
-                "IEEE bit-pattern width {width} is not 32 or 64 bits"
-            ));
+        if FloatLayout::from_width(width as u32).is_none() {
+            self.note_unsupported(format!("unsupported float bit-pattern width {width}"));
         }
         bits
     }
@@ -2283,14 +2284,54 @@ impl AigManager {
     }
 
     fn add_float_is_nan(&mut self, bits: &[AigLit]) -> AigLit {
-        let (exp, mant) = Self::float_fields(bits);
-        let exp_all1 = exp
-            .into_iter()
+        let Some(layout) = FloatLayout::from_width(bits.len() as u32) else {
+            return AigLit::FALSE; // unsupported was recorded by float_operand_bits
+        };
+        let exponent = &bits[layout.exponent_lsb() as usize..bits.len() - 1];
+        let fraction = &bits[..layout.fraction_bits as usize];
+        let exp_all1 = exponent
+            .iter()
+            .copied()
             .fold(AigLit::TRUE, |acc, bit| self.add_and(acc, bit));
-        let mant_nz = mant
-            .into_iter()
+        let mant_nz = fraction
+            .iter()
+            .copied()
             .fold(AigLit::FALSE, |acc, bit| self.add_or(acc, bit));
-        self.add_and(exp_all1, mant_nz)
+        let nan = self.add_and(exp_all1, mant_nz);
+        if layout.explicit_integer_bit {
+            self.add_and(nan, bits[layout.fraction_bits as usize])
+        } else {
+            nan
+        }
+    }
+
+    /// x87 encodings with nonzero exponent and J=0 are unsupported. They
+    /// produce an unordered result in the masked-invalid value abstraction,
+    /// not a genuine NaN classification. Actual traps/flags are not modeled.
+    fn add_float_invalid(&mut self, bits: &[AigLit]) -> AigLit {
+        if bits.len() != 80 {
+            return AigLit::FALSE;
+        }
+        let exponent_nonzero = bits[64..79]
+            .iter()
+            .copied()
+            .fold(AigLit::FALSE, |acc, bit| self.add_or(acc, bit));
+        self.add_and(exponent_nonzero, bits[63].not())
+    }
+
+    /// Canonical numerical payload: x87 pseudo-denormals (E=0,J=1)
+    /// have the same value as E=1,J=1. Drop the explicit integer bit after
+    /// canonicalization; the remaining 79 bits order like an implicit format.
+    fn float_numeric_payload(&mut self, bits: &[AigLit]) -> Vec<AigLit> {
+        if bits.len() != 80 {
+            return bits.to_vec();
+        }
+        let exponent_zero = self.add_eq(&bits[64..79], &[]);
+        let pseudo = self.add_and(exponent_zero, bits[63]);
+        let mut normalized = bits[..63].to_vec();
+        normalized.push(self.add_or(bits[64], pseudo));
+        normalized.extend_from_slice(&bits[65..80]);
+        normalized
     }
 
     /// For non-NaNs, complement negative encodings and flip the sign bit
@@ -2304,16 +2345,6 @@ impl AigManager {
             .collect();
         key.push(sign.not());
         key
-    }
-
-    /// Exponent and mantissa of a binary32 or binary64 pattern. Any other
-    /// width was noted by [`Self::float_operand_bits`], so it gets no fields.
-    fn float_fields(bits: &[AigLit]) -> (Vec<AigLit>, Vec<AigLit>) {
-        match bits.len() {
-            32 => (bits[23..31].to_vec(), bits[..23].to_vec()),
-            64 => (bits[52..63].to_vec(), bits[..52].to_vec()),
-            _ => (Vec::new(), Vec::new()),
-        }
     }
 
     /// Converts the entire AIG into a CNF formula.

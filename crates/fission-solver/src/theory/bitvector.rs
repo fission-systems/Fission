@@ -130,6 +130,13 @@ impl BvTheorySolver {
             };
             if matches!(expr, SymExpr::Var { sort: crate::ast::Sort::BitVector(w), .. }
                 if (65..=crate::ast::MAX_BITVECTOR_WIDTH).contains(w))
+                || matches!(
+                    expr,
+                    SymExpr::Var {
+                        sort: crate::ast::Sort::Float(80 | 128),
+                        ..
+                    }
+                )
             {
                 continue; // Extracted losslessly by extract_wide_model.
             }
@@ -197,13 +204,15 @@ impl BvTheorySolver {
         for (&id, expr) in nodes {
             let SymExpr::Var {
                 id: ast_id,
-                sort: crate::ast::Sort::BitVector(width),
+                sort: crate::ast::Sort::BitVector(width) | crate::ast::Sort::Float(width),
                 ..
             } = expr
             else {
                 continue;
             };
-            if !(65..=crate::ast::MAX_BITVECTOR_WIDTH).contains(width) {
+            if !(65..=crate::ast::MAX_BITVECTOR_WIDTH).contains(width)
+                || matches!(expr, SymExpr::Var { sort: crate::ast::Sort::Float(w), .. } if !matches!(w, 80 | 128))
+            {
                 continue;
             }
             let (le_bytes, exact) = match self.aig.get_var_bits(*ast_id) {
