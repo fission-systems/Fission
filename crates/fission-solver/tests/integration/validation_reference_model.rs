@@ -145,6 +145,15 @@ fn model(e: &SymExpr, vars: &mut Vec<(u32, Sort)>) -> Option<Info> {
             let w = float_of(&a, x)?;
             node(Sort::Float(w), false, &[&a])
         }
+        SymExpr::FpBitcast { expr, to_float } => {
+            let a = model(expr, vars)?;
+            let w = match (&a.sort, to_float) {
+                (Sort::BitVector(w), true) | (Sort::Float(w), false) => *w,
+                _ => return None,
+            };
+            fission_solver::FloatLayout::from_width(w)?;
+            node(if *to_float { Sort::Float(w) } else { bv(w) }, false, &[&a])
+        }
         SymExpr::FpEval {
             op,
             mode,

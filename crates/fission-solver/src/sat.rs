@@ -466,7 +466,8 @@ fn collect_pure_bv_unsupported(expr: &SymExpr, unsupported: &mut Vec<String>) {
             | SymExpr::FLe(..)
             | SymExpr::FIsNan(_)
             | SymExpr::FConvert { .. }
-            | SymExpr::FpEval { .. } => {
+            | SymExpr::FpEval { .. }
+            | SymExpr::FpBitcast { .. } => {
                 unsupported
                     .push("floating-point operation outside pure-BV certificate scope".to_string());
             }

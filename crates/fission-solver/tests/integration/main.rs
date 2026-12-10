@@ -32,6 +32,7 @@ mod oracle_scope_identity;
 mod sat_against_brute_force;
 mod sat_core_bruteforce;
 mod sat_refutation_proof;
+mod simd_symbolic;
 mod smtlib_round_trip;
 mod solver_queries;
 mod sort_identity_validation;

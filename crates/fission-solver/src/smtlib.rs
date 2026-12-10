@@ -197,6 +197,7 @@ impl Printer {
             Sle(a, b) => self.comparison("bvsle", a, b, true)?,
             Sgt(a, b) => self.comparison("bvsgt", a, b, true)?,
 
+            FpBitcast { expr, .. } => self.bitvector(expr)?,
             FIsNan(a) => {
                 let (a, w) = self.bitvector(a)?;
                 (float_nan_term(&a, w)?, 1)

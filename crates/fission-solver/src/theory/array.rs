@@ -113,6 +113,7 @@ fn push_children<'a>(expr: &'a SymExpr, stack: &mut Vec<&'a SymExpr>) {
         | SymExpr::FSqrt(a)
         | SymExpr::FIsNan(a)
         | SymExpr::FConvert { expr: a, .. }
+        | SymExpr::FpBitcast { expr: a, .. }
         | SymExpr::Extract { expr: a, .. } => stack.push(a.as_ref()),
         SymExpr::Add(a, b)
         | SymExpr::Sub(a, b)

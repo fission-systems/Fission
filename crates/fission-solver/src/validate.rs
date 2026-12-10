@@ -91,6 +91,7 @@ pub enum DagOp {
     FLe(DagNodeId, DagNodeId),
     FIsNan(DagNodeId),
     FConvert(DagNodeId, FpConversion),
+    FpBitcast(DagNodeId, bool),
     FpEval {
         op: FpOperation,
         mode: DagNodeId,
@@ -863,6 +864,7 @@ impl ValidatedDag {
                     | SymExpr::FIsNan(..)
                     | SymExpr::FConvert { .. }
                     | SymExpr::FpEval { .. }
+                    | SymExpr::FpBitcast { .. }
                         if pure_bv_only =>
                     {
                         return Err(ValidationError::FloatOperandInBitVectorOp {
@@ -895,6 +897,7 @@ impl ValidatedDag {
                     | SymExpr::FSqrt(a)
                     | SymExpr::FIsNan(a)
                     | SymExpr::FConvert { expr: a, .. }
+                    | SymExpr::FpBitcast { expr: a, .. }
                     | SymExpr::Extract { expr: a, .. },
                     0,
                 ) => Some(a.as_ref()),
@@ -1327,6 +1330,33 @@ impl ValidatedDag {
                     h + 1,
                 )
             }
+            SymExpr::FpBitcast { to_float, .. } => {
+                let a = c0.unwrap();
+                let na = self.node(a);
+                let w = match (&na.sort, to_float) {
+                    (Sort::BitVector(w), true) | (Sort::Float(w), false)
+                        if FloatLayout::from_width(*w).is_some() =>
+                    {
+                        *w
+                    }
+                    _ => {
+                        return Err(ValidationError::InvalidFloatOperand {
+                            op: "FpBitcast",
+                            sort: na.sort.clone(),
+                        })
+                    }
+                };
+                (
+                    DagOp::FpBitcast(a, *to_float),
+                    if *to_float {
+                        Sort::Float(w)
+                    } else {
+                        Sort::BitVector(w)
+                    },
+                    false,
+                    na.height + 1,
+                )
+            }
             SymExpr::FConvert { conversion, .. } => {
                 let a = c0.unwrap();
                 let na = self.node(a);
@@ -1622,6 +1652,7 @@ fn op_name(expr: &SymExpr) -> &'static str {
         SymExpr::FIsNan(..) => "FIsNan",
         SymExpr::FConvert { .. } => "FConvert",
         SymExpr::FpEval { .. } => "FpEval",
+        SymExpr::FpBitcast { .. } => "FpBitcast",
         SymExpr::Ite { .. } => "Ite",
         SymExpr::Extract { .. } => "Extract",
         SymExpr::Concat(..) => "Concat",
