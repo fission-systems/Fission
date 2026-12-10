@@ -1849,7 +1849,15 @@ value circuits for all five layouts. <code>FConvert</code> explicitly distinguis
 FP-to-FP, signed/unsigned integer-to-FP, and FP-to-signed/unsigned integer
 conversions. Integer widths are 1–128 bits. Arithmetic and conversions to
 FP use round-to-nearest, ties-to-even (RNE); FP-to-integer uses round-toward-zero
-(RTZ). There is no runtime rounding-mode operand yet.</p>
+(RTZ). The legacy constructors retain those defaults. The explicit <code>FpEval</code>
+node takes a 3-bit symbolic rounding operand: RNE=0, RNA=1, RTP=2,
+RTN=3, RTZ=4; reserved 5–7 alias RNE (not an ISA encoding). It returns
+either the rounded result or a five-bit mask in invalid, divide-by-zero,
+overflow, underflow, inexact order. All five modes apply to conversions
+as well as arithmetic. Underflow uses tininess after rounding with inexactness;
+invalid integer conversions suppress inexact and leave the value unspecified.
+Signaling NaNs and unsupported x87 encodings raise invalid; quiet NaNs alone
+do not, except when converting to integer.</p>
 <p>The circuits use widened signed unbiased exponents, normalized significands,
 right-shift-with-jam for alignment and gradual underflow, full products,
 restoring division, digit-pair integer square root, and a shared
@@ -1866,10 +1874,15 @@ cases). These are finite differential samples, not proofs over all inputs.
 Integrated SAT/UNSAT checks cover pinned operands, typed conversions,
 rounding ties, and unspecified NaN/integer payloads. The external oracle
 is test-only and runs in a separate process.</p>
-<p>The SMT-LIB recorder/exporter and pure-BV certificate API still explicitly
-refuse these arithmetic and conversion terms. Exception flags/masks,
-DAZ/FTZ, precision-control state, and other rounding modes remain outside
-this value model.</p>
+<p><code>FpExceptionUpdate</code> composes sticky flags and reports whether any newly
+raised exception is unmasked (mask bit 1 suppresses the exception).
+It does not decide trap priority, instruction retirement, or architectural
+register writes. MXCSR/x87/FPCR/FPSR packing, DAZ/FTZ, denormal-operand
+exceptions and x87 precision control remain architecture-layer work.
+The SMT-LIB recorder/exporter and pure-BV certificate API still explicitly
+refuse these arithmetic, conversion and exception terms. Native Z3 checks
+validate rounded values, not exception flags; pinned mathematical boundary
+tests and invalid conversion range checks validate the flag contract.</p>
 <h2 id="unsupported-operations">Unsupported Operations<a class="headerlink" href="#unsupported-operations" title="Permanent link">&para;</a></h2>
 <p>An operation without an exact circuit or a formula outside the supported
 width/shape rules (including bitvector widths above 512 bits) must make
