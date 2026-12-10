@@ -225,8 +225,8 @@ fn path_sat_eq_var_two_consts_contradiction() {
 
 /// A path the solver cannot decide is `Undecided`, not `Infeasible`.
 ///
-/// `w == 5` over a 128-bit value is satisfiable, but the solver has no
-/// circuit past 64 bits and answers `Unknown`. The manager used to read the
+/// `w == 5` beyond the supported bitvector width is satisfiable, but the
+/// solver rejects that width and answers `Unknown`. The manager used to read the
 /// boolean `satisfiable_with_oracle`, which is `false` for `Unknown`, and
 /// filed this reachable path under `unsat`.
 #[test]
@@ -238,7 +238,11 @@ fn path_feasibility_keeps_an_undecided_path_out_of_unsat() {
     let mut mgr = SimulationManager::new(emu);
     let base = SimState::new(0, 0x400000, ms.clone());
 
-    let wide = SymExpr::new_eq(SymExpr::new_var("w", 128), SymExpr::new_const(5, 64));
+    let unsupported = fission_solver::ast::MAX_BITVECTOR_WIDTH + 1;
+    let wide = SymExpr::new_eq(
+        SymExpr::new_var("w", unsupported),
+        SymExpr::new_const(5, 64),
+    );
     let undecided = base.with_constraint(wide, 1, 0x400010, ms.clone());
     // The boolean convenience cannot tell this apart from a proof.
     assert!(!mgr.emu.solver.satisfiable_with_oracle(
@@ -247,11 +251,25 @@ fn path_feasibility_keeps_an_undecided_path_out_of_unsat() {
     ));
     match mgr.path_feasibility(&undecided) {
         PathFeasibility::Undecided(reason) => {
-            assert!(reason.contains("128"), "reason names the width: {reason}")
+            assert!(
+                reason.contains(&unsupported.to_string()),
+                "reason names the width: {reason}"
+            )
         }
-        other => panic!("a 128-bit constraint must be undecided, got {other:?}"),
+        other => panic!("a constraint outside the supported width must be undecided, got {other:?}"),
     }
 
+    // A previously unsupported, now supported 128-bit value is feasible.
+    let supported = base.with_constraint(
+        SymExpr::new_eq(
+            SymExpr::new_var("supported", 128),
+            SymExpr::new_const(5, 64),
+        ),
+        1,
+        0x400018,
+        ms.clone(),
+    );
+    assert_eq!(mgr.path_feasibility(&supported), PathFeasibility::Feasible);
     // Controls: the same entry point still proves and refutes.
     let feasible =
         base.with_constraint(SymExpr::Const { val: 1, size: 1 }, 1, 0x400020, ms.clone());
