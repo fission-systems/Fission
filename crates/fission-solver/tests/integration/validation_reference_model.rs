@@ -145,6 +145,48 @@ fn model(e: &SymExpr, vars: &mut Vec<(u32, Sort)>) -> Option<Info> {
             let w = float_of(&a, x)?;
             node(Sort::Float(w), false, &[&a])
         }
+        SymExpr::FpEval {
+            op,
+            mode,
+            a,
+            b,
+            flags,
+        } => {
+            use fission_solver::{FloatLayout, FpConversion, FpOperation};
+            let m = model(mode, vars)?;
+            let aa = model(a, vars)?;
+            (bv_of(&m)? == 3 && op.binary() == b.is_some()).then_some(())?;
+            let w = match op {
+                FpOperation::Convert(FpConversion::IntToFloat { .. }) => {
+                    let w = bv_of(&aa)?;
+                    (1..=128).contains(&w).then_some(())?;
+                    w
+                }
+                _ => {
+                    let w = float_of(&aa, a)?;
+                    FloatLayout::from_width(w)?;
+                    w
+                }
+            };
+            let sort = op.result_sort(&aa.sort);
+            match sort {
+                Sort::Float(w) => {
+                    FloatLayout::from_width(w)?;
+                }
+                Sort::BitVector(w) => {
+                    (1..=128).contains(&w).then_some(())?;
+                }
+                _ => return None,
+            }
+            let sort = if *flags { bv(5) } else { sort };
+            if let Some(b) = b {
+                let bb = model(b, vars)?;
+                (w == float_of(&bb, b)?).then_some(())?;
+                node(sort, false, &[&m, &aa, &bb])
+            } else {
+                node(sort, false, &[&m, &aa])
+            }
+        }
         SymExpr::FConvert { expr, conversion } => {
             use fission_solver::{FloatLayout, FpConversion};
             let a = model(expr, vars)?;

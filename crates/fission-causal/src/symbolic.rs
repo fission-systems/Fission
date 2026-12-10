@@ -366,6 +366,19 @@ impl Renamer {
             E::FLt(x, y) => E::FLt(b(self, x), b(self, y)),
             E::FLe(x, y) => E::FLe(b(self, x), b(self, y)),
             E::FIsNan(x) => E::FIsNan(b(self, x)),
+            E::FpEval {
+                op,
+                mode,
+                a,
+                b: rhs,
+                flags,
+            } => E::FpEval {
+                op: *op,
+                mode: b(self, mode),
+                a: b(self, a),
+                b: rhs.as_ref().map(|x| b(self, x)),
+                flags: *flags,
+            },
             E::FConvert { expr, conversion } => E::FConvert {
                 expr: b(self, expr),
                 conversion: *conversion,

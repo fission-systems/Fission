@@ -24,9 +24,59 @@ struct Unpacked {
     zero: AigLit,
     infinity: AigLit,
     nan: AigLit,
+    invalid: AigLit,
+}
+
+/// Little-endian flags: invalid, divide by zero, overflow, underflow, inexact.
+pub(super) struct Outcome {
+    pub value: Vec<AigLit>,
+    pub flags: [AigLit; 5],
 }
 
 impl AigManager {
+    fn fp_mode(&mut self, mode: &[AigLit], code: u64) -> AigLit {
+        self.add_eq(mode, &const_to_bits(code, 3))
+    }
+
+    fn fp_increment(
+        &mut self,
+        mode: &[AigLit],
+        sign: AigLit,
+        grs: &[AigLit],
+        lsb: AigLit,
+    ) -> AigLit {
+        let low = self.add_or(grs[0], grs[1]);
+        let discarded = self.add_or(low, grs[2]);
+        let tie_or_more = self.add_or(low, lsb);
+        let nearest_even = self.add_and(grs[2], tie_or_more);
+        let rna = self.fp_mode(mode, 1);
+        let rtp = self.fp_mode(mode, 2);
+        let rtn = self.fp_mode(mode, 3);
+        let rtz = self.fp_mode(mode, 4);
+        let plus = self.add_and(rtp, sign.not());
+        let minus = self.add_and(rtn, sign);
+        let directed = self.add_or(plus, minus);
+        let directed = self.add_and(directed, discarded);
+        let away = self.add_and(rna, grs[2]);
+        let non_rne = self.fp_any(&[rna, rtp, rtn, rtz]);
+        let even = self.add_and(non_rne.not(), nearest_even);
+        self.fp_any(&[directed, away, even])
+    }
+
+    fn fp_mask_flags(
+        &mut self,
+        result: &mut Outcome,
+        special: AigLit,
+        invalid: AigLit,
+        divzero: AigLit,
+    ) {
+        for f in &mut result.flags[2..] {
+            *f = self.add_and(*f, special.not());
+        }
+        result.flags[0] = invalid;
+        result.flags[1] = divzero;
+    }
+
     fn fp_any(&mut self, bits: &[AigLit]) -> AigLit {
         bits.iter().copied().fold(F, |a, b| self.add_or(a, b))
     }
@@ -97,6 +147,8 @@ impl AigManager {
         let fraction_nonzero = self.fp_any(&sig[..f]);
         let nan = self.add_float_is_nan(bits);
         let invalid = self.add_float_invalid(bits);
+        let signaling = self.add_and(nan, bits[f - 1].not());
+        let invalid_encoding = self.add_or(signaling, invalid);
         let nan = self.add_or(nan, invalid);
         let infinity = self.add_and(exp_all_one, fraction_nonzero.not());
         let mut effective = raw_exp.to_vec();
@@ -112,6 +164,7 @@ impl AigManager {
             zero,
             infinity,
             nan,
+            invalid: invalid_encoding,
         }
     }
 
@@ -150,7 +203,8 @@ impl AigManager {
         sign: AigLit,
         mut sig: Vec<AigLit>,
         mut exp: Vec<AigLit>,
-    ) -> Vec<AigLit> {
+        mode: &[AigLit],
+    ) -> Outcome {
         let p = l.fraction_bits as usize + 1;
         debug_assert_eq!(sig.len(), p + 4);
         let carry = sig[p + 3];
@@ -168,9 +222,8 @@ impl AigManager {
         sig = self.mux_bits(under, &shifted, &sig);
         exp = self.mux_bits(under, &emin, &exp);
 
-        let low = self.add_or(sig[0], sig[1]);
-        let tie_or_more = self.add_or(low, sig[3]);
-        let increment = self.add_and(sig[2], tie_or_more);
+        let discarded = self.fp_any(&sig[..3]);
+        let increment = self.fp_increment(mode, sign, &sig[..3], sig[3]);
         let mut retained = sig[3..].to_vec();
         retained.push(F);
         let rounded = self.add_ripple_carry_adder(&retained, &[], increment);
@@ -193,7 +246,25 @@ impl AigManager {
         // that exponent turn a zero significand into infinity.
         let nonzero = self.fp_any(&mantissa);
         let overflow = self.add_and(overflow, nonzero);
-        self.mux_bits(overflow, &Self::fp_inf(l, sign), &out)
+        let rtp = self.fp_mode(mode, 2);
+        let rtn = self.fp_mode(mode, 3);
+        let rtz = self.fp_mode(mode, 4);
+        let opposite_plus = self.add_and(rtp, sign);
+        let opposite_minus = self.add_and(rtn, sign.not());
+        let saturate = self.fp_any(&[rtz, opposite_plus, opposite_minus]);
+        let mut max = Self::fp_inf(l, sign);
+        max[..l.fraction_bits as usize].fill(T);
+        max[l.exponent_lsb() as usize] = F;
+        let inf_or_max = self.mux_bits(saturate, &max, &Self::fp_inf(l, sign));
+        let value = self.mux_bits(overflow, &inf_or_max, &out);
+        let inexact = self.add_or(discarded, overflow);
+        // Tininess after rounding; exact subnormals do not raise underflow.
+        let underflow = self.add_and(normal.not(), discarded);
+        let underflow = self.add_and(underflow, overflow.not());
+        Outcome {
+            value,
+            flags: [F, F, overflow, underflow, inexact],
+        }
     }
 
     fn fp_extended_sig(sig: &[AigLit]) -> Vec<AigLit> {
@@ -210,6 +281,17 @@ impl AigManager {
         b: &[AigLit],
         op: BinaryOp,
     ) -> Vec<AigLit> {
+        self.fp_binary_mode(l, a, b, op, &[F; 3]).value
+    }
+
+    pub(super) fn fp_binary_mode(
+        &mut self,
+        l: FloatLayout,
+        a: &[AigLit],
+        b: &[AigLit],
+        op: BinaryOp,
+        mode: &[AigLit],
+    ) -> Outcome {
         let a = self.fp_unpack(a, l);
         let mut b = self.fp_unpack(b, l);
         let p = l.fraction_bits as usize + 1;
@@ -246,8 +328,9 @@ impl AigManager {
                 let sign = self.add_ite(smaller, b.sign, a.sign);
                 let exact_zero = self.fp_any(&sig).not();
                 let cancel = self.add_and(exact_zero, sign_xor);
-                let sign = self.add_and(sign, cancel.not());
-                let finite = self.fp_round_pack(l, sign, sig, big_exp);
+                let rtn = self.fp_mode(mode, 3);
+                let sign = self.add_ite(cancel, rtn, sign);
+                let finite = self.fp_round_pack(l, sign, sig, big_exp, mode);
                 let both_inf = self.add_and(a.infinity, b.infinity);
                 let invalid = self.add_and(both_inf, sign_xor);
                 let inf_sign = self.add_ite(a.infinity, a.sign, b.sign);
@@ -261,7 +344,7 @@ impl AigManager {
                 let sticky = self.fp_any(&product[..p - 4]);
                 sig[0] = self.add_or(sig[0], sticky);
                 let exp = self.fp_exp_add(&a.exp, &b.exp);
-                let finite = self.fp_round_pack(l, sign_xor, sig, exp);
+                let finite = self.fp_round_pack(l, sign_xor, sig, exp, mode);
                 let invalid = self.add_and(either_inf, either_zero);
                 (finite, invalid, either_inf, either_zero, sign_xor)
             }
@@ -281,7 +364,7 @@ impl AigManager {
                 let exp = self.add_subtracter(&a.exp, &b.exp).0;
                 let lower = self.fp_exp_add(&exp, &Self::fp_exp_const(l, -1));
                 let exp = self.mux_bits(below, &lower, &exp);
-                let finite = self.fp_round_pack(l, sign_xor, sig, exp);
+                let finite = self.fp_round_pack(l, sign_xor, sig, exp, mode);
                 let both_inf = self.add_and(a.infinity, b.infinity);
                 let both_zero = self.add_and(a.zero, b.zero);
                 let invalid = self.add_or(both_inf, both_zero);
@@ -290,11 +373,21 @@ impl AigManager {
                 (finite, invalid, inf, zero, sign_xor)
             }
         };
-        result = self.mux_bits(zero, &Self::fp_zero(l, sign), &result);
-        result = self.mux_bits(inf, &Self::fp_inf(l, sign), &result);
+        result.value = self.mux_bits(zero, &Self::fp_zero(l, sign), &result.value);
+        result.value = self.mux_bits(inf, &Self::fp_inf(l, sign), &result.value);
         let nan = self.add_or(either_nan, invalid);
         let nan_value = self.fp_nan(l);
-        self.mux_bits(nan, &nan_value, &result)
+        result.value = self.mux_bits(nan, &nan_value, &result.value);
+        let invalid = self.fp_any(&[a.invalid, b.invalid, invalid]);
+        let divzero = if matches!(op, BinaryOp::Div) {
+            let excluded = self.fp_any(&[a.zero, a.infinity, either_nan]);
+            self.add_and(b.zero, excluded.not())
+        } else {
+            F
+        };
+        let special = self.fp_any(&[nan, inf, zero]);
+        self.fp_mask_flags(&mut result, special, invalid, divzero);
+        result
     }
 
     /// Resize a normalized significand before the shared rounding stage.
@@ -317,32 +410,61 @@ impl AigManager {
     }
 
     pub(super) fn fp_convert(&mut self, bits: &[AigLit], conversion: FpConversion) -> Vec<AigLit> {
+        let mode = if matches!(conversion, FpConversion::FloatToInt { .. }) {
+            [F, F, T]
+        } else {
+            [F; 3]
+        };
+        self.fp_convert_mode(bits, conversion, &mode).value
+    }
+
+    pub(super) fn fp_convert_mode(
+        &mut self,
+        bits: &[AigLit],
+        conversion: FpConversion,
+        mode: &[AigLit],
+    ) -> Outcome {
         use FpConversion::*;
         match conversion {
             FloatToFloat { width } => {
                 let Some(src) = FloatLayout::from_width(bits.len() as u32) else {
                     self.note_unsupported("invalid FP conversion source".into());
-                    return self.fresh_bits(width.clamp(1, 128) as usize);
+                    return Outcome {
+                        value: self.fresh_bits(width.clamp(1, 128) as usize),
+                        flags: [F; 5],
+                    };
                 };
                 let Some(dst) = FloatLayout::from_width(width) else {
                     self.note_unsupported("invalid FP conversion target".into());
-                    return self.fresh_bits(width.clamp(1, 128) as usize);
+                    return Outcome {
+                        value: self.fresh_bits(width.clamp(1, 128) as usize),
+                        flags: [F; 5],
+                    };
                 };
                 let a = self.fp_unpack(bits, src);
                 let sig = self.fp_resize_sig(&a.sig, dst.fraction_bits as usize + 1);
-                let result = self.fp_round_pack(dst, a.sign, sig, a.exp);
-                let result = self.mux_bits(a.infinity, &Self::fp_inf(dst, a.sign), &result);
+                let mut result = self.fp_round_pack(dst, a.sign, sig, a.exp, mode);
+                result.value = self.mux_bits(a.infinity, &Self::fp_inf(dst, a.sign), &result.value);
                 let nan = self.fp_nan(dst);
-                self.mux_bits(a.nan, &nan, &result)
+                result.value = self.mux_bits(a.nan, &nan, &result.value);
+                let special = self.fp_any(&[a.nan, a.infinity, a.zero]);
+                self.fp_mask_flags(&mut result, special, a.invalid, F);
+                result
             }
             IntToFloat { width, signed } => {
                 let Some(dst) = FloatLayout::from_width(width) else {
                     self.note_unsupported("invalid integer-to-FP target".into());
-                    return self.fresh_bits(width.clamp(1, 128) as usize);
+                    return Outcome {
+                        value: self.fresh_bits(width.clamp(1, 128) as usize),
+                        flags: [F; 5],
+                    };
                 };
                 if !(1..=128).contains(&bits.len()) {
                     self.note_unsupported("invalid integer-to-FP source".into());
-                    return self.fresh_bits(width as usize);
+                    return Outcome {
+                        value: self.fresh_bits(width as usize),
+                        flags: [F; 5],
+                    };
                 }
                 let sign = if signed { bits[bits.len() - 1] } else { F };
                 let neg = self.add_neg(bits);
@@ -351,38 +473,50 @@ impl AigManager {
                 let exp = Self::fp_exp_const(dst, bits.len() as i64 - 1);
                 let (sig, exp) = self.fp_normalize(magnitude, exp);
                 let sig = self.fp_resize_sig(&sig, dst.fraction_bits as usize + 1);
-                self.fp_round_pack(dst, sign, sig, exp)
+                self.fp_round_pack(dst, sign, sig, exp, mode)
             }
             FloatToInt { width, signed } => {
                 let Some(src) = FloatLayout::from_width(bits.len() as u32) else {
                     self.note_unsupported("invalid FP-to-integer source".into());
-                    return self.fresh_bits(width.clamp(1, 128) as usize);
+                    return Outcome {
+                        value: self.fresh_bits(width.clamp(1, 128) as usize),
+                        flags: [F; 5],
+                    };
                 };
                 if !(1..=128).contains(&width) {
                     self.note_unsupported("invalid FP-to-integer target".into());
-                    return self.fresh_bits(width.clamp(1, 128) as usize);
+                    return Outcome {
+                        value: self.fresh_bits(width.clamp(1, 128) as usize),
+                        flags: [F; 5],
+                    };
                 }
                 let a = self.fp_unpack(bits, src);
                 let n = width as usize;
                 let work = (n + 1).max(a.sig.len());
-                let mut magnitude = a.sig.clone();
-                magnitude.resize(work, F);
+                let mut magnitude = vec![F; 3];
+                magnitude.extend_from_slice(&a.sig);
+                magnitude.resize(work + 3, F);
                 let delta = self
                     .add_subtracter(&a.exp, &Self::fp_exp_const(src, src.fraction_bits as i64))
                     .0;
                 let negative = *delta.last().unwrap();
                 let abs = self.add_neg(&delta);
                 let amount = self.mux_bits(negative, &abs, &delta);
-                // Saturate high shift amounts; never truncate bits of the exponent.
-                let mut shift_amount = amount[..amount.len().min(work)].to_vec();
-                if amount.len() > work {
-                    let high = self.fp_any(&amount[work..]);
-                    shift_amount[work - 1] = self.add_or(shift_amount[work - 1], high);
+                let mut shift_amount = amount[..amount.len().min(work + 3)].to_vec();
+                if amount.len() > work + 3 {
+                    let high = self.fp_any(&amount[work + 3..]);
+                    shift_amount[work + 2] = self.add_or(shift_amount[work + 2], high);
                 }
-                shift_amount.resize(work, F);
+                shift_amount.resize(work + 3, F);
                 let left = self.add_shift(&magnitude, &shift_amount, ShiftKind::Left);
-                let right = self.add_shift(&magnitude, &shift_amount, ShiftKind::LogicalRight);
-                magnitude = self.mux_bits(negative, &right, &left);
+                let right = self.fp_shift_jam(&magnitude, &amount);
+                let extended = self.mux_bits(negative, &right, &left);
+                let discarded = self.fp_any(&extended[..3]);
+                let increment = self.fp_increment(mode, a.sign, &extended[..3], extended[3]);
+                magnitude = extended[3..].to_vec();
+                magnitude.push(F);
+                magnitude = self.add_ripple_carry_adder(&magnitude, &[], increment);
+                let work = magnitude.len();
                 // An exponent >= N is out of range even if the shift saturated.
                 let too_large = self
                     .add_slt(&a.exp, &Self::fp_exp_const(src, n as i64))
@@ -411,12 +545,26 @@ impl AigManager {
                 // SMT-LIB leaves the result unspecified on invalid conversion.
                 // Preserve that uncertainty rather than claim an ISA's sentinel.
                 let unspecified = self.fresh_bits(n);
-                self.mux_bits(invalid, &unspecified, &result)
+                let value = self.mux_bits(invalid, &unspecified, &result);
+                let inexact = self.add_and(discarded, invalid.not());
+                Outcome {
+                    value,
+                    flags: [invalid, F, F, F, inexact],
+                }
             }
         }
     }
 
     pub(super) fn fp_sqrt(&mut self, l: FloatLayout, bits: &[AigLit]) -> Vec<AigLit> {
+        self.fp_sqrt_mode(l, bits, &[F; 3]).value
+    }
+
+    pub(super) fn fp_sqrt_mode(
+        &mut self,
+        l: FloatLayout,
+        bits: &[AigLit],
+        mode: &[AigLit],
+    ) -> Outcome {
         let a = self.fp_unpack(bits, l);
         let p = l.fraction_bits as usize + 1;
         let odd = a.exp[0];
@@ -447,14 +595,19 @@ impl AigManager {
         let sticky = self.fp_any(&rem);
         root[0] = self.add_or(root[0], sticky);
         root.push(F);
-        let finite = self.fp_round_pack(l, F, root, exponent);
+        let mut result = self.fp_round_pack(l, F, root, exponent, mode);
         let signed_zero = Self::fp_zero(l, a.sign);
-        let result = self.mux_bits(a.zero, &signed_zero, &finite);
-        let result = self.mux_bits(a.infinity, &Self::fp_inf(l, F), &result);
+        result.value = self.mux_bits(a.zero, &signed_zero, &result.value);
+        result.value = self.mux_bits(a.infinity, &Self::fp_inf(l, F), &result.value);
         let negative_nonzero = self.add_and(a.sign, a.zero.not());
         let nan = self.add_or(a.nan, negative_nonzero);
         let nan_value = self.fp_nan(l);
-        self.mux_bits(nan, &nan_value, &result)
+        result.value = self.mux_bits(nan, &nan_value, &result.value);
+        let negative_numeric = self.add_and(negative_nonzero, a.nan.not());
+        let invalid = self.add_or(a.invalid, negative_numeric);
+        let special = self.fp_any(&[nan, a.zero, a.infinity]);
+        self.fp_mask_flags(&mut result, special, invalid, F);
+        result
     }
 }
 
@@ -871,6 +1024,250 @@ mod conversion_tests {
         let out = aig.lower_expr(&expr);
         assert!(aig.unsupported().is_empty(), "{:?}", aig.unsupported());
         (aig, x, out)
+    }
+
+    #[test]
+    #[ignore = "requires Z3 process"]
+    fn fp_symbolic_rounding_modes_match_z3() {
+        use crate::ast::FpOperation as O;
+        let z3 = std::env::var("FISSION_Z3").unwrap_or_else(|_| "z3".into());
+        let modes = ["RNE", "RNA", "RTP", "RTN", "RTZ"];
+        let mut count = 0;
+        let mut seed = 0xbcd34321e4f342u128;
+        for width in [16, 32, 64, 80, 128] {
+            let l = FloatLayout::from_width(width).unwrap();
+            let edge = tests::patterns(l);
+            let mut pairs: Vec<_> = edge
+                .iter()
+                .flat_map(|a| edge.iter().map(move |b| (*a, *b)))
+                .collect();
+            for _ in 0..32 {
+                pairs.push((
+                    tests::random(&mut seed) & (u128::MAX >> (128 - width)),
+                    tests::random(&mut seed) & (u128::MAX >> (128 - width)),
+                ));
+            }
+            for (op, name) in [
+                (O::Add, "add"),
+                (O::Sub, "sub"),
+                (O::Mul, "mul"),
+                (O::Div, "div"),
+                (O::Sqrt, "sqrt"),
+            ] {
+                let x = SymExpr::new_float_var("x", width);
+                let y = SymExpr::new_float_var("y", width);
+                let m = SymExpr::new_var("rm", 3);
+                let e = SymExpr::new_fp_eval(
+                    op,
+                    m.clone(),
+                    x.clone(),
+                    op.binary().then_some(y.clone()),
+                    false,
+                );
+                let mut aig = AigManager::new();
+                let out = aig.lower_expr(&e);
+                assert!(aig.unsupported().is_empty());
+                for (code, rm) in modes.iter().enumerate() {
+                    let script = pairs
+                        .iter()
+                        .map(|&(a, b)| {
+                            let a = native(l, a);
+                            let args = if op.binary() {
+                                format!("{a} {}", native(l, b))
+                            } else {
+                                a
+                            };
+                            fp_oracle_term(&format!("(fp.{name} {rm} {args})"), l)
+                        })
+                        .collect();
+                    let lines = oracle(&z3, script);
+                    assert_eq!(lines.len(), pairs.len() * 2);
+                    for (&(a, b), row) in pairs.iter().zip(lines.chunks_exact(2)) {
+                        let expected = if row[0] == "true" {
+                            None
+                        } else {
+                            assert_eq!(row[0], "false");
+                            Some(encode_target(l, raw_bv(&row[1])))
+                        };
+                        let mut inputs = vec![(&x, a), (&m, code as u128)];
+                        if op.binary() {
+                            inputs.push((&y, b));
+                        }
+                        tests::compare(
+                            l,
+                            tests::evaluate(&aig, &inputs, &out),
+                            expected,
+                            a,
+                            b,
+                            code,
+                        );
+                        count += 1;
+                    }
+                }
+            }
+        }
+        println!("{count} arithmetic rounding-mode cases");
+    }
+
+    #[test]
+    #[ignore = "requires Z3 process"]
+    fn fp_conversion_rounding_modes_match_z3() {
+        use crate::ast::FpOperation as O;
+        let z3 = std::env::var("FISSION_Z3").unwrap_or_else(|_| "z3".into());
+        let modes = ["RNE", "RNA", "RTP", "RTN", "RTZ"];
+        let mut count = 0;
+        let mut seed = 0xb34edf335u128;
+        for width in [16, 32, 64, 80, 128] {
+            let src = FloatLayout::from_width(width).unwrap();
+            let mut vals = tests::patterns(src);
+            for _ in 0..16 {
+                vals.push(tests::random(&mut seed) & (u128::MAX >> (128 - width)));
+            }
+            let x = SymExpr::new_float_var("x", width);
+            let m = SymExpr::new_var("rm", 3);
+            for target in [16, 32, 64, 80, 128] {
+                let dst = FloatLayout::from_width(target).unwrap();
+                let mut aig = AigManager::new();
+                let out = aig.lower_expr(&SymExpr::new_fp_eval(
+                    O::Convert(FpConversion::FloatToFloat { width: target }),
+                    m.clone(),
+                    x.clone(),
+                    None,
+                    false,
+                ));
+                for (code, rm) in modes.iter().enumerate() {
+                    let script = vals
+                        .iter()
+                        .map(|&v| {
+                            fp_oracle_term(
+                                &format!(
+                                    "((_ to_fp {} {}) {rm} {})",
+                                    dst.exponent_bits,
+                                    dst.fraction_bits + 1,
+                                    native(src, v)
+                                ),
+                                dst,
+                            )
+                        })
+                        .collect();
+                    let rows = oracle(&z3, script);
+                    assert_eq!(rows.len(), vals.len() * 2);
+                    for (&raw, row) in vals.iter().zip(rows.chunks_exact(2)) {
+                        let want = if row[0] == "true" {
+                            None
+                        } else {
+                            assert_eq!(row[0], "false");
+                            Some(encode_target(dst, raw_bv(&row[1])))
+                        };
+                        tests::compare(
+                            dst,
+                            tests::evaluate(&aig, &[(&x, raw), (&m, code as u128)], &out),
+                            want,
+                            raw,
+                            0,
+                            code,
+                        );
+                        count += 1;
+                    }
+                }
+            }
+            for n in [8, 32, 128] {
+                for signed in [false, true] {
+                    let mut aig = AigManager::new();
+                    let c = O::Convert(FpConversion::FloatToInt { width: n, signed });
+                    let out =
+                        aig.lower_expr(&SymExpr::new_fp_eval(c, m.clone(), x.clone(), None, false));
+                    let flags =
+                        aig.lower_expr(&SymExpr::new_fp_eval(c, m.clone(), x.clone(), None, true));
+                    let iv = SymExpr::new_var("i", n);
+                    let c = O::Convert(FpConversion::IntToFloat { width, signed });
+                    let iout = aig.lower_expr(&SymExpr::new_fp_eval(
+                        c,
+                        m.clone(),
+                        iv.clone(),
+                        None,
+                        false,
+                    ));
+                    let mask = u128::MAX >> (128 - n);
+                    let mut ints = vec![0, 1, mask, 1u128 << (n - 1), (1u128 << (n - 1)) - 1];
+                    for _ in 0..16 {
+                        ints.push(tests::random(&mut seed) & mask);
+                    }
+                    for (code, rm) in modes.iter().enumerate() {
+                        // Round to an integral FP value first, then use the
+                        // independent mathematical RTZ range test on that value.
+                        let script = vals
+                            .iter()
+                            .map(|&v| {
+                                fp_oracle_term(
+                                    &format!("(fp.roundToIntegral {rm} {})", native(src, v)),
+                                    src,
+                                )
+                            })
+                            .collect();
+                        let rows = oracle(&z3, script);
+                        assert_eq!(rows.len(), vals.len() * 2);
+                        let mut defined = Vec::new();
+                        for (&raw, row) in vals.iter().zip(rows.chunks_exact(2)) {
+                            let valid = row[0] == "false"
+                                && valid_int(src, encode_target(src, raw_bv(&row[1])), n, signed);
+                            let got =
+                                tests::evaluate(&aig, &[(&x, raw), (&m, code as u128)], &flags);
+                            assert_eq!(
+                                got & 1,
+                                u128::from(!valid),
+                                "FP{width} int{n} signed={signed} {rm} {raw:#x}"
+                            );
+                            if valid {
+                                defined.push(raw);
+                            }
+                            count += 1;
+                        }
+                        let op = if signed { "fp.to_sbv" } else { "fp.to_ubv" };
+                        let script = defined
+                            .iter()
+                            .map(|&v| {
+                                format!("(simplify ((_ {op} {n}) {rm} {}))\n", native(src, v))
+                            })
+                            .collect();
+                        let rows = oracle(&z3, script);
+                        assert_eq!(rows.len(), defined.len());
+                        for (&raw, row) in defined.iter().zip(rows) {
+                            assert_eq!(
+                                tests::evaluate(&aig, &[(&x, raw), (&m, code as u128)], &out),
+                                raw_bv(&row)
+                            );
+                            count += 1;
+                        }
+                        let op = if signed { "to_fp" } else { "to_fp_unsigned" };
+                        let script = ints
+                            .iter()
+                            .map(|&v| {
+                                fp_oracle_term(
+                                    &format!(
+                                        "((_ {op} {} {}) {rm} (_ bv{v} {n}))",
+                                        src.exponent_bits,
+                                        src.fraction_bits + 1
+                                    ),
+                                    src,
+                                )
+                            })
+                            .collect();
+                        let rows = oracle(&z3, script);
+                        assert_eq!(rows.len(), ints.len() * 2);
+                        for (&raw, row) in ints.iter().zip(rows.chunks_exact(2)) {
+                            assert_eq!(row[0], "false");
+                            assert_eq!(
+                                tests::evaluate(&aig, &[(&iv, raw), (&m, code as u128)], &iout),
+                                encode_target(src, raw_bv(&row[1]))
+                            );
+                            count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        println!("{count} conversion rounding-mode/value/invalid checks");
     }
 
     #[test]

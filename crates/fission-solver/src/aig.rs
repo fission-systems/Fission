@@ -1,4 +1,6 @@
-use crate::ast::{bitvector_mask, FloatLayout, FpConversion, Sort, SymExpr, SymNodeId};
+use crate::ast::{
+    bitvector_mask, FloatLayout, FpConversion, FpOperation, Sort, SymExpr, SymNodeId,
+};
 use crate::validate::{
     sort_bit_width, validate_expr, DagNodeId, DagOp, ValidationError, MAX_EXPR_DEPTH,
 };
@@ -1043,6 +1045,9 @@ impl AigManager {
             }
 
             let next_child_expr = match (cur, frame.next_child) {
+                (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
+                (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),
+                (SymExpr::FpEval { b: Some(b), .. }, 2) => Some(b.as_ref()),
                 (
                     SymExpr::FNeg(a)
                     | SymExpr::FAbs(a)
@@ -1240,6 +1245,25 @@ impl AigManager {
                     _ => DagOp::FSqrt(a),
                 };
                 (op, sort, false)
+            }
+            SymExpr::FpEval { op, flags, .. } => {
+                let (mode, a, b) = (c0.unwrap(), c1.unwrap(), c2);
+                let sort = if *flags {
+                    Sort::BitVector(5)
+                } else {
+                    op.result_sort(&self.dag_nodes[a.0 as usize].sort)
+                };
+                (
+                    DagOp::FpEval {
+                        op: *op,
+                        mode,
+                        a,
+                        b,
+                        flags: *flags,
+                    },
+                    sort,
+                    false,
+                )
             }
             SymExpr::FConvert { conversion, .. } => {
                 let a = c0.unwrap();
@@ -1562,6 +1586,17 @@ impl AigManager {
                             });
                             stack.push(Phase::Enter { id: b });
                             stack.push(Phase::Enter { id: a });
+                        }
+                        DagOp::FpEval { mode, a, b, .. } => {
+                            stack.push(Phase::Finish {
+                                id,
+                                prior_unsupported,
+                            });
+                            if let Some(b) = b {
+                                stack.push(Phase::Enter { id: b });
+                            }
+                            stack.push(Phase::Enter { id: a });
+                            stack.push(Phase::Enter { id: mode });
                         }
                         DagOp::Ite { cond, t, f } => {
                             stack.push(Phase::Finish {
@@ -2002,6 +2037,55 @@ impl AigManager {
                     _ => fp::BinaryOp::Div,
                 };
                 self.fp_binary(layout, &a, &b, op)
+            }
+            DagOp::FpEval {
+                op,
+                mode,
+                a,
+                b,
+                flags,
+            } => {
+                let mode = bits_of(&self.dag_lowered, mode);
+                let aa = bits_of(&self.dag_lowered, a);
+                let out_width = if flags {
+                    5
+                } else {
+                    sort_bit_width(&self.dag_nodes[id.0 as usize].sort).clamp(1, 128) as usize
+                };
+                if mode.len() != 3 || op.binary() != b.is_some() {
+                    self.note_unsupported("invalid FpEval mode or arity".into());
+                    return self.fresh_bits(out_width);
+                }
+                let result = match op {
+                    FpOperation::Convert(c) => self.fp_convert_mode(&aa, c, &mode),
+                    _ => {
+                        let Some(layout) = FloatLayout::from_width(aa.len() as u32) else {
+                            self.note_unsupported("invalid FpEval width".into());
+                            return self.fresh_bits(out_width);
+                        };
+                        if let Some(b) = b {
+                            let bb = bits_of(&self.dag_lowered, b);
+                            if bb.len() != aa.len() {
+                                self.note_unsupported("mismatched FpEval widths".into());
+                                return self.fresh_bits(out_width);
+                            }
+                            let binary = match op {
+                                FpOperation::Add => fp::BinaryOp::Add,
+                                FpOperation::Sub => fp::BinaryOp::Sub,
+                                FpOperation::Mul => fp::BinaryOp::Mul,
+                                _ => fp::BinaryOp::Div,
+                            };
+                            self.fp_binary_mode(layout, &aa, &bb, binary, &mode)
+                        } else {
+                            self.fp_sqrt_mode(layout, &aa, &mode)
+                        }
+                    }
+                };
+                if flags {
+                    result.flags.to_vec()
+                } else {
+                    result.value
+                }
             }
             DagOp::FConvert(a, conversion) => {
                 let bits = bits_of(&self.dag_lowered, a);
