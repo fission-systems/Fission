@@ -78,6 +78,7 @@ fn main() {
         let started = Instant::now();
         let mut solver = Solver::new();
         solver.set_conflict_budget(budget);
+        solver.set_analysis_profiling(true);
         let registered: std::collections::BTreeMap<_, _> = script
             .declarations
             .iter()
@@ -182,6 +183,25 @@ fn main() {
             fields.push(format!("\"model_pins\":[{}]", pins.join(",")));
             fields.push(format!("\"model_complete\":{complete}"));
         }
+        let (analysis_ns, reason_literals) = solver.sat().analysis_stats();
+        fields.push(format!("\"analysis_ns\":{analysis_ns}"));
+        fields.push(format!("\"analysis_reason_literals\":{reason_literals}"));
+        let lowering = solver.bv_theory().aig.lowering_stats();
+        fields.push(format!("\"lowering_ns\":{}", lowering.lowering_time_ns));
+        fields.push(format!(
+            "\"tree_occurrences\":{}",
+            lowering.tree_occurrences
+        ));
+        fields.push(format!(
+            "\"unique_subexpressions\":{}",
+            lowering.unique_subexpressions
+        ));
+        fields.push(format!("\"dag_cache_hits\":{}", lowering.dag_cache_hits));
+        fields.push(format!(
+            "\"lowered_cache_hits\":{}",
+            lowering.lowered_cache_hits
+        ));
+        fields.push(format!("\"strash_hits\":{}", lowering.strash_hits));
         match (&result, solver.last_unknown()) {
             (Err(error), _) => {
                 fields.push(format!("\"reason\":{}", json_string(&format!("{error:#}"))))
