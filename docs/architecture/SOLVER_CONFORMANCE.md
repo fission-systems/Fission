@@ -42,14 +42,40 @@ questions in a row. `crates/fission-solver/AGENTS.md` lists its modes.
 A query may be bounded with `Solver::set_conflict_budget`. One that runs out
 returns `Unknown` with `UnknownReason::ConflictBudget`; it is never a verdict.
 
+## Symbolic IEEE 754 value predicates (binary32 and binary64)
+
+`FEq`, `FNeq`, `FLt` and `FLe` now lower to exact AIG circuits. NaNs
+are unordered, including signaling NaNs; numeric inequality is the negation
+of numeric equality. Both signs of zero compare equal, infinities and
+subnormal values retain their IEEE numerical order. Raw payload equality
+(`Eq`) remains distinct from numeric equality (`FEq`).
+
+The SMT-LIB recorder exports the predicates and the existing `FIsNan`,
+`FNeg`, `FAbs` circuits as replayable bitvector terms. Float variables
+are declared as their raw bitvector payloads. Export declines excessive
+operand expansion rather than building unbounded strings.
+
+Independent checks:
+- Pinned symbolic comparisons against native IEEE value definitions on
+  800 boundary pairs (3,200 predicate checks), plus unconstrained identities.
+- Z3 native `fp.eq`, `fp.lt`, `fp.leq` and negated `fp.eq`: two
+  independent encodings (AIG/CNF and the SMT-LIB exporter), two widths,
+  four predicates, counterexample queries over all operand payloads.
+- Packed lane predicate mask composition and exported-script replay.
+
+Scope: numeric predicate results only, not FP exceptions, sticky flags,
+DAZ/FTZ or rounding environments. No new symbolic arithmetic, binary16,
+ext80, binary128, or wide-vector AST is claimed. The separate pure-BV
+certificate API continues to refuse FP operations.
+
 ## Unsupported Operations
 
 An operation without an exact circuit or a formula outside the supported
 width/shape rules (including widths above 64 bits) must make
 `Solver::check_sat()` return `Unknown`. Fresh,
 unconstrained bits may stand in for the result internally, but they are never a
-verdict. In particular, symbolic IEEE arithmetic and comparisons that do not
-yet model all IEEE cases must not be consumed as `Sat` or `Unsat`. The DIR
+verdict. In particular, symbolic IEEE arithmetic that does not yet model
+all IEEE cases must not be consumed as `Sat` or `Unsat`. The DIR
 verifiers share one result classifier: only `Unsat` maps to `Equivalent`.
 
 Arrays are outside this QF_BV matrix and are checked through the solver's

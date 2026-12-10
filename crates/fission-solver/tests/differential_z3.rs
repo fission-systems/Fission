@@ -1791,3 +1791,103 @@ fn memory_backed_formulas_agree_with_z3() {
         false,
     );
 }
+
+/// Prove the replayable BV encoding against Z3's *native* IEEE FP theory,
+/// for all binary32 and binary64 payload pairs, including NaNs.
+#[test]
+#[ignore = "requires independent Z3 process"]
+fn ieee_fp_predicates_against_native_z3_theory() {
+    let z3 = z3_path();
+    for (w, eb, sb) in [(32, 8, 24), (64, 11, 53)] {
+        let a = SymExpr::new_float_var("a", w);
+        let b = SymExpr::new_float_var("b", w);
+        let result = SymExpr::new_var("predicate", 1);
+        let (sa, sbv, sr) = (
+            smtlib::symbol_for(&a).unwrap(),
+            smtlib::symbol_for(&b).unwrap(),
+            smtlib::symbol_for(&result).unwrap(),
+        );
+        let x = format!("((_ to_fp {eb} {sb}) {sa})");
+        let y = format!("((_ to_fp {eb} {sb}) {sbv})");
+        let native_eq = format!("(fp.eq {x} {y})");
+        for (pred, native) in [
+            (SymExpr::new_feq(a.clone(), b.clone()), native_eq.clone()),
+            (
+                SymExpr::new_fneq(a.clone(), b.clone()),
+                format!("(not {native_eq})"),
+            ),
+            (
+                SymExpr::new_flt(a.clone(), b.clone()),
+                format!("(fp.lt {x} {y})"),
+            ),
+            (
+                SymExpr::new_fle(a.clone(), b.clone()),
+                format!("(fp.leq {x} {y})"),
+            ),
+        ] {
+            // Prove the actual AIG/CNF circuit separately from the textual exporter.
+            let mut aig = fission_solver::aig::AigManager::new();
+            let output = aig.lower_expr(&pred);
+            assert!(aig.unsupported().is_empty());
+            assert_eq!(output.len(), 1);
+            let mut cnf = fission_solver::cnf::CnfBuilder::new();
+            aig.to_cnf(&mut cnf);
+            let boolean = |lit: fission_solver::cnf::Lit| {
+                if lit.is_negated() {
+                    format!("(not c{})", lit.var())
+                } else {
+                    format!("c{}", lit.var())
+                }
+            };
+            let mut bindings = String::new();
+            for (v, name) in [(&a, &sa), (&b, &sbv)] {
+                let SymExpr::Var { id, .. } = v else {
+                    unreachable!()
+                };
+                let bits = aig.get_var_bits(*id).unwrap();
+                for (i, bit) in bits.iter().enumerate() {
+                    let c = boolean(cnf.get_cnf_lit(*bit));
+                    bindings += &format!("(assert (= {c} (= ((_ extract {i} {i}) {name}) #b1)))\n");
+                }
+            }
+            let out = boolean(cnf.get_cnf_lit(output[0]));
+            let mut circuit = format!("(set-logic QF_FPBV)\n(declare-const {sa} (_ BitVec {w}))\n(declare-const {sbv} (_ BitVec {w}))\n");
+            for i in 1..=cnf.num_vars() {
+                circuit += &format!("(declare-const c{i} Bool)\n");
+            }
+            circuit += &bindings;
+            for clause in &cnf.clauses {
+                circuit += &format!(
+                    "(assert (or {}))\n",
+                    clause
+                        .0
+                        .iter()
+                        .copied()
+                        .map(boolean)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+            circuit += &format!("(assert (not (= {out} {native})))\n(check-sat)\n");
+            assert_eq!(
+                run_z3(&z3, &circuit),
+                Verdict::Unsat,
+                "AIG/CNF disagrees for {native}"
+            );
+
+            let export = smtlib::script(&[SymExpr::new_eq(result.clone(), pred)]).unwrap();
+            let query = export.replace("QF_BV", "QF_FPBV").replace(
+                "(check-sat)",
+                &format!("(assert (not (= {sr} (ite {native} #b1 #b0))))\n(check-sat)"),
+            );
+            assert_eq!(run_z3(&z3, &query), Verdict::Unsat, "{query}");
+            // The ordinary recorded script can still be read by Fission.
+            let parsed = smtlib::parse_script(&export).expect("parse exported predicates");
+            let mut solver = Solver::new();
+            for assertion in parsed.assertions {
+                solver.assert(assertion);
+            }
+            assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+        }
+    }
+}

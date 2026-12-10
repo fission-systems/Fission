@@ -18,8 +18,9 @@
 //!   `store` and an array-sorted `ite`, and switch the logic to `QF_ABV`. An
 //!   index or stored value whose width differs from the array's sort is
 //!   refused: SMT-LIB has no such term, so there is nothing to compare with.
-//! * Shift amounts of a different width than the value and floats are refused
-//!   rather than approximated.
+//! * Shift amounts of a different width than the value and unsupported
+//!   FP arithmetic are refused rather than approximated. IEEE binary32/64
+//!   predicates and raw sign operations print as exact bitvector terms.
 //!
 //! [`parse_script`] reads this fragment back, so a printed query can be
 //! solved again from its file.
@@ -142,8 +143,10 @@ impl Printer {
                 (format!("(_ bv{masked} {width})"), width)
             }
             Var { sort, .. } => {
-                let Sort::BitVector(width) = sort else {
-                    return Err(Unsupported(format!("a variable of sort {sort:?}")));
+                let width = match sort {
+                    Sort::BitVector(width) => width,
+                    Sort::Float(width) if matches!(width, 32 | 64) => width,
+                    _ => return Err(Unsupported(format!("a variable of sort {sort:?}"))),
                 };
                 if *width == 0 {
                     return Err(Unsupported("zero-width variable".to_string()));
@@ -192,6 +195,60 @@ impl Printer {
             Sle(a, b) => self.comparison("bvsle", a, b, true)?,
             Sgt(a, b) => self.comparison("bvsgt", a, b, true)?,
 
+            FIsNan(a) => {
+                let (a, w) = self.bitvector(a)?;
+                (float_nan_term(&a, w)?, 1)
+            }
+            FNeg(a) | FAbs(a) => {
+                let (a, w) = self.bitvector(a)?;
+                let (_, _, sign) = float_masks(w)?;
+                let t = if matches!(expr, FNeg(..)) {
+                    format!("(bvxor {a} (_ bv{sign} {w}))")
+                } else {
+                    format!("(bvand {a} (_ bv{} {w}))", sign - 1)
+                };
+                (t, w)
+            }
+            FEq(a, b) | FNeq(a, b) | FLt(a, b) | FLe(a, b) => {
+                let (a, w) = self.bitvector(a)?;
+                let (b, bw) = self.bitvector(b)?;
+                if w != bw {
+                    return Err(Unsupported("mismatched FP widths".into()));
+                }
+                // Predicate encodings repeat operands. Refuse excessive
+                // expansion before building intermediate strings.
+                if a.len().saturating_add(b.len()) > MAX_FP_EXPORT_OPERAND_BYTES {
+                    return Err(Unsupported("FP predicate export operand budget".into()));
+                }
+                let (_, _, sign) = float_masks(w)?;
+                let nan_a = float_nan_term(&a, w)?;
+                let nan_b = float_nan_term(&b, w)?;
+                let ordered = format!("(bvnot (bvor {nan_a} {nan_b}))");
+                let zero = |v: &str| {
+                    format!(
+                        "(ite (= (bvand {v} (_ bv{} {w})) (_ bv0 {w})) #b1 #b0)",
+                        sign - 1
+                    )
+                };
+                let both_zero = format!("(bvand {} {})", zero(&a), zero(&b));
+                let eq = format!("(bvand {ordered} (bvor (ite (= {a} {b}) #b1 #b0) {both_zero}))");
+                let term = match expr {
+                    FEq(..) => eq,
+                    FNeq(..) => format!("(bvnot {eq})"),
+                    _ => {
+                        let key = |v: &str| {
+                            format!("(ite (= ((_ extract {} {}) {v}) #b1) (bvnot {v}) (bvxor {v} (_ bv{sign} {w})))", w-1, w-1)
+                        };
+                        let lt = format!("(bvand {ordered} (bvand (bvnot {both_zero}) (ite (bvult {} {}) #b1 #b0)))", key(&a), key(&b));
+                        if matches!(expr, FLe(..)) {
+                            format!("(bvor {eq} {lt})")
+                        } else {
+                            lt
+                        }
+                    }
+                };
+                (term, 1)
+            }
             Ite { cond, t, f } => {
                 let (c, c_width) = self.bitvector(cond)?;
                 if c_width != 1 {
@@ -393,6 +450,29 @@ impl Printer {
         };
         Ok((format!("(ite ({op} {a} {b}) #b1 #b0)"), 1))
     }
+}
+
+const MAX_FP_EXPORT_OPERAND_BYTES: usize = 64 * 1024;
+
+/// IEEE payload masks used by the replayable QF_BV encoding. Float
+/// variables are declared as bitvectors, preserving all NaN payloads.
+fn float_masks(width: u32) -> Result<(u64, u64, u64), Unsupported> {
+    let fraction = match width {
+        32 => 23,
+        64 => 52,
+        _ => return Err(Unsupported(format!("unsupported FP width {width}"))),
+    };
+    let sign = 1u64 << (width - 1);
+    let mantissa = (1u64 << fraction) - 1;
+    Ok(((sign - 1) & !mantissa, mantissa, sign))
+}
+
+fn float_nan_term(value: &str, width: u32) -> Result<String, Unsupported> {
+    let (exp, mantissa, _) = float_masks(width)?;
+    if value.len() > MAX_FP_EXPORT_OPERAND_BYTES {
+        return Err(Unsupported("FP predicate export operand budget".into()));
+    }
+    Ok(format!("(bvand (ite (= (bvand {value} (_ bv{exp} {width})) (_ bv{exp} {width})) #b1 #b0) (bvnot (ite (= (bvand {value} (_ bv{mantissa} {width})) (_ bv0 {width})) #b1 #b0)))"))
 }
 
 #[cfg(test)]
@@ -678,7 +758,7 @@ mod tests {
             "extract [8:5] from 8 bits"
         );
         let f = SymExpr::new_float_var("f", 32);
-        assert_eq!(err(SymExpr::FEq(bx(f.clone()), bx(f))), "FEq");
+        assert_eq!(err(SymExpr::FAdd(bx(f.clone()), bx(f))), "FAdd");
     }
 
     #[test]

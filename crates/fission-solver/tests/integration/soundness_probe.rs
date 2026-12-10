@@ -762,9 +762,7 @@ fn widths_larger_than_the_u64_model_are_unknown() {
 
 #[test]
 fn symbolic_float_operations_without_full_ieee_circuits_are_unknown() {
-    for operation in [
-        "FAdd", "FSub", "FMul", "FDiv", "FSqrt", "FEq", "FNeq", "FLt", "FLe",
-    ] {
+    for operation in ["FAdd", "FSub", "FMul", "FDiv", "FSqrt"] {
         let a = SymExpr::new_float_var("a", 32);
         let b = SymExpr::new_float_var("b", 32);
         let (result, is_boolean) = match operation {
@@ -773,10 +771,6 @@ fn symbolic_float_operations_without_full_ieee_circuits_are_unknown() {
             "FMul" => (SymExpr::FMul(Box::new(a), Box::new(b)), false),
             "FDiv" => (SymExpr::FDiv(Box::new(a), Box::new(b)), false),
             "FSqrt" => (SymExpr::FSqrt(Box::new(a)), false),
-            "FEq" => (SymExpr::FEq(Box::new(a), Box::new(b)), true),
-            "FNeq" => (SymExpr::FNeq(Box::new(a), Box::new(b)), true),
-            "FLt" => (SymExpr::FLt(Box::new(a), Box::new(b)), true),
-            "FLe" => (SymExpr::FLe(Box::new(a), Box::new(b)), true),
             _ => unreachable!(),
         };
         let assertion = if is_boolean {

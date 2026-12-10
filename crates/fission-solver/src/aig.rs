@@ -1467,23 +1467,6 @@ impl AigManager {
                             let bits = self.lower_var_node(var_id, &sort);
                             self.record_dag_entry(id, bits, prior_unsupported);
                         }
-                        DagOp::FEq(..) => {
-                            self.note_unsupported("FEq IEEE semantics".to_string());
-                            let bits = self.fresh_bits(1);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                        }
-                        DagOp::FNeq(..) => {
-                            self.note_unsupported("FNeq IEEE semantics".to_string());
-                            let bits = self.fresh_bits(1);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                        }
-                        DagOp::FLt(..) | DagOp::FLe(..) => {
-                            self.note_unsupported(
-                                "ordered float comparison IEEE semantics".to_string(),
-                            );
-                            let bits = self.fresh_bits(1);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                        }
                         DagOp::ArraySelect { index, .. } => {
                             stack.push(Phase::Finish {
                                 id,
@@ -1550,7 +1533,11 @@ impl AigManager {
                         | DagOp::FAdd(a, b)
                         | DagOp::FSub(a, b)
                         | DagOp::FMul(a, b)
-                        | DagOp::FDiv(a, b) => {
+                        | DagOp::FDiv(a, b)
+                        | DagOp::FEq(a, b)
+                        | DagOp::FNeq(a, b)
+                        | DagOp::FLt(a, b)
+                        | DagOp::FLe(a, b) => {
                             stack.push(Phase::Finish {
                                 id,
                                 prior_unsupported,
@@ -1928,16 +1915,43 @@ impl AigManager {
             DagOp::FIsNan(a) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
                 let bits = self.float_operand_bits(a_bits);
-                let (exp, mant) = Self::float_fields(&bits);
-                let mut exp_all1 = AigLit::TRUE;
-                for b in exp {
-                    exp_all1 = self.add_and(exp_all1, b);
+                vec![self.add_float_is_nan(&bits)]
+            }
+            DagOp::FEq(a, b) | DagOp::FNeq(a, b) | DagOp::FLt(a, b) | DagOp::FLe(a, b) => {
+                let a = self.float_operand_bits(bits_of(&self.dag_lowered, a));
+                let b = self.float_operand_bits(bits_of(&self.dag_lowered, b));
+                if a.len() != b.len() || !matches!(a.len(), 32 | 64) {
+                    self.note_unsupported(
+                        "float predicate operand formats differ or are unsupported".into(),
+                    );
+                    return self.fresh_bits(1);
                 }
-                let mut mant_nz = AigLit::FALSE;
-                for b in mant {
-                    mant_nz = self.add_or(mant_nz, b);
-                }
-                vec![self.add_and(exp_all1, mant_nz)]
+                let a_nan = self.add_float_is_nan(&a);
+                let b_nan = self.add_float_is_nan(&b);
+                let ordered = self.add_or(a_nan, b_nan).not();
+                let a_zero = self.add_eq(&a[..a.len() - 1], &[]);
+                let b_zero = self.add_eq(&b[..b.len() - 1], &[]);
+                let both_zero = self.add_and(a_zero, b_zero);
+                let raw_equal = self.add_eq(&a, &b);
+                let equal_or_zero = self.add_or(raw_equal, both_zero);
+                let equal = self.add_and(ordered, equal_or_zero);
+                let result = match op {
+                    DagOp::FEq(..) => equal,
+                    DagOp::FNeq(..) => equal.not(),
+                    _ => {
+                        let a_key = self.float_order_key(&a);
+                        let b_key = self.float_order_key(&b);
+                        let key_lt = self.add_ult(&a_key, &b_key);
+                        let nonzero_lt = self.add_and(key_lt, both_zero.not());
+                        let less = self.add_and(ordered, nonzero_lt);
+                        if matches!(op, DagOp::FLe(..)) {
+                            self.add_or(less, equal)
+                        } else {
+                            less
+                        }
+                    }
+                };
+                vec![result]
             }
             DagOp::FAdd(a, b) | DagOp::FSub(a, b) | DagOp::FMul(a, b) | DagOp::FDiv(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
@@ -2005,13 +2019,7 @@ impl AigManager {
                     })
                     .collect()
             }
-            DagOp::Const { .. }
-            | DagOp::Var { .. }
-            | DagOp::FEq(..)
-            | DagOp::FNeq(..)
-            | DagOp::FLt(..)
-            | DagOp::FLe(..)
-            | DagOp::ArrayStore { .. } => {
+            DagOp::Const { .. } | DagOp::Var { .. } | DagOp::ArrayStore { .. } => {
                 unreachable!("leaf/short-circuit nodes finish directly in Phase::Enter")
             }
         }
@@ -2260,6 +2268,30 @@ impl AigManager {
         acc.unwrap_or_else(|| vec![AigLit::FALSE; w])
     }
 
+    fn add_float_is_nan(&mut self, bits: &[AigLit]) -> AigLit {
+        let (exp, mant) = Self::float_fields(bits);
+        let exp_all1 = exp
+            .into_iter()
+            .fold(AigLit::TRUE, |acc, bit| self.add_and(acc, bit));
+        let mant_nz = mant
+            .into_iter()
+            .fold(AigLit::FALSE, |acc, bit| self.add_or(acc, bit));
+        self.add_and(exp_all1, mant_nz)
+    }
+
+    /// For non-NaNs, complement negative encodings and flip the sign bit
+    /// of nonnegative encodings. Unsigned ordering then matches IEEE
+    /// numerical order, except -0/+0 which the predicate handles separately.
+    fn float_order_key(&mut self, bits: &[AigLit]) -> Vec<AigLit> {
+        let (&sign, magnitude) = bits.split_last().expect("validated float width");
+        let mut key: Vec<_> = magnitude
+            .iter()
+            .map(|&bit| self.add_xor(bit, sign))
+            .collect();
+        key.push(sign.not());
+        key
+    }
+
     /// Exponent and mantissa of a binary32 or binary64 pattern. Any other
     /// width was noted by [`Self::float_operand_bits`], so it gets no fields.
     fn float_fields(bits: &[AigLit]) -> (Vec<AigLit>, Vec<AigLit>) {
@@ -2475,19 +2507,18 @@ mod tests {
     }
 
     #[test]
-    fn symbolic_float_equality_is_unknown_until_ieee_semantics_are_encoded() {
+    fn symbolic_float_equality_is_satisfiable() {
         let x = SymExpr::new_float_var("a", 32);
         let y = SymExpr::new_float_var("b", 32);
         let eq = SymExpr::FEq(Box::new(x), Box::new(y));
         let mut solver = Solver::new();
         solver.assert(eq);
-        assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Unknown);
+        assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Sat);
     }
 
     #[test]
     fn test_float_flt_bitblast_is_bool() {
-        // Unsupported symbolic float comparisons still have a one-bit result
-        // shape, but the solver records that it cannot decide their semantics.
+        // Symbolic float comparisons have a one-bit result.
         let x = SymExpr::new_float_var("p", 32);
         let y = SymExpr::new_float_var("q", 32);
         let lt = SymExpr::FLt(Box::new(x), Box::new(y));
