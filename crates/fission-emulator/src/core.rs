@@ -4262,6 +4262,8 @@ impl Emulator {
 pub enum GuestTrap {
     #[error("invalid guest instruction at {pc:#x}")]
     InvalidInstruction { pc: u64 },
+    #[error("pending x87 floating-point exception (#MF) at {pc:#x}, FSW={status:#06x}")]
+    X87FloatingPoint { pc: u64, status: u16 },
 }
 
 /// A guest memory access that faulted: what a CPU reports and what Linux

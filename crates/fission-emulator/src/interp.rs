@@ -1040,6 +1040,21 @@ impl Emulator {
             }
             .into());
         }
+        if userop_name == "x87CheckPending" {
+            anyhow::ensure!(
+                self.arch.name.starts_with("x86:") && input_vals.is_empty() && output_size == 0,
+                "invalid x87 pending-exception userop"
+            );
+            let status = self.read_register_u64("FPUStatusWord")? as u16;
+            if status & 0x80 != 0 {
+                return Err(GuestTrap::X87FloatingPoint {
+                    pc: self.current_instruction_pc(),
+                    status,
+                }
+                .into());
+            }
+            return Ok(());
+        }
         self.callother_result = 0;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
