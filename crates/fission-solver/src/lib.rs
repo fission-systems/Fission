@@ -5,6 +5,7 @@ pub mod cnf;
 pub mod oracle;
 pub mod record;
 pub mod sat;
+pub mod simd;
 pub mod smtlib;
 pub mod solver;
 pub mod theory;

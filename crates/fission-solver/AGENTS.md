@@ -16,6 +16,7 @@ Scope: `crates/fission-solver`
 | `SymExpr` | `src/ast.rs` | Symbolic expression AST: constants, variables, arithmetic, bitwise, comparisons, ITE, bitvector ops |
 | `Solver` | `src/solver.rs` | Node registry, assertions, `check_sat` with a memory-oracle CEGAR loop, `is_true`/`is_false`/`min`/`max` |
 | `AigManager` | `src/aig.rs` | Bit-blasting to an and-inverter graph: adders, comparisons, multiply, unsigned and signed divide/remainder/modulus, if-then-else, and shifts by constant or symbolic amounts (a barrel shifter) |
+| Packed SIMD | `src/simd.rs` | Checked packed shapes, lane-local scalar operations, mask values, shuffle/permutation, predicated FP exception aggregation |
 | FP circuits | `src/aig/fp.rs` | Symbolic arithmetic and typed FP/integer conversions, shared five-mode guard/round/sticky packer and exception mask |
 | `CnfBuilder` | `src/cnf.rs` | Tseitin encoding of the AIG |
 | `SatSolver` | `src/sat.rs` | CDCL: watched literals, VSIDS heap, phase saving, LBD-scored collection of learned clauses, Luby restarts (unit 100 conflicts), an optional conflict budget |

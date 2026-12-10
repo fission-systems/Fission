@@ -1054,6 +1054,7 @@ impl AigManager {
                     | SymExpr::FSqrt(a)
                     | SymExpr::FIsNan(a)
                     | SymExpr::FConvert { expr: a, .. }
+                    | SymExpr::FpBitcast { expr: a, .. }
                     | SymExpr::Extract { expr: a, .. },
                     0,
                 ) => Some(a.as_ref()),
@@ -1262,6 +1263,19 @@ impl AigManager {
                         flags: *flags,
                     },
                     sort,
+                    false,
+                )
+            }
+            SymExpr::FpBitcast { to_float, .. } => {
+                let a = c0.unwrap();
+                let w = sort_bit_width(&self.dag_nodes[a.0 as usize].sort);
+                (
+                    DagOp::FpBitcast(a, *to_float),
+                    if *to_float {
+                        Sort::Float(w)
+                    } else {
+                        Sort::BitVector(w)
+                    },
                     false,
                 )
             }
@@ -1532,6 +1546,7 @@ impl AigManager {
                         | DagOp::FSqrt(a)
                         | DagOp::FIsNan(a)
                         | DagOp::FConvert(a, _)
+                        | DagOp::FpBitcast(a, _)
                         | DagOp::Extract { expr: a, .. } => {
                             stack.push(Phase::Finish {
                                 id,
@@ -2086,6 +2101,20 @@ impl AigManager {
                 } else {
                     result.value
                 }
+            }
+            DagOp::FpBitcast(a, to_float) => {
+                let bits = bits_of(&self.dag_lowered, a);
+                let valid = match (&self.dag_nodes[a.0 as usize].sort, to_float) {
+                    (Sort::BitVector(w), true) | (Sort::Float(w), false) => {
+                        FloatLayout::from_width(*w).is_some()
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    self.note_unsupported("invalid FP bitcast sort".into());
+                    return self.fresh_bits(bits.len().max(1));
+                }
+                bits
             }
             DagOp::FConvert(a, conversion) => {
                 let bits = bits_of(&self.dag_lowered, a);

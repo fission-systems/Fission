@@ -156,6 +156,40 @@ refuse these arithmetic, conversion and exception terms. Native Z3 checks
 validate rounded values, not exception flags; pinned mathematical boundary
 tests and invalid conversion range checks validate the flag contract.
 
+## Packed SIMD and opmask value semantics
+
+The `simd` module composes existing scalar AIG/BV/FP operations using a
+checked `PackedShape` and `PackedVector`. Packed widths are 128, 256 and
+512 bits, lane widths are 8, 16, 32, 64 and 128 bits; lane zero occupies
+the least-significant bits. Integer add/subtract/multiply, logical ops,
+shifts, signed and unsigned saturating add/subtract and comparisons act
+independently on each lane. Static two-source shuffle and symbolic
+permutation have explicit lane-index/group contracts; permutation ignores
+control bits above the group's index width.
+
+`FpBitcast` reinterprets a same-width BV as FP and vice versa without
+changing payload bits. It is explicitly validated and prints as a raw
+bitvector identity (numeric FP arithmetic export remains unsupported).
+Packed FP16/32/64/128 arithmetic reuses `FpEval` and supports all scalar
+rounding modes. Numeric packed FP comparison distinguishes unordered,
+ordered-not-equal and numeric-not-equal. Comparisons return a 64-bit mask
+with high unused bits cleared; all-ones/all-zero lane expansion is explicit.
+
+`Opmask` is a 64-bit symbolic value, with width-specific mask logic
+and zeroed unused high bits. `WriteMask` distinguishes unmasked,
+merge and zero behavior; disabled lanes preserve the old bits or
+become zero, including raw NaN payloads. FP raised flags are ORed only
+from enabled lanes. Mask-register compare destinations clear disabled bits.
+K0-as-unmasked, ISA register aliasing, upper-register clearing, instruction
+specific shuffle constraints, signaling-comparison exceptions, masked
+memory accesses and architectural trap/flag state are caller responsibilities.
+This is value semantics, not a claim of complete AVX-512 instruction support.
+
+Tests exercise packed SAT/UNSAT boundaries and native Z3 integer
+counterexample queries plus sampled native FP packed addition. The Z3
+integer queries compare the exported BV terms against widened mathematical
+reference formulas; SAT integration tests exercise the actual AIG.
+
 ## Unsupported Operations
 
 An operation without an exact circuit or a formula outside the supported

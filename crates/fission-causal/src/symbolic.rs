@@ -379,6 +379,10 @@ impl Renamer {
                 b: rhs.as_ref().map(|x| b(self, x)),
                 flags: *flags,
             },
+            E::FpBitcast { expr, to_float } => E::FpBitcast {
+                expr: b(self, expr),
+                to_float: *to_float,
+            },
             E::FConvert { expr, conversion } => E::FConvert {
                 expr: b(self, expr),
                 conversion: *conversion,

@@ -190,6 +190,13 @@ pub enum SymExpr {
         flags: bool,
     },
 
+    /// Reinterpret raw bits between a supported FP format and same-width BV.
+    /// Unlike a numeric conversion, preserves every bit (including NaN payloads).
+    FpBitcast {
+        expr: Box<SymExpr>,
+        to_float: bool,
+    },
+
     // Control Flow
     Ite {
         cond: Box<SymExpr>,
@@ -1206,6 +1213,14 @@ impl SymExpr {
                 Sort::Array { .. } => Sort::Float(0),
             },
             Self::FConvert { conversion, .. } => conversion.result_sort(),
+            Self::FpBitcast { expr, to_float } => {
+                let w = expr.get_bit_width();
+                if *to_float {
+                    Sort::Float(w)
+                } else {
+                    Sort::BitVector(w)
+                }
+            }
             Self::FpEval { op, a, flags, .. } => {
                 if *flags {
                     Sort::BitVector(5)
@@ -1278,6 +1293,7 @@ impl SymExpr {
             | Self::FSqrt(a)
             | Self::FIsNan(a)
             | Self::FConvert { expr: a, .. }
+            | Self::FpBitcast { expr: a, .. }
             | Self::Extract { expr: a, .. } => a.visit_preorder(visit),
             Self::Add(a, b)
             | Self::Sub(a, b)
