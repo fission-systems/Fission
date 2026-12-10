@@ -125,7 +125,7 @@ fn nan_inputs_and_nan_results_preserve_uncertainty_and_cannot_forge_bv_proofs() 
     // The canonical quiet result is possible, but not required.
     assert_eq!(
         solver
-            .check_sat_with_oracle(None, &[eq_expr.clone()])
+            .check_sat_with_oracle(None, std::slice::from_ref(&eq_expr))
             .unwrap(),
         SatResult::Sat
     );
