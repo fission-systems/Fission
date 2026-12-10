@@ -1669,3 +1669,41 @@ fn x87_mmx_source_only_and_packed_integer_write_have_physical_aliases() {
         [0, 0, 0, 0, 0, 0, 0, 0x80, 0xff, 0x3f]
     );
 }
+
+#[test]
+fn x87_strict_machine_snapshot_checks_upper_lanes_masks_and_raw_stack_state() {
+    let mut left = x64_machine(&[0xd9, 0xe8], 1);
+    let mut right = x64_machine(&[0xd9, 0xe8], 1);
+    left.run().unwrap();
+    right.run().unwrap();
+    let before = left.snapshot_x86_fp_machine().unwrap();
+    assert!(
+        before
+            .differences(&right.snapshot_x86_fp_machine().unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    write_reg(&mut right, "ST7", &[0x5a; 10]);
+    let mut zmm = [0; 64];
+    zmm[63] = 0x19;
+    write_reg(&mut right, "ZMM31", &zmm);
+    right.write_register_u64("K7", 1 << 63).unwrap();
+    right.write_register_u64("MXCSR", 0x1f81).unwrap();
+    right.write_register_u64("C1", 1).unwrap();
+    let changes = before
+        .differences(&right.snapshot_x86_fp_machine().unwrap())
+        .unwrap();
+    assert_eq!(
+        changes.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["MXCSR", "C1", "ST7", "ZMM31", "K7"]
+    );
+    assert_eq!(changes[3].after[63], 0x19);
+    assert_eq!(changes[4].after[7], 0x80);
+    // Refuse cross-mode comparisons instead of treating absent registers as zeros.
+    let mut x86 = x86_machine("linux_x86_32_abi.elf", &[0xd9, 0xe8], 1);
+    assert!(
+        before
+            .differences(&x86.snapshot_x86_fp_machine().unwrap())
+            .is_err()
+    );
+}
