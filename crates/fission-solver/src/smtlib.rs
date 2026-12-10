@@ -65,6 +65,80 @@ impl std::fmt::Display for SmtLibError {
 
 impl std::error::Error for SmtLibError {}
 
+/// Export the exact lowered scalar circuit, including symbolic FP arithmetic,
+/// conversions, rounding modes, and exception bits, as standard SMT-LIB.
+/// Arrays are refused: their extensional theory is not encoded by the AIG.
+/// Gate variables are query-local; raw input variables are retained as v<ID>.
+pub fn circuit_script(assertions: &[SymExpr]) -> Result<String, SmtLibError> {
+    use crate::aig::{AigLit, AigManager, AigNode};
+    let checked = validate_assertions(assertions).map_err(SmtLibError::Invalid)?;
+    if checked.has_arrays {
+        return Err(SmtLibError::Unsupported(
+            "array axioms are not a scalar circuit".into(),
+        ));
+    }
+    let mut aig = AigManager::new();
+    let mut roots = Vec::new();
+    let mut vars = BTreeMap::new();
+    for assertion in assertions {
+        assertion.visit_preorder(&mut |e| {
+            if let SymExpr::Var { id, sort, .. } = e {
+                if let Sort::BitVector(w) | Sort::Float(w) = sort {
+                    vars.insert(*id, *w);
+                }
+            }
+        });
+        let bits = aig.lower_expr(assertion);
+        if !aig.unsupported().is_empty() || bits.len() != 1 {
+            return Err(SmtLibError::Unsupported(format!(
+                "incomplete circuit: {:?}",
+                aig.unsupported()
+            )));
+        }
+        roots.push(bits[0]);
+    }
+    let lit = |x: AigLit| {
+        if x.index() == 0 {
+            return if x.is_inverted() {
+                "true".into()
+            } else {
+                "false".into()
+            };
+        }
+        let symbol = format!("g{}", x.index());
+        if x.is_inverted() {
+            format!("(not {symbol})")
+        } else {
+            symbol
+        }
+    };
+    let mut out = String::from("(set-logic QF_BV)\n");
+    for (i, node) in aig.smt_nodes().iter().enumerate() {
+        let id = i + 1;
+        let _ = writeln!(out, "(declare-const g{id} Bool)");
+        if let AigNode::And(a, b) = node {
+            let _ = writeln!(out, "(assert (= g{id} (and {} {})))", lit(*a), lit(*b));
+        }
+    }
+    for (id, w) in vars {
+        let _ = writeln!(out, "(declare-const v{id} (_ BitVec {w}))");
+        if let Some(bits) = aig.get_var_bits(id) {
+            for (i, bit) in bits.iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    "(assert (= {} (= ((_ extract {i} {i}) v{id}) #b1)))",
+                    lit(*bit)
+                );
+            }
+        }
+    }
+    for root in roots {
+        let _ = writeln!(out, "(assert {})", lit(root));
+    }
+    out.push_str("(check-sat)\n");
+    Ok(out)
+}
+
 /// Elaborate `assertions` via the shared sort/identity validator, then emit an
 /// SMT-LIB 2 script (`QF_BV`, or `QF_ABV` when arrays appear).
 pub fn script_checked(assertions: &[SymExpr]) -> Result<String, SmtLibError> {
