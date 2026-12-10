@@ -296,6 +296,10 @@ impl AigManager {
     }
 
     #[must_use]
+    pub(crate) fn smt_nodes(&self) -> &[AigNode] {
+        &self.nodes
+    }
+
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }

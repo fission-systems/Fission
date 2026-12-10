@@ -1,0 +1,8 @@
+(set-logic QF_FP)
+(set-info :status sat)
+(set-info :source "Fission synthetic compatibility regression")
+(declare-const x Float32)
+(assert (= x (_ -zero 8 24)))
+(assert (fp.eq x (_ +zero 8 24)))
+(assert (distinct x (_ +zero 8 24)))
+(check-sat)

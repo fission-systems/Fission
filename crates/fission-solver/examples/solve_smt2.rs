@@ -15,6 +15,7 @@
 
 use std::time::Instant;
 
+use fission_solver::ast::{Sort, SymExpr};
 use fission_solver::smtlib::parse_script;
 use fission_solver::{SatResult, Solver};
 
@@ -77,8 +78,13 @@ fn main() {
         let started = Instant::now();
         let mut solver = Solver::new();
         solver.set_conflict_budget(budget);
-        for assertion in script.assertions {
-            solver.assert(assertion);
+        let registered: std::collections::BTreeMap<_, _> = script
+            .declarations
+            .iter()
+            .map(|(name, var)| (name.clone(), solver.register_node(var.clone())))
+            .collect();
+        for assertion in &script.assertions {
+            solver.assert(assertion.clone());
         }
         let result = solver.check_sat();
         let solve_us = started.elapsed().as_micros();
@@ -95,6 +101,87 @@ fn main() {
             "\"aig_nodes\":{}",
             solver.bv_theory().aig.node_count()
         ));
+        // Validate a witness by pinning its declared scalars in an independent
+        // solver. Array models are deliberately not represented here.
+        if matches!(result, Ok(SatResult::Sat)) {
+            let mut pins = Vec::new();
+            let mut complete = true;
+            for (name, var) in &script.declarations {
+                let SymExpr::Var { sort, .. } = var else {
+                    complete = false;
+                    continue;
+                };
+                if matches!(sort, Sort::Array { .. }) {
+                    complete = false;
+                    continue;
+                }
+                let width = match sort {
+                    Sort::BitVector(w) | Sort::Float(w) => *w,
+                    _ => unreachable!(),
+                };
+                let bytes = if width <= 64 {
+                    let Some(value) = solver.get_value(registered[name]) else {
+                        complete = false;
+                        continue;
+                    };
+                    value.to_le_bytes().to_vec()
+                } else {
+                    let Some(value) = solver.get_wide_model_value(registered[name]) else {
+                        complete = false;
+                        continue;
+                    };
+                    value.le_bytes.clone()
+                };
+                let bits = (0..width)
+                    .rev()
+                    .map(|i| {
+                        if (bytes[(i / 8) as usize] >> (i % 8)) & 1 == 1 {
+                            '1'
+                        } else {
+                            '0'
+                        }
+                    })
+                    .collect::<String>();
+                let raw = format!("#b{bits}");
+                let value = if script.bool_symbols.contains(name) {
+                    if bits == "1" {
+                        "true".into()
+                    } else {
+                        "false".into()
+                    }
+                } else if script.rounding_symbols.contains(name) {
+                    match bits.as_str() {
+                        "000" => "RNE",
+                        "001" => "RNA",
+                        "010" => "RTP",
+                        "011" => "RTN",
+                        "100" => "RTZ",
+                        _ => {
+                            complete = false;
+                            continue;
+                        }
+                    }
+                    .into()
+                } else if let Sort::Float(w) = sort {
+                    let (e, m) = match w {
+                        16 => (5, 11),
+                        32 => (8, 24),
+                        64 => (11, 53),
+                        128 => (15, 113),
+                        _ => {
+                            complete = false;
+                            continue;
+                        }
+                    };
+                    format!("((_ to_fp {e} {m}) {raw})")
+                } else {
+                    raw
+                };
+                pins.push(json_string(&format!("(assert (= {name} {value}))")));
+            }
+            fields.push(format!("\"model_pins\":[{}]", pins.join(",")));
+            fields.push(format!("\"model_complete\":{complete}"));
+        }
         match (&result, solver.last_unknown()) {
             (Err(error), _) => {
                 fields.push(format!("\"reason\":{}", json_string(&format!("{error:#}"))))
