@@ -691,6 +691,10 @@ impl Emulator {
             if emu.register_location("FPUControlWord").is_ok() {
                 emu.write_register_u64("FPUControlWord", 0x037f)?;
             }
+            if emu.register_location("FPUTagWord").is_ok() {
+                // x87 reset state: all eight physical registers are empty.
+                emu.write_register_u64("FPUTagWord", 0xffff)?;
+            }
         }
         if emu.arch.name.starts_with("AARCH64") {
             crate::arch::aarch64::initialize_cpu_state(&mut emu)?;

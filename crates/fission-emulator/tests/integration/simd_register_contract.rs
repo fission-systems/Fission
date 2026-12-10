@@ -1300,3 +1300,124 @@ fn x87_other_arithmetic_obeys_single_precision_with_extended_exponents() {
         assert_eq!(emu.read_register_u64("C1").unwrap(), (flags >> 9) & 1);
     }
 }
+
+#[test]
+fn x87_stack_top_tags_and_logical_views_follow_native_transitions() {
+    // FNINIT, FLD1, FLDZ, FXCH ST1, FSTP ST1, FINCSTP, FDECSTP, FFREE ST0.
+    // Each prefix is run independently so the checks observe every boundary.
+    let code = [
+        0xdb, 0xe3, 0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0xc9, 0xdd, 0xd9, 0xd9, 0xf7, 0xd9, 0xf6, 0xdd,
+        0xc0,
+    ];
+    let one = ((0x3fffu128 << 64) | (1u128 << 63)).to_le_bytes();
+    for (count, top, tags, live_one) in [
+        (1, 0, 0xffff, None),
+        (2, 7, 0x3fff, Some("ST0")),
+        (3, 6, 0x1fff, Some("ST1")),
+        (4, 6, 0x4fff, Some("ST0")),
+        (5, 7, 0x3fff, Some("ST0")),
+        (6, 0, 0x3fff, Some("ST7")),
+        (7, 7, 0x3fff, Some("ST0")),
+        (8, 7, 0xffff, None),
+    ] {
+        let mut emu = x64_machine(&code, count);
+        assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
+        emu.run().unwrap();
+        assert_eq!(
+            (emu.read_register_u64("FPUStatusWord").unwrap() >> 11) & 7,
+            top,
+            "instruction {count}"
+        );
+        assert_eq!(
+            emu.read_register_u64("FPUTagWord").unwrap(),
+            tags,
+            "instruction {count}"
+        );
+        if let Some(reg) = live_one {
+            assert_eq!(read_reg(&mut emu, reg, 10), one[..10]);
+        }
+    }
+}
+
+#[test]
+fn x87_stack_tags_follow_arithmetic_free_and_non_normal_loads() {
+    // FNINIT; FLD1; FLD1; FSUBP ST1,ST0. The surviving R7 becomes zero.
+    let mut emu = x64_machine(&[0xdb, 0xe3, 0xd9, 0xe8, 0xd9, 0xe8, 0xde, 0xe9], 4);
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x7fff);
+    assert_eq!(
+        (emu.read_register_u64("FPUStatusWord").unwrap() >> 11) & 7,
+        7
+    );
+    assert_eq!(read_reg(&mut emu, "ST0", 10), [0; 10]);
+
+    // FFREE ST1 only clears physical R7; R6 is still zero.
+    let mut emu = x64_machine(&[0xdb, 0xe3, 0xd9, 0xe8, 0xd9, 0xee, 0xdd, 0xc1], 4);
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xdfff);
+    assert_eq!(
+        (emu.read_register_u64("FPUStatusWord").unwrap() >> 11) & 7,
+        6
+    );
+
+    // FLD m80 [rax]: an extended infinity receives the special tag.
+    let mut emu = x64_machine(&[0xdb, 0xe3, 0xdb, 0x28], 2);
+    let inf = ((0x7fffu128 << 64) | (1u128 << 63)).to_le_bytes();
+    emu.write_register_u64("RAX", DATA).unwrap();
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, DATA, &inf[..10]).unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xbfff);
+    assert_eq!(read_reg(&mut emu, "ST0", 10), inf[..10]);
+}
+
+#[test]
+fn x87_compare_does_not_erase_top_or_existing_sticky_status() {
+    // FLD1; FLDZ; FCOM ST1; FNSTSW AX.
+    let mut emu = x64_machine(&[0xd9, 0xe8, 0xd9, 0xee, 0xd8, 0xd1, 0xdf, 0xe0], 4);
+    emu.write_register_u64("FPUStatusWord", 0x20).unwrap();
+    emu.run().unwrap();
+    // Zero < one => C0. TOP is 6, the existing precision sticky flag remains.
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0x3120);
+    assert_eq!(emu.read_register_u64("AX").unwrap(), 0x3120);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x1fff);
+}
+
+#[test]
+fn x87_fldenv_top_change_preserves_physical_register_values() {
+    // FLD1; FLDZ; FLDENV [rax]. Restore TOP=7 without loading data registers.
+    let mut emu = x64_machine(&[0xd9, 0xe8, 0xd9, 0xee, 0xd9, 0x20], 3);
+    let mut env = [0u8; 28];
+    env[..2].copy_from_slice(&0x037fu16.to_le_bytes());
+    env[4..6].copy_from_slice(&0x3a20u16.to_le_bytes());
+    env[8..10].copy_from_slice(&0x1fffu16.to_le_bytes());
+    emu.write_register_u64("RAX", DATA).unwrap();
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, DATA, &env).unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0x3a20);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x1fff);
+    assert_eq!(emu.read_register_u64("C1").unwrap(), 1);
+    let one = ((0x3fffu128 << 64) | (1u128 << 63)).to_le_bytes();
+    assert_eq!(read_reg(&mut emu, "ST0", 10), one[..10]);
+    assert_eq!(read_reg(&mut emu, "ST7", 10), [0; 10]);
+}
+
+#[test]
+fn x87_finit_resets_metadata_without_discarding_physical_data() {
+    // FLD1; FLDZ; FNINIT; FLDENV [rax] with the original TOP/tag.
+    let mut emu = x64_machine(&[0xd9, 0xe8, 0xd9, 0xee, 0xdb, 0xe3, 0xd9, 0x20], 4);
+    let mut env = [0u8; 28];
+    env[..2].copy_from_slice(&0x037fu16.to_le_bytes());
+    env[4..6].copy_from_slice(&0x3000u16.to_le_bytes());
+    env[8..10].copy_from_slice(&0x1fffu16.to_le_bytes());
+    emu.write_register_u64("RAX", DATA).unwrap();
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, DATA, &env).unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0x3000);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x1fff);
+    let one = ((0x3fffu128 << 64) | (1u128 << 63)).to_le_bytes();
+    assert_eq!(read_reg(&mut emu, "ST0", 10), [0; 10]);
+    assert_eq!(read_reg(&mut emu, "ST1", 10), one[..10]);
+}
