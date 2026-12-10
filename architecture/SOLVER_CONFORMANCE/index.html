@@ -1629,6 +1629,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#symbolic-ieee-754-value-predicates-binary32-and-binary64" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Symbolic IEEE 754 value predicates (binary32 and binary64)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#unsupported-operations" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1752,13 +1763,34 @@ folding constructors, the model behind every <code>Sat</code>, and a solver aske
 questions in a row. <code>crates/fission-solver/AGENTS.md</code> lists its modes.</p>
 <p>A query may be bounded with <code>Solver::set_conflict_budget</code>. One that runs out
 returns <code>Unknown</code> with <code>UnknownReason::ConflictBudget</code>; it is never a verdict.</p>
+<h2 id="symbolic-ieee-754-value-predicates-binary32-and-binary64">Symbolic IEEE 754 value predicates (binary32 and binary64)<a class="headerlink" href="#symbolic-ieee-754-value-predicates-binary32-and-binary64" title="Permanent link">&para;</a></h2>
+<p><code>FEq</code>, <code>FNeq</code>, <code>FLt</code> and <code>FLe</code> now lower to exact AIG circuits. NaNs
+are unordered, including signaling NaNs; numeric inequality is the negation
+of numeric equality. Both signs of zero compare equal, infinities and
+subnormal values retain their IEEE numerical order. Raw payload equality
+(<code>Eq</code>) remains distinct from numeric equality (<code>FEq</code>).</p>
+<p>The SMT-LIB recorder exports the predicates and the existing <code>FIsNan</code>,
+<code>FNeg</code>, <code>FAbs</code> circuits as replayable bitvector terms. Float variables
+are declared as their raw bitvector payloads. Export declines excessive
+operand expansion rather than building unbounded strings.</p>
+<p>Independent checks:
+- Pinned symbolic comparisons against native IEEE value definitions on
+  800 boundary pairs (3,200 predicate checks), plus unconstrained identities.
+- Z3 native <code>fp.eq</code>, <code>fp.lt</code>, <code>fp.leq</code> and negated <code>fp.eq</code>: two
+  independent encodings (AIG/CNF and the SMT-LIB exporter), two widths,
+  four predicates, counterexample queries over all operand payloads.
+- Packed lane predicate mask composition and exported-script replay.</p>
+<p>Scope: numeric predicate results only, not FP exceptions, sticky flags,
+DAZ/FTZ or rounding environments. No new symbolic arithmetic, binary16,
+ext80, binary128, or wide-vector AST is claimed. The separate pure-BV
+certificate API continues to refuse FP operations.</p>
 <h2 id="unsupported-operations">Unsupported Operations<a class="headerlink" href="#unsupported-operations" title="Permanent link">&para;</a></h2>
 <p>An operation without an exact circuit or a formula outside the supported
 width/shape rules (including widths above 64 bits) must make
 <code>Solver::check_sat()</code> return <code>Unknown</code>. Fresh,
 unconstrained bits may stand in for the result internally, but they are never a
-verdict. In particular, symbolic IEEE arithmetic and comparisons that do not
-yet model all IEEE cases must not be consumed as <code>Sat</code> or <code>Unsat</code>. The DIR
+verdict. In particular, symbolic IEEE arithmetic that does not yet model
+all IEEE cases must not be consumed as <code>Sat</code> or <code>Unsat</code>. The DIR
 verifiers share one result classifier: only <code>Unsat</code> maps to <code>Equivalent</code>.</p>
 <p>Arrays are outside this QF_BV matrix and are checked through the solver's
 separate array/memory-oracle path.</p>
