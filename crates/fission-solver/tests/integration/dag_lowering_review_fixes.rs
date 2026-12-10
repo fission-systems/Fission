@@ -6,7 +6,7 @@ use fission_solver::{EvalTermination, SatResult, Solver, SymExpr, UnknownReason}
 fn opaque_sum(a: &SymExpr, b: &SymExpr) -> SymExpr {
     SymExpr::new_eq(
         SymExpr::FAdd(Box::new(a.clone()), Box::new(b.clone())),
-        SymExpr::new_const(0, 32),
+        SymExpr::new_const(0, 24),
     )
 }
 
@@ -17,8 +17,8 @@ fn opaque_sum(a: &SymExpr, b: &SymExpr) -> SymExpr {
 /// later `check_sat` answered `Sat` about a constraint it never encoded.
 #[test]
 fn cached_node_whose_note_was_deduplicated_still_raises_it() {
-    let x = SymExpr::new_float_var("x", 32);
-    let y = SymExpr::new_float_var("y", 32);
+    let x = SymExpr::new_float_var("x", 24);
+    let y = SymExpr::new_float_var("y", 24);
     let either = SymExpr::Or(Box::new(opaque_sum(&x, &y)), Box::new(opaque_sum(&y, &x)));
 
     let mut solver = Solver::new();
@@ -50,8 +50,8 @@ fn cached_node_whose_note_was_deduplicated_still_raises_it() {
 /// `take_unsupported` after every lowered constraint.
 #[test]
 fn cached_node_note_survives_extra_assumption_drain() {
-    let x = SymExpr::new_float_var("x", 32);
-    let y = SymExpr::new_float_var("y", 32);
+    let x = SymExpr::new_float_var("x", 24);
+    let y = SymExpr::new_float_var("y", 24);
     let mut solver = Solver::new();
 
     let first = [opaque_sum(&x, &y), opaque_sum(&y, &x)];

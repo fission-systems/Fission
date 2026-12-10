@@ -160,7 +160,7 @@ fn boundary_values_and_x87_aliases_match_independent_numeric_ranks() {
 fn fp_extended_arithmetic_and_invalid_sorts_still_fail_closed() {
     for width in [16, 80, 128] {
         let x = SymExpr::new_float_var("x", width);
-        let sum = SymExpr::new_fadd(x.clone(), literal(0, width));
+        let sum = SymExpr::new_fadd(x.clone(), literal(0, 32));
         let mut solver = Solver::new();
         solver.assert(SymExpr::new_feq(sum, x));
         assert_eq!(solver.check_sat().unwrap(), SatResult::Unknown);

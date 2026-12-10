@@ -176,6 +176,10 @@ pub enum SymExpr {
     FLt(Box<SymExpr>, Box<SymExpr>),
     FLe(Box<SymExpr>, Box<SymExpr>),
     FIsNan(Box<SymExpr>),
+    FConvert {
+        expr: Box<SymExpr>,
+        conversion: FpConversion,
+    },
 
     // Control Flow
     Ite {
@@ -202,6 +206,25 @@ pub enum SymExpr {
         index: Box<SymExpr>,
         value: Box<SymExpr>,
     },
+}
+
+/// Explicit conversion rounding contract: FP format changes and integer-to-FP
+/// use round-to-nearest ties-to-even; FP-to-integer truncates toward zero.
+/// Out-of-range/NaN FP-to-integer values are unspecified bitvectors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FpConversion {
+    FloatToFloat { width: u32 },
+    IntToFloat { width: u32, signed: bool },
+    FloatToInt { width: u32, signed: bool },
+}
+
+impl FpConversion {
+    pub const fn result_sort(self) -> Sort {
+        match self {
+            Self::FloatToFloat { width } | Self::IntToFloat { width, .. } => Sort::Float(width),
+            Self::FloatToInt { width, .. } => Sort::BitVector(width),
+        }
+    }
 }
 
 /// Layout of the symbolic floating-point value theory, independent of the
@@ -970,6 +993,15 @@ impl SymExpr {
         Self::new_fisnan_with_profile(a, FpFoldProfile::STRICT_IEEE754_RNE)
     }
 
+    /// Construct a typed floating-point conversion; validation checks source
+    /// kind and target width before lowering.
+    pub fn new_fconvert(expr: SymExpr, conversion: FpConversion) -> Self {
+        Self::FConvert {
+            expr: Box::new(expr),
+            conversion,
+        }
+    }
+
     /// Numeric class predicates expressed using the existing FP value theory.
     /// The raw x87 pseudo-denormal representation is numerically normal;
     /// invalid encodings do not satisfy any ordered numeric class.
@@ -1068,6 +1100,7 @@ impl SymExpr {
                 Sort::Float(w) | Sort::BitVector(w) => Sort::Float(w),
                 Sort::Array { .. } => Sort::Float(0),
             },
+            Self::FConvert { conversion, .. } => conversion.result_sort(),
             Self::FEq(_, _)
             | Self::FNeq(_, _)
             | Self::FLt(_, _)
@@ -1125,6 +1158,7 @@ impl SymExpr {
             | Self::FAbs(a)
             | Self::FSqrt(a)
             | Self::FIsNan(a)
+            | Self::FConvert { expr: a, .. }
             | Self::Extract { expr: a, .. } => a.visit_preorder(visit),
             Self::Add(a, b)
             | Self::Sub(a, b)

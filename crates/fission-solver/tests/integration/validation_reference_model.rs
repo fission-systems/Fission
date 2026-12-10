@@ -145,6 +145,22 @@ fn model(e: &SymExpr, vars: &mut Vec<(u32, Sort)>) -> Option<Info> {
             let w = float_of(&a, x)?;
             node(Sort::Float(w), false, &[&a])
         }
+        SymExpr::FConvert { expr, conversion } => {
+            use fission_solver::{FloatLayout, FpConversion};
+            let a = model(expr, vars)?;
+            let valid_source = match conversion {
+                FpConversion::IntToFloat { .. } => (1..=128).contains(&bv_of(&a)?),
+                _ => FloatLayout::from_width(float_of(&a, expr)?).is_some(),
+            };
+            let sort = conversion.result_sort();
+            let valid_target = match sort {
+                Sort::Float(w) => FloatLayout::from_width(w).is_some(),
+                Sort::BitVector(w) => (1..=128).contains(&w),
+                _ => false,
+            };
+            (valid_source && valid_target).then_some(())?;
+            node(sort, false, &[&a])
+        }
         SymExpr::FIsNan(x) => {
             let a = model(x, vars)?;
             float_of(&a, x)?;

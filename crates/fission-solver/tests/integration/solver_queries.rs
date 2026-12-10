@@ -392,8 +392,8 @@ fn temporary_unsupported_eval_does_not_poison_subsequent_supported_queries() {
 
     // 1. Temporary unsupported float expression in `eval`.
     let temp_fp = SymExpr::FAdd(
-        Box::new(SymExpr::new_float_var("a", 32)),
-        Box::new(SymExpr::new_float_var("b", 32)),
+        Box::new(SymExpr::new_float_var("a", 24)),
+        Box::new(SymExpr::new_float_var("b", 24)),
     );
     let report_fp = solver.eval_detailed(&temp_fp, 1);
     assert!(report_fp.values.is_empty());
@@ -511,8 +511,8 @@ fn partially_unsupported_sat_does_not_publish_candidate_model() {
     // Combining a satisfiable constraint with an unsupported float operation
     // makes `bv_theory.unsupported()` non-empty even when the SAT core runs.
     let fp = SymExpr::FAdd(
-        Box::new(SymExpr::new_float_var("a", 32)),
-        Box::new(SymExpr::new_float_var("b", 32)),
+        Box::new(SymExpr::new_float_var("a", 24)),
+        Box::new(SymExpr::new_float_var("b", 24)),
     );
     solver.assert(SymExpr::Eq(Box::new(fp.clone()), Box::new(fp)));
 
@@ -533,8 +533,8 @@ fn partially_unsupported_sat_does_not_publish_candidate_model() {
 fn an_unencodable_model_read_answers_nothing_and_leaves_nothing_behind() {
     use fission_solver::ModelValue;
     let x = SymExpr::new_var("x", 8);
-    let f = SymExpr::new_float_var("f", 32);
-    let g = SymExpr::new_float_var("g", 32);
+    let f = SymExpr::new_float_var("f", 24);
+    let g = SymExpr::new_float_var("g", 24);
     let sum = SymExpr::FAdd(Box::new(f), Box::new(g));
 
     let mut solver = Solver::new();

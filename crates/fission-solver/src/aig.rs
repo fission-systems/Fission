@@ -1,10 +1,12 @@
-use crate::ast::{bitvector_mask, FloatLayout, Sort, SymExpr, SymNodeId};
+use crate::ast::{bitvector_mask, FloatLayout, FpConversion, Sort, SymExpr, SymNodeId};
 use crate::validate::{
     sort_bit_width, validate_expr, DagNodeId, DagOp, ValidationError, MAX_EXPR_DEPTH,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::time::Instant;
+
+mod fp;
 
 /// Default maximum AST visits allowed during [`AigManager::lower_expr`].
 pub const DEFAULT_MAX_LOWERING_EXPR_VISITS: usize = 1_000_000;
@@ -1046,6 +1048,7 @@ impl AigManager {
                     | SymExpr::FAbs(a)
                     | SymExpr::FSqrt(a)
                     | SymExpr::FIsNan(a)
+                    | SymExpr::FConvert { expr: a, .. }
                     | SymExpr::Extract { expr: a, .. },
                     0,
                 ) => Some(a.as_ref()),
@@ -1237,6 +1240,14 @@ impl AigManager {
                     _ => DagOp::FSqrt(a),
                 };
                 (op, sort, false)
+            }
+            SymExpr::FConvert { conversion, .. } => {
+                let a = c0.unwrap();
+                (
+                    DagOp::FConvert(a, *conversion),
+                    conversion.result_sort(),
+                    false,
+                )
             }
             SymExpr::FIsNan(..) => {
                 let a = c0.unwrap();
@@ -1496,6 +1507,7 @@ impl AigManager {
                         | DagOp::FAbs(a)
                         | DagOp::FSqrt(a)
                         | DagOp::FIsNan(a)
+                        | DagOp::FConvert(a, _)
                         | DagOp::Extract { expr: a, .. } => {
                             stack.push(Phase::Finish {
                                 id,
@@ -1975,19 +1987,32 @@ impl AigManager {
                 vec![result]
             }
             DagOp::FAdd(a, b) | DagOp::FSub(a, b) | DagOp::FMul(a, b) | DagOp::FDiv(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let a_len = self.float_operand_bits(a_bits).len();
-                let b_bits = bits_of(&self.dag_lowered, b);
-                let b_len = self.float_operand_bits(b_bits).len();
-                let width = a_len.max(b_len);
-                self.note_unsupported("symbolic float arithmetic".to_string());
-                self.fresh_bits(width.max(1))
+                let a = self.float_operand_bits(bits_of(&self.dag_lowered, a));
+                let b = self.float_operand_bits(bits_of(&self.dag_lowered, b));
+                let Some(layout) =
+                    FloatLayout::from_width(a.len() as u32).filter(|_| a.len() == b.len())
+                else {
+                    self.note_unsupported("unsupported/mismatched FP arithmetic operands".into());
+                    return self.fresh_bits(a.len().max(b.len()).max(1));
+                };
+                let op = match op {
+                    DagOp::FAdd(..) => fp::BinaryOp::Add,
+                    DagOp::FSub(..) => fp::BinaryOp::Sub,
+                    DagOp::FMul(..) => fp::BinaryOp::Mul,
+                    _ => fp::BinaryOp::Div,
+                };
+                self.fp_binary(layout, &a, &b, op)
+            }
+            DagOp::FConvert(a, conversion) => {
+                let bits = bits_of(&self.dag_lowered, a);
+                self.fp_convert(&bits, conversion)
             }
             DagOp::FSqrt(a) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let width = self.float_operand_bits(a_bits).len();
-                self.note_unsupported("symbolic FSqrt".to_string());
-                self.fresh_bits(width.max(1))
+                let bits = self.float_operand_bits(bits_of(&self.dag_lowered, a));
+                let Some(layout) = FloatLayout::from_width(bits.len() as u32) else {
+                    return self.fresh_bits(bits.len().max(1));
+                };
+                self.fp_sqrt(layout, &bits)
             }
             DagOp::Mul(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
@@ -2584,11 +2609,11 @@ mod tests {
     }
 
     #[test]
-    fn symbolic_float_arithmetic_is_unknown_until_encoded() {
-        let a = SymExpr::new_float_var("fa", 32);
-        let b = SymExpr::new_float_var("fb", 32);
+    fn unsupported_float_arithmetic_width_is_unknown() {
+        let a = SymExpr::new_float_var("fa", 24);
+        let b = SymExpr::new_float_var("fb", 24);
         let sum = SymExpr::FAdd(Box::new(a), Box::new(b));
-        let differs_from_zero = SymExpr::Neq(Box::new(sum), Box::new(SymExpr::new_const(0, 32)));
+        let differs_from_zero = SymExpr::Neq(Box::new(sum), Box::new(SymExpr::new_const(0, 24)));
         let mut solver = Solver::new();
         solver.assert(differs_from_zero);
         assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Unknown);

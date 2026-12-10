@@ -221,10 +221,10 @@ mod tests {
     /// A query the printer cannot express is still recorded, with why.
     #[test]
     fn an_unprintable_query_is_recorded_as_unsupported() {
-        let f = SymExpr::new_float_var("f", 32);
+        let f = SymExpr::new_float_var("f", 24);
         let assertions = [SymExpr::new_eq(
             SymExpr::FAdd(Box::new(f.clone()), Box::new(f)),
-            SymExpr::new_const(0, 32),
+            SymExpr::new_const(0, 24),
         )];
         let (extension, text) = render(&query(&assertions, false, SatResult::Unknown));
         assert_eq!(extension, "unsupported");

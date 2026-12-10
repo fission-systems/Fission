@@ -108,9 +108,40 @@ Independent checks:
 - Packed lane predicate mask composition and exported-script replay.
 
 Scope: numeric predicate results only, not FP exceptions, sticky flags,
-DAZ/FTZ or rounding environments. No new symbolic arithmetic or conversions are claimed; host arithmetic
-folding remains binary32/64 only. The separate pure-BV
-certificate API continues to refuse FP operations.
+DAZ/FTZ or rounding environments. Host arithmetic folding remains
+binary32/64 only. The separate pure-BV certificate API continues to refuse FP operations.
+
+## Symbolic FP arithmetic and conversions
+
+`FAdd`, `FSub`, `FMul`, `FDiv`, and `FSqrt` lower to pure-Rust AIG
+value circuits for all five layouts. `FConvert` explicitly distinguishes
+FP-to-FP, signed/unsigned integer-to-FP, and FP-to-signed/unsigned integer
+conversions. Integer widths are 1–128 bits. Arithmetic and conversions to
+FP use round-to-nearest, ties-to-even (RNE); FP-to-integer uses round-toward-zero
+(RTZ). There is no runtime rounding-mode operand yet.
+
+The circuits use widened signed unbiased exponents, normalized significands,
+right-shift-with-jam for alignment and gradual underflow, full products,
+restoring division, digit-pair integer square root, and a shared
+Guard/Round/Sticky rounding and packing stage. Signed zeros, infinities,
+subnormals and quiet NaN results are handled explicitly. Arithmetic NaN sign
+and payload remain unconstrained apart from the quiet NaN encoding;
+unsupported x87 encodings use the masked-invalid value abstraction.
+NaN/infinity/out-of-range FP-to-integer conversions yield unspecified
+bitvectors, not an architectural indefinite integer or an exception flag.
+
+Checks include symbolic gate evaluation compared against host binary32/64
+arithmetic (21,120 cases), optional native Z3 FP arithmetic across five
+formats (20,800 cases), and native Z3 FP conversion checks (9,090 defined
+cases). These are finite differential samples, not proofs over all inputs.
+Integrated SAT/UNSAT checks cover pinned operands, typed conversions,
+rounding ties, and unspecified NaN/integer payloads. The external oracle
+is test-only and runs in a separate process.
+
+The SMT-LIB recorder/exporter and pure-BV certificate API still explicitly
+refuse these arithmetic and conversion terms. Exception flags/masks,
+DAZ/FTZ, precision-control state, and other rounding modes remain outside
+this value model.
 
 ## Unsupported Operations
 

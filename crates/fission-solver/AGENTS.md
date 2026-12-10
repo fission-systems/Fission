@@ -16,6 +16,7 @@ Scope: `crates/fission-solver`
 | `SymExpr` | `src/ast.rs` | Symbolic expression AST: constants, variables, arithmetic, bitwise, comparisons, ITE, bitvector ops |
 | `Solver` | `src/solver.rs` | Node registry, assertions, `check_sat` with a memory-oracle CEGAR loop, `is_true`/`is_false`/`min`/`max` |
 | `AigManager` | `src/aig.rs` | Bit-blasting to an and-inverter graph: adders, comparisons, multiply, unsigned and signed divide/remainder/modulus, if-then-else, and shifts by constant or symbolic amounts (a barrel shifter) |
+| FP circuits | `src/aig/fp.rs` | Symbolic arithmetic and typed FP/integer conversions, shared RNE guard/round/sticky packer, RTZ integer conversion |
 | `CnfBuilder` | `src/cnf.rs` | Tseitin encoding of the AIG |
 | `SatSolver` | `src/sat.rs` | CDCL: watched literals, VSIDS heap, phase saving, LBD-scored collection of learned clauses, Luby restarts (unit 100 conflicts), an optional conflict budget |
 | `smtlib` | `src/smtlib.rs`, `src/smtlib/read.rs` | SMT-LIB 2 printer (QF_BV, and QF_ABV once an array is read), so answers can be compared with another solver; `parse_script` reads the printer's fragment back (anything else is a `ReadError` naming it) |
@@ -45,6 +46,8 @@ Scope: `crates/fission-solver`
 19. **Lowering budgets bound one call, not a solver's lifetime** — `max_unique_nodes` and `max_aig_nodes` count growth since the active `lower_expr` call began (`dag_base`/`aig_base`); a solver answering thousands of independent queries must not spend them down. Configure with `Solver::set_lowering_budget` (kept across backend rebuilds). Node ids never wrap: an id past `u32` fails closed as a budget error, and AIG literals are capped at `MAX_ADDRESSABLE_AIG_NODES` even under `LoweringBudget::unlimited()`.
 20. **A capped array theory is `Unknown`, never a verdict** — when `ArrayTheory` reaches its lemma cap (`Solver::set_max_array_lemmas`; default `DEFAULT_MAX_ARRAY_LEMMAS`) a withheld axiom lets a read differ from a write it aliases, so `Sat` is refused (`Unknown(Unsupported)`) on every path: assertions, query assumptions, `eval_detailed`, and the final model.
 
+21. **FP arithmetic is a value theory** — `FAdd`/`FSub`/`FMul`/`FDiv`/`FSqrt` and conversions to FP use RNE; FP-to-integer uses RTZ, with unspecified invalid results. Do not assume a particular NaN payload, architectural exception flags or other rounding modes. The SMT-LIB exporter and pure-BV certificate path must refuse unsupported FP arithmetic/conversions.
+
 ## `SymExpr` AST Reference
 
 | Variant | Inputs | Output width (bits) | Notes |
@@ -72,7 +75,7 @@ Scope: `crates/fission-solver`
 
 Bit-blasting and CDCL exist; constant folding exists for the common constructors. What is missing, roughly in order of what a benchmark would need first:
 
-1. **Sign extension and rotation nodes** — callers build sign extension from `Ite` today, which is correct but larger than a direct circuit (Z3 reference: `mk_sign_extend`, `mk_ext_rotate_left_right` in `src/ast/rewriter/bit_blaster/bit_blaster_tpl_def.h`). Symbolic float arithmetic and comparisons that do not model all IEEE cases return `Unknown`.
+1. **Sign extension and rotation nodes** — callers build sign extension from `Ite` today, which is correct but larger than a direct circuit (Z3 reference: `mk_sign_extend`, `mk_ext_rotate_left_right` in `src/ast/rewriter/bit_blaster/bit_blaster_tpl_def.h`). Unsupported FP layouts and malformed conversions return `Unknown`; the five supported layouts now have fixed-RNE arithmetic and typed conversions. Runtime rounding modes, exception state and SMT-LIB arithmetic export remain future work.
 2. **An SMT-LIB QF_BV reader for standard benchmarks** — whose `:status` is the answer key. `smtlib::parse_script` reads the fragment the printer writes (`tests/integration/smtlib_round_trip.rs` holds it to being the printer's inverse), so a printed query can be solved again from its file; standard benchmarks also need `let`, the Bool connectives, `bvneg`, `sign_extend`, `rotate` and the remaining comparisons, none of which it reads yet. The other direction exists: `smtlib::script` prints a problem, and `tests/differential_z3.rs` (ignored; needs a `z3` binary) compares answers on random formulas. Its first run found the four defects in invariants 9 and 11-13; a disagreement is a bug in one of the two solvers. See *The z3 differential* below.
 3. **Word-level simplification before blasting** — Z3's `bv_rewriter.cpp` is the reference; add rules only where Fission's own queries show a cost.
 4. **Model extraction** — After `Sat`, extract concrete variable assignments from the learned model.

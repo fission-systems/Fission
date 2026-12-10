@@ -139,11 +139,11 @@ fn dag_cache_hit_replays_unsupported_status_across_queries() {
     solver.assert(SymExpr::Eq(Box::new(x), Box::new(SymExpr::new_const(7, 8))));
     assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
 
-    let fa = SymExpr::new_float_var("fa", 32);
-    let fb = SymExpr::new_float_var("fb", 32);
+    let fa = SymExpr::new_float_var("fa", 24);
+    let fb = SymExpr::new_float_var("fb", 24);
     let fadd = SymExpr::FAdd(Box::new(fa), Box::new(fb));
     let unsupported_pred =
-        SymExpr::Neq(Box::new(fadd.clone()), Box::new(SymExpr::new_const(0, 32)));
+        SymExpr::Neq(Box::new(fadd.clone()), Box::new(SymExpr::new_const(0, 24)));
 
     assert_eq!(
         solver

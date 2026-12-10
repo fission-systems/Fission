@@ -761,10 +761,10 @@ fn widths_larger_than_backend_cap_are_unknown_and_wide_carry_is_exact() {
 }
 
 #[test]
-fn symbolic_float_operations_without_full_ieee_circuits_are_unknown() {
+fn symbolic_float_operations_with_unsupported_width_are_unknown() {
     for operation in ["FAdd", "FSub", "FMul", "FDiv", "FSqrt"] {
-        let a = SymExpr::new_float_var("a", 32);
-        let b = SymExpr::new_float_var("b", 32);
+        let a = SymExpr::new_float_var("a", 24);
+        let b = SymExpr::new_float_var("b", 24);
         let (result, is_boolean) = match operation {
             "FAdd" => (SymExpr::FAdd(Box::new(a), Box::new(b)), false),
             "FSub" => (SymExpr::FSub(Box::new(a), Box::new(b)), false),
@@ -776,7 +776,7 @@ fn symbolic_float_operations_without_full_ieee_circuits_are_unknown() {
         let assertion = if is_boolean {
             result
         } else {
-            SymExpr::Eq(Box::new(result), Box::new(SymExpr::new_const(0, 32)))
+            SymExpr::Eq(Box::new(result), Box::new(SymExpr::new_const(0, 24)))
         };
         let mut solver = Solver::new();
         solver.assert(assertion);

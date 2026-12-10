@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::ast::{Sort, SymExpr, SymNodeId};
+use crate::ast::{FloatLayout, FpConversion, Sort, SymExpr, SymNodeId};
 
 /// Maximum expression AST and nested array sort recursion depth accepted by
 /// elaboration.
@@ -90,6 +90,7 @@ pub enum DagOp {
     FLt(DagNodeId, DagNodeId),
     FLe(DagNodeId, DagNodeId),
     FIsNan(DagNodeId),
+    FConvert(DagNodeId, FpConversion),
     Ite {
         cond: DagNodeId,
         t: DagNodeId,
@@ -853,6 +854,7 @@ impl ValidatedDag {
                     | SymExpr::FLt(..)
                     | SymExpr::FLe(..)
                     | SymExpr::FIsNan(..)
+                    | SymExpr::FConvert { .. }
                         if pure_bv_only =>
                     {
                         return Err(ValidationError::FloatOperandInBitVectorOp {
@@ -881,6 +883,7 @@ impl ValidatedDag {
                     | SymExpr::FAbs(a)
                     | SymExpr::FSqrt(a)
                     | SymExpr::FIsNan(a)
+                    | SymExpr::FConvert { expr: a, .. }
                     | SymExpr::Extract { expr: a, .. },
                     0,
                 ) => Some(a.as_ref()),
@@ -1253,6 +1256,35 @@ impl ValidatedDag {
                 };
                 (op, Sort::Float(w), false, na.height + 1)
             }
+            SymExpr::FConvert { conversion, .. } => {
+                let a = c0.unwrap();
+                let na = self.node(a);
+                let source_width = match conversion {
+                    FpConversion::IntToFloat { .. } => expect_bv_sort(&na.sort, "FConvert", false)?,
+                    _ => expect_float_like_node(na, "FConvert")?,
+                };
+                let source_ok = match conversion {
+                    FpConversion::IntToFloat { .. } => (1..=128).contains(&source_width),
+                    _ => FloatLayout::from_width(source_width).is_some(),
+                };
+                let sort = conversion.result_sort();
+                let target_ok = match sort {
+                    Sort::Float(w) => FloatLayout::from_width(w).is_some(),
+                    Sort::BitVector(w) => (1..=128).contains(&w),
+                    _ => false,
+                };
+                if !source_ok || !target_ok {
+                    return Err(ValidationError::InvalidFloatOperand {
+                        op: if source_ok {
+                            "FConvert target"
+                        } else {
+                            "FConvert source"
+                        },
+                        sort: if source_ok { sort } else { na.sort.clone() },
+                    });
+                }
+                (DagOp::FConvert(a, *conversion), sort, false, na.height + 1)
+            }
             SymExpr::FIsNan(..) => {
                 let a = c0.unwrap();
                 let na = self.node(a);
@@ -1517,6 +1549,7 @@ fn op_name(expr: &SymExpr) -> &'static str {
         SymExpr::FLt(..) => "FLt",
         SymExpr::FLe(..) => "FLe",
         SymExpr::FIsNan(..) => "FIsNan",
+        SymExpr::FConvert { .. } => "FConvert",
         SymExpr::Ite { .. } => "Ite",
         SymExpr::Extract { .. } => "Extract",
         SymExpr::Concat(..) => "Concat",

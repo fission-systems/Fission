@@ -366,6 +366,10 @@ impl Renamer {
             E::FLt(x, y) => E::FLt(b(self, x), b(self, y)),
             E::FLe(x, y) => E::FLe(b(self, x), b(self, y)),
             E::FIsNan(x) => E::FIsNan(b(self, x)),
+            E::FConvert { expr, conversion } => E::FConvert {
+                expr: b(self, expr),
+                conversion: *conversion,
+            },
             E::Ite { cond, t, f } => E::Ite {
                 cond: b(self, cond),
                 t: b(self, t),
