@@ -3,6 +3,7 @@ pub mod aig;
 pub mod ast;
 pub mod cnf;
 pub mod oracle;
+pub mod preprocess;
 pub mod record;
 pub mod sat;
 pub mod simd;
