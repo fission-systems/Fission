@@ -1651,6 +1651,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#symbolic-fp-arithmetic-and-conversions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Symbolic FP arithmetic and conversions
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#unsupported-operations" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1830,9 +1841,35 @@ operand expansion rather than building unbounded strings.</p>
   native FP(15,64) with an independently interpreted explicit integer bit.
 - Packed lane predicate mask composition and exported-script replay.</p>
 <p>Scope: numeric predicate results only, not FP exceptions, sticky flags,
-DAZ/FTZ or rounding environments. No new symbolic arithmetic or conversions are claimed; host arithmetic
-folding remains binary32/64 only. The separate pure-BV
-certificate API continues to refuse FP operations.</p>
+DAZ/FTZ or rounding environments. Host arithmetic folding remains
+binary32/64 only. The separate pure-BV certificate API continues to refuse FP operations.</p>
+<h2 id="symbolic-fp-arithmetic-and-conversions">Symbolic FP arithmetic and conversions<a class="headerlink" href="#symbolic-fp-arithmetic-and-conversions" title="Permanent link">&para;</a></h2>
+<p><code>FAdd</code>, <code>FSub</code>, <code>FMul</code>, <code>FDiv</code>, and <code>FSqrt</code> lower to pure-Rust AIG
+value circuits for all five layouts. <code>FConvert</code> explicitly distinguishes
+FP-to-FP, signed/unsigned integer-to-FP, and FP-to-signed/unsigned integer
+conversions. Integer widths are 1–128 bits. Arithmetic and conversions to
+FP use round-to-nearest, ties-to-even (RNE); FP-to-integer uses round-toward-zero
+(RTZ). There is no runtime rounding-mode operand yet.</p>
+<p>The circuits use widened signed unbiased exponents, normalized significands,
+right-shift-with-jam for alignment and gradual underflow, full products,
+restoring division, digit-pair integer square root, and a shared
+Guard/Round/Sticky rounding and packing stage. Signed zeros, infinities,
+subnormals and quiet NaN results are handled explicitly. Arithmetic NaN sign
+and payload remain unconstrained apart from the quiet NaN encoding;
+unsupported x87 encodings use the masked-invalid value abstraction.
+NaN/infinity/out-of-range FP-to-integer conversions yield unspecified
+bitvectors, not an architectural indefinite integer or an exception flag.</p>
+<p>Checks include symbolic gate evaluation compared against host binary32/64
+arithmetic (21,120 cases), optional native Z3 FP arithmetic across five
+formats (20,800 cases), and native Z3 FP conversion checks (9,090 defined
+cases). These are finite differential samples, not proofs over all inputs.
+Integrated SAT/UNSAT checks cover pinned operands, typed conversions,
+rounding ties, and unspecified NaN/integer payloads. The external oracle
+is test-only and runs in a separate process.</p>
+<p>The SMT-LIB recorder/exporter and pure-BV certificate API still explicitly
+refuse these arithmetic and conversion terms. Exception flags/masks,
+DAZ/FTZ, precision-control state, and other rounding modes remain outside
+this value model.</p>
 <h2 id="unsupported-operations">Unsupported Operations<a class="headerlink" href="#unsupported-operations" title="Permanent link">&para;</a></h2>
 <p>An operation without an exact circuit or a formula outside the supported
 width/shape rules (including bitvector widths above 512 bits) must make
