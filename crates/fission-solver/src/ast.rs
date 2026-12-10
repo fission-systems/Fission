@@ -181,6 +181,15 @@ pub enum SymExpr {
         conversion: FpConversion,
     },
 
+    /// Explicit rounding-mode operation. Flags select a five-bit exception mask.
+    FpEval {
+        op: FpOperation,
+        mode: Box<SymExpr>,
+        a: Box<SymExpr>,
+        b: Option<Box<SymExpr>>,
+        flags: bool,
+    },
+
     // Control Flow
     Ite {
         cond: Box<SymExpr>,
@@ -224,6 +233,84 @@ impl FpConversion {
             Self::FloatToFloat { width } | Self::IntToFloat { width, .. } => Sort::Float(width),
             Self::FloatToInt { width, .. } => Sort::BitVector(width),
         }
+    }
+}
+
+/// Three-bit solver-local rounding encoding (not an ISA register encoding).
+/// Reserved codes 5–7 alias RNE, so every symbolic bit pattern has a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum FpRounding {
+    Rne = 0,
+    Rna = 1,
+    Rtp = 2,
+    Rtn = 3,
+    Rtz = 4,
+}
+impl FpRounding {
+    pub fn expr(self) -> SymExpr {
+        SymExpr::new_const(self as u64, 3)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FpOperation {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Sqrt,
+    Convert(FpConversion),
+}
+impl FpOperation {
+    pub fn binary(self) -> bool {
+        matches!(self, Self::Add | Self::Sub | Self::Mul | Self::Div)
+    }
+    pub fn result_sort(self, source: &Sort) -> Sort {
+        match self {
+            Self::Convert(c) => c.result_sort(),
+            _ => Sort::Float(sort_bit_width(source)),
+        }
+    }
+}
+/// Flags are in solver-local order; architectures must map them explicitly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum FpException {
+    Invalid = 0,
+    DivideByZero = 1,
+    Overflow = 2,
+    Underflow = 3,
+    Inexact = 4,
+}
+impl FpException {
+    pub const fn mask(self) -> u64 {
+        1 << self as u8
+    }
+}
+
+/// Architectural boundary helper: all three inputs are five-bit masks in
+/// FpException order, and mask bit 1 means the exception is suppressed.
+/// This reports a pending unmasked exception; ISA-specific trap priority,
+/// instruction retirement and register writes are the caller's responsibility.
+#[derive(Clone, Debug)]
+pub struct FpExceptionUpdate {
+    pub sticky: SymExpr,
+    pub pending: SymExpr,
+}
+impl FpExceptionUpdate {
+    pub fn new(previous: SymExpr, raised: SymExpr, masked: SymExpr) -> Option<Self> {
+        if [&previous, &raised, &masked]
+            .iter()
+            .any(|e| e.get_sort() != Sort::BitVector(5))
+        {
+            return None;
+        }
+        let unmasked = SymExpr::new_xor(masked, SymExpr::new_const(31, 5));
+        let active = SymExpr::new_and(raised.clone(), unmasked);
+        Some(Self {
+            sticky: SymExpr::Or(Box::new(previous), Box::new(raised)),
+            pending: SymExpr::new_neq(active, SymExpr::new_const(0, 5)),
+        })
     }
 }
 
@@ -1002,6 +1089,24 @@ impl SymExpr {
         }
     }
 
+    /// Build the rounded value or the five exception bits for the same operation.
+    /// Sticky flags are composed with bitwise OR; masks may be ANDed at the caller.
+    pub fn new_fp_eval(
+        op: FpOperation,
+        mode: SymExpr,
+        a: SymExpr,
+        b: Option<SymExpr>,
+        flags: bool,
+    ) -> Self {
+        Self::FpEval {
+            op,
+            mode: Box::new(mode),
+            a: Box::new(a),
+            b: b.map(Box::new),
+            flags,
+        }
+    }
+
     /// Numeric class predicates expressed using the existing FP value theory.
     /// The raw x87 pseudo-denormal representation is numerically normal;
     /// invalid encodings do not satisfy any ordered numeric class.
@@ -1101,6 +1206,13 @@ impl SymExpr {
                 Sort::Array { .. } => Sort::Float(0),
             },
             Self::FConvert { conversion, .. } => conversion.result_sort(),
+            Self::FpEval { op, a, flags, .. } => {
+                if *flags {
+                    Sort::BitVector(5)
+                } else {
+                    op.result_sort(&a.get_sort())
+                }
+            }
             Self::FEq(_, _)
             | Self::FNeq(_, _)
             | Self::FLt(_, _)
@@ -1154,6 +1266,13 @@ impl SymExpr {
         visit(self);
         match self {
             Self::Const { .. } | Self::Var { .. } => {}
+            Self::FpEval { mode, a, b, .. } => {
+                mode.visit_preorder(visit);
+                a.visit_preorder(visit);
+                if let Some(b) = b {
+                    b.visit_preorder(visit);
+                }
+            }
             Self::FNeg(a)
             | Self::FAbs(a)
             | Self::FSqrt(a)

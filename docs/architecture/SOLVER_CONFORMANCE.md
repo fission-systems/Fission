@@ -118,7 +118,15 @@ value circuits for all five layouts. `FConvert` explicitly distinguishes
 FP-to-FP, signed/unsigned integer-to-FP, and FP-to-signed/unsigned integer
 conversions. Integer widths are 1–128 bits. Arithmetic and conversions to
 FP use round-to-nearest, ties-to-even (RNE); FP-to-integer uses round-toward-zero
-(RTZ). There is no runtime rounding-mode operand yet.
+(RTZ). The legacy constructors retain those defaults. The explicit `FpEval`
+node takes a 3-bit symbolic rounding operand: RNE=0, RNA=1, RTP=2,
+RTN=3, RTZ=4; reserved 5–7 alias RNE (not an ISA encoding). It returns
+either the rounded result or a five-bit mask in invalid, divide-by-zero,
+overflow, underflow, inexact order. All five modes apply to conversions
+as well as arithmetic. Underflow uses tininess after rounding with inexactness;
+invalid integer conversions suppress inexact and leave the value unspecified.
+Signaling NaNs and unsupported x87 encodings raise invalid; quiet NaNs alone
+do not, except when converting to integer.
 
 The circuits use widened signed unbiased exponents, normalized significands,
 right-shift-with-jam for alignment and gradual underflow, full products,
@@ -138,10 +146,15 @@ Integrated SAT/UNSAT checks cover pinned operands, typed conversions,
 rounding ties, and unspecified NaN/integer payloads. The external oracle
 is test-only and runs in a separate process.
 
+`FpExceptionUpdate` composes sticky flags and reports whether any newly
+raised exception is unmasked (mask bit 1 suppresses the exception).
+It does not decide trap priority, instruction retirement, or architectural
+register writes. MXCSR/x87/FPCR/FPSR packing, DAZ/FTZ, denormal-operand
+exceptions and x87 precision control remain architecture-layer work.
 The SMT-LIB recorder/exporter and pure-BV certificate API still explicitly
-refuse these arithmetic and conversion terms. Exception flags/masks,
-DAZ/FTZ, precision-control state, and other rounding modes remain outside
-this value model.
+refuse these arithmetic, conversion and exception terms. Native Z3 checks
+validate rounded values, not exception flags; pinned mathematical boundary
+tests and invalid conversion range checks validate the flag contract.
 
 ## Unsupported Operations
 

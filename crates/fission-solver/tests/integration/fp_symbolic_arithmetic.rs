@@ -188,3 +188,144 @@ fn malformed_conversions_and_export_remain_fail_closed() {
     // No claim that the current BV-only exporter serializes FP arithmetic.
     assert!(fission_solver::smtlib::script(&[SymExpr::new_fisnan(result)]).is_err());
 }
+
+#[test]
+fn rounding_modes_and_sticky_exceptions_are_symbolic() {
+    use fission_solver::{FpException as E, FpOperation as O, FpRounding as R};
+    let x = SymExpr::new_float_var("x", 16);
+    let y = SymExpr::new_float_var("y", 16);
+    let mode = SymExpr::new_var("rounding", 3);
+    let result = SymExpr::new_fp_eval(O::Add, mode.clone(), x.clone(), Some(y.clone()), false);
+    let flags = SymExpr::new_fp_eval(O::Add, mode.clone(), x.clone(), Some(y.clone()), true);
+    for (rm, want) in [
+        (R::Rne, 0x3c00),
+        (R::Rna, 0x3c01),
+        (R::Rtp, 0x3c01),
+        (R::Rtn, 0x3c00),
+        (R::Rtz, 0x3c00),
+    ] {
+        let mut s = Solver::new();
+        s.assert(SymExpr::new_eq(x.clone(), raw(0x3c00, 16)));
+        s.assert(SymExpr::new_eq(y.clone(), raw(0x1000, 16))); // 2^-11, halfway
+        s.assert(SymExpr::new_eq(mode.clone(), rm.expr()));
+        prove(&mut s, result.clone(), raw(want, 16));
+        let update = fission_solver::FpExceptionUpdate::new(
+            raw(E::Invalid.mask() as u128, 5),
+            flags.clone(),
+            raw(E::Inexact.mask() as u128, 5),
+        )
+        .unwrap();
+        prove(&mut s, update.pending, raw(0, 1));
+        let unmasked =
+            fission_solver::FpExceptionUpdate::new(raw(0, 5), flags.clone(), raw(0, 5)).unwrap();
+        prove(&mut s, unmasked.pending, raw(1, 1));
+        let sticky = update.sticky;
+        prove(
+            &mut s,
+            sticky,
+            raw((E::Invalid.mask() | E::Inexact.mask()) as u128, 5),
+        );
+    }
+}
+
+#[test]
+fn fp_exception_boundary_contract() {
+    use fission_solver::{FpException as E, FpOperation as O, FpRounding as R};
+    let invalid = E::Invalid.mask();
+    let div0 = E::DivideByZero.mask();
+    let overflow = E::Overflow.mask() | E::Inexact.mask();
+    let underflow = E::Underflow.mask() | E::Inexact.mask();
+    let inexact = E::Inexact.mask();
+    let cases = [
+        (O::Add, R::Rne, 0x7c00, 0xfc00, invalid, None),
+        (O::Add, R::Rne, 0x7c01, 0x3c00, invalid, None),
+        (O::Add, R::Rne, 0x7e01, 0x3c00, 0, None),
+        (O::Mul, R::Rne, 0x0000, 0x7c00, invalid, None),
+        (O::Div, R::Rne, 0x3c00, 0x0000, div0, Some(0x7c00)),
+        (O::Div, R::Rne, 0x7c00, 0x0000, 0, Some(0x7c00)),
+        (O::Div, R::Rne, 0x0000, 0x0000, invalid, None),
+        (O::Mul, R::Rne, 0x7bff, 0x4000, overflow, Some(0x7c00)),
+        (O::Mul, R::Rtz, 0x7bff, 0x4000, overflow, Some(0x7bff)),
+        (O::Mul, R::Rtp, 0xfbff, 0x4000, overflow, Some(0xfbff)),
+        (O::Mul, R::Rtn, 0xfbff, 0x4000, overflow, Some(0xfc00)),
+        (O::Div, R::Rne, 0x0001, 0x4000, underflow, Some(0)),
+        (O::Div, R::Rtp, 0x0001, 0x4000, underflow, Some(1)),
+        (O::Div, R::Rne, 0x0400, 0x4000, 0, Some(0x0200)),
+        (O::Div, R::Rne, 0x3c00, 0x4200, inexact, Some(0x3555)),
+        (O::Sub, R::Rtn, 0x3c00, 0x3c00, 0, Some(0x8000)),
+        (O::Sub, R::Rne, 0x3c00, 0x3c00, 0, Some(0)),
+        (O::Sqrt, R::Rne, 0xbc00, 0, invalid, None),
+        (O::Sqrt, R::Rne, 0xfe00, 0, 0, None),
+        (O::Sqrt, R::Rne, 0x4000, 0, inexact, Some(0x3da8)),
+        (O::Sqrt, R::Rne, 0x4400, 0, 0, Some(0x4000)),
+    ];
+    for (op, rm, a, b, flag, value) in cases {
+        let x = SymExpr::new_float_var("a", 16);
+        let y = SymExpr::new_float_var("b", 16);
+        let mut s = Solver::new();
+        s.assert(SymExpr::new_eq(x.clone(), raw(a, 16)));
+        s.assert(SymExpr::new_eq(y.clone(), raw(b, 16)));
+        let rhs = op.binary().then_some(y);
+        let flags = SymExpr::new_fp_eval(op, rm.expr(), x.clone(), rhs.clone(), true);
+        prove(&mut s, flags, raw(flag as u128, 5));
+        let v = SymExpr::new_fp_eval(op, rm.expr(), x, rhs, false);
+        if let Some(want) = value {
+            prove(&mut s, v, raw(want, 16));
+        } else {
+            prove(&mut s, SymExpr::new_fisnan(v), raw(1, 1));
+        }
+    }
+}
+
+#[test]
+fn fp_rounding_conversion_invalid_and_inexact() {
+    use fission_solver::{FpException as E, FpOperation as O, FpRounding as R};
+    let op = O::Convert(FpConversion::FloatToInt {
+        width: 8,
+        signed: true,
+    });
+    let cases = [
+        (R::Rne, 0x3e00, 2, E::Inexact.mask()),
+        (R::Rna, 0xbe00, 254, E::Inexact.mask()),
+        (R::Rtn, 0xbe00, 254, E::Inexact.mask()),
+        (R::Rtp, 0xbe00, 255, E::Inexact.mask()),
+        (R::Rtz, 0xbe00, 255, E::Inexact.mask()),
+        (R::Rne, 0x57f8, 0, E::Invalid.mask()), // 127.5 -> 128, invalid
+        (R::Rtz, 0x57f8, 127, E::Inexact.mask()),
+        (R::Rne, 0x5800, 0, E::Invalid.mask()),
+        (R::Rne, 0x7e00, 0, E::Invalid.mask()),
+    ];
+    for (rm, a, want, flag) in cases {
+        let x = SymExpr::new_float_var("x", 16);
+        let mut s = Solver::new();
+        s.assert(SymExpr::new_eq(x.clone(), raw(a, 16)));
+        prove(
+            &mut s,
+            SymExpr::new_fp_eval(op, rm.expr(), x.clone(), None, true),
+            raw(flag as u128, 5),
+        );
+        if flag != E::Invalid.mask() {
+            prove(
+                &mut s,
+                SymExpr::new_fp_eval(op, rm.expr(), x, None, false),
+                raw(want, 8),
+            );
+        }
+    }
+    let x = SymExpr::new_float_var("x", 16);
+    assert!(
+        SymExpr::new_fp_eval(O::Add, R::Rne.expr(), x.clone(), None, false)
+            .checked_sort()
+            .is_err()
+    );
+    assert!(
+        SymExpr::new_fp_eval(O::Sqrt, raw(0, 2), x.clone(), None, false)
+            .checked_sort()
+            .is_err()
+    );
+    assert!(
+        SymExpr::new_fp_eval(O::Sqrt, R::Rne.expr(), x.clone(), Some(x), false)
+            .checked_sort()
+            .is_err()
+    );
+}

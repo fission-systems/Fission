@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::ast::{FloatLayout, FpConversion, Sort, SymExpr, SymNodeId};
+use crate::ast::{FloatLayout, FpConversion, FpOperation, Sort, SymExpr, SymNodeId};
 
 /// Maximum expression AST and nested array sort recursion depth accepted by
 /// elaboration.
@@ -91,6 +91,13 @@ pub enum DagOp {
     FLe(DagNodeId, DagNodeId),
     FIsNan(DagNodeId),
     FConvert(DagNodeId, FpConversion),
+    FpEval {
+        op: FpOperation,
+        mode: DagNodeId,
+        a: DagNodeId,
+        b: Option<DagNodeId>,
+        flags: bool,
+    },
     Ite {
         cond: DagNodeId,
         t: DagNodeId,
@@ -855,6 +862,7 @@ impl ValidatedDag {
                     | SymExpr::FLe(..)
                     | SymExpr::FIsNan(..)
                     | SymExpr::FConvert { .. }
+                    | SymExpr::FpEval { .. }
                         if pure_bv_only =>
                     {
                         return Err(ValidationError::FloatOperandInBitVectorOp {
@@ -878,6 +886,9 @@ impl ValidatedDag {
             // Determine child to visit next (or finalize when all children visited),
             // checking left-child sort errors immediately before entering right child.
             let next_child_expr = match (cur, frame.next_child) {
+                (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
+                (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),
+                (SymExpr::FpEval { b: Some(b), .. }, 2) => Some(b.as_ref()),
                 (
                     SymExpr::FNeg(a)
                     | SymExpr::FAbs(a)
@@ -1256,6 +1267,66 @@ impl ValidatedDag {
                 };
                 (op, Sort::Float(w), false, na.height + 1)
             }
+            SymExpr::FpEval { op, flags, .. } => {
+                let mode = c0.unwrap();
+                let a = c1.unwrap();
+                let b = c2;
+                let nm = self.node(mode);
+                let na = self.node(a);
+                if nm.sort != Sort::BitVector(3) || op.binary() != b.is_some() {
+                    return Err(ValidationError::InvalidFloatOperand {
+                        op: "FpEval mode/arity",
+                        sort: nm.sort.clone(),
+                    });
+                }
+                let w = match op {
+                    FpOperation::Convert(FpConversion::IntToFloat { .. }) => {
+                        expect_bv_sort(&na.sort, "FpEval", false)?
+                    }
+                    _ => expect_float_like_node(na, "FpEval")?,
+                };
+                let source_ok = match op {
+                    FpOperation::Convert(FpConversion::IntToFloat { .. }) => (1..=128).contains(&w),
+                    _ => FloatLayout::from_width(w).is_some(),
+                };
+                let target = op.result_sort(&na.sort);
+                let target_ok = match target {
+                    Sort::Float(w) => FloatLayout::from_width(w).is_some(),
+                    Sort::BitVector(w) => (1..=128).contains(&w),
+                    _ => false,
+                };
+                if !source_ok || !target_ok {
+                    return Err(ValidationError::InvalidFloatOperand {
+                        op: "FpEval width",
+                        sort: na.sort.clone(),
+                    });
+                }
+                let mut h = nm.height.max(na.height);
+                if let Some(b) = b {
+                    let nb = self.node(b);
+                    let wb = expect_float_like_node(nb, "FpEval")?;
+                    if w != wb {
+                        return Err(ValidationError::MismatchedOperandWidths {
+                            op: "FpEval",
+                            lhs_bits: w,
+                            rhs_bits: wb,
+                        });
+                    }
+                    h = h.max(nb.height);
+                }
+                (
+                    DagOp::FpEval {
+                        op: *op,
+                        mode,
+                        a,
+                        b,
+                        flags: *flags,
+                    },
+                    if *flags { Sort::BitVector(5) } else { target },
+                    false,
+                    h + 1,
+                )
+            }
             SymExpr::FConvert { conversion, .. } => {
                 let a = c0.unwrap();
                 let na = self.node(a);
@@ -1550,6 +1621,7 @@ fn op_name(expr: &SymExpr) -> &'static str {
         SymExpr::FLe(..) => "FLe",
         SymExpr::FIsNan(..) => "FIsNan",
         SymExpr::FConvert { .. } => "FConvert",
+        SymExpr::FpEval { .. } => "FpEval",
         SymExpr::Ite { .. } => "Ite",
         SymExpr::Extract { .. } => "Extract",
         SymExpr::Concat(..) => "Concat",

@@ -101,6 +101,13 @@ pub(crate) fn has_supported_scalar_array_sort(array: &SymExpr) -> bool {
 fn push_children<'a>(expr: &'a SymExpr, stack: &mut Vec<&'a SymExpr>) {
     match expr {
         SymExpr::Const { .. } | SymExpr::Var { .. } => {}
+        SymExpr::FpEval { mode, a, b, .. } => {
+            if let Some(b) = b {
+                stack.push(b.as_ref());
+            }
+            stack.push(a.as_ref());
+            stack.push(mode.as_ref());
+        }
         SymExpr::FNeg(a)
         | SymExpr::FAbs(a)
         | SymExpr::FSqrt(a)
