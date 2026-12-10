@@ -1198,3 +1198,105 @@ fn x87_narrowing_store_refuses_unmasked_precision_exception() {
     assert_eq!(emu.state.read_space(ram, DATA, 4).unwrap(), vec![0x5a; 4]);
     assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0);
 }
+
+
+#[test]
+fn x87_arithmetic_uses_fcw_precision_and_rounding_without_narrowing_exponent() {
+    // FADD ST0, ST1. A halfway increment at each selected precision,
+    // with both signs and all four rounding modes.
+    for (pc, precision) in [(0u64, 24u32), (2, 53), (3, 64)] {
+        for negative in [false, true] {
+            for rc in 0u64..4 {
+                let mut emu = x64_machine(&[0xd8, 0xc1], 1);
+                let control = (0x037f & !0x0300) | (pc << 8) | (rc << 10);
+                emu.write_register_u64("FPUControlWord", control).unwrap();
+                emu.write_register_u64("FPUStatusWord", 0x4204).unwrap();
+                emu.write_register_u64("C1", 1).unwrap();
+                emu.write_register_u64("MXCSR", 0x1f80).unwrap();
+                // 2^2000 + 2^(2000-p): exceeds even binary64's
+                // exponent range, but is a normal extended number.
+                let sign = u128::from(negative) << 79;
+                let exponent = 0x3fffu128 + 2000;
+                let a = sign | (exponent << 64) | (1u128 << 63);
+                let b = sign | ((exponent - u128::from(precision)) << 64) | (1u128 << 63);
+                write_reg(&mut emu, "ST0", &a.to_le_bytes()[..10]);
+                write_reg(&mut emu, "ST1", &b.to_le_bytes()[..10]);
+                emu.run().unwrap();
+                let up = (!negative && rc == 2) || (negative && rc == 1);
+                let expected = a | (u128::from(up) << (64 - precision));
+                assert_eq!(read_reg(&mut emu, "ST0", 10), expected.to_le_bytes()[..10]);
+                assert_eq!(
+                    emu.read_register_u64("FPUStatusWord").unwrap(),
+                    0x4024 | (u64::from(up) << 9)
+                );
+                assert_eq!(emu.read_register_u64("C1").unwrap(), u64::from(up));
+                assert_eq!(emu.read_register_u64("MXCSR").unwrap(), 0x1f80);
+            }
+        }
+    }
+}
+
+#[test]
+fn x87_arithmetic_refuses_unmasked_precision_and_reserved_pc() {
+    for control in [0x005fu64, 0x017f] {
+        let mut emu = x64_machine(&[0xd8, 0xc1], 1);
+        emu.write_register_u64("FPUControlWord", control).unwrap();
+        emu.write_register_u64("FPUStatusWord", 0).unwrap();
+        let a = (0x3fffu128 << 64) | (1u128 << 63);
+        let b = (0x3fe7u128 << 64) | (1u128 << 63);
+        write_reg(&mut emu, "ST0", &a.to_le_bytes()[..10]);
+        write_reg(&mut emu, "ST1", &b.to_le_bytes()[..10]);
+        assert!(emu.run().is_err());
+        assert_eq!(read_reg(&mut emu, "ST0", 10), a.to_le_bytes()[..10]);
+        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0);
+    }
+}
+
+#[test]
+fn x87_other_arithmetic_obeys_single_precision_with_extended_exponents() {
+    // Native x86 oracle: register forms of FDIV, FSQRT, FMUL and FSUB.
+    let ext = |exponent: u16, significand: u64| {
+        (u128::from(exponent) << 64) | u128::from(significand)
+    };
+    let bit = 1u64 << 63;
+    for (code, a, b, expected, flags) in [
+        (
+            [0xd8, 0xf1],
+            ext(0x3fff, bit),
+            ext(0x4000, 0xc000000000000000),
+            ext(0x3ffd, 0xaaaaab0000000000),
+            0x220,
+        ),
+        (
+            [0xd9, 0xfa],
+            ext(0x4000, bit),
+            ext(0x4000, bit),
+            ext(0x3fff, 0xb504f30000000000),
+            0x020,
+        ),
+        (
+            [0xd8, 0xc9],
+            ext(0x3fff + 2000, bit),
+            ext(0x4000, bit),
+            ext(0x3fff + 2001, bit),
+            0,
+        ),
+        (
+            [0xd8, 0xe1],
+            ext(0x3fff + 2000, bit),
+            ext(0x3fff + 1999, bit),
+            ext(0x3fff + 1999, bit),
+            0,
+        ),
+    ] {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("FPUControlWord", 0x007f).unwrap();
+        emu.write_register_u64("FPUStatusWord", 0).unwrap();
+        write_reg(&mut emu, "ST0", &a.to_le_bytes()[..10]);
+        write_reg(&mut emu, "ST1", &b.to_le_bytes()[..10]);
+        emu.run().unwrap();
+        assert_eq!(read_reg(&mut emu, "ST0", 10), expected.to_le_bytes()[..10]);
+        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), flags);
+        assert_eq!(emu.read_register_u64("C1").unwrap(), (flags >> 9) & 1);
+    }
+}
