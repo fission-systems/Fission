@@ -9,6 +9,7 @@
 //! Supports non-incremental Boolean, bitvector, array read/write, and IEEE
 //! binary16/32/64/128 terms. Unsupported operators and sorts are explicit errors.
 //! FP equality is abstract equality (NaNs equal, signed zeros distinct), not fp.eq.
+//! Nullary sort aliases and nonrecursive, typed function definitions are accepted.
 //!
 //! The printer encodes a one-bit result as `(ite C #b1 #b0)` and a condition
 //! as `(= T #b1)`; both read back as the one-bit [`SymExpr`] they came from,
@@ -21,7 +22,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use crate::ast::{FpConversion, FpOperation, FpRounding, Sort, SymExpr};
+use crate::ast::{FpConversion, FpOperation, FpRounding, SymExpr};
 
 /// A script read back: its declarations and assertions in order.
 #[derive(Debug, Clone, Default)]
@@ -258,10 +259,68 @@ impl Term {
     }
 }
 
+/// Reader-level sort: Bool and rounding mode are distinct from their BV encodings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TermSort {
+    Bool,
+    Rm,
+    Bv(u32),
+    Fp(u32),
+    Array(u32, u32),
+}
+
+impl TermSort {
+    fn of(term: &Term) -> Self {
+        match term {
+            Term::Bool(_) => Self::Bool,
+            Term::Rm(_) => Self::Rm,
+            Term::Fp(_, width) => Self::Fp(*width),
+            Term::Array(_, d, r) => Self::Array(*d, *r),
+            Term::Bv(_, width) => Self::Bv(*width),
+            Term::Extended { inner_width, k, .. } => Self::Bv(inner_width + k),
+        }
+    }
+
+    fn variable(self, name: &str) -> (SymExpr, Term) {
+        match self {
+            Self::Bool => {
+                let v = SymExpr::new_var(name, 1);
+                (v.clone(), Term::Bool(v))
+            }
+            Self::Rm => {
+                let v = SymExpr::new_var(name, 3);
+                (v.clone(), Term::Rm(v))
+            }
+            Self::Bv(width) => {
+                let v = SymExpr::new_var(name, width);
+                (v.clone(), Term::Bv(v, width))
+            }
+            Self::Fp(width) => {
+                let v = SymExpr::new_float_var(name, width);
+                (v.clone(), Term::Fp(v, width))
+            }
+            Self::Array(d, r) => {
+                let v = SymExpr::new_array_var(name, d, r);
+                (v.clone(), Term::Array(v, d, r))
+            }
+        }
+    }
+}
+
+struct Function {
+    params: Vec<(String, TermSort)>,
+    result: TermSort,
+    body: Sexp,
+}
+
 #[derive(Default)]
 struct Reader {
     script: Script,
     symbols: RefCell<BTreeMap<String, Term>>,
+    locals: RefCell<Vec<BTreeMap<String, Term>>>,
+    sorts: BTreeMap<String, TermSort>,
+    functions: BTreeMap<String, Function>,
+    function_depth: Cell<usize>,
     expanded: Cell<usize>,
     exited: bool,
     conversions: RefCell<Vec<(FpConversion, u32, SymExpr, SymExpr, SymExpr)>>,
@@ -424,39 +483,88 @@ impl Reader {
                 self.exited = true;
             }
 
+            "define-sort" => {
+                let [_, name, Sexp::List(params, _), sort] = items.as_slice() else {
+                    return error(*at, "invalid define-sort");
+                };
+                if !params.is_empty() {
+                    return error(*at, "parameterized define-sort is not supported");
+                }
+                let Some(name) = name.atom() else {
+                    return error(*at, "expected a sort symbol");
+                };
+                if self.sorts.contains_key(name)
+                    || matches!(
+                        name,
+                        "Bool" | "RoundingMode" | "BitVec" | "FloatingPoint" | "Array"
+                            | "Float16" | "Float32" | "Float64" | "Float128"
+                    )
+                {
+                    return error(*at, "duplicate or builtin sort");
+                }
+                let sort = self.sort(sort)?;
+                self.sorts.insert(name.to_owned(), sort);
+            }
             "define-fun" => {
                 let [_, name, Sexp::List(params, _), sort, body] = items.as_slice() else {
                     return error(*at, "invalid define-fun");
                 };
-                if !params.is_empty() {
-                    return error(*at, "parameterized define-fun is not supported");
-                }
                 let Some(name) = name.atom() else {
                     return error(*at, "expected a symbol");
                 };
-                if self.symbols.borrow().contains_key(name) {
+                if self.symbols.borrow().contains_key(name) || self.functions.contains_key(name) {
                     return error(*at, "duplicate symbol");
                 }
-                let term = self.term(body)?;
-                let valid = match &term {
-                    Term::Bool(_) => is_atom(sort, "Bool"),
-                    Term::Rm(_) => is_atom(sort, "RoundingMode"),
-                    Term::Fp(_, w) => self.sort(sort)? == Sort::Float(*w),
-                    Term::Array(_, d, r) => {
-                        self.sort(sort)?
-                            == Sort::Array {
-                                domain: Box::new(Sort::BitVector(*d)),
-                                range: Box::new(Sort::BitVector(*r)),
-                            }
+                let result = self.sort(sort)?;
+                if params.is_empty() {
+                    let term = self.term(body)?;
+                    if TermSort::of(&term) != result {
+                        return error(*at, "define-fun result sort mismatch");
                     }
-                    _ => term
-                        .bv_width()
-                        .is_some_and(|w| self.sort(sort).ok() == Some(Sort::BitVector(w))),
-                };
-                if !valid {
-                    return error(*at, "define-fun result sort mismatch");
+                    self.symbols.borrow_mut().insert(name.to_owned(), term);
+                } else {
+                    if params.len() > 64 {
+                        return error(*at, "function parameter limit exceeded");
+                    }
+                    let mut typed = Vec::new();
+                    let mut placeholders = BTreeMap::new();
+                    for param in params {
+                        let Sexp::List(pair, _) = param else {
+                            return error(param.offset(), "invalid function parameter");
+                        };
+                        let [symbol, sort] = pair.as_slice() else {
+                            return error(param.offset(), "invalid function parameter");
+                        };
+                        let Some(symbol) = symbol.atom() else {
+                            return error(param.offset(), "expected a parameter symbol");
+                        };
+                        let sort = self.sort(sort)?;
+                        if placeholders
+                            .insert(symbol.to_owned(), sort.variable(symbol).1)
+                            .is_some()
+                        {
+                            return error(param.offset(), "duplicate function parameter");
+                        }
+                        typed.push((symbol.to_owned(), sort));
+                    }
+                    // Type-check the definition in its lexical environment now,
+                    // not only if a caller happens to use it. Placeholder conversions
+                    // are not part of the query; discard their congruence records.
+                    let checkpoint = self.conversions.borrow().len();
+                    let term = self.function_body(placeholders, body);
+                    self.conversions.borrow_mut().truncate(checkpoint);
+                    if TermSort::of(&term?) != result {
+                        return error(*at, "define-fun result sort mismatch");
+                    }
+                    self.functions.insert(
+                        name.to_owned(),
+                        Function {
+                            params: typed,
+                            result,
+                            body: body.clone(),
+                        },
+                    );
                 }
-                self.symbols.borrow_mut().insert(name.to_owned(), term);
             }
             "declare-const" => {
                 let [_, name, sort] = items.as_slice() else {
@@ -500,68 +608,98 @@ impl Reader {
         if self.script.declarations.contains_key(name) {
             return error(sort.offset(), format!("{name} is declared twice"));
         }
-        if self.symbols.borrow().contains_key(name) {
+        if self.symbols.borrow().contains_key(name) || self.functions.contains_key(name) {
             return error(sort.offset(), "duplicate symbol");
         }
-        let (var, term) = if is_atom(sort, "Bool") {
-            self.script.bool_symbols.push(name.to_string());
-            let v = SymExpr::new_var(name, 1);
-            (v.clone(), Term::Bool(v))
-        } else if is_atom(sort, "RoundingMode") {
-            self.script.rounding_symbols.push(name.to_string());
-            let v = SymExpr::new_var(name, 3);
-            self.script.assertions.push(SymExpr::Ule(
-                Box::new(v.clone()),
-                Box::new(FpRounding::Rtz.expr()),
-            ));
-            (v.clone(), Term::Rm(v))
-        } else {
-            match self.sort(sort)? {
-                Sort::BitVector(width) => {
-                    let v = SymExpr::new_var(name, width);
-                    (v.clone(), Term::Bv(v, width))
-                }
-                Sort::Array { domain, range } => {
-                    let (Sort::BitVector(d), Sort::BitVector(r)) = (*domain, *range) else {
-                        return error(sort.offset(), "arrays must map bitvectors to bitvectors");
-                    };
-                    let v = SymExpr::new_array_var(name, d, r);
-                    (v.clone(), Term::Array(v, d, r))
-                }
-                Sort::Float(w) => {
-                    let v = SymExpr::new_float_var(name, w);
-                    (v.clone(), Term::Fp(v, w))
-                }
+        let sort = self.sort(sort)?;
+        let (var, term) = sort.variable(name);
+        match sort {
+            TermSort::Bool => self.script.bool_symbols.push(name.to_string()),
+            TermSort::Rm => {
+                self.script.rounding_symbols.push(name.to_string());
+                self.script.assertions.push(SymExpr::Ule(
+                    Box::new(var.clone()),
+                    Box::new(FpRounding::Rtz.expr()),
+                ));
             }
-        };
+            _ => {}
+        }
         self.symbols.borrow_mut().insert(name.to_string(), term);
         self.script.declarations.insert(name.to_string(), var);
         Ok(())
     }
 
-    fn sort(&self, sort: &Sexp) -> Result<Sort, ReadError> {
+    fn sort(&self, sort: &Sexp) -> Result<TermSort, ReadError> {
         match sort {
             Sexp::List(items, at) => match items.as_slice() {
                 [under, bitvec, width] if is_atom(under, "_") && is_atom(bitvec, "BitVec") => {
-                    Ok(Sort::BitVector(width_of(width, "a BitVec width")?))
+                    Ok(TermSort::Bv(width_of(width, "a BitVec width")?))
                 }
                 [under, fp, e, m] if is_atom(under, "_") && is_atom(fp, "FloatingPoint") => {
-                    Ok(Sort::Float(fp_width(e, m)?))
+                    Ok(TermSort::Fp(fp_width(e, m)?))
                 }
-                [array, domain, range] if is_atom(array, "Array") => Ok(Sort::Array {
-                    domain: Box::new(self.sort(domain)?),
-                    range: Box::new(self.sort(range)?),
-                }),
+                [array, domain, range] if is_atom(array, "Array") => {
+                    let (TermSort::Bv(d), TermSort::Bv(r)) =
+                        (self.sort(domain)?, self.sort(range)?)
+                    else {
+                        return error(*at, "arrays must map bitvectors to bitvectors");
+                    };
+                    Ok(TermSort::Array(d, r))
+                }
                 _ => error(*at, "unsupported sort"),
             },
             Sexp::Atom(name, at) => match name.as_str() {
-                "Float16" => Ok(Sort::Float(16)),
-                "Float32" => Ok(Sort::Float(32)),
-                "Float64" => Ok(Sort::Float(64)),
-                "Float128" => Ok(Sort::Float(128)),
-                _ => error(*at, format!("unsupported sort {name}")),
+                "Bool" => Ok(TermSort::Bool),
+                "RoundingMode" => Ok(TermSort::Rm),
+                "Float16" => Ok(TermSort::Fp(16)),
+                "Float32" => Ok(TermSort::Fp(32)),
+                "Float64" => Ok(TermSort::Fp(64)),
+                "Float128" => Ok(TermSort::Fp(128)),
+                _ => self.sorts.get(name).copied().ok_or_else(|| ReadError {
+                    offset: *at,
+                    message: format!("unsupported sort {name}"),
+                }),
             },
         }
+    }
+
+    /// Evaluate a body with only its parameters and global declarations in
+    /// scope, never with caller-local let bindings. Restore the caller even
+    /// when parsing the body fails.
+    fn function_body(
+        &self,
+        bindings: BTreeMap<String, Term>,
+        body: &Sexp,
+    ) -> Result<Term, ReadError> {
+        let depth = self.function_depth.get();
+        if depth >= 64 {
+            return error(body.offset(), "function expansion depth exceeded");
+        }
+        self.function_depth.set(depth + 1);
+        let previous = self.locals.replace(vec![bindings]);
+        let result = self.term(body);
+        let _ = self.locals.replace(previous);
+        self.function_depth.set(depth);
+        result
+    }
+
+    fn call(&self, function: &Function, args: &[Sexp], at: usize) -> Result<Term, ReadError> {
+        if function.params.len() != args.len() {
+            return error(at, "function argument count mismatch");
+        }
+        let mut bindings = BTreeMap::new();
+        for ((name, sort), arg) in function.params.iter().zip(args) {
+            let value = self.term(arg)?;
+            if TermSort::of(&value) != *sort {
+                return error(arg.offset(), "function argument sort mismatch");
+            }
+            bindings.insert(name.clone(), value);
+        }
+        let result = self.function_body(bindings, &function.body)?;
+        if TermSort::of(&result) != function.result {
+            return error(at, "function result sort mismatch");
+        }
+        Ok(result)
     }
 
     fn bv(&self, sexp: &Sexp) -> Result<(SymExpr, u32), ReadError> {
@@ -648,10 +786,16 @@ impl Reader {
             return Ok(Term::Rm(mode.expr()));
         }
         let symbols = self.symbols.borrow();
-        let term = symbols.get(text).ok_or_else(|| ReadError {
-            offset: at,
-            message: format!("undeclared symbol {text}"),
-        })?;
+        let locals = self.locals.borrow();
+        let term = locals
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(text))
+            .or_else(|| symbols.get(text))
+            .ok_or_else(|| ReadError {
+                offset: at,
+                message: format!("undeclared symbol {text}"),
+            })?;
         let expr = match term {
             Term::Bool(a)
             | Term::Bv(a, _)
@@ -769,20 +913,9 @@ impl Reader {
                         return error(at, "duplicate let binding");
                     }
                 }
-                let mut previous = Vec::new();
-                for (key, value) in values {
-                    let old = self.symbols.borrow_mut().insert(key.clone(), value);
-                    previous.push((key, old));
-                }
+                self.locals.borrow_mut().push(values);
                 let result = self.term(body);
-                for (key, old) in previous {
-                    let mut symbols = self.symbols.borrow_mut();
-                    if let Some(value) = old {
-                        symbols.insert(key, value);
-                    } else {
-                        symbols.remove(&key);
-                    }
-                }
+                let _ = self.locals.borrow_mut().pop();
                 result
             }
             "distinct" => self.relation(args, at, true),
@@ -970,7 +1103,21 @@ impl Reader {
                 ))
             }
             "ite" => self.ite(args, at),
-            other => error(at, format!("unsupported operation {other}")),
+            other => {
+                if self
+                    .locals
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .any(|scope| scope.contains_key(other))
+                {
+                    return error(at, "local binding is not a function");
+                }
+                match self.functions.get(other) {
+                    Some(function) => self.call(function, args, at),
+                    None => error(at, format!("unsupported operation {other}")),
+                }
+            }
         }
     }
 
@@ -1570,6 +1717,64 @@ mod tests {
         };
         assert!(matches!(a.as_ref(), SymExpr::Concat(..)), "{a:?}");
         assert!(matches!(b.as_ref(), SymExpr::Concat(..)), "{b:?}");
+    }
+
+    #[test]
+    fn sort_aliases_and_function_definitions_preserve_lexical_scope() {
+        use crate::{SatResult, Solver};
+
+        for (text, expected) in [
+            (
+                "(define-sort T () (_ BitVec 8))\n\
+                 (define-sort P () Bool)\n\
+                 (declare-const x T)\n\
+                 (define-fun f ((y T)) T (bvadd x y))\n\
+                 (define-fun g ((v T)) P (= (f v) #x03))\n\
+                 (assert (= x #x01))\n\
+                 (assert (let ((x #x09)) (g #x02)))\n\
+                 (assert (let ((x #x09)) (= (f x) #x0a)))",
+                SatResult::Sat,
+            ),
+            (
+                "(define-sort FPN () (_ FloatingPoint 5 11))\n\
+                 (define-fun valid ((v FPN)) Bool (not (fp.isNaN v)))\n\
+                 (declare-const a FPN)\n\
+                 (assert (= a (_ NaN 5 11)))\n\
+                 (assert (valid a))",
+                SatResult::Unsat,
+            ),
+            (
+                "(define-sort I () (_ BitVec 8))\n\
+                 (define-sort A () (Array I I))\n\
+                 (define-fun load ((a A) (i I)) I (select a i))\n\
+                 (declare-const a A)\n\
+                 (assert (not (= (load (store a #x01 #x42) #x01) #x42)))",
+                SatResult::Unsat,
+            ),
+        ] {
+            let script = parse_script(text).expect("typed definition reads");
+            let mut solver = Solver::new();
+            for assertion in script.assertions {
+                solver.assert(assertion);
+            }
+            assert_eq!(solver.check_sat().unwrap(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn malformed_function_definitions_fail_closed() {
+        for text in [
+            "(define-sort X () X)",
+            "(define-sort X () Bool)(define-sort X () Bool)",
+            "(define-fun f ((x Bool)) Bool (f x))",
+            "(define-fun f ((x Bool) (x Bool)) Bool true)",
+            "(define-fun f ((x Bool)) (_ BitVec 1) x)",
+            "(define-fun f ((x Bool)) Bool x)(assert (f #b1))",
+            "(define-fun f ((x Bool)) Bool x)(assert (f true false))",
+            "(define-fun f ((x Bool)) Bool (not y))",
+        ] {
+            assert!(parse_script(text).is_err(), "{text}");
+        }
     }
 
     /// Anything outside the fragment is an error naming it.
