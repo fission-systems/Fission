@@ -1390,11 +1390,16 @@ impl AigManager {
                             self.record_dag_entry(id, bits, prior_unsupported);
                             continue;
                         }
-                        Sort::BitVector(width) | Sort::Float(width)
-                            if *width == 0 || *width > 64 =>
+                        sort @ (Sort::BitVector(width) | Sort::Float(width))
+                            if *width == 0
+                                || *width
+                                    > match sort {
+                                        Sort::BitVector(_) => crate::ast::MAX_BITVECTOR_WIDTH,
+                                        _ => 64,
+                                    } =>
                         {
                             self.note_unsupported(format!(
-                                "bitvector width {width} is outside the supported 1..=64-bit range"
+                                "scalar width {width} is outside the supported range for {node_sort:?}"
                             ));
                             let bits = self.fresh_bits((*width).clamp(1, 64) as usize);
                             self.record_dag_entry(id, bits, prior_unsupported);
@@ -1670,6 +1675,15 @@ impl AigManager {
                 let idx_sort = self.dag_nodes[index.0 as usize].sort.clone();
                 match (&arr_sort, &idx_sort) {
                     (Sort::Array { domain, range }, idx_sort) => {
+                        if !matches!(domain.as_ref(), Sort::BitVector(w) | Sort::Float(w) if (1..=64).contains(w))
+                            || !matches!(range.as_ref(), Sort::BitVector(w) | Sort::Float(w) if (1..=64).contains(w))
+                        {
+                            self.note_unsupported(
+                                format!("ArraySelect over an array of sort {arr_sort:?}; requires 1..=64-bit index and element"),
+                            );
+                            return self.fresh_bits(1);
+                        }
+
                         if idx_sort != domain.as_ref() {
                             self.note_unsupported(format!(
                                 "ArraySelect index sort mismatch: expected {domain:?}, got {idx_sort:?}"
@@ -2315,13 +2329,12 @@ impl AigManager {
     }
 }
 
-/// The bits of a constant of a supported width (1 to 64 bits; a constant
-/// outside that range is noted and lowered to free bits instead).
+/// Zero-extend the u64 payload to the supported scalar width.
 fn const_to_bits(val: u64, size: u32) -> Vec<AigLit> {
-    debug_assert!(size <= 64, "a {size}-bit constant has no bit pattern here");
+    debug_assert!(size <= crate::ast::MAX_BITVECTOR_WIDTH);
     (0..size)
         .map(|i| {
-            if (val >> i) & 1 == 1 {
+            if i < 64 && (val >> i) & 1 == 1 {
                 AigLit::TRUE
             } else {
                 AigLit::FALSE

@@ -2,6 +2,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 pub type SymNodeId = u32;
 
+/// Maximum width supported by the scalar bit-blasting backend.
+pub const MAX_BITVECTOR_WIDTH: u32 = 512;
+
 /// A global counter for generating unique variable IDs.
 pub(crate) static VAR_COUNTER: AtomicU32 = AtomicU32::new(1);
 
@@ -434,6 +437,30 @@ impl SymExpr {
         }
     }
 
+    /// Exact unsigned bit pattern, least-significant byte first.
+    /// Rejects incorrect lengths, nonzero padding bits, and unsupported widths.
+    /// Internally uses existing Const/Concat nodes, so no consumer needs a new AST variant.
+    pub fn new_bv_from_le_bytes(bytes: &[u8], width_bits: u32) -> Option<Self> {
+        if !(1..=MAX_BITVECTOR_WIDTH).contains(&width_bits)
+            || bytes.len() != width_bits.div_ceil(8) as usize
+            || (width_bits % 8 != 0 && bytes.last().copied()? >> (width_bits % 8) != 0)
+        {
+            return None;
+        }
+        let mut result = None;
+        for (index, chunk) in bytes.chunks(8).enumerate() {
+            let mut limb = [0; 8];
+            limb[..chunk.len()].copy_from_slice(chunk);
+            let bits = (width_bits - index as u32 * 64).min(64);
+            let high = Self::new_const(u64::from_le_bytes(limb), bits);
+            result = Some(match result {
+                None => high,
+                Some(low) => Self::Concat(Box::new(high), Box::new(low)),
+            });
+        }
+        result
+    }
+
     pub fn new_add(a: SymExpr, b: SymExpr) -> Self {
         let Some((wa, wb)) = pair_bv_widths(&a, &b) else {
             return Self::Add(Box::new(a), Box::new(b));
@@ -556,13 +583,16 @@ impl SymExpr {
             );
         };
         if !supported_bit_width(width_bits) {
-            return Self::Xor(
-                Box::new(a),
-                Box::new(Self::Const {
-                    val: bitvector_mask(width_bits),
-                    size: width_bits,
-                }),
-            );
+            let mask = if (65..=MAX_BITVECTOR_WIDTH).contains(&width_bits) {
+                let mut bytes = vec![255; width_bits.div_ceil(8) as usize];
+                if width_bits % 8 != 0 {
+                    *bytes.last_mut().unwrap() = (1u8 << (width_bits % 8)) - 1;
+                }
+                Self::new_bv_from_le_bytes(&bytes, width_bits).unwrap()
+            } else {
+                Self::new_const(u64::MAX, width_bits)
+            };
+            return Self::Xor(Box::new(a), Box::new(mask));
         }
         // A constant folds inside `new_xor`.
         let mask = bitvector_mask(width_bits);

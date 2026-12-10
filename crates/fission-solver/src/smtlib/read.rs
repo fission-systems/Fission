@@ -13,7 +13,7 @@
 //!   `declare-fun` with no arguments, `assert`, `check-sat`, `exit`;
 //! * sorts `(_ BitVec n)`, `Bool` (declared constants only through `ite`),
 //!   and `(Array (_ BitVec d) (_ BitVec r))`;
-//! * literals `(_ bvN w)` (N below 2^64), `#b...` and `#x...` (at most 64
+//! * literals `(_ bvN w)` (N fitting its width), `#b...` and `#x...` (at most 512
 //!   bits);
 //! * `bvadd bvsub bvmul bvudiv bvurem bvsdiv bvsrem bvsmod bvand bvor bvxor
 //!   bvshl bvlshr bvashr bvnot`, `concat`, `(_ extract h l)`,
@@ -243,6 +243,37 @@ fn width_of(sexp: &Sexp, what: &str) -> Result<u32, ReadError> {
     }
 }
 
+/// Parse a bounded unsigned literal without truncating high bits.
+fn literal(digits: &str, radix: u32, width: u32, at: usize) -> Result<Term, ReadError> {
+    if !(1..=crate::ast::MAX_BITVECTOR_WIDTH).contains(&width) || digits.is_empty() {
+        return error(at, "bitvector literal width outside 1..=512");
+    }
+    let mut bytes = vec![0u8; width.div_ceil(8) as usize];
+    for digit in digits.chars() {
+        let Some(mut carry) = digit.to_digit(radix) else {
+            return error(at, "invalid bitvector literal digit");
+        };
+        for byte in &mut bytes {
+            carry += u32::from(*byte) * radix;
+            *byte = carry as u8;
+            carry >>= 8;
+        }
+        if carry != 0 {
+            return error(
+                at,
+                format!("bitvector literal does not fit in {width} bits"),
+            );
+        }
+    }
+    let Some(expr) = SymExpr::new_bv_from_le_bytes(&bytes, width) else {
+        return error(
+            at,
+            format!("bitvector literal does not fit in {width} bits"),
+        );
+    };
+    Ok(Term::Bv(expr, width))
+}
+
 fn is_atom(sexp: &Sexp, text: &str) -> bool {
     sexp.atom() == Some(text)
 }
@@ -411,22 +442,13 @@ impl Reader {
 
     fn atom_term(&self, text: &str, at: usize) -> Result<Term, ReadError> {
         if let Some(bits) = text.strip_prefix("#b") {
-            let width = bits.len() as u32;
-            if width == 0 || width > 64 || !bits.bytes().all(|b| b == b'0' || b == b'1') {
-                return error(at, format!("bad binary literal {text}"));
-            }
-            let val = u64::from_str_radix(bits, 2).expect("checked digits");
-            return Ok(Term::Bv(SymExpr::Const { val, size: width }, width));
+            return literal(bits, 2, u32::try_from(bits.len()).unwrap_or(u32::MAX), at);
         }
         if let Some(digits) = text.strip_prefix("#x") {
-            let width = digits.len() as u32 * 4;
-            if width == 0 || width > 64 {
-                return error(at, format!("bad hexadecimal literal {text}"));
-            }
-            let Ok(val) = u64::from_str_radix(digits, 16) else {
-                return error(at, format!("bad hexadecimal literal {text}"));
-            };
-            return Ok(Term::Bv(SymExpr::Const { val, size: width }, width));
+            let width = u32::try_from(digits.len())
+                .unwrap_or(u32::MAX)
+                .saturating_mul(4);
+            return literal(digits, 16, width, at);
         }
         match text {
             "true" => return Ok(Term::Bool(SymExpr::Const { val: 1, size: 1 })),
@@ -528,6 +550,7 @@ impl Reader {
                     match expr {
                         // The printer's `Neq`: `(bvnot (ite (= a b) #b1 #b0))`.
                         Eq(a, b) => Neq(a, b),
+                        other if width > 64 => SymExpr::new_not(other),
                         other => Xor(
                             Box::new(other),
                             Box::new(SymExpr::Const {
@@ -708,16 +731,7 @@ impl Reader {
                     return error(at, "unsupported indexed constant");
                 };
                 let width = width_of(width, "a constant width")?;
-                let Ok(val) = digits.parse::<u64>() else {
-                    return error(at, format!("constant bv{digits} does not fit in 64 bits"));
-                };
-                if width < 64 && val >> width != 0 {
-                    return error(
-                        at,
-                        format!("constant bv{digits} does not fit in {width} bits"),
-                    );
-                }
-                Ok(Term::Bv(SymExpr::Const { val, size: width }, width))
+                literal(digits, 10, width, at)
             }
             _ => error(at, "unsupported indexed operation"),
         }

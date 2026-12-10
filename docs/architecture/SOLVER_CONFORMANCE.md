@@ -1,7 +1,7 @@
 # Solver Bitvector Conformance
 
 The initial solver conformance surface is the pure bitvector fragment printed
-by `fission-solver::smtlib`. Supported scalar widths are 1 through 64 bits, and
+by `fission-solver::smtlib`. Supported scalar bitvector widths are 1 through 512 bits, and
 all widths in this fragment are measured in bits.
 The AST may represent more theories, but they are not part of this matrix until
 their semantics have an independent definition-based check.
@@ -42,6 +42,28 @@ questions in a row. `crates/fission-solver/AGENTS.md` lists its modes.
 A query may be bounded with `Solver::set_conflict_budget`. One that runs out
 returns `Unknown` with `UnknownReason::ConflictBudget`; it is never a verdict.
 
+## Wide bitvectors (65 through 512 bits)
+
+The AIG backend lowers wide variables, constants, concatenation, extraction,
+modular arithmetic, bitwise operations, comparisons, shifts and ITE without
+truncating at 64 bits. `SymExpr::new_bv_from_le_bytes` constructs exact
+literals with existing AST nodes. The SMT-LIB reader accepts binary, hex
+and fitting decimal literals through 512 bits; wide `bvnot` inverts every bit.
+
+Registered wide variables use `Solver::get_wide_model_value` (little-endian
+bytes, width and assignment status), while the compatibility u64 model and
+enumeration/min/max remain narrow and never return truncated values.
+Unconstrained registrations are explicitly default-completed. The wide
+model follows the same query epoch and invalidation rules as the u64 model.
+
+Regression coverage checks carry across bit 63, witness recovery, stale-model
+invalidation and SMT-LIB round trips. The external Z3 test compares native and
+exported SMT-LIB at 128/256/512 bits, with positive and negated cases.
+This is bounded support, not a complete SMT-COMP qualification: wide arrays,
+the narrow pure-BV certificate/affine optimizers, and wide scalar enumeration
+are outside this extension. Multiplication and division remain subject to
+the existing lowering and SAT budgets; exhaustive wide validation is pending.
+
 ## Symbolic IEEE 754 value predicates (binary32 and binary64)
 
 `FEq`, `FNeq`, `FLt` and `FLe` now lower to exact AIG circuits. NaNs
@@ -65,13 +87,13 @@ Independent checks:
 
 Scope: numeric predicate results only, not FP exceptions, sticky flags,
 DAZ/FTZ or rounding environments. No new symbolic arithmetic, binary16,
-ext80, binary128, or wide-vector AST is claimed. The separate pure-BV
+ext80, or binary128 is claimed. The separate pure-BV
 certificate API continues to refuse FP operations.
 
 ## Unsupported Operations
 
 An operation without an exact circuit or a formula outside the supported
-width/shape rules (including widths above 64 bits) must make
+width/shape rules (including bitvector widths above 512 bits) must make
 `Solver::check_sat()` return `Unknown`. Fresh,
 unconstrained bits may stand in for the result internally, but they are never a
 verdict. In particular, symbolic IEEE arithmetic that does not yet model

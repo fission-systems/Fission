@@ -37,6 +37,7 @@ mod soundness_probe;
 mod theory_lemma_regressions;
 mod validation_budget_follows_lowering_budget;
 mod validation_reference_model;
+mod wide_bitvectors;
 
 #[test]
 fn every_file_is_a_module() {
