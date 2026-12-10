@@ -765,32 +765,28 @@ fn queries_are_validated_with_the_assertions() {
     );
 }
 
-/// A registered value wider than the u64 model cannot be read back; the
-/// reason names its width, and the rest of the model is unaffected.
+/// The legacy model never truncates wide registrations; the full-width
+/// model reports default completion without poisoning narrow witnesses.
 #[test]
 fn a_registered_value_wider_than_64_bits_is_reported_not_read() {
     use fission_solver::solver::{AbsentModelReason, ModelLookup};
-    let wide = SymExpr::new_var("wide", 100);
-    let x = SymExpr::new_var("x", 8);
     let mut solver = Solver::new();
-    let wide_id = solver.register_node(wide);
-    let x_id = solver.register_node(x.clone());
-    solver.assert(SymExpr::new_eq(x, SymExpr::new_const(3, 8)));
-    let result = solver.check_sat().expect("check_sat");
-    let notes = solver.bv_theory().unsupported().to_vec();
-    assert!(
-        notes
-            .iter()
-            .any(|n| n == "cannot extract a 100-bit value into the u64 model"),
-        "{result:?} {notes:?}"
+    let wide_id = solver.register_var("wide".into(), 100);
+    let x_id = solver.register_var("x".into(), 8);
+    solver.assert(SymExpr::new_eq(
+        solver.nodes()[&x_id].clone(),
+        SymExpr::new_const(3, 8),
+    ));
+    assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+    assert_eq!(solver.get_assigned_value(x_id), Some(3));
+    assert_eq!(
+        solver.get_model_value(wide_id),
+        ModelLookup::Absent(AbsentModelReason::UnextractableSortOrWidth)
     );
-    if result == SatResult::Sat {
-        assert_eq!(solver.get_assigned_value(x_id), Some(3));
-        assert!(matches!(
-            solver.get_model_value(wide_id),
-            ModelLookup::Absent(AbsentModelReason::UnextractableSortOrWidth)
-        ));
-    }
+    let wide = solver.get_wide_model_value(wide_id).unwrap();
+    assert_eq!(wide.width_bits, 100);
+    assert_eq!(wide.le_bytes, vec![0; 13]);
+    assert!(!wide.exact);
 }
 
 /// Once the assertions are refuted, loading more clauses fails at once. The

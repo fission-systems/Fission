@@ -739,11 +739,11 @@ fn invalid_extract_is_unknown_instead_of_zero_extension() {
 }
 
 #[test]
-fn widths_larger_than_the_u64_model_are_unknown() {
+fn widths_larger_than_backend_cap_are_unknown_and_wide_carry_is_exact() {
     let mut direct_compare = Solver::new();
     direct_compare.assert(SymExpr::Eq(
-        Box::new(SymExpr::new_var("wide", 65)),
-        Box::new(SymExpr::new_const(0, 65)),
+        Box::new(SymExpr::new_var("wide", 513)),
+        Box::new(SymExpr::new_const(0, 513)),
     ));
     assert_eq!(
         direct_compare.check_sat().expect("check_sat"),
@@ -755,7 +755,7 @@ fn widths_larger_than_the_u64_model_are_unknown() {
     folded_compare.assert(SymExpr::new_eq(wrapped_sum, SymExpr::new_const(0, 65)));
     assert_eq!(
         folded_compare.check_sat().expect("check_sat"),
-        SatResult::Unknown,
+        SatResult::Unsat,
         "the u64 payload must not let a wide addition fold to a false value"
     );
 }

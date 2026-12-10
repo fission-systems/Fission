@@ -1891,3 +1891,69 @@ fn ieee_fp_predicates_against_native_z3_theory() {
         }
     }
 }
+
+/// Native SMT-LIB formulas exercise high bits independently of the AST printer.
+/// Check both the native oracle and Fission's exported replay, on positive and
+/// negated assertions; no u64 model conversion is used by these tests.
+#[test]
+#[ignore = "requires external z3"]
+fn wide_bitvector_native_smtlib_agreement() {
+    let z3 = z3_path();
+    for width in [128, 256, 512] {
+        let digits = width / 4;
+        let high = format!("#x8{}", "0".repeat(digits - 1));
+        let ones = format!("#x{}", "f".repeat(digits));
+        let zero = format!("(_ bv0 {width})");
+        let one = format!("(_ bv1 {width})");
+        let carry = format!("#x{}1{}", "0".repeat(digits - 17), "0".repeat(16));
+        let low_ones = format!("(_ bv{} {width})", u64::MAX);
+        let formulas = [
+            format!("(= (bvadd {low_ones} {one}) {carry})"),
+            format!("(= (bvadd x x) {zero})"),
+            format!("(= (bvsub {zero} {one}) {ones})"),
+            format!("(= (bvnot x) #x7{})", "f".repeat(digits - 1)),
+            format!("(= (bvxor x x) {zero})"),
+            format!("(= (bvor x {one}) #x8{}1)", "0".repeat(digits - 2)),
+            format!("(= (bvand x {ones}) x)"),
+            format!("(= (bvlshr x (_ bv{} {width})) {one})", width - 1),
+            format!("(= (bvshl {one} x) {zero})"),
+            format!("(= (bvashr x x) {ones})"),
+            format!("(bvslt x {zero})"),
+            format!("(bvult {zero} x)"),
+            format!("(= ((_ extract {} {}) x) #b1)", width - 1, width - 1),
+            format!(
+                "(= (concat ((_ extract {} 64) x) ((_ extract 63 0) x)) x)",
+                width - 1
+            ),
+            format!("(= (ite (bvult {zero} x) x {one}) x)"),
+        ];
+        for formula in formulas {
+            for negate in [false, true] {
+                let assertion = if negate {
+                    format!("(= (ite {formula} #b1 #b0) #b0)")
+                } else {
+                    formula.clone()
+                };
+                let input = format!("(set-logic QF_BV) (declare-const x (_ BitVec {width})) (assert (= x {high})) (assert {assertion}) (check-sat)");
+                let expected = if negate { Verdict::Unsat } else { Verdict::Sat };
+                assert_eq!(run_z3(&z3, &input), expected, "{input}");
+                let parsed = smtlib::parse_script(&input).unwrap();
+                let exported = smtlib::script(&parsed.assertions).unwrap();
+                assert_eq!(run_z3(&z3, &exported), expected, "{exported}");
+                let mut solver = Solver::new();
+                for a in parsed.assertions {
+                    solver.assert(a);
+                }
+                assert_eq!(
+                    solver.check_sat().unwrap(),
+                    if negate {
+                        SatResult::Unsat
+                    } else {
+                        SatResult::Sat
+                    },
+                    "{input}"
+                );
+            }
+        }
+    }
+}

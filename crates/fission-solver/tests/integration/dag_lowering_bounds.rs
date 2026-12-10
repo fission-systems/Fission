@@ -876,7 +876,7 @@ fn a_leaf_refused_by_the_budget_keeps_its_width() {
     for (leaf, width) in [
         (SymExpr::new_var("x", 16), 16),
         (SymExpr::new_const(5, 12), 12),
-        (SymExpr::new_var("wide", 100), 64),
+        (SymExpr::new_var("wide", 513), 64),
     ] {
         let mut aig = AigManager::new();
         aig.set_lowering_budget(refuse_everything);
