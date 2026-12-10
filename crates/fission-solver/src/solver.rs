@@ -427,6 +427,11 @@ impl Solver {
         &self.sat
     }
 
+    /// Enable SAT conflict-analysis telemetry for benchmarking.
+    pub fn set_analysis_profiling(&mut self, enabled: bool) {
+        self.sat.set_analysis_profiling(enabled);
+    }
+
     /// The variable identity table the backend is checked against.
     #[must_use]
     pub fn identity(&self) -> &VarSortEnv {
@@ -450,7 +455,9 @@ impl Solver {
     fn rebuild_backend(&mut self) {
         self.bv_theory = Self::fresh_bv_theory(self.lowering_budget);
         self.array_theory = self.fresh_array_theory();
+        let analysis_profiling = self.sat.analysis_profiling();
         self.sat = crate::sat::SatSolver::new();
+        self.sat.set_analysis_profiling(analysis_profiling);
         self.sat.set_conflict_budget(self.conflict_budget);
         self.sat.set_restart_unit(self.restart_unit);
         self.lowered_assertions = 0;
