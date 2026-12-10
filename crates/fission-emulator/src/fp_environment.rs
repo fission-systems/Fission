@@ -1,9 +1,9 @@
 //! Guest FP control/status encoding for IEEE arithmetic and generic casts.
 //! Not an instruction decoder: explicit rounding immediates,
-//! x87 precision control, FTZ/DAZ and trapping exception delivery are separate.
+//! FTZ/DAZ, physical x87 stack state and trapping exception delivery are separate.
 use anyhow::{Result, ensure};
 
-use crate::softfloat::{FpContext, FpFlags, RoundingMode};
+use crate::softfloat::{FpContext, FpFlags, RoundingMode, X87Precision};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FpRegisters {
@@ -11,6 +11,7 @@ pub(crate) enum FpRegisters {
     Arm,
     /// Narrowing an ext80 register value into an IEEE memory format.
     X87Store,
+    X87Arithmetic,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -37,9 +38,12 @@ impl FpEnvironment {
                     _ => RoundingMode::TowardZero,
                 }
             }
-            FpRegisters::X87Store => {
+            FpRegisters::X87Store | FpRegisters::X87Arithmetic => {
                 ensure!(control & !0xffff == 0, "invalid x87 control-word width");
                 ensure!(status & (1 << 7) == 0, "pending x87 exception not implemented");
+                if registers == FpRegisters::X87Arithmetic {
+                    ensure!((control >> 8) & 3 != 1, "reserved x87 precision control");
+                }
                 // Precision control is not the destination precision of FST:
                 // a memory store rounds to the width of its memory operand.
                 match (control >> 10) & 3 {
@@ -75,6 +79,15 @@ impl FpEnvironment {
     pub(crate) fn context(self) -> FpContext {
         FpContext {
             rounding: self.rounding,
+            x87_precision: if self.registers == FpRegisters::X87Arithmetic {
+                match (self.control >> 8) & 3 {
+                    0 => X87Precision::Single,
+                    2 => X87Precision::Double,
+                    _ => X87Precision::Extended,
+                }
+            } else {
+                X87Precision::Extended
+            },
             ..Default::default()
         }
     }
@@ -98,7 +111,7 @@ impl FpEnvironment {
                 );
                 Ok(self.status | raised)
             }
-            FpRegisters::X87Store => {
+            FpRegisters::X87Store | FpRegisters::X87Arithmetic => {
                 let raised = bit(flags.invalid, 0)
                     | bit(denormal_operand, 1)
                     | bit(flags.divide_by_zero, 2)
@@ -107,10 +120,10 @@ impl FpEnvironment {
                     | bit(flags.inexact, 5);
                 ensure!(
                     raised & !self.control == 0,
-                    "unmasked x87 store exception delivery not implemented"
+                    "unmasked x87 exception delivery not implemented"
                 );
                 // Preserve sticky flags and TOP, but replace C1 for the
-                // current store. The caller sets it if magnitude rounded up.
+                // current operation. The caller sets it if magnitude rounded up.
                 Ok((self.status & !(1 << 9)) | raised)
             }
             FpRegisters::Arm => {
@@ -127,6 +140,15 @@ impl FpEnvironment {
             }
         }
     }
+}
+
+/// Canonical ext80 finite normal or signed zero; all other encodings
+/// require exception/denormal/stack handling beyond the admitted domain.
+pub(crate) fn is_x87_normal_or_zero(bits: u128) -> bool {
+    let exponent = (bits >> 64) & 0x7fff;
+    let significand = bits as u64;
+    (exponent == 0 && significand == 0)
+        || (exponent != 0 && exponent != 0x7fff && significand & (1 << 63) != 0)
 }
 
 pub(crate) fn is_subnormal(size: u32, bits: u128) -> bool {

@@ -432,23 +432,37 @@ impl Emulator {
         };
         let x86 = self.arch.name.starts_with("x86:");
         let arm = self.arch.name.starts_with("AARCH64");
-        // SLEIGH FST/FSTP narrowing stores are ext80 -> f32/f64
-        // FLOAT_FLOAT2FLOAT. Width identifies the x87 domain, not a
-        // disassembly mnemonic, and avoids applying SSE's MXCSR to it.
-        if x86
-            && op.opcode == PcodeOpcode::FloatFloat2Float
-            && matches!(out.size, 4 | 8)
-            && matches!(op.inputs.as_slice(), [a] if a.size == 10)
-        {
+        // Extended-width arithmetic and narrowing conversions belong to
+        // x87, independently of the SSE MXCSR control/status register.
+        let x87_domain = match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::FloatFloat2Float, [a])
+                if matches!(out.size, 4 | 8) && a.size == 10 =>
+            {
+                Some(FpRegisters::X87Store)
+            }
+            (
+                PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv,
+                [a, b],
+            ) if out.size == 10 && a.size == 10 && b.size == 10 => {
+                Some(FpRegisters::X87Arithmetic)
+            }
+            (PcodeOpcode::FloatSqrt, [a]) if out.size == 10 && a.size == 10 => {
+                Some(FpRegisters::X87Arithmetic)
+            }
+            _ => None,
+        };
+        if x86 && let Some(domain) = x87_domain {
             anyhow::ensure!(
                 !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
-                "symbolic x87 narrowing store not implemented"
+                "symbolic x87 dynamic rounding not implemented"
             );
             let control = self.read_register_u64("FPUControlWord")?;
             let status = self.read_register_u64("FPUStatusWord")?;
-            // C1 is also a distinct register in the active SLEIGH model.
             self.read_register_u64("C1")?;
-            return Ok(Some(FpEnvironment::new(FpRegisters::X87Store, control, status)?));
+            return Ok(Some(FpEnvironment::new(domain, control, status)?));
         }
         let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
         if !(x86 || arm) || !ieee_size(out.size) {
@@ -729,15 +743,17 @@ impl Emulator {
 
             // IEEE arithmetic on x86 SSE and AArch64 reads live guest
             // control/status registers, including generic signed-integer and
-            // IEEE format conversions. Explicit rounding instructions and
-            // x87 arithmetic and stack handling remain separate; narrowing
-            // x87 stores read the actual FPU control/status words.
+            // IEEE format conversions. Explicit rounding is separate.
+            // x87 arithmetic and narrowing stores use FCW instead of MXCSR;
+            // physical x87 stack management remains separate.
             let fp_env = self.ieee_fp_environment(op)?;
             // The x87 status writes are interpreter-side effects rather than
             // explicit p-code outputs. Save them before a potentially faulting
             // direct memory conversion or the following STORE.
             if enforce_page_faults
-                && fp_env.is_some_and(|env| env.registers == FpRegisters::X87Store)
+                && fp_env.is_some_and(|env| {
+                    matches!(env.registers, FpRegisters::X87Store | FpRegisters::X87Arithmetic)
+                })
             {
                 let (_, status_offset, status_size) =
                     self.register_location("FPUStatusWord")?;
@@ -766,11 +782,11 @@ impl Emulator {
                     let name = match env.registers {
                         FpRegisters::Mxcsr => "MXCSR",
                         FpRegisters::Arm => "FPSR",
-                        FpRegisters::X87Store => "FPUStatusWord",
+                        FpRegisters::X87Store | FpRegisters::X87Arithmetic => "FPUStatusWord",
                     };
                     self.write_register_u64(name, status)?;
                 }
-                if env.registers == FpRegisters::X87Store {
+                if matches!(env.registers, FpRegisters::X87Store | FpRegisters::X87Arithmetic) {
                     self.write_register_u64("C1", (status >> 9) & 1)?;
                 }
             }

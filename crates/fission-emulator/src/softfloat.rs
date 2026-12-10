@@ -60,10 +60,32 @@ pub struct FpFlags {
     pub inexact: bool,
 }
 
+/// x87 significand precision; the extended exponent range is unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum X87Precision {
+    Single,
+    Double,
+    #[default]
+    Extended,
+}
+
+impl X87Precision {
+    fn bits(self) -> i32 {
+        match self {
+            Self::Single => 24,
+            Self::Double => 53,
+            Self::Extended => 64,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FpContext {
     pub rounding: RoundingMode,
     pub flags: FpFlags,
+    pub x87_precision: X87Precision,
+    /// Whether the last rounding incremented the result's magnitude.
+    pub rounded_up: bool,
 }
 
 /// A guest float format.
@@ -257,11 +279,18 @@ fn round_pack(fmt: Format, sign: bool, e: i32, m: u128) -> u128 {
 }
 
 fn round_pack_context(fmt: Format, sign: bool, e: i32, m: u128, ctx: &mut FpContext) -> u128 {
+    ctx.rounded_up = false;
     if m == 0 {
         return zero(fmt, sign);
     }
-    let p = fmt.precision() as i32;
-    let frac_bits = fmt.frac_bits() as i32;
+    let storage_precision = fmt.precision() as i32;
+    let p = if fmt == Format::X87 {
+        ctx.x87_precision.bits()
+    } else {
+        storage_precision
+    };
+    let padding = (storage_precision - p) as u32;
+    let frac_bits = p - 1;
     let n = bit_len(m);
     let floor = 1 - fmt.bias() - frac_bits;
     let mut lsb = (e + n - p).max(floor);
@@ -284,6 +313,7 @@ fn round_pack_context(fmt: Format, sign: bool, e: i32, m: u128, ctx: &mut FpCont
             RoundingMode::NearestEven => nearest_up,
             mode => rem != 0 && mode.directed_up(sign),
         };
+        ctx.rounded_up = up;
         (q + u128::from(up), rem != 0)
     };
     ctx.flags.inexact |= inexact;
@@ -294,7 +324,7 @@ fn round_pack_context(fmt: Format, sign: bool, e: i32, m: u128, ctx: &mut FpCont
     if sig == 0 || bit_len(sig) < p {
         // Tiny and inexact only: an exact subnormal is not underflow.
         ctx.flags.underflow |= inexact;
-        return pack(fmt, sign, 0, sig);
+        return pack(fmt, sign, 0, sig << padding);
     }
     let biased = lsb + p - 1 + fmt.bias();
     if biased as i64 >= fmt.exp_all_ones() as i64 {
@@ -304,7 +334,7 @@ fn round_pack_context(fmt: Format, sign: bool, e: i32, m: u128, ctx: &mut FpCont
             inf(fmt, sign)
         } else {
             let field = if fmt == Format::X87 {
-                low_mask(64)
+                low_mask(p as u32) << padding
             } else {
                 low_mask(fmt.frac_bits())
             };
@@ -312,7 +342,7 @@ fn round_pack_context(fmt: Format, sign: bool, e: i32, m: u128, ctx: &mut FpCont
         };
     }
     let field = match fmt {
-        Format::X87 => sig,
+        Format::X87 => sig << padding,
         _ => sig & low_mask(fmt.frac_bits()),
     };
     pack(fmt, sign, biased as u128, field)
@@ -621,6 +651,7 @@ pub fn binop_with_context(
     b: u128,
     ctx: &mut FpContext,
 ) -> Option<u128> {
+    ctx.rounded_up = false;
     if !matches!(
         op,
         FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div
@@ -688,6 +719,7 @@ pub fn sqrt_with_context(
     a: u128,
     ctx: &mut FpContext,
 ) -> Option<u128> {
+    ctx.rounded_up = false;
     if unsupported_x87(fmt, a) {
         ctx.flags.invalid = true;
         return Some(default_nan(fmt, dn));

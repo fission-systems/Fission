@@ -1,5 +1,5 @@
 use crate::float_ops::{FloatBinOp, FloatUnOp, float_binop_bits, float_unop_bits};
-use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal};
+use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal, is_x87_normal_or_zero};
 use crate::pcode::state::MachineState;
 use crate::softfloat::{self, Format};
 use anyhow::Result;
@@ -1352,6 +1352,12 @@ impl<'a> Evaluator<'a> {
         let result = if let Some(env) = self.fp_environment {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
+            if env.registers == FpRegisters::X87Arithmetic {
+                anyhow::ensure!(
+                    is_x87_normal_or_zero(a) && is_x87_normal_or_zero(b),
+                    "x87 arithmetic of a non-normal operand not implemented"
+                );
+            }
             let bits = softfloat::binop_with_context(
                 fop,
                 fmt,
@@ -1361,10 +1367,15 @@ impl<'a> Evaluator<'a> {
                 b,
                 &mut ctx,
             );
-            self.fp_status = Some(env.finish(
-                ctx.flags,
-                is_subnormal(out.size, a) || is_subnormal(out.size, b),
-            )?);
+            if env.registers == FpRegisters::X87Arithmetic {
+                let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported x87 arithmetic"))?;
+                self.fp_status = Some(x87_arithmetic_status(env, &ctx, result)?);
+            } else {
+                self.fp_status = Some(env.finish(
+                    ctx.flags,
+                    is_subnormal(out.size, a) || is_subnormal(out.size, b),
+                )?);
+            }
             bits
         } else {
             float_binop_bits(
@@ -1419,6 +1430,12 @@ impl<'a> Evaluator<'a> {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
             let in_size = op.inputs[0].size;
+            if env.registers == FpRegisters::X87Arithmetic {
+                anyhow::ensure!(
+                    is_x87_normal_or_zero(a),
+                    "x87 arithmetic of a non-normal operand not implemented"
+                );
+            }
             let bits = match fop {
                 FloatUnOp::Sqrt => softfloat::sqrt_with_context(fmt, self.default_nan, a, &mut ctx),
                 FloatUnOp::Float2Float => {
@@ -1435,13 +1452,8 @@ impl<'a> Evaluator<'a> {
             if env.registers == FpRegisters::X87Store {
                 // The canonical normal/zero store case has no stack fault,
                 // special encoding or denormal-input exception to model.
-                let exponent = (a >> 64) & 0x7fff;
-                let significand = a as u64;
                 anyhow::ensure!(
-                    (exponent == 0 && significand == 0)
-                        || (exponent != 0
-                            && exponent != 0x7fff
-                            && significand & (1 << 63) != 0),
+                    is_x87_normal_or_zero(a),
                     "x87 narrowing store of a non-normal operand not implemented"
                 );
                 let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported ext80 encoding"))?;
@@ -1460,6 +1472,10 @@ impl<'a> Evaluator<'a> {
                 self.fp_status = Some(
                     env.finish(ctx.flags, false)? | (u64::from(rounded_up) << 9),
                 );
+                Some(result)
+            } else if env.registers == FpRegisters::X87Arithmetic {
+                let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported x87 arithmetic"))?;
+                self.fp_status = Some(x87_arithmetic_status(env, &ctx, result)?);
                 Some(result)
             } else {
                 // A signed integer bit pattern is not a floating-point denormal.
@@ -1838,4 +1854,22 @@ fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
         v |= (b as u64) << (i * 8);
     }
     v
+}
+
+/// The current x87 arithmetic contract admits only normal/zero operands
+/// and results. Non-IEEE exceptions and stack faults are not synthesized.
+fn x87_arithmetic_status(
+    env: FpEnvironment,
+    ctx: &softfloat::FpContext,
+    result: u128,
+) -> Result<u64> {
+    anyhow::ensure!(
+        is_x87_normal_or_zero(result)
+            && !ctx.flags.invalid
+            && !ctx.flags.divide_by_zero
+            && !ctx.flags.overflow
+            && !ctx.flags.underflow,
+        "x87 exceptional arithmetic result not implemented"
+    );
+    Ok(env.finish(ctx.flags, false)? | (u64::from(ctx.rounded_up) << 9))
 }
