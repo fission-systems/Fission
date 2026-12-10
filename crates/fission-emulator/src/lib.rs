@@ -10,6 +10,8 @@ mod control_flow;
 pub mod core;
 pub mod float_ops;
 mod fp_environment;
+mod fx_state;
+pub use fx_state::LegacyFpState;
 pub mod interp;
 pub mod loader;
 pub mod metrics;
