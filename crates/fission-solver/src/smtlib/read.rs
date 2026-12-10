@@ -508,8 +508,15 @@ impl Reader {
                 if self.sorts.contains_key(name)
                     || matches!(
                         name,
-                        "Bool" | "RoundingMode" | "BitVec" | "FloatingPoint" | "Array"
-                            | "Float16" | "Float32" | "Float64" | "Float128"
+                        "Bool"
+                            | "RoundingMode"
+                            | "BitVec"
+                            | "FloatingPoint"
+                            | "Array"
+                            | "Float16"
+                            | "Float32"
+                            | "Float64"
+                            | "Float128"
                     )
                 {
                     return error(*at, "duplicate or builtin sort");
