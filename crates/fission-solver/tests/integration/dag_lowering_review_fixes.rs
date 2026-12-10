@@ -3,11 +3,14 @@
 use fission_solver::aig::{AigManager, LoweringBudget};
 use fission_solver::{EvalTermination, SatResult, Solver, SymExpr, UnknownReason};
 
-fn flt(a: &SymExpr, b: &SymExpr) -> SymExpr {
-    SymExpr::FLt(Box::new(a.clone()), Box::new(b.clone()))
+fn opaque_sum(a: &SymExpr, b: &SymExpr) -> SymExpr {
+    SymExpr::new_eq(
+        SymExpr::FAdd(Box::new(a.clone()), Box::new(b.clone())),
+        SymExpr::new_const(0, 32),
+    )
 }
 
-/// `FLt(x, y)` and `FLt(y, x)` are different DAG nodes with the *same*
+/// `FAdd(x, y)` and `FAdd(y, x)` are different DAG nodes with the *same*
 /// unsupported message. The global note list is deduplicated, so the second
 /// node used to be cached with no notes at all; once a query drained the
 /// list, reusing it lowered to free bits with nothing marking them, and a
@@ -16,7 +19,7 @@ fn flt(a: &SymExpr, b: &SymExpr) -> SymExpr {
 fn cached_node_whose_note_was_deduplicated_still_raises_it() {
     let x = SymExpr::new_float_var("x", 32);
     let y = SymExpr::new_float_var("y", 32);
-    let either = SymExpr::Or(Box::new(flt(&x, &y)), Box::new(flt(&y, &x)));
+    let either = SymExpr::Or(Box::new(opaque_sum(&x, &y)), Box::new(opaque_sum(&y, &x)));
 
     let mut solver = Solver::new();
     let report = solver.eval_detailed(&either, 2);
@@ -29,13 +32,13 @@ fn cached_node_whose_note_was_deduplicated_still_raises_it() {
         report.termination
     );
 
-    solver.assert(flt(&y, &x));
+    solver.assert(opaque_sum(&y, &x));
     solver.assert(SymExpr::Eq(Box::new(x.clone()), Box::new(y.clone())));
     let verdict = solver.check_sat().unwrap();
     assert_eq!(
         verdict,
         SatResult::Unknown,
-        "an unencoded float comparison must keep the answer Unknown"
+        "an unencoded float arithmetic must keep the answer Unknown"
     );
     assert!(matches!(
         solver.last_unknown(),
@@ -51,7 +54,7 @@ fn cached_node_note_survives_extra_assumption_drain() {
     let y = SymExpr::new_float_var("y", 32);
     let mut solver = Solver::new();
 
-    let first = [flt(&x, &y), flt(&y, &x)];
+    let first = [opaque_sum(&x, &y), opaque_sum(&y, &x)];
     assert_eq!(
         solver.check_sat_with_oracle(None, &first[..1]).unwrap(),
         SatResult::Unknown
