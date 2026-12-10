@@ -1683,6 +1683,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#smt-lib-compatibility-and-competition-inputs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        SMT-LIB compatibility and competition inputs
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1997,6 +2008,37 @@ most of the search before it starts.</p>
   commands above regenerate it.</li>
 <li>No decompiler output changed, so no FreshBench run applies.</li>
 </ul>
+<h2 id="smt-lib-compatibility-and-competition-inputs">SMT-LIB compatibility and competition inputs<a class="headerlink" href="#smt-lib-compatibility-and-competition-inputs" title="Permanent link">&para;</a></h2>
+<p>The reader now accepts IEEE binary16/32/64/128 FP terms, symbolic rounding
+modes, arithmetic and numeric conversions, Boolean symbols/connectives,
+quoted tokens, bounded let and nullary define-fun, and additional standard
+BV operations (negation, NAND/NOR/XNOR, comparison, sign extension, repeat,
+rotate). FP abstract equality differs from ordered fp.eq: all NaNs compare
+equal under abstract equality and signed zeros are distinct. FP-to-BV
+underspecification retains congruence across equal inputs. x87 raw FP80 is
+not a standard IEEE SMT-LIB format and is not silently interpreted as one.</p>
+<p>For raw symbolic FP arithmetic or exception flags, opt into
+<code>fission_solver::smtlib::circuit_script</code>: standard QF_BV Boolean gate
+constraints preserve the actual AIG semantics without a nonstandard
+fp.to_ieee_bv operator. Native array axioms are not emitted by this exporter.</p>
+<p>Limits: no parameterized function definitions, incremental commands,
+general array equality/extensionality, arbitrary IEEE layouts, fp.fma,
+fp.rem, fp.min/max or fp.roundToIntegral. The SMT-LIB 2.7 BV overflow predicates are also supported. Parser/lowering errors remain
+explicit, not guessed SAT/UNSAT.</p>
+<p>The committed <code>crates/fission-solver/tests/smtlib_compat</code> corpus is synthetic,
+not an official competition dataset. The official SMT-COMP 2025 single-query
+archive is documented at https://zenodo.org/records/16887742. Extract the
+desired logic folders under a common root (e.g. single_query), then run:</p>
+<div class="language-sh highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>cargo<span class="w"> </span>build<span class="w"> </span>--release<span class="w"> </span>-p<span class="w"> </span>fission-solver<span class="w"> </span>--example<span class="w"> </span>solve_smt2
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>python3<span class="w"> </span>scripts/quality/solver_corpus.py<span class="w"> </span>measure<span class="w"> </span>path/to/single_query<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">  </span>--runner<span class="w"> </span>target/release/examples/solve_smt2<span class="w"> </span>--z3<span class="w"> </span><span class="s2">"</span><span class="k">$(</span><span class="nb">command</span><span class="w"> </span>-v<span class="w"> </span>z3<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">  </span>--timeout<span class="w"> </span><span class="m">10</span><span class="w"> </span>--limit-per-workload<span class="w"> </span><span class="m">20</span><span class="w"> </span>--out<span class="w"> </span>results.jsonl
+</span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>python3<span class="w"> </span>scripts/quality/solver_corpus.py<span class="w"> </span>summary<span class="w"> </span>results.jsonl
+</span></code></pre></div>
+<p>The summary includes status match, all failure categories, and SAT witness
+validation against Z3 by asserting complete scalar model values. Different
+valid models are not disagreements. Array models and scripts not amenable
+to the conservative check-sat splice are marked unavailable.</p>
 
 
 
