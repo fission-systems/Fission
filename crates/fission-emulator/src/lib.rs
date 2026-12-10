@@ -10,6 +10,8 @@ mod control_flow;
 pub mod core;
 pub mod float_ops;
 mod fp_environment;
+mod fp_machine_state;
+pub use fp_machine_state::{FpRegisterDifference, X86FpMachineState};
 mod fx_state;
 pub use fx_state::LegacyFpState;
 pub mod interp;
