@@ -256,7 +256,9 @@ fn path_feasibility_keeps_an_undecided_path_out_of_unsat() {
                 "reason names the width: {reason}"
             )
         }
-        other => panic!("a constraint outside the supported width must be undecided, got {other:?}"),
+        other => {
+            panic!("a constraint outside the supported width must be undecided, got {other:?}")
+        }
     }
 
     // A previously unsupported, now supported 128-bit value is feasible.
