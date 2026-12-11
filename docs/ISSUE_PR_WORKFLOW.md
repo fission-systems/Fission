@@ -146,15 +146,22 @@ within the budgets and failure classes below.
   compile check only: no test ran.
 - Comment-only issues: an issue whose body carries the hidden marker
   `<!-- free-task-kind:comment-only -->` is behaviour-neutral by design, so
-  the edit check also requires every added or removed line in a `*.rs` file to
-  be a comment (`//`, `///`, `//!`, or inside `/* */`) or blank. It judges the
-  lines of the staged zero-context diff: a line that has code before a `//`,
-  or sits inside a string, counts as code, and so does any deleted code line.
-  An added comment line that opens a code fence (three or more backticks or
-  tildes) or an indented code block is refused too, because rustdoc would run
-  it as a doctest. `#[doc = ...]` is code, so it is refused.
-  Markdown is not restricted further. The check runs in the model loop and
-  again in the job that opens the PR.
+  the edit check (`scripts/ci/rust_comment_guard.py`) allows only edits to
+  existing `*.rs` files, and judges each file whole, old against new (never
+  hunk by hunk). The lexer fails closed (a BOM, a shebang line or a carriage
+  return is refused too). The code tokens must be identical; inside an
+  attribute or a macro group even the spacing and comments must be, because
+  the macro sees them. Outside those, only rustfmt's re-layout of a brace group
+  may change (a doc comment on `Variant { field: T }` splits it over lines and
+  adds a trailing comma). The doc comments of one item are judged as the one
+  Markdown document rustdoc builds from them (common indentation removed, both
+  halves of a module's docs joined): from the first line that could open or be
+  a code block to the end nothing may change, and only plain prose ending in a
+  blank line may come before it, so no doctest can appear or change. `/** */`
+  docs, a `#[doc]` attribute, an attribute macro, `//!` inside an item body,
+  and a file that an `include!`-family macro reads make the docs unknowable,
+  so those edits are refused. The check runs in the model loop and again in
+  the job that opens the PR.
 - Budgets, shared by model switches and repairs: at most 5 `opencode run`
   calls per task (`MAX_INVOCATIONS_PER_TASK`, counted in the loop's state dir;
   it fails with `BUDGET_EXHAUSTED` when spent, instead of the old worst case of

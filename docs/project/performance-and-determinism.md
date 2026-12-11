@@ -1,0 +1,580 @@
+# Performance and determinism investigations
+
+[Project index](https://github.com/fission-systems/Fission/blob/main/PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
+
+- **Determinism fix landed 2026-07-19** (commits `d57b57e2`, `d1c2c33a`,
+  `d7da0216`): unrelated to the migration itself, but found via the same
+  before/after real-binary diff discipline this migration established.
+  `region_external_exit_nodes` and `current_explicit_merge_binding_expr`
+  each had an unsorted `HashSet`/`HashMap` iteration feeding a `.first()`/
+  `.find_map()` pick — fixed individually, then the whole
+  `fission-pcode::midend` + `fission-midend-structuring` boundary was
+  swapped from std's per-process-random `RandomState` to a fixed-seed
+  hasher (`rustc_hash::FxBuildHasher`) to close the class generally. See
+  commit `d7da0216` for the full diagnostic writeup (deterministic-hasher
+  experiment, ruled-out hypotheses, residual quality caveat for
+  `state_machine_score`).
+- **RegisterNamer per-call reconstruction fixed 2026-07-19** (commit
+  `28cdfdad`): unrelated to the migration, found while investigating dev-loop
+  throughput. `PreviewBuilder::register_namer()` rebuilt a fresh
+  `RegisterNamer` (cloning `options.sla_register_map`, a
+  `HashMap<(u64,u32), String>`) on every call across 46 hot-path call sites
+  in varnode lowering. `options` is immutable for the builder's lifetime, so
+  cached the result in a `OnceCell`. Worst measured case
+  (`bounded_tlv_sum` in `semantic_stress_gcc_O3.exe`, SCC size 31 /
+  irreducible control flow): 63.8s → 3.4s decomp time (~18x), almost
+  entirely from `structuring_duration_ms` (60.0s → 1.9s).
+- **Follow-up opened by the above: `SESE_REGION_PROOF_BUDGET_MS` is
+  wall-clock, not deterministic** (`fission-midend-structuring/src/
+  linear_recovery.rs`, `= 500.0`, checked via `Instant::now()` in
+  `sese_region_proof_budget_exceeded`). The RegisterNamer fix sped up each
+  candidate-region proof attempt enough that more attempts complete inside
+  the same 500ms window, which changes *which* regions get promoted —
+  confirmed via `preview_build_stats` (`promoted_region_count`,
+  `region_proof_candidate_count` differ before/after) and confirmed NOT a
+  reintroduction of hash-order nondeterminism (both before- and after-fix
+  binaries are internally stable across repeat runs; they just disagree
+  with each other). Net effect: decompiled output for functions that brush
+  this budget depends on how fast the structuring pass happens to run on
+  the day — different hardware, machine load, or any future perf change can
+  silently shift output. This is the same category of concern as the
+  hash-iteration determinism fix above, just triggered by wall-clock timing
+  instead of hash seeding.
+- **SESE_REGION_PROOF_BUDGET_MS fixed 2026-07-19** (commit `7460ffea`):
+  replaced with `SESE_REGION_PROOF_BUDGET_CALLS: u64 = 20_000`, a count of
+  `sese_region_proof_budget_exceeded()` calls since the structuring attempt
+  began (`PreviewBuilder::sese_region_proof_calls: Cell<u64>`, reset
+  alongside `structuring_start` in `CollapseDriver::run`). Trait method
+  signature unchanged (`fn sese_region_proof_budget_exceeded(&self) ->
+  bool`), only its implementation — no call-site changes needed at any of
+  the existing check points in `sese_driver.rs`/`linear_recovery.rs`. Added
+  one new trait method, `reset_sese_region_proof_budget()`. Validated:
+  1312/1312 tests, `golden_corpus_check.py` clean on both `release` and
+  `quick-release` builds (160 functions), `state_machine_score` 20/20
+  uniform, release/quick-release byte-identical. One corpus function
+  (`rc4_init`) changed output (all 10 candidate regions now complete
+  instead of an early wall-clock bailout, recovering a `do/while` where a
+  bare `for(;;)` fallback rendered before) — golden snapshot updated.
+  At the time, deliberately left `IfLoweringBudget`'s 10ms-per-instance /
+  5000ms-total checks (`linear_types.rs`) and the inline 5000ms checks in
+  `loops.rs` (`try_lower_while`, `try_lower_multiblock_dowhile`,
+  `lower_loop_body_subgraph`) untouched as a "same category, lower
+  priority" follow-up — see below, this stopped being theoretical within
+  the same day.
+- **IfLoweringBudget / loops.rs wall-clock checks fixed 2026-07-19**
+  (commit `6dad16cc`): the follow-up above turned out to matter in
+  practice almost immediately — `golden_corpus_check.py`'s determinism
+  sub-check caught `bounded_tlv_sum` producing 2 distinct outputs across
+  5 repeat runs, intermittently (stable across 40 back-to-back runs in
+  isolation, but flipped once right after a heavy 160-function corpus
+  sweep — a load-dependent heisenbug, not a hash-iteration one).
+  Replaced with `STRUCTURING_TOTAL_WORK_BUDGET: u64 = 200_000`, a count
+  of checkpoint calls since `CollapseDriver::run` began, shared via
+  `Rc<Cell<u64>>` (`StructuringHost::structuring_total_work_counter()`
+  — plain `Cell<u64>` doesn't work here since `IfLoweringBudget::
+  checkpoint()` has no `&host` reference and needs its own live handle
+  onto the same counter `loops.rs`'s direct checks touch). The per-
+  instance 10ms wall-clock check is removed outright, not replaced —
+  it was already OR'd with a deterministic `subcalls >
+  CONDITION_RECOVERY_SUBCALL_LIMIT` check, but the OR meant whichever
+  fired first (timing-dependent or deterministic) decided the actual
+  trip point; now `subcalls` alone decides it. Validated: 1357/1357
+  tests, 3x back-to-back `golden_corpus_check.py` runs (160 functions +
+  8-repeat determinism checks each) all clean on release and
+  quick-release, 40/40 uniform on `bounded_tlv_sum` specifically, 6-
+  function hand-curated set untouched, release/quick-release byte-
+  identical. All three `structuring_start`-adjacent wall-clock budgets
+  flagged during the RegisterNamer perf investigation are now
+  deterministic.
+- **`--all` batch decompile ignored `--timeout-ms` entirely, fixed
+  2026-07-19** (commit `0808b8a3`): found while sweeping the corpus for
+  perf outliers — `decomp --all --limit 40 --timeout-ms 3000` on
+  `semantic_stress_clang_O0.exe` hung 70+ minutes on one function
+  (`state_machine_score`). `run_worker_fanout_fanin` (the `--all` worker
+  pool, used whenever more than one function is selected) called
+  `render_one_function_inner` directly with no timeout wrapper; the only
+  existing enforcement (`render_one_function_on_large_stack`'s
+  `recv_timeout`) was used solely by the single-function (`--addr`) path.
+  A stuck function permanently occupied a worker-pool slot — fatal when
+  `resolve_worker_count` returns 1 (common for small function counts),
+  since the sole worker never reaches the rest of the queue. Fixed by
+  routing batch tasks through `render_one_function_on_large_stack` too.
+  **Not a real fix for the underlying hang** — Rust has no thread-abort
+  primitive, so the stuck function's own thread is still abandoned
+  running in the background for the process's lifetime; this only stops
+  it from blocking the *queue*. The deeper issue: `timeout_ms` is
+  threaded through five call layers (`render_one_function_inner` →
+  `render_with_rust_sleigh` → `select_nir_output_from_prebuilt_pcode_
+  with_facts` → `select_nir_output_from_pcode_with_facts` →
+  `render_selection_from_pcode` → `render_nir_from_pcode_with_decomp_
+  context`) only to land on a parameter literally named `_timeout_ms`
+  in `rendering/render.rs` — explicitly unused. There is currently no
+  cooperative-cancellation checkpoint anywhere in the structuring/
+  rendering pipeline that consults the user's requested timeout; at the
+  time this was written the `IfLoweringBudget`/`loops.rs` checks were
+  still fixed wall-clock constants (10ms/5000ms) unrelated to
+  `--timeout-ms` — since converted to `STRUCTURING_TOTAL_WORK_BUDGET`
+  (see above), but still not wired to the user's requested budget, just
+  a fixed internal ceiling. Real fix would be wiring a shared deadline/
+  cancellation token through those existing checkpoints — tracked as
+  further follow-up, out of scope for this pass.
+- **ELF-format nondeterminism found and FIXED 2026-07-19** (found while
+  validating the `discover_all_entry_specs()` caching perf fix, commit
+  `57a1ce3e`; root-caused and fixed in commit `80c3c550`).
+
+  **Repro**: `control_flow_gcc-elf_x64_O0`'s `main` (`0x401269`) and
+  `control_flow_gcc-aarch64_O0`'s `__dcigettext` (`0x401dd0`) flipped
+  between distinct outputs across repeated runs (~50/50 for x64, 3+
+  variants for aarch64). PE binaries were unaffected — this was never
+  about x86 vs aarch64, it was ELF vs PE, and even that turned out to
+  be a corpus-sampling artifact (see root cause).
+
+  **Root cause**: `fission-midend-normalize/src/recovery/
+  variable_merge.rs::collect_direct_copies` returned
+  `std::collections::HashSet<(String, String)>` — fully-qualified,
+  bypassing this crate's `FxBuildHasher` type alias entirely. The
+  earlier crate sweep (commit `6fadc75e`) only converted `use
+  std::collections::HashMap;`-style *imports*; it never caught explicit
+  `std::collections::HashSet`/`HashMap` qualification, which turned out
+  to be scattered across 13 files. `transitive_copy_aliases()` iterates
+  that set to drive a union-find merge (`for (a, b) in eligible_copies`),
+  and `name_priority()` returns the same tier (`1`) for *every*
+  uVar/iVar/xVar/bVar/temp-prefixed name with no secondary tiebreak —
+  so for two same-tier temps that get merged, which one survives as the
+  displayed name depended on the order those pairs were encountered,
+  which depended on std's per-process-random `RandomState` iteration
+  order. Nothing about this is ELF-specific; it just happened that none
+  of the 160 PE golden-corpus functions triggered a same-tier merge tie,
+  while these two ELF test functions did.
+
+  **How it was found**: a new `FISSION_NORM_TRACE=1` diagnostic (env-
+  gated, hooks both `action_pipeline::run_pass_logged` and the legacy
+  free-function driver's `run_pass_logged` in
+  `fission-midend-normalize::pipeline::run`) hashes `(body, locals,
+  params, return_type)` after every normalize pass and logs `pass=...
+  hash=...`. Bisecting a matched good/bad trace pair showed the hash
+  sequence identical for the first 66 passes, diverging exactly at the
+  first `variable_merge` call — pointing straight at the file. (Dead
+  end worth recording: the first version of this hash covered the
+  *whole* `HirFunction` including `callee_observed_max_arity`/
+  `callee_summaries`, which produced a different hash on literally every
+  run regardless of final output equality — some field in that tree has
+  independently-unstable `Debug` output. Narrowing the hash to just the
+  fields that actually determine rendered text fixed the false-positive
+  noise and made the real signal visible.) A separate `FISSION_TEMP_TRACE=1`
+  diagnostic (`fission-pcode/src/midend/builder/mod.rs`, logs every
+  `next_unused_temp_binding_name` call) had already proven temp-name
+  *allocation* itself was byte-identical between good/bad runs, which is
+  what motivated looking downstream at consumption/coalescing instead of
+  allocation. Both trace tools are left in the codebase, env-gated, in
+  case this class of bug resurfaces elsewhere.
+
+  **Ruled out along the way, with evidence** (real dead ends, not the
+  cause): a `rayon::join` race between the concurrent Go/Apple/DWARF/
+  Rust/C++ analyzers in `fission-loader/src/loader/mod.rs` (forced
+  sequential execution as a diagnostic; flakiness unchanged, not a
+  race); DWARF cyclic type-reference resolution order in
+  `fission-loader/src/loader/dwarf/types.rs::collect_type_names` (fixed
+  anyway in commit `30dd7a01` since it's a real latent bug, but fixing
+  it alone didn't change this repro's flakiness); the C++ RTTI analyzer
+  iterating `binary.iat_symbols`/`global_symbols` unsorted (real bug for
+  binaries *with* C++ RTTI symbols, but the repro binaries are pure C
+  with none, so that path returns empty deterministically regardless);
+  `fission-sleigh`'s frontend-selection path (clean `Vec`/`BTreeSet`
+  iteration only).
+
+  **Validated**: 1742/1742 tests, `golden_corpus_check.py` clean (160
+  functions + 10-repeat determinism), 6-function hand-curated set
+  untouched, `state_machine_score` 20/20 uniform, release/quick-release
+  byte-identical. The actual repros: `control_flow_gcc-elf_x64_O0`'s
+  `main` 30/30 uniform (was ~50/50), `control_flow_gcc-aarch64_O0`'s
+  `__dcigettext` 30/30 uniform (was 3+ distinct outputs across 5 runs).
+- **Perf sweep round 3, 2026-07-19/20** (corpus-wide `--all` batch sweep
+  across all 76 dev-corpus binaries, using `sample` on aarch64/x64 to
+  profile the worst outliers each round):
+  1. **`RuntimeFrontendArtifacts` deep-cloned under an exclusive `Mutex`
+     on every cache access** (commit `db04f32e`) — the single biggest
+     win of this round. `control_flow_gcc-aarch64_O0/O2` dominated the
+     sweep (16 of the top 25 slowest functions, every one from those two
+     binaries); `sample` on the actual `--all` batch (not a lone
+     single-function run, which didn't reproduce it) showed 35% of one
+     worker's time in `_pthread_mutex_firstfit_lock_wait` inside
+     `RuntimeSleighFrontend::from_entry`, plus heavy time cloning the
+     whole compiled SLEIGH constructor/subtable/pattern-node graph.
+     Wrapped `RuntimeFrontendArtifacts.compiled`/`RuntimeSleighFrontend.
+     compiled` in `Arc<CompiledFrontend>` so a cache hit is a refcount
+     bump instead of a deep clone. Corpus-wide effect: mean decomp_sec
+     0.60s → 0.18s, median 0.45s → 0.06s (all 2990 functions in the
+     dev corpus). Almost every aarch64 function dropped from 2-6s to
+     0.6-0.7s.
+  2. **`RegisterNamer::hw_name_at`'s SLA-map fallback did a full linear
+     scan on every call** (commit `d8acaee5`) — found profiling
+     `accumulate_pairs` (8.3s for 628 bytes, disproportionate vs peers).
+     Added `sla_map_by_offset: HashMap<u64, Vec<(u32, String)>>`, built
+     once alongside `sla_map`, so the "any size ≥ prefer_size at this
+     offset" fallback is an O(1) lookup + small scan instead of O(map
+     size). 8.3s → 6.1s, output byte-identical. Remaining cost there is
+     genuine SESE-region-search recursion depth (irreducible control
+     flow) — a harder, separate problem, not addressed.
+  3. Two outliers left unaddressed as of this round, both look like
+     genuine per-function cost rather than a bug: `_nl_load_domain`
+     (`control_flow_gcc-aarch64_*`, ~10.4s, but it's a real 5332-byte
+     function — profiled and the cost is spread across many legitimate
+     call sites, no single dominant site) and `bounded_tlv_sum`
+     (`semantic_stress_gcc_O3.exe`, down to ~3.2s from the original
+     63.8s bug fixed earlier this session).
+- **Perf sweep round 4, 2026-07-20** (re-profiled `_nl_load_domain`,
+  round 3's #1 remaining outlier, since it's a large-but-real function
+  worth one more pass before writing it off as "just big"):
+  `prove_loop_carried_register_update` (`fission-pcode/src/midend/
+  builder/materialize/loop_carried/shape.rs`) and its two BFS-based
+  helpers (`loop_entry_value_reaches_definition`,
+  `definition_reaches_loop_backedge`) did a fresh `VecDeque` walk of
+  the *entire containing loop body* on every call, uncached — same
+  "input is fixed for the builder's lifetime, but nothing memoizes it"
+  shape as the RegisterNamer/hw_name_at fixes. Added
+  `loop_carried_proof_cache` (commit `bd4a9df2`), keyed by `(block_idx,
+  op_idx, VarnodeKey)`, matching the existing `lookup_site_cache`/
+  `peel_cache` pattern already on `PreviewBuilder`. Confirmed safe to
+  cache for the whole builder lifetime: `loop_bodies` is set once at
+  construction and `StructuringHost::set_loop_bodies` (the only thing
+  that could mutate it later) has zero call sites anywhere in the tree.
+  `_nl_load_domain`: 10.4s → 8.0s, output byte-identical. Modest
+  (~23%) compared to earlier wins in this thread — the remaining cost
+  for this specific function is spread across genuine lowering/
+  structuring work proportional to its size (5332 bytes, the largest
+  function in the dev corpus by a wide margin), not a single
+  remaining dominant site. `accumulate_pairs` and `bounded_tlv_sum`
+  still show deep `sese_structure_region` recursion in profiles, but
+  that recursion is a proper post-order tree walk over `build_sese_tree`
+  output (not obviously re-visiting the same region twice) — the cost
+  looks like genuine irreducible-control-flow search depth rather than
+  a caching gap. Not pursued further this round; if picked back up,
+  start by measuring whether `build_sese_region_body`'s own internal
+  work (not the tree recursion around it) is where time actually goes
+  for these two functions specifically.
+- **Perf sweep round 5, 2026-07-20** (user asked explicitly to go beyond
+  one-off caching fixes into deeper algorithmic/architectural bottleneck
+  analysis; started with a fresh `sample` profile of `accumulate_pairs`
+  now that round 3/4's fixes are in):
+  1. **`RegisterNamer::hw_name_at` was *still* ~96% of sampled time**
+     even after today's earlier `sla_map_by_offset` fix (commit
+     `d8acaee5`) — but now hitting a *different* fallback path
+     (`register_model.rs:425`, `self.model.and_then(|m|
+     m.name_for(...))`) that delegates to `RegisterModel::name_for`,
+     which had the exact same `by_offset.iter().find(|((off,sz),_)|
+     *off==offset && *sz>=size)` O(map size) linear-scan bug — just one
+     call frame deeper than the site fixed earlier today, so it wasn't
+     touched by that fix.
+  2. **Root cause of why the earlier fix didn't already cover this
+     class of bug: the whole `fission-pcode::midend::cspec` submodule
+     (`register_model.rs`, `pspec.rs`, `loader.rs`, `ldefs.rs`,
+     `apply.rs`, `mod.rs`) was never brought under the crate's
+     `FxBuildHasher` alias.** Visible in the profile as `RandomState::
+     hash_one` frames. None of these files had a bare `use
+     std::collections::HashMap;` line (the pattern every earlier sweep
+     grepped for) — they imported through a `crate::midend::HashMap`
+     re-export path that, on inspection, several of these files simply
+     didn't use. A previously-undiscovered gap with both determinism
+     and performance implications, same shape as the
+     `fission-midend-normalize` gap found and fixed in "ELF-format
+     nondeterminism found and FIXED 2026-07-19" above (commit
+     `6fadc75e`) but never swept for in this submodule specifically.
+  3. Fixed both together (commit `39169de6`): switched all 6 files'
+     imports to `crate::midend::HashMap`/`HashSet`; kept
+     `std::collections::HashMap` explicit only at the genuine
+     cross-crate boundary — `NirRenderOptions.sla_register_map`/
+     `pspec_hidden_registers` (`fission-midend-core`, not
+     FxBuildHasher-aliased) — converting with `.into_iter().collect()`
+     at the 4 read/write sites that cross it
+     (`RegisterNamer::from_options`, `apply_register_model_for_language`,
+     `render_finish.rs`'s two call sites). Added `RegisterModel.
+     by_offset_grouped: HashMap<u64, Vec<(u32, String)>>`, built once in
+     `build_from_parsed` via the existing `group_sla_map_by_offset`
+     helper (same helper already used for `RegisterNamer.
+     sla_map_by_offset`), turning `name_for`'s fallback into O(1) +
+     small scan. `RegisterModel` is `Arc`-cached per language
+     (`register_model_for_language`), so this amortizes across every
+     builder sharing the cached model, not just one function.
+  4. **Result: `accumulate_pairs` 6.06s → 1.05s (~5.8x)**, byte-identical
+     output (verified against pre-fix release build and against
+     `quick-release`). This is on top of round 3's earlier `d8acaee5`
+     fix (which had already taken it from 8.3s down, per round 3's own
+     note above — the two fixes address sibling fallback paths in the
+     same lookup chain, not the same line).
+  5. Lesson for future sweeps: grepping for bare `use std::collections::
+     HashMap;` is not sufficient to find every un-aliased submodule —
+     also worth spot-checking `RandomState`/`hash_one` frames in `sample`
+     profiles even after a submodule's imports "look" like they go
+     through the crate alias, since a re-export path existing doesn't
+     mean every file in the submodule actually uses it.
+  Validated: `cargo check --workspace` clean, 1962/1969 nextest passing
+  (7 failures are pre-existing `fission-emulator` `diag_*`/
+  `profile_static_crt_*`/`srd_semantic_replay` tests that fail
+  identically on unmodified `main`, confirmed via `git stash` — an
+  unrelated environment issue, not caused by this change),
+  `golden_corpus_check.py` clean (160 functions + determinism),
+  6-function hand-curated regression set byte-identical, `state_machine_
+  score` 20/20 uniform, release/quick-release byte-identical.
+- **Perf sweep round 6, 2026-07-20** (continuing the same "go deeper,
+  not just cache the last hot function" mandate — profiled
+  `bounded_tlv_sum`, round 4's other flagged-but-unexplained outlier,
+  now that `accumulate_pairs`'s dominant cost is fixed):
+  1. `sample` on `bounded_tlv_sum` (1526 bytes, `semantic_stress_gcc_O3.exe
+     @ 0x140001560`) after round 5's fix showed no single 90%+ hotspot
+     anymore — cost spread across `lower_expr`/`lower_varnode_inner`,
+     `RootReachabilityProof::build`/`DefinitionDependencyMap::
+     address_nodes_reaching_roots`, `linear_exit_from`, and several
+     other structuring/normalize call sites. Investigated the
+     `RootReachabilityProof` frames since "proof-of-reachability" style
+     helpers were exactly the shape of bug found twice already this
+     session (recompute something that's actually invariant for the
+     whole call).
+  2. **Found: `DefinitionDependencyMap::address_contributors` walks
+     every statement in the function looking for pointer
+     dereferences/indexes/field accesses, and for each one called
+     `address_nodes_reaching_roots(name, pointer_roots)`, which
+     rebuilt a fresh reverse-dependency graph (`RootReachabilityProof::
+     build`, O(V+E) over the whole function's address-dependency graph)
+     from scratch on every single call.** `pointer_roots` (and the
+     dependency graph itself) never change across the whole
+     `address_contributors` walk, so this was O(D·(V+E)) instead of
+     O(V+E) where D = number of pointer-touching sites in the function
+     — the same "recompute per-query instead of once per fixed input"
+     shape as the `RegisterNamer`/`RegisterModel`/`loop_carried_proof`
+     fixes, just in a different analysis (`fission-midend-normalize`'s
+     def-use/address-provenance pass, not `fission-pcode`'s builder).
+  3. Fixed (commit `c33b6270`): build `RootReachabilityProof` once in
+     `address_contributors`, thread `&RootReachabilityProof` through
+     `collect_address_contributors_stmts`/`_lvalue`/`_expr`/
+     `record_address_contributors` instead of rebuilding it inside
+     `DefinitionDependencyMap::address_nodes_reaching_roots` on every
+     leaf call. `bounded_tlv_sum`: 3.13s → 1.15s (~2.7x), byte-identical
+     output.
+  4. Note: this is a distinct fix from round 5's `RegisterModel`
+     change — different crate, different analysis, sibling bug shape.
+     `accumulate_pairs` also improved slightly (1.05s → 0.99s) since
+     it has some pointer traffic too, but its dominant cost was already
+     resolved in round 5.
+  Validated: same as round 5's checklist (workspace check, 1962/1969
+  nextest with the same 7 pre-existing unrelated failures,
+  `golden_corpus_check.py`, 6-function regression, `state_machine_score`
+  20/20, release/quick-release byte-identical).
+- **Perf sweep round 7, 2026-07-20** (user asked directly whether SLEIGH
+  decoding itself is a bottleneck — answered by profiling a `--all`
+  batch run and filtering `sample` output to just the actually-busy
+  per-function decode threads, excluding idle rayon-pool noise per the
+  established caveat above):
+  1. **Answer: no, not really** — direct `fission_sleigh` self-time
+     (`CompiledParserWalker::walk` + `walk_decision_tree` +
+     `bind_instruction_with_inst_next` + `select_constructors`) totaled
+     ~11% of busy-thread self-time on `advanced_patterns_gcc_O2.exe`
+     (73 functions). Proportional to instruction count decoded, not a
+     caching gap. Two adjacent, unrelated findings turned out to be
+     much bigger:
+  2. **`getenv`/`std::env::var_os` cluster was ~7.8% of self-time**
+     (commit `a4714641`). `terminal_reselect_trace_enabled()`
+     (`fission-sleigh/src/runtime/diagnostics.rs`) and an inline
+     `FISSION_TRACE_TERMINAL_VERIFY` check in `decision.rs`'s Terminal
+     probe handler ran on *every successfully decoded instruction*;
+     `FISSION_BUILD_DEBUG` checks in `template.rs`/`template_eval.rs`
+     ran on every matched constructor's p-code template evaluation.
+     None were cached — same "recompute per-call instead of once"
+     shape as every fix this round, just manifesting as a syscall
+     instead of a data-structure rebuild. Cached all three behind
+     `OnceLock<bool>`.
+  3. **`--all` batch rebuilt `FactStore` (FID signature matching + name
+     facts + sidecar-patch parsing across the *entire binary*) once per
+     function instead of once per binary** (commit `27552293`) — the
+     single biggest win of this round. `decompile_with_rust_sleigh`'s
+     convenience wrapper calls `FactStore::from_binary` internally, and
+     every `--all`-path call site used that wrapper instead of the
+     already-existing `decompile_with_rust_sleigh_with_facts`, which
+     takes a pre-built `&FactStore`. A batch of N functions did N
+     redundant whole-binary analyses. Threaded a single
+     `facts: Arc<FactStore>`, built once in `run_with_functions`,
+     through `render_one_function_on_large_stack` /
+     `run_worker_fanout_fanin` down to `render_with_rust_sleigh`, which
+     now calls the `_with_facts` entry point directly. Covers both the
+     worker-fanout `--all` path and the sequential/single-function path.
+  4. Also noted but not fixed this round: `thread_start` was ~9.3% of
+     self-time — `--all` spawns one OS thread per function (with a
+     32MB-by-default stack) rather than reusing a pool of
+     large-stack threads. Real architectural cost, bigger change
+     (thread-pool reuse instead of spawn-per-task), left for a future
+     round. Also noted: `fidbf`/signature-database parsing frames
+     (`parse_raw_fidbf_database`/`collect_records`/`decode_record`,
+     ~4.7% combined) are now amortized for free by the `FactStore`
+     fix above (parsed once per binary instead of once per function),
+     so no separate fix was needed there.
+  5. **Result**: `advanced_patterns_gcc_O2.exe` (73 functions), `--all
+     --json`: user CPU 6.4s → 3.5s (~45%), wall time 1.3–2.0s → 0.82s.
+     Verified byte-identical decompiled output for all 73 functions,
+     and byte-identical code content across 10 repeat `--all` runs
+     (only benchmark timing fields legitimately vary run to run).
+  Validated: same checklist as round 6 (workspace check, 1962/1969
+  nextest with the same 7 pre-existing unrelated failures,
+  `golden_corpus_check.py`, 6-function regression, `state_machine_score`
+  20/20, release/quick-release byte-identical, plus the 10-run `--all`
+  code-content determinism check above).
+- **Perf sweep round 8, 2026-07-20 — negative-ish result, recorded for
+  the methodology lesson** (user asked to pursue round 7's flagged-but-
+  unfixed `thread_start` finding: `--all` spawns one large-stack OS
+  thread per function via `render_one_function_on_large_stack`, even
+  though `run_worker_fanout_fanin`'s persistent worker threads already
+  carry `stack_size_bytes` of stack themselves):
+  1. Fixed (commit `2d6f0d09`): inside `run_worker_fanout_fanin`'s
+     worker loop specifically (not the sequential/single-function path
+     in `mod.rs`, which runs on the process's default-stack main thread
+     and genuinely needs the spawn for stack headroom), skip the
+     watchdog-thread spawn when no `--timeout-ms` is configured (the
+     CLI default) and call `render_one_function_inner` directly.
+     Behavior-preserving: with no timeout, a hang blocks the worker
+     either way, spawned-and-joined or not — confirmed by re-reading
+     `render_one_function_on_large_stack`'s existing untimed branch,
+     which already just does a blocking `handle.join()` with no timeout
+     wrapper, so there was no actual hang-protection being removed.
+  2. **Measured impact: none, within noise.** A controlled A/B with
+     `FISSION_RUST_DECOMP_WORKERS=1` (isolating exactly the
+     spawn-per-task cost against `advanced_patterns_gcc_O2.exe`'s 73
+     functions, everything else held constant) showed no measurable
+     `user`-CPU or wall-clock difference before vs after — contradicting
+     round 7's `sample`-based estimate of ~9.3% self-time. Likely
+     explanation: macOS thread creation with a lazily-committed
+     (not eagerly zeroed) 32MB stack is apparently cheap in actual CPU
+     terms; `sample`'s 1ms-interval wall-clock sampling can still
+     attribute real leaf-sample weight to a brief per-thread scheduling
+     window (thread exists, hasn't reached user code yet) without that
+     time corresponding to sustained CPU work — so many short-lived
+     threads passing through that window inflates the self-time
+     percentage without inflating measured `user`/`real` time.
+  3. **Kept the change anyway**: it removes genuinely dead work (an
+     unconditional spawn+join that buys nothing when untimed) with zero
+     measured downside and zero correctness risk, but the expected win
+     did not materialize on this benchmark/platform.
+  4. **Methodology lesson for future rounds**: a `sample`-derived
+     self-time percentage is a hypothesis, not a measurement — always
+     close the loop with a controlled before/after timing comparison
+     (ideally isolating the one variable, as the `WORKERS=1` A/B did
+     here) before trusting the profile's implied win. Rounds 5–7's
+     fixes all had this confirmation step and their measured wins
+     matched expectations; round 8 is the first case this session where
+     the confirmation step caught a profile-based hypothesis that
+     didn't hold up, which is exactly why the step exists.
+  Validated: same checklist as round 7 (workspace check, 1962/1969
+  nextest with the same 7 pre-existing unrelated failures,
+  `golden_corpus_check.py`, 6-function regression, 10-run `--all`
+  code-content determinism, `state_machine_score` 20/20,
+  release/quick-release byte-identical).
+- **Perf sweep round 9, 2026-07-20** (systematic follow-up to round 7's
+  sleigh-only getenv fix — swept `fission-pcode`, `fission-midend-
+  normalize`, `fission-midend-structuring` for the same uncached
+  `std::env::var(_os)` pattern on hot per-block/per-op paths):
+  1. Cached ~19 diagnostic/feature-flag checks behind `OnceLock<bool>`
+     (commit `5c7ce180`), mirroring the existing `temp_name_trace_
+     enabled`/`fission-sleigh::diagnostics` precedent. Notable:
+     `preview_builder_diag_enabled` (~17 call sites in `control/
+     terminator.rs` alone) and `structuring_diag_enabled` (~20 call
+     sites across the structuring subsystem) were raw syscalls checked
+     from many places.
+  2. **Left `FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION`
+     uncached** (`fission-midend-normalize/src/analysis/defuse.rs`):
+     its own unit tests toggle this exact env var at runtime via
+     `set_var`/`remove_var` (`WideDeadRerunAdmissionEnvGuard`) to
+     exercise both code paths in the same test binary process — a
+     `OnceLock` would freeze on whichever value the first caller
+     observed, permanently breaking the second path. Audited every
+     other cached flag name across the whole workspace for the same
+     `set_var`-in-tests hazard; none found. **This is a real hazard for
+     any future env-var-caching sweep — grep for `set_var` on the exact
+     flag name before caching it, every time.**
+  3. **Caught and fixed a self-inflicted bug before landing**: an
+     earlier mechanical find-and-replace script (converting raw
+     `std::env::var_os` calls to the new cached helper calls) ran over
+     `debug.rs` and accidentally rewrote its OWN just-written helper
+     definitions, turning `preview_debug_enabled`/`preview_debug_
+     regdump_enabled`'s `OnceLock` initializer closures into calls to
+     *themselves* — reentrant `OnceLock` access on the same thread,
+     which per Rust's docs is unspecified behavior allowed to deadlock
+     (observed) or panic. Root-caused via a full `lldb` thread
+     backtrace (`sample`'s tree view was too ambiguous to distinguish
+     real recursion from `Once::call`'s own internal retry-loop
+     framing — needed `lldb -p <pid> -o "thread backtrace all"` to see
+     the test thread genuinely parked inside its own `Once::call`,
+     waiting on itself). ~24 `fission-pcode` tests were hanging at the
+     nextest slow-test timeout (120s each) before this fix; all pass
+     cleanly (~0.2s each) afterward. **Lesson: a mechanical replace
+     script touching a file it also just wrote to needs the same
+     scrutiny as one touching pre-existing code** — "I just wrote this,
+     it's fine" is exactly the assumption that let this slip through.
+  4. Perf impact of this sweep alone is **inconclusive** on the
+     `advanced_patterns_gcc_O2.exe --all` benchmark (user CPU stayed in
+     the ~3.4–3.9s range, same ballpark as round 8's already-landed
+     fixes) — recorded honestly per round 8's methodology lesson,
+     rather than claimed as a clear win. The correctness value (closing
+     a real "uncached invariant check on a hot path" bug class, and
+     catching a genuine deadlock before it shipped) is the primary
+     justification for landing this, not a measured speedup.
+  Validated: `cargo check --workspace` clean, 1962/1969 nextest passing
+  (same 7 pre-existing unrelated failures; all previously-hanging
+  `fission-pcode` tests now pass in ~21s total for the full run),
+  `golden_corpus_check.py` clean, 6-function hand-curated regression
+  byte-identical, `state_machine_score` 20/20 uniform,
+  release/quick-release byte-identical, `bounded_tlv_sum`/
+  `accumulate_pairs` output unchanged from round 7's baseline.
+- **Perf sweep round 10, 2026-07-20** (revisited `_nl_load_domain`,
+  round 4's flagged-but-unresolved outlier — the largest function in
+  the dev corpus, 5332 bytes, `control_flow_gcc-aarch64_O2 @
+  0x402600` — per explicit user direction to go back to it now that 5
+  rounds of fixes have landed on shared code paths since):
+  1. **Cumulative effect check first**: before any new fix, `_nl_load_
+     domain` was already down to ~4.5s from round 4's 8.0s, purely
+     from rounds 5–9's fixes landing on code this function happens to
+     exercise (RegisterModel/RegisterNamer, RootReachabilityProof,
+     getenv caching). Worth noting for future "revisit an old outlier"
+     work: check the cumulative baseline before assuming nothing
+     changed.
+  2. Fresh `sample` profile showed `live_call_result_binding_from_
+     predecessors_for_return_register` (a recursive predecessor-graph
+     walk checking whether the return register still holds a live call
+     result) at ~10–15% combined self-time. It cloned its `visited:
+     HashSet` once per predecessor edge before recursing — sibling
+     branches sharing an ancestor block (a diamond in the predecessor
+     graph, common with reconverging if/else) each re-explored that
+     shared ancestor's whole subtree independently, worst-case
+     exponential in diamond-heavy CFGs.
+  3. Fixed (commit `4bc9c62d`): replaced the cloned `visited` set with
+     a `HashMap<usize, Option<(...)>>` memo threaded by `&mut` through
+     the whole walk — a block's result is computed once and reused by
+     every branch that reaches it; a block still holding the
+     in-progress `None` placeholder when revisited means a genuine
+     back-edge cycle, preserving the original early-return-on-revisit
+     semantics. Deliberately scoped to one call of `live_call_result_
+     binding_for_return_register` (not cached on the builder across
+     calls): `self.call_result_bindings` grows as lowering proceeds, so
+     a longer-lived cache could return a stale answer from before a
+     predecessor block was lowered — the same mutation-safety class of
+     hazard round 9 found for `set_var`-toggled env flags, just for a
+     mutable `HashMap` field instead.
+  4. **Measured impact on this specific function: negligible** (~4.5s
+     before and after, confirmed via a `git stash`-based A/B).
+     `_nl_load_domain`'s own predecessor graph apparently isn't
+     diamond-heavy enough to trigger the redundant-re-exploration this
+     fixes — its self-time in that call chain is proportional work
+     (many distinct top-level calls across the function, not redundant
+     work within one). Kept the fix anyway: it's strictly safer (a real
+     exponential-blowup pattern removed, for whichever future function
+     does have a diamond-heavy predecessor graph) with zero measured
+     downside.
+  5. This continues round 8's pattern: not every profile-suggested fix
+     produces a measurable win on the specific function that surfaced
+     it, and that's fine to land anyway when the fix is a strict
+     safety/complexity improvement with no downside — the important
+     thing is measuring honestly rather than assuming the profile
+     percentage translates 1:1 into saved wall-clock time.
+  Validated: `cargo check --workspace` clean, 1962/1969 nextest passing
+  in 19.5s with no hangs (same 7 pre-existing unrelated failures),
+  byte-identical output (release before/after via `git stash`, release
+  vs quick-release), `golden_corpus_check.py` clean, 6-function
+  hand-curated regression byte-identical, `state_machine_score` 20/20
+  uniform, `_nl_load_domain` itself 20/20 deterministic.
