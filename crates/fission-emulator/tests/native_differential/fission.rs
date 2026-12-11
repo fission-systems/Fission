@@ -337,6 +337,8 @@ pub fn control_flow_skip(
             PcodeOpcode::CallOther => {
                 let name = fission.userop_name(op);
                 if !fission_emulator::arch::vector::is_wide_userop(op)
+                    && !(name.starts_with("NEON_")
+                        && fission_emulator::arch::vector::is_known_vector_userop(&name))
                     && !ORDERING_USEROPS.contains(&name.as_str())
                 {
                     return Some(format!("userop:{name}"));
