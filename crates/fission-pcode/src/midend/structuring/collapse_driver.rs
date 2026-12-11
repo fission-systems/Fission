@@ -2,6 +2,8 @@
 
 use super::driver::collapse::{ACTIVE_COLLAPSE_RULES, CollapseRule};
 use super::*;
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
 
 /// Ghidra-style collapse rule driver: dispatches [`CollapseRule`] reducers on a block index.
 pub(crate) struct CollapseDriver;
@@ -92,10 +94,43 @@ fn parse_preview_error(s: &str) -> MlilPreviewError {
         MlilPreviewError::NotAFunctionOrphanBlock
     } else if s.starts_with("unsupported pcode pattern:") {
         let pat = s.trim_start_matches("unsupported pcode pattern:").trim();
-        MlilPreviewError::UnsupportedPattern(Box::leak(pat.to_string().into_boxed_str()))
+        MlilPreviewError::UnsupportedPattern(intern_pattern(pat))
     } else {
         MlilPreviewError::UnsupportedCfgRegionShape
     }
+}
+
+/// Most distinct pattern texts [`intern_pattern`] keeps for the process.
+const MAX_INTERNED_PATTERNS: usize = 256;
+
+/// The pattern reported once [`MAX_INTERNED_PATTERNS`] texts are kept.
+const PATTERN_NOT_RETAINED: &str = "pattern text not retained";
+
+/// One `&'static` copy of a pattern text parsed back from a pass error.
+///
+/// [`MlilPreviewError::UnsupportedPattern`] holds a `&'static str`, but a pass
+/// error reaches this driver only as its `Display` text, so the pattern has to
+/// be made `'static` again. Leaking a fresh copy per error lost one string for
+/// every function whose structuring failed this way, for instance each
+/// discarded join-web rebuild (LeakSanitizer in `fuzz_decompile_raw`, #2163).
+/// Passes return `&'static str` literals, so the table holds at most that set;
+/// a text past [`MAX_INTERNED_PATTERNS`] (run-time text in a pass message) is
+/// reported as [`PATTERN_NOT_RETAINED`] instead of growing the table.
+fn intern_pattern(pat: &str) -> &'static str {
+    static PATTERNS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let mut patterns = PATTERNS
+        .get_or_init(Mutex::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(&kept) = patterns.get(pat) {
+        return kept;
+    }
+    if patterns.len() >= MAX_INTERNED_PATTERNS {
+        return PATTERN_NOT_RETAINED;
+    }
+    let kept: &'static str = Box::leak(pat.to_owned().into_boxed_str());
+    patterns.insert(kept);
+    kept
 }
 
 #[cfg(test)]
@@ -121,6 +156,25 @@ mod tests {
                 "sequence",
                 "unstructured",
             ]
+        );
+    }
+
+    /// #2163: every failed structuring run that parsed an `unsupported pcode
+    /// pattern` error back leaked a new copy of the pattern text. The same
+    /// text must come back as the same kept string, not a new allocation.
+    #[test]
+    fn a_repeated_pattern_error_reuses_one_kept_string() {
+        let text = "unsupported pcode pattern: join web rebuild discarded";
+        let MlilPreviewError::UnsupportedPattern(first) = parse_preview_error(text) else {
+            panic!("not parsed as an unsupported pattern");
+        };
+        let MlilPreviewError::UnsupportedPattern(second) = parse_preview_error(text) else {
+            panic!("not parsed as an unsupported pattern");
+        };
+        assert_eq!(first, "join web rebuild discarded");
+        assert!(
+            std::ptr::eq(first, second),
+            "a second parse of the same error allocated a new string"
         );
     }
 }

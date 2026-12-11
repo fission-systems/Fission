@@ -1,0 +1,4 @@
+# Input for review-bot-requirements.txt. Regenerate with:
+#   uv pip compile --generate-hashes --universal --python-version 3.12 \
+#     scripts/ci/review-bot-requirements.in -o scripts/ci/review-bot-requirements.txt
+anthropic==2.18.0

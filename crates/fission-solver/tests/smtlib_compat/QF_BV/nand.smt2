@@ -1,0 +1,6 @@
+(set-logic QF_BV)
+(set-info :status unsat)
+(set-info :source "Fission synthetic compatibility regression")
+(declare-const x (_ BitVec 16))
+(assert (not (= (bvnand x x) (bvnot x))))
+(check-sat)

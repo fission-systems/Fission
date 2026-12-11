@@ -385,8 +385,8 @@ fn constructor_shortcuts_never_erase_malformed_or_unsupported_operands() {
     // Unsupported-but-well-formed FP expression must NOT become proof by reflexive folding,
     // and must surface `UnknownReason::Unsupported` (distinct from `InvalidExpression`).
     let fp = SymExpr::FAdd(
-        Box::new(SymExpr::new_float_var("a", 32)),
-        Box::new(SymExpr::new_float_var("b", 32)),
+        Box::new(SymExpr::new_float_var("a", 24)),
+        Box::new(SymExpr::new_float_var("b", 24)),
     );
     let fp_neq = SymExpr::new_neq(fp.clone(), fp);
     assert!(matches!(fp_neq, SymExpr::Neq(_, _)));

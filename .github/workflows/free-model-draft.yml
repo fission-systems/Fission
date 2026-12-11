@@ -16,9 +16,11 @@ name: Free-model draft
 #   small; text-only; no workflow, script or build file; nothing in a
 #   proc-macro crate (cargo check would run it). An issue with the hidden
 #   `free-task-kind:comment-only` marker (the miner's Rust docs tasks) is
-#   stricter: every added or removed line in a .rs file must be a comment or
-#   blank, so the model cannot change logic. The check runs again in the
-#   job that opens the PR.
+#   stricter: only existing .rs files may change, each lexed whole, with
+#   identical code tokens and no doc change that can reach a code block
+#   (rustdoc runs those), so the model cannot change logic or add a doctest
+#   (scripts/ci/rust_comment_guard.py). The check runs again in the job that
+#   opens the PR.
 # - Build-error repair loop (scripts/ci/free_model_draft_loop.sh): when the
 #   edits touch Rust under crates/, the workflow, not the model, runs
 #   `cargo fmt` and `cargo check --locked -p <pkg> --all-targets` on the
@@ -288,6 +290,10 @@ jobs:
           [[ "$STOP_CLASS" =~ ^[A-Z_]+$ ]] || { echo "::error::bad class"; exit 1; }
           [[ "$RETRY_AFTER" =~ ^[0-9]+\ seconds$ ]] || RETRY_AFTER=""
           now="$(date -u +'%Y-%m-%d %H:%M UTC')"
+          # Same values as .github/labels.json (a test checks). Idempotent; adding a label that does not exist fails the step, and then the
+          # scheduler retries the issue on every run.
+          gh label create agent:deferred --repo "$GITHUB_REPOSITORY" --color fef2c0 --force \
+            --description "Free-model draft paused (rate limit or provider down); the scheduler lifts it after 6 hours" >/dev/null
           gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label agent:deferred
           msg="The free-model draft stopped at $now with \`$STOP_CLASS\` ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID))."
           if [ -n "$RETRY_AFTER" ]; then msg="$msg The provider said to retry after $RETRY_AFTER."; fi
@@ -314,7 +320,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ISSUE" =~ ^[0-9]+$ ]] || { echo "::error::issue must be a number"; exit 1; }
-          # `agent:blocked` keeps the scheduler from retrying this issue forever.
+          # `agent:blocked` keeps the scheduler from retrying this issue forever. Create it
+          # first, with the values in .github/labels.json (a test checks; idempotent): adding a label that does not exist fails the step, which is
+          # how one issue was retried on every run from 2026-12-06.
+          gh label create agent:blocked --repo "$GITHUB_REPOSITORY" --color d93f0b --force \
+            --description "Free-model draft failed; not retried by the scheduler until the label is removed" >/dev/null
           gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --add-label agent:blocked
           gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body \
             "The free model produced no acceptable draft ([run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)). It may need a stronger model. Labelled \`agent:blocked\`; remove the label to try again."

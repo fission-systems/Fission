@@ -48,11 +48,12 @@ pub enum DefaultNan {
     /// Sign bit clear: AArch64/ARM `FPDefaultNaN`, PowerPC, RISC-V's
     /// canonical NaN, and MIPS with `NaN2008` (all `0x7FC00000` for binary32).
     ///
-    /// Not modelled: pre-NaN2008 MIPS (MIPS32 before Release 6 by default)
-    /// returns `0x7FBFFFFF`, the quiet bit inverted. The MIPS entries below
-    /// take this variant, so a legacy-NaN MIPS guest gets the wrong default
-    /// NaN until a variant for it exists.
+    /// MIPS entries below still use this until live FCSR mode and ELF
+    /// initialization are integrated.
     Positive,
+    /// Legacy MIPS quiet NaN has its quiet bit clear and all lower payload
+    /// bits set (binary32 0x7fbfffff; binary64 0x7ff7ffffffffffff).
+    LegacyMips,
     /// Not yet checked against the architecture's manual. Some ISAs use
     /// neither pattern above (a legacy-MIPS-style `0x7FBFFFFF`, with the
     /// quiet bit clear, cannot be written as a sign), so a guess could be
@@ -93,11 +94,52 @@ pub enum TruncOverflow {
     /// NaN, an infinity and an out-of-range value alike. x86 `CVTT*2SI` and
     /// x87 `FIST*` (Intel SDM Vol. 2A, Vol. 1 §8.2.2).
     Indefinite,
+    /// Saturate at the destination signed width; NaN maps to zero.
+    /// MIPS FCSR.NAN2008=1, with Invalid Operation disabled.
+    SaturateSigned,
+    /// Every invalid conversion yields the destination signed maximum.
+    /// MIPS FCSR.NAN2008=0, with Invalid Operation disabled.
+    SignedMaximum,
     /// The low bits of the exact truncated integer, modulo 2^width; a NaN and
     /// an infinity are 0. AArch64 `FJCVTZS` (JavaScript `ToInt32`, Arm ARM
     /// `FPToFixedJS`), the one A64 conversion the SLEIGH spec leaves to a raw
     /// `FLOAT_TRUNC`.
     Modulo,
+}
+
+/// MIPS floating-point default-result mode (FCSR.NAN2008, bit 18).
+///
+/// MIPS Architecture for Programmers Vol. I-A / I-B, "Default Result for
+/// IEEE Invalid Operation Exception", and Volume II-A TRUNC.W. These are
+/// the nontrapping result rules, not exception-enable or FCSR flag semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MipsNanMode {
+    Legacy,
+    Nan2008,
+}
+
+impl MipsNanMode {
+    pub fn from_fcsr(fcsr: u32) -> Self {
+        if fcsr & (1 << 18) != 0 {
+            Self::Nan2008
+        } else {
+            Self::Legacy
+        }
+    }
+
+    pub fn default_nan(self) -> DefaultNan {
+        match self {
+            Self::Legacy => DefaultNan::LegacyMips,
+            Self::Nan2008 => DefaultNan::Positive,
+        }
+    }
+
+    pub fn trunc_overflow(self) -> TruncOverflow {
+        match self {
+            Self::Legacy => TruncOverflow::SignedMaximum,
+            Self::Nan2008 => TruncOverflow::SaturateSigned,
+        }
+    }
 }
 
 /// Whether the guest's floating point is the IEEE 754 arithmetic the
@@ -278,6 +320,15 @@ impl ArchInfo {
                 "R14",
             ],
             cc: Box::new(Arm32Cc),
+        }
+    }
+
+    /// Big-endian ARM32 (AAPCS).
+    pub fn arm32be() -> Self {
+        Self {
+            name: "ARM:BE:32:v7",
+            endian: Endianness::Big,
+            ..Self::arm32()
         }
     }
 
@@ -933,7 +984,8 @@ impl ArchInfo {
                 }
             }
             s if s.contains("AARCH64") || s.contains("AArch64") => ArchInfo::aarch64(),
-            s if s.contains("ARM:LE:32") || s.contains("ARM:BE:32") => ArchInfo::arm32(),
+            s if s.contains("ARM:LE:32") => ArchInfo::arm32(),
+            s if s.contains("ARM:BE:32") => ArchInfo::arm32be(),
             s if s.contains("MIPS:BE:32") => ArchInfo::mips32be(),
             s if s.contains("MIPS:LE:32") => ArchInfo::mips32le(),
             s if s.contains("PowerPC:BE:32") => ArchInfo::ppc32(),
@@ -1000,6 +1052,34 @@ impl ArchInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arm32_language_byte_order_selects_the_aapcs_return_pair() {
+        for (id, endian, words) in [
+            (
+                "ARM:LE:32:v7",
+                Endianness::Little,
+                [0x5566_7788_u64, 0x1122_3344],
+            ),
+            ("ARM:BE:32:v7", Endianness::Big, [0x1122_3344, 0x5566_7788]),
+            ("ARM:BE:32:v8", Endianness::Big, [0x1122_3344, 0x5566_7788]),
+        ] {
+            let arch = ArchInfo::from_language_id(id, None).unwrap();
+            assert_eq!(arch.endian, endian, "{id}");
+            assert_eq!(arch.pointer_size, 4);
+            let [low, high] = arch.cc.wide_return_regs(arch.endian).unwrap();
+            let read = |reg| match reg {
+                "r0" => words[0],
+                "r1" => words[1],
+                _ => panic!("unexpected return register {reg}"),
+            };
+            assert_eq!(
+                (read(high) << 32) | read(low),
+                0x1122_3344_5566_7788,
+                "{id}"
+            );
+        }
+    }
 
     /// Each SuperH variant keeps its own language id; SH-2E and SH4AL-DSP
     /// were reported as `sh3`.

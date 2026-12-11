@@ -1,0 +1,6 @@
+(set-logic QF_BV)
+(set-info :status sat)
+(set-info :source "Fission synthetic compatibility regression")
+(declare-const x (_ BitVec 4))
+(assert (= ((_ repeat 4) x) #xaaaa))
+(check-sat)

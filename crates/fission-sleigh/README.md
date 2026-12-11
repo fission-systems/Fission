@@ -62,7 +62,7 @@ crates/fission-sleigh/
 │       │   ├── context.rs
 │       │   ├── decision.rs
 │       │   ├── construct.rs
-│       │   ├── walker.rs
+│       │   ├── compiled_table/walker/
 │       │   ├── template.rs
 │       │   └── emitter.rs
 │       ├── processors/
