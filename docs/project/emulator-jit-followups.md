@@ -1,6 +1,6 @@
 # Historical emulator JIT experiments — follow-up work
 
-[Project index](../../PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
+[Project index](https://github.com/fission-systems/Fission/blob/main/PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
 
 - **Fixed the JIT signed-comparison bug found above, 2026-07-22.** User's
   explicit follow-up: pursue the `clamp @ 0x14000155f` lead flagged as a

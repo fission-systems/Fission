@@ -1,6 +1,6 @@
 # Performance and determinism investigations
 
-[Project index](../../PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
+[Project index](https://github.com/fission-systems/Fission/blob/main/PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
 
 - **Determinism fix landed 2026-07-19** (commits `d57b57e2`, `d1c2c33a`,
   `d7da0216`): unrelated to the migration itself, but found via the same

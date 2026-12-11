@@ -1,6 +1,6 @@
 # Type facts, signatures and Ghidra parity investigations
 
-[Project index](../../PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
+[Project index](https://github.com/fission-systems/Fission/blob/main/PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
 
 - **DWARF/PDB struct field layouts wired into aggregate field naming,
   2026-07-20** (found while auditing Fission against Ghidra for

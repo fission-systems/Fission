@@ -1,6 +1,6 @@
 # Pipeline architecture and initial migration
 
-[Project index](../../PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
+[Project index](https://github.com/fission-systems/Fission/blob/main/PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
 
 ## Two pass-framework tracks (do not conflate)
 

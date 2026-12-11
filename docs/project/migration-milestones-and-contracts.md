@@ -1,6 +1,6 @@
 # Migration backlog, milestones and interface contracts
 
-[Project index](../../PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
+[Project index](https://github.com/fission-systems/Fission/blob/main/PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
 
 - **Two recurring migration pitfalls, worth checking on every future slice:**
   1. `cleanup_pass` (budget-gated, matches the original `run_cleanup_block`)

@@ -1,6 +1,6 @@
 # Historical DIR/HIR verification experiments
 
-[Project index](../../PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
+[Project index](https://github.com/fission-systems/Fission/blob/main/PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
 
 - **New crate `fission-dir`: DIR/HIR differential structuring verifier,
   Phase 1 landed, 2026-07-22.** User's direction: structuring

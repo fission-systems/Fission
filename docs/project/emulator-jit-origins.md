@@ -1,6 +1,6 @@
 # Historical emulator JIT experiments — initial implementation
 
-[Project index](../../PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
+[Project index](https://github.com/fission-systems/Fission/blob/main/PROJECT.md) · Historical working log (July 2026); these entries describe the state at their recorded dates.
 
 - **New — self-implemented JIT skeleton for `fission-emulator`, genuinely
   working (not just compiling) for a real opcode subset, 2026-07-22**
