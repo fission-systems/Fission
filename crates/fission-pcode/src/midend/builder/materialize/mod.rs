@@ -145,6 +145,8 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(cached) = self.lowered_block_stmts_cache.get(&block_idx) {
             return Ok(cached.as_ref().clone());
         }
+        let before_materialized = self.materialized_vns.len();
+        let before_merges = self.explicit_merge_bindings.len();
 
         // Tail-of-block cmov (absolute CBranch + guarded body still in this BB)
         // is not a materialize CFG terminator: it must lower via the same-block
@@ -189,6 +191,27 @@ impl<'a> PreviewBuilder<'a> {
                 block.ops.len(),
                 started.elapsed().as_secs_f64() * 1000.0
             );
+        }
+
+        // Any earlier probe (such as `linear_exit_from` scanning paths before
+        // lowering bodies) may have populated `terminator_cache` without this
+        // block's materialized bindings. Evict those stale terminators now when
+        // this block actually emitted or materialized anything, so subsequent
+        // `lower_block_terminator` calls see settled variables while synthetic
+        // empty blocks with pre-seeded terminators stay intact.
+        if !body.is_empty()
+            || self.materialized_vns.len() != before_materialized
+            || self.explicit_merge_bindings.len() != before_merges
+        {
+            let stale_terminator_keys: Vec<usize> = self
+                .terminator_cache
+                .keys()
+                .copied()
+                .filter(|&cfg_idx| self.pcode_block_idx(cfg_idx) == block_idx)
+                .collect();
+            for cfg_idx in stale_terminator_keys {
+                self.terminator_cache.remove(&cfg_idx);
+            }
         }
 
         self.lowered_block_stmts_cache
