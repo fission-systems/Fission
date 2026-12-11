@@ -204,13 +204,22 @@ pub fn only_definitions(source: &str, names: &BTreeSet<String>) -> Result<String
     Ok(drop_lines(source, &removed))
 }
 
+/// Drops each removed definition but keeps its header as a prototype: a
+/// minimized program may have lost the forward declaration Csmith wrote, and
+/// clang rejects a call to an undeclared function.
 fn drop_lines(source: &str, removed: &[&Definition]) -> String {
     let mut out = String::with_capacity(source.len());
     for (index, line) in source.lines().enumerate() {
+        let header = removed
+            .iter()
+            .any(|definition| definition.first_line == index);
         let inside = removed
             .iter()
             .any(|definition| (definition.first_line..=definition.last_line).contains(&index));
-        if !inside {
+        if header {
+            out.push_str(line.trim_end());
+            out.push_str(";\n");
+        } else if !inside {
             out.push_str(line);
             out.push('\n');
         }
@@ -276,6 +285,15 @@ int main (void)
         assert!(rest.contains("block id: 2"));
         assert!(rest.contains("int main (void)"));
         assert_eq!(generated_definitions(&rest).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_removed_definition_leaves_a_prototype() {
+        let reduced = "#include \"csmith.h\"\nuint16_t  func_1()\n{ \n    return 1;\n}\nint main ()\n{\n    func_1();\n}\n";
+        let rest = without_definitions(reduced, &names(&["func_1"])).unwrap();
+        assert!(rest.contains("uint16_t  func_1();\nint main"), "{rest}");
+        assert!(!rest.contains("return 1"));
+        assert!(generated_definitions(&rest).unwrap().is_empty());
     }
 
     #[test]

@@ -1144,5 +1144,9 @@ mod tests {
             normalize_detail("expected `checksum = 1A`, got `checksum = 2B`"),
             "expected `checksum = N`, got `checksum = N`"
         );
+        assert_eq!(
+            normalize_detail("expected `checksum = ADF7F4BC`, got `checksum = 7974F635`"),
+            "expected `checksum = N`, got `checksum = N`"
+        );
     }
 }
