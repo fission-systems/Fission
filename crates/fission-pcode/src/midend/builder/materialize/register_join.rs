@@ -500,7 +500,7 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
-    fn prove_same_block_register_join(
+    pub(super) fn prove_same_block_register_join(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
@@ -549,15 +549,36 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        if Self::output_has_consumed_interval_before_redefinition(block, op_idx, output)
-            && !current_definition_reads_prior_value
-        {
+        // A write inside a cmov body is conditional: it is one half of a
+        // select with the reaching prior definition, whether or not its value
+        // is consumed and the register redefined later in the block (a chain
+        // of cmovs, or `cmov` then `dec`). The consumed-interval refusal is
+        // for independent rewrites, which a guarded write never is.
+        let consumed_then_redefined =
+            Self::output_has_consumed_interval_before_redefinition(block, op_idx, output)
+                && !current_definition_reads_prior_value;
+        let guarded_write = self.op_is_inside_same_block_forward_cmov_body(block, op_idx);
+        if consumed_then_redefined && !guarded_write {
             return None;
         }
+        // A guarded write that is consumed and then redefined is joined only
+        // with a prior of its own width: see below.
+        let require_same_width = consumed_then_redefined && guarded_write;
         let block_idx = self.lowering_block_index(block);
         let output_key = VarnodeKey::from(output);
         for prior_idx in (0..op_idx).rev() {
             let prior_op = &block.ops[prior_idx];
+            // An op that lists no output but defines registers its p-code
+            // never names ends the search: a call destroys the registers the
+            // ABI does not preserve, and a user-defined op (a syscall,
+            // `int 0x80`) leaves its result in the return register. Nothing
+            // before it is the default the guarded write selects against.
+            if prior_op.output.is_none()
+                && (prior_op.opcode == PcodeOpcode::CallOther
+                    || self.call_clobbers_register_varnode(output, prior_op))
+            {
+                return None;
+            }
             let Some(prior_out) = prior_op.output.as_ref() else {
                 continue;
             };
@@ -565,6 +586,22 @@ impl<'a> PreviewBuilder<'a> {
             if prior_key != output_key
                 && !Self::varnode_key_may_alias_output(&prior_key, &output_key)
                 && !self.varnode_aliases_value(prior_out, output)
+            {
+                continue;
+            }
+            // A guarded write is one half of a select with the value the
+            // register held before it. When the prior is wider than the write,
+            // one name stands for both only if nothing observes the bytes the
+            // write does not cover: a shared 64-bit variable written by a
+            // 32-bit guarded move would sign-extend (or truncate) where the
+            // machine zero-extends. A pure widening of the same storage
+            // (`rax = zext(eax)`) says nothing new about the written bytes and
+            // is skipped; any other prior of another width is a default only
+            // when no read before the register is fully redefined is wider
+            // than the write.
+            if require_same_width
+                && prior_out.size != output.size
+                && Self::is_widening_of_same_storage(prior_op, prior_out, output)
             {
                 continue;
             }
@@ -589,12 +626,123 @@ impl<'a> PreviewBuilder<'a> {
                 .materialized_vns
                 .get(&MaterializedVarnodeKey::new(prior_out, prior_op))
                 .cloned()?;
+            let mut widen_to_bytes = None;
+            if require_same_width {
+                // The width that matters is the one the variable is declared
+                // at as well as the writing varnode's: a 64-bit write into a
+                // 32-bit variable truncates it, and a 32-bit write into a
+                // 64-bit one extends it (sign-extends where the machine
+                // zero-extends).
+                let binding_width = match self.temps.get(&name).map(|binding| &binding.ty) {
+                    Some(NirType::Int { bits, .. }) => Some(bits / 8),
+                    _ => None,
+                };
+                if binding_width.is_some_and(|width| width < output.size)
+                    || prior_out.size < output.size
+                {
+                    return None;
+                }
+                let prior_width = binding_width.unwrap_or(0).max(prior_out.size);
+                if prior_width > output.size {
+                    // A wider default is the select's other half only when it
+                    // is a constant: the constant can be read at the guarded
+                    // write's width, and nothing may observe the bytes above
+                    // it. A computed wider value carries bits (and a type) the
+                    // narrow write does not, and sharing one variable with it
+                    // changed the type of unrelated later definitions.
+                    let constant_default = prior_op.opcode == PcodeOpcode::Copy
+                        && prior_op
+                            .inputs
+                            .first()
+                            .is_some_and(|input| input.is_constant);
+                    if !constant_default
+                        || prior_out.offset != output.offset
+                        || !self.guarded_write_observed_only_at_its_own_width(
+                            block,
+                            op_idx,
+                            output,
+                            prior_width,
+                        )
+                    {
+                        return None;
+                    }
+                    widen_to_bytes = Some(prior_width);
+                } else if prior_width != output.size {
+                    return None;
+                }
+            }
             return Some(SameBlockRegisterJoinProof {
                 binding_name: name,
                 prior_op_idx: prior_idx,
+                widen_to_bytes,
             });
         }
         None
+    }
+
+    /// Every read of the register after the guarded write at `op_idx` and
+    /// before an unconditional redefinition of the full prior width reads no
+    /// more than the `output.size` bytes the write covers, so the bytes above
+    /// them are never observed. A call, return or branch (an implicit reader),
+    /// or the end of the block without such a redefinition, answers `false`.
+    fn guarded_write_observed_only_at_its_own_width(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+        prior_size: u32,
+    ) -> bool {
+        let overlaps = |vn: &Varnode| {
+            !vn.is_constant
+                && vn.space_id == output.space_id
+                && vn.offset < output.offset + u64::from(prior_size)
+                && output.offset < vn.offset + u64::from(vn.size)
+        };
+        for (idx, op) in block.ops.iter().enumerate().skip(op_idx + 1) {
+            if matches!(
+                op.opcode,
+                PcodeOpcode::Call
+                    | PcodeOpcode::CallInd
+                    | PcodeOpcode::Return
+                    | PcodeOpcode::Branch
+                    | PcodeOpcode::BranchInd
+            ) {
+                return false;
+            }
+            if op.inputs.iter().any(|input| {
+                overlaps(input) && (input.offset != output.offset || input.size > output.size)
+            }) {
+                return false;
+            }
+            if let Some(written) = op.output.as_ref()
+                && overlaps(written)
+                && written.offset == output.offset
+                && written.size >= prior_size
+                && !self.op_is_inside_same_block_forward_cmov_body(block, idx)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `prior_out = zext/sext(input)` where `input` is the same register
+    /// storage as `output`: it widens the register without changing the bytes
+    /// `output` names.
+    fn is_widening_of_same_storage(
+        prior_op: &PcodeOp,
+        prior_out: &Varnode,
+        output: &Varnode,
+    ) -> bool {
+        matches!(prior_op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt)
+            && prior_out.size > output.size
+            && prior_out.offset == output.offset
+            && prior_op.inputs.first().is_some_and(|input| {
+                !input.is_constant
+                    && is_register_space_id(input.space_id)
+                    && input.offset == output.offset
+                    && input.size == output.size
+            })
     }
 
     /// The binding of the default half when `op_idx` is the guarded half of
