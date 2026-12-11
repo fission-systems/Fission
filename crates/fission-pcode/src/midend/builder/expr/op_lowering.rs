@@ -168,6 +168,10 @@ impl<'a> PreviewBuilder<'a> {
                         ty: out_ty,
                     });
                 }
+                // A 32-bit signed SUBPIECE (or signed arithmetic result) must
+                // be interpreted as unsigned at 32 bits before widening. A
+                // cast directly to u64 would instead sign-extend in C.
+                let expr = Self::view_zext_source_as_unsigned(expr, input.size, output.size);
                 Ok(PreHirExpr::Cast {
                     ty: pcode_output_type_from_size(op.opcode, output.size),
                     expr: Box::new(expr),
@@ -595,6 +599,26 @@ impl<'a> PreviewBuilder<'a> {
         }
         PreHirExpr::Cast {
             ty: signed_ty,
+            expr: Box::new(expr),
+        }
+    }
+
+    /// Preserve the source bit width of a widening INT_ZEXT. Byte/halfword
+    /// sources use the explicit mask path above; the remaining ordinary scalar
+    /// lanes must also record their unsigned source view, even if the source
+    /// is currently typed signed or its type will be inferred later.
+    fn view_zext_source_as_unsigned(expr: PreHirExpr, in_size: u32, out_size: u32) -> PreHirExpr {
+        if !matches!(in_size, 4 | 8) || in_size >= out_size {
+            return expr;
+        }
+        let unsigned_ty = type_from_size(in_size, false);
+        if let PreHirExpr::Cast { ty, .. } = &expr
+            && *ty == unsigned_ty
+        {
+            return expr;
+        }
+        PreHirExpr::Cast {
+            ty: unsigned_ty,
             expr: Box::new(expr),
         }
     }
