@@ -1,0 +1,2269 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/project/performance-and-determinism/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Performance and determinism investigations - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#performance-and-determinism-investigations" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Performance and determinism investigations
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.1.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="performance-and-determinism-investigations">Performance and determinism investigations<a class="headerlink" href="#performance-and-determinism-investigations" title="Permanent link">&para;</a></h1>
+<p><a href="https://github.com/fission-systems/Fission/blob/main/PROJECT.md">Project index</a> · Historical working log (July 2026); these entries describe the state at their recorded dates.</p>
+<ul>
+<li><strong>Determinism fix landed 2026-07-19</strong> (commits <code>d57b57e2</code>, <code>d1c2c33a</code>,
+  <code>d7da0216</code>): unrelated to the migration itself, but found via the same
+  before/after real-binary diff discipline this migration established.
+  <code>region_external_exit_nodes</code> and <code>current_explicit_merge_binding_expr</code>
+  each had an unsorted <code>HashSet</code>/<code>HashMap</code> iteration feeding a <code>.first()</code>/
+  <code>.find_map()</code> pick — fixed individually, then the whole
+  <code>fission-pcode::midend</code> + <code>fission-midend-structuring</code> boundary was
+  swapped from std's per-process-random <code>RandomState</code> to a fixed-seed
+  hasher (<code>rustc_hash::FxBuildHasher</code>) to close the class generally. See
+  commit <code>d7da0216</code> for the full diagnostic writeup (deterministic-hasher
+  experiment, ruled-out hypotheses, residual quality caveat for
+  <code>state_machine_score</code>).</li>
+<li><strong>RegisterNamer per-call reconstruction fixed 2026-07-19</strong> (commit
+  <code>28cdfdad</code>): unrelated to the migration, found while investigating dev-loop
+  throughput. <code>PreviewBuilder::register_namer()</code> rebuilt a fresh
+  <code>RegisterNamer</code> (cloning <code>options.sla_register_map</code>, a
+  <code>HashMap&lt;(u64,u32), String&gt;</code>) on every call across 46 hot-path call sites
+  in varnode lowering. <code>options</code> is immutable for the builder's lifetime, so
+  cached the result in a <code>OnceCell</code>. Worst measured case
+  (<code>bounded_tlv_sum</code> in <code>semantic_stress_gcc_O3.exe</code>, SCC size 31 /
+  irreducible control flow): 63.8s → 3.4s decomp time (~18x), almost
+  entirely from <code>structuring_duration_ms</code> (60.0s → 1.9s).</li>
+<li><strong>Follow-up opened by the above: <code>SESE_REGION_PROOF_BUDGET_MS</code> is
+  wall-clock, not deterministic</strong> (<code>fission-midend-structuring/src/
+  linear_recovery.rs</code>, <code>= 500.0</code>, checked via <code>Instant::now()</code> in
+  <code>sese_region_proof_budget_exceeded</code>). The RegisterNamer fix sped up each
+  candidate-region proof attempt enough that more attempts complete inside
+  the same 500ms window, which changes <em>which</em> regions get promoted —
+  confirmed via <code>preview_build_stats</code> (<code>promoted_region_count</code>,
+  <code>region_proof_candidate_count</code> differ before/after) and confirmed NOT a
+  reintroduction of hash-order nondeterminism (both before- and after-fix
+  binaries are internally stable across repeat runs; they just disagree
+  with each other). Net effect: decompiled output for functions that brush
+  this budget depends on how fast the structuring pass happens to run on
+  the day — different hardware, machine load, or any future perf change can
+  silently shift output. This is the same category of concern as the
+  hash-iteration determinism fix above, just triggered by wall-clock timing
+  instead of hash seeding.</li>
+<li><strong>SESE_REGION_PROOF_BUDGET_MS fixed 2026-07-19</strong> (commit <code>7460ffea</code>):
+  replaced with <code>SESE_REGION_PROOF_BUDGET_CALLS: u64 = 20_000</code>, a count of
+  <code>sese_region_proof_budget_exceeded()</code> calls since the structuring attempt
+  began (<code>PreviewBuilder::sese_region_proof_calls: Cell&lt;u64&gt;</code>, reset
+  alongside <code>structuring_start</code> in <code>CollapseDriver::run</code>). Trait method
+  signature unchanged (<code>fn sese_region_proof_budget_exceeded(&amp;self) -&gt;
+  bool</code>), only its implementation — no call-site changes needed at any of
+  the existing check points in <code>sese_driver.rs</code>/<code>linear_recovery.rs</code>. Added
+  one new trait method, <code>reset_sese_region_proof_budget()</code>. Validated:
+  1312/1312 tests, <code>golden_corpus_check.py</code> clean on both <code>release</code> and
+  <code>quick-release</code> builds (160 functions), <code>state_machine_score</code> 20/20
+  uniform, release/quick-release byte-identical. One corpus function
+  (<code>rc4_init</code>) changed output (all 10 candidate regions now complete
+  instead of an early wall-clock bailout, recovering a <code>do/while</code> where a
+  bare <code>for(;;)</code> fallback rendered before) — golden snapshot updated.
+  At the time, deliberately left <code>IfLoweringBudget</code>'s 10ms-per-instance /
+  5000ms-total checks (<code>linear_types.rs</code>) and the inline 5000ms checks in
+  <code>loops.rs</code> (<code>try_lower_while</code>, <code>try_lower_multiblock_dowhile</code>,
+  <code>lower_loop_body_subgraph</code>) untouched as a "same category, lower
+  priority" follow-up — see below, this stopped being theoretical within
+  the same day.</li>
+<li><strong>IfLoweringBudget / loops.rs wall-clock checks fixed 2026-07-19</strong>
+  (commit <code>6dad16cc</code>): the follow-up above turned out to matter in
+  practice almost immediately — <code>golden_corpus_check.py</code>'s determinism
+  sub-check caught <code>bounded_tlv_sum</code> producing 2 distinct outputs across
+  5 repeat runs, intermittently (stable across 40 back-to-back runs in
+  isolation, but flipped once right after a heavy 160-function corpus
+  sweep — a load-dependent heisenbug, not a hash-iteration one).
+  Replaced with <code>STRUCTURING_TOTAL_WORK_BUDGET: u64 = 200_000</code>, a count
+  of checkpoint calls since <code>CollapseDriver::run</code> began, shared via
+  <code>Rc&lt;Cell&lt;u64&gt;&gt;</code> (<code>StructuringHost::structuring_total_work_counter()</code>
+  — plain <code>Cell&lt;u64&gt;</code> doesn't work here since <code>IfLoweringBudget::
+  checkpoint()</code> has no <code>&amp;host</code> reference and needs its own live handle
+  onto the same counter <code>loops.rs</code>'s direct checks touch). The per-
+  instance 10ms wall-clock check is removed outright, not replaced —
+  it was already OR'd with a deterministic <code>subcalls &gt;
+  CONDITION_RECOVERY_SUBCALL_LIMIT</code> check, but the OR meant whichever
+  fired first (timing-dependent or deterministic) decided the actual
+  trip point; now <code>subcalls</code> alone decides it. Validated: 1357/1357
+  tests, 3x back-to-back <code>golden_corpus_check.py</code> runs (160 functions +
+  8-repeat determinism checks each) all clean on release and
+  quick-release, 40/40 uniform on <code>bounded_tlv_sum</code> specifically, 6-
+  function hand-curated set untouched, release/quick-release byte-
+  identical. All three <code>structuring_start</code>-adjacent wall-clock budgets
+  flagged during the RegisterNamer perf investigation are now
+  deterministic.</li>
+<li><strong><code>--all</code> batch decompile ignored <code>--timeout-ms</code> entirely, fixed
+  2026-07-19</strong> (commit <code>0808b8a3</code>): found while sweeping the corpus for
+  perf outliers — <code>decomp --all --limit 40 --timeout-ms 3000</code> on
+  <code>semantic_stress_clang_O0.exe</code> hung 70+ minutes on one function
+  (<code>state_machine_score</code>). <code>run_worker_fanout_fanin</code> (the <code>--all</code> worker
+  pool, used whenever more than one function is selected) called
+  <code>render_one_function_inner</code> directly with no timeout wrapper; the only
+  existing enforcement (<code>render_one_function_on_large_stack</code>'s
+  <code>recv_timeout</code>) was used solely by the single-function (<code>--addr</code>) path.
+  A stuck function permanently occupied a worker-pool slot — fatal when
+  <code>resolve_worker_count</code> returns 1 (common for small function counts),
+  since the sole worker never reaches the rest of the queue. Fixed by
+  routing batch tasks through <code>render_one_function_on_large_stack</code> too.
+  <strong>Not a real fix for the underlying hang</strong> — Rust has no thread-abort
+  primitive, so the stuck function's own thread is still abandoned
+  running in the background for the process's lifetime; this only stops
+  it from blocking the <em>queue</em>. The deeper issue: <code>timeout_ms</code> is
+  threaded through five call layers (<code>render_one_function_inner</code> →
+  <code>render_with_rust_sleigh</code> → <code>select_nir_output_from_prebuilt_pcode_
+  with_facts</code> → <code>select_nir_output_from_pcode_with_facts</code> →
+  <code>render_selection_from_pcode</code> → <code>render_nir_from_pcode_with_decomp_
+  context</code>) only to land on a parameter literally named <code>_timeout_ms</code>
+  in <code>rendering/render.rs</code> — explicitly unused. There is currently no
+  cooperative-cancellation checkpoint anywhere in the structuring/
+  rendering pipeline that consults the user's requested timeout; at the
+  time this was written the <code>IfLoweringBudget</code>/<code>loops.rs</code> checks were
+  still fixed wall-clock constants (10ms/5000ms) unrelated to
+  <code>--timeout-ms</code> — since converted to <code>STRUCTURING_TOTAL_WORK_BUDGET</code>
+  (see above), but still not wired to the user's requested budget, just
+  a fixed internal ceiling. Real fix would be wiring a shared deadline/
+  cancellation token through those existing checkpoints — tracked as
+  further follow-up, out of scope for this pass.</li>
+<li><strong>ELF-format nondeterminism found and FIXED 2026-07-19</strong> (found while
+  validating the <code>discover_all_entry_specs()</code> caching perf fix, commit
+  <code>57a1ce3e</code>; root-caused and fixed in commit <code>80c3c550</code>).</li>
+</ul>
+<p><strong>Repro</strong>: <code>control_flow_gcc-elf_x64_O0</code>'s <code>main</code> (<code>0x401269</code>) and
+  <code>control_flow_gcc-aarch64_O0</code>'s <code>__dcigettext</code> (<code>0x401dd0</code>) flipped
+  between distinct outputs across repeated runs (~50/50 for x64, 3+
+  variants for aarch64). PE binaries were unaffected — this was never
+  about x86 vs aarch64, it was ELF vs PE, and even that turned out to
+  be a corpus-sampling artifact (see root cause).</p>
+<p><strong>Root cause</strong>: <code>fission-midend-normalize/src/recovery/
+  variable_merge.rs::collect_direct_copies</code> returned
+  <code>std::collections::HashSet&lt;(String, String)&gt;</code> — fully-qualified,
+  bypassing this crate's <code>FxBuildHasher</code> type alias entirely. The
+  earlier crate sweep (commit <code>6fadc75e</code>) only converted <code>use
+  std::collections::HashMap;</code>-style <em>imports</em>; it never caught explicit
+  <code>std::collections::HashSet</code>/<code>HashMap</code> qualification, which turned out
+  to be scattered across 13 files. <code>transitive_copy_aliases()</code> iterates
+  that set to drive a union-find merge (<code>for (a, b) in eligible_copies</code>),
+  and <code>name_priority()</code> returns the same tier (<code>1</code>) for <em>every</em>
+  uVar/iVar/xVar/bVar/temp-prefixed name with no secondary tiebreak —
+  so for two same-tier temps that get merged, which one survives as the
+  displayed name depended on the order those pairs were encountered,
+  which depended on std's per-process-random <code>RandomState</code> iteration
+  order. Nothing about this is ELF-specific; it just happened that none
+  of the 160 PE golden-corpus functions triggered a same-tier merge tie,
+  while these two ELF test functions did.</p>
+<p><strong>How it was found</strong>: a new <code>FISSION_NORM_TRACE=1</code> diagnostic (env-
+  gated, hooks both <code>action_pipeline::run_pass_logged</code> and the legacy
+  free-function driver's <code>run_pass_logged</code> in
+  <code>fission-midend-normalize::pipeline::run</code>) hashes <code>(body, locals,
+  params, return_type)</code> after every normalize pass and logs <code>pass=...
+  hash=...</code>. Bisecting a matched good/bad trace pair showed the hash
+  sequence identical for the first 66 passes, diverging exactly at the
+  first <code>variable_merge</code> call — pointing straight at the file. (Dead
+  end worth recording: the first version of this hash covered the
+  <em>whole</em> <code>HirFunction</code> including <code>callee_observed_max_arity</code>/
+  <code>callee_summaries</code>, which produced a different hash on literally every
+  run regardless of final output equality — some field in that tree has
+  independently-unstable <code>Debug</code> output. Narrowing the hash to just the
+  fields that actually determine rendered text fixed the false-positive
+  noise and made the real signal visible.) A separate <code>FISSION_TEMP_TRACE=1</code>
+  diagnostic (<code>fission-pcode/src/midend/builder/mod.rs</code>, logs every
+  <code>next_unused_temp_binding_name</code> call) had already proven temp-name
+  <em>allocation</em> itself was byte-identical between good/bad runs, which is
+  what motivated looking downstream at consumption/coalescing instead of
+  allocation. Both trace tools are left in the codebase, env-gated, in
+  case this class of bug resurfaces elsewhere.</p>
+<p><strong>Ruled out along the way, with evidence</strong> (real dead ends, not the
+  cause): a <code>rayon::join</code> race between the concurrent Go/Apple/DWARF/
+  Rust/C++ analyzers in <code>fission-loader/src/loader/mod.rs</code> (forced
+  sequential execution as a diagnostic; flakiness unchanged, not a
+  race); DWARF cyclic type-reference resolution order in
+  <code>fission-loader/src/loader/dwarf/types.rs::collect_type_names</code> (fixed
+  anyway in commit <code>30dd7a01</code> since it's a real latent bug, but fixing
+  it alone didn't change this repro's flakiness); the C++ RTTI analyzer
+  iterating <code>binary.iat_symbols</code>/<code>global_symbols</code> unsorted (real bug for
+  binaries <em>with</em> C++ RTTI symbols, but the repro binaries are pure C
+  with none, so that path returns empty deterministically regardless);
+  <code>fission-sleigh</code>'s frontend-selection path (clean <code>Vec</code>/<code>BTreeSet</code>
+  iteration only).</p>
+<p><strong>Validated</strong>: 1742/1742 tests, <code>golden_corpus_check.py</code> clean (160
+  functions + 10-repeat determinism), 6-function hand-curated set
+  untouched, <code>state_machine_score</code> 20/20 uniform, release/quick-release
+  byte-identical. The actual repros: <code>control_flow_gcc-elf_x64_O0</code>'s
+  <code>main</code> 30/30 uniform (was ~50/50), <code>control_flow_gcc-aarch64_O0</code>'s
+  <code>__dcigettext</code> 30/30 uniform (was 3+ distinct outputs across 5 runs).
+- <strong>Perf sweep round 3, 2026-07-19/20</strong> (corpus-wide <code>--all</code> batch sweep
+  across all 76 dev-corpus binaries, using <code>sample</code> on aarch64/x64 to
+  profile the worst outliers each round):
+  1. <strong><code>RuntimeFrontendArtifacts</code> deep-cloned under an exclusive <code>Mutex</code>
+     on every cache access</strong> (commit <code>db04f32e</code>) — the single biggest
+     win of this round. <code>control_flow_gcc-aarch64_O0/O2</code> dominated the
+     sweep (16 of the top 25 slowest functions, every one from those two
+     binaries); <code>sample</code> on the actual <code>--all</code> batch (not a lone
+     single-function run, which didn't reproduce it) showed 35% of one
+     worker's time in <code>_pthread_mutex_firstfit_lock_wait</code> inside
+     <code>RuntimeSleighFrontend::from_entry</code>, plus heavy time cloning the
+     whole compiled SLEIGH constructor/subtable/pattern-node graph.
+     Wrapped <code>RuntimeFrontendArtifacts.compiled</code>/<code>RuntimeSleighFrontend.
+     compiled</code> in <code>Arc&lt;CompiledFrontend&gt;</code> so a cache hit is a refcount
+     bump instead of a deep clone. Corpus-wide effect: mean decomp_sec
+     0.60s → 0.18s, median 0.45s → 0.06s (all 2990 functions in the
+     dev corpus). Almost every aarch64 function dropped from 2-6s to
+     0.6-0.7s.
+  2. <strong><code>RegisterNamer::hw_name_at</code>'s SLA-map fallback did a full linear
+     scan on every call</strong> (commit <code>d8acaee5</code>) — found profiling
+     <code>accumulate_pairs</code> (8.3s for 628 bytes, disproportionate vs peers).
+     Added <code>sla_map_by_offset: HashMap&lt;u64, Vec&lt;(u32, String)&gt;&gt;</code>, built
+     once alongside <code>sla_map</code>, so the "any size ≥ prefer_size at this
+     offset" fallback is an O(1) lookup + small scan instead of O(map
+     size). 8.3s → 6.1s, output byte-identical. Remaining cost there is
+     genuine SESE-region-search recursion depth (irreducible control
+     flow) — a harder, separate problem, not addressed.
+  3. Two outliers left unaddressed as of this round, both look like
+     genuine per-function cost rather than a bug: <code>_nl_load_domain</code>
+     (<code>control_flow_gcc-aarch64_*</code>, ~10.4s, but it's a real 5332-byte
+     function — profiled and the cost is spread across many legitimate
+     call sites, no single dominant site) and <code>bounded_tlv_sum</code>
+     (<code>semantic_stress_gcc_O3.exe</code>, down to ~3.2s from the original
+     63.8s bug fixed earlier this session).
+- <strong>Perf sweep round 4, 2026-07-20</strong> (re-profiled <code>_nl_load_domain</code>,
+  round 3's #1 remaining outlier, since it's a large-but-real function
+  worth one more pass before writing it off as "just big"):
+  <code>prove_loop_carried_register_update</code> (<code>fission-pcode/src/midend/
+  builder/materialize/loop_carried/shape.rs</code>) and its two BFS-based
+  helpers (<code>loop_entry_value_reaches_definition</code>,
+  <code>definition_reaches_loop_backedge</code>) did a fresh <code>VecDeque</code> walk of
+  the <em>entire containing loop body</em> on every call, uncached — same
+  "input is fixed for the builder's lifetime, but nothing memoizes it"
+  shape as the RegisterNamer/hw_name_at fixes. Added
+  <code>loop_carried_proof_cache</code> (commit <code>bd4a9df2</code>), keyed by <code>(block_idx,
+  op_idx, VarnodeKey)</code>, matching the existing <code>lookup_site_cache</code>/
+  <code>peel_cache</code> pattern already on <code>PreviewBuilder</code>. Confirmed safe to
+  cache for the whole builder lifetime: <code>loop_bodies</code> is set once at
+  construction and <code>StructuringHost::set_loop_bodies</code> (the only thing
+  that could mutate it later) has zero call sites anywhere in the tree.
+  <code>_nl_load_domain</code>: 10.4s → 8.0s, output byte-identical. Modest
+  (~23%) compared to earlier wins in this thread — the remaining cost
+  for this specific function is spread across genuine lowering/
+  structuring work proportional to its size (5332 bytes, the largest
+  function in the dev corpus by a wide margin), not a single
+  remaining dominant site. <code>accumulate_pairs</code> and <code>bounded_tlv_sum</code>
+  still show deep <code>sese_structure_region</code> recursion in profiles, but
+  that recursion is a proper post-order tree walk over <code>build_sese_tree</code>
+  output (not obviously re-visiting the same region twice) — the cost
+  looks like genuine irreducible-control-flow search depth rather than
+  a caching gap. Not pursued further this round; if picked back up,
+  start by measuring whether <code>build_sese_region_body</code>'s own internal
+  work (not the tree recursion around it) is where time actually goes
+  for these two functions specifically.
+- <strong>Perf sweep round 5, 2026-07-20</strong> (user asked explicitly to go beyond
+  one-off caching fixes into deeper algorithmic/architectural bottleneck
+  analysis; started with a fresh <code>sample</code> profile of <code>accumulate_pairs</code>
+  now that round 3/4's fixes are in):
+  1. <strong><code>RegisterNamer::hw_name_at</code> was <em>still</em> ~96% of sampled time</strong>
+     even after today's earlier <code>sla_map_by_offset</code> fix (commit
+     <code>d8acaee5</code>) — but now hitting a <em>different</em> fallback path
+     (<code>register_model.rs:425</code>, <code>self.model.and_then(|m|
+     m.name_for(...))</code>) that delegates to <code>RegisterModel::name_for</code>,
+     which had the exact same <code>by_offset.iter().find(|((off,sz),_)|
+     *off==offset &amp;&amp; *sz&gt;=size)</code> O(map size) linear-scan bug — just one
+     call frame deeper than the site fixed earlier today, so it wasn't
+     touched by that fix.
+  2. <strong>Root cause of why the earlier fix didn't already cover this
+     class of bug: the whole <code>fission-pcode::midend::cspec</code> submodule
+     (<code>register_model.rs</code>, <code>pspec.rs</code>, <code>loader.rs</code>, <code>ldefs.rs</code>,
+     <code>apply.rs</code>, <code>mod.rs</code>) was never brought under the crate's
+     <code>FxBuildHasher</code> alias.</strong> Visible in the profile as <code>RandomState::
+     hash_one</code> frames. None of these files had a bare <code>use
+     std::collections::HashMap;</code> line (the pattern every earlier sweep
+     grepped for) — they imported through a <code>crate::midend::HashMap</code>
+     re-export path that, on inspection, several of these files simply
+     didn't use. A previously-undiscovered gap with both determinism
+     and performance implications, same shape as the
+     <code>fission-midend-normalize</code> gap found and fixed in "ELF-format
+     nondeterminism found and FIXED 2026-07-19" above (commit
+     <code>6fadc75e</code>) but never swept for in this submodule specifically.
+  3. Fixed both together (commit <code>39169de6</code>): switched all 6 files'
+     imports to <code>crate::midend::HashMap</code>/<code>HashSet</code>; kept
+     <code>std::collections::HashMap</code> explicit only at the genuine
+     cross-crate boundary — <code>NirRenderOptions.sla_register_map</code>/
+     <code>pspec_hidden_registers</code> (<code>fission-midend-core</code>, not
+     FxBuildHasher-aliased) — converting with <code>.into_iter().collect()</code>
+     at the 4 read/write sites that cross it
+     (<code>RegisterNamer::from_options</code>, <code>apply_register_model_for_language</code>,
+     <code>render_finish.rs</code>'s two call sites). Added <code>RegisterModel.
+     by_offset_grouped: HashMap&lt;u64, Vec&lt;(u32, String)&gt;&gt;</code>, built once in
+     <code>build_from_parsed</code> via the existing <code>group_sla_map_by_offset</code>
+     helper (same helper already used for <code>RegisterNamer.
+     sla_map_by_offset</code>), turning <code>name_for</code>'s fallback into O(1) +
+     small scan. <code>RegisterModel</code> is <code>Arc</code>-cached per language
+     (<code>register_model_for_language</code>), so this amortizes across every
+     builder sharing the cached model, not just one function.
+  4. <strong>Result: <code>accumulate_pairs</code> 6.06s → 1.05s (~5.8x)</strong>, byte-identical
+     output (verified against pre-fix release build and against
+     <code>quick-release</code>). This is on top of round 3's earlier <code>d8acaee5</code>
+     fix (which had already taken it from 8.3s down, per round 3's own
+     note above — the two fixes address sibling fallback paths in the
+     same lookup chain, not the same line).
+  5. Lesson for future sweeps: grepping for bare <code>use std::collections::
+     HashMap;</code> is not sufficient to find every un-aliased submodule —
+     also worth spot-checking <code>RandomState</code>/<code>hash_one</code> frames in <code>sample</code>
+     profiles even after a submodule's imports "look" like they go
+     through the crate alias, since a re-export path existing doesn't
+     mean every file in the submodule actually uses it.
+  Validated: <code>cargo check --workspace</code> clean, 1962/1969 nextest passing
+  (7 failures are pre-existing <code>fission-emulator</code> <code>diag_*</code>/
+  <code>profile_static_crt_*</code>/<code>srd_semantic_replay</code> tests that fail
+  identically on unmodified <code>main</code>, confirmed via <code>git stash</code> — an
+  unrelated environment issue, not caused by this change),
+  <code>golden_corpus_check.py</code> clean (160 functions + determinism),
+  6-function hand-curated regression set byte-identical, <code>state_machine_
+  score</code> 20/20 uniform, release/quick-release byte-identical.
+- <strong>Perf sweep round 6, 2026-07-20</strong> (continuing the same "go deeper,
+  not just cache the last hot function" mandate — profiled
+  <code>bounded_tlv_sum</code>, round 4's other flagged-but-unexplained outlier,
+  now that <code>accumulate_pairs</code>'s dominant cost is fixed):
+  1. <code>sample</code> on <code>bounded_tlv_sum</code> (1526 bytes, <code>semantic_stress_gcc_O3.exe
+     @ 0x140001560</code>) after round 5's fix showed no single 90%+ hotspot
+     anymore — cost spread across <code>lower_expr</code>/<code>lower_varnode_inner</code>,
+     <code>RootReachabilityProof::build</code>/<code>DefinitionDependencyMap::
+     address_nodes_reaching_roots</code>, <code>linear_exit_from</code>, and several
+     other structuring/normalize call sites. Investigated the
+     <code>RootReachabilityProof</code> frames since "proof-of-reachability" style
+     helpers were exactly the shape of bug found twice already this
+     session (recompute something that's actually invariant for the
+     whole call).
+  2. <strong>Found: <code>DefinitionDependencyMap::address_contributors</code> walks
+     every statement in the function looking for pointer
+     dereferences/indexes/field accesses, and for each one called
+     <code>address_nodes_reaching_roots(name, pointer_roots)</code>, which
+     rebuilt a fresh reverse-dependency graph (<code>RootReachabilityProof::
+     build</code>, O(V+E) over the whole function's address-dependency graph)
+     from scratch on every single call.</strong> <code>pointer_roots</code> (and the
+     dependency graph itself) never change across the whole
+     <code>address_contributors</code> walk, so this was O(D·(V+E)) instead of
+     O(V+E) where D = number of pointer-touching sites in the function
+     — the same "recompute per-query instead of once per fixed input"
+     shape as the <code>RegisterNamer</code>/<code>RegisterModel</code>/<code>loop_carried_proof</code>
+     fixes, just in a different analysis (<code>fission-midend-normalize</code>'s
+     def-use/address-provenance pass, not <code>fission-pcode</code>'s builder).
+  3. Fixed (commit <code>c33b6270</code>): build <code>RootReachabilityProof</code> once in
+     <code>address_contributors</code>, thread <code>&amp;RootReachabilityProof</code> through
+     <code>collect_address_contributors_stmts</code>/<code>_lvalue</code>/<code>_expr</code>/
+     <code>record_address_contributors</code> instead of rebuilding it inside
+     <code>DefinitionDependencyMap::address_nodes_reaching_roots</code> on every
+     leaf call. <code>bounded_tlv_sum</code>: 3.13s → 1.15s (~2.7x), byte-identical
+     output.
+  4. Note: this is a distinct fix from round 5's <code>RegisterModel</code>
+     change — different crate, different analysis, sibling bug shape.
+     <code>accumulate_pairs</code> also improved slightly (1.05s → 0.99s) since
+     it has some pointer traffic too, but its dominant cost was already
+     resolved in round 5.
+  Validated: same as round 5's checklist (workspace check, 1962/1969
+  nextest with the same 7 pre-existing unrelated failures,
+  <code>golden_corpus_check.py</code>, 6-function regression, <code>state_machine_score</code>
+  20/20, release/quick-release byte-identical).
+- <strong>Perf sweep round 7, 2026-07-20</strong> (user asked directly whether SLEIGH
+  decoding itself is a bottleneck — answered by profiling a <code>--all</code>
+  batch run and filtering <code>sample</code> output to just the actually-busy
+  per-function decode threads, excluding idle rayon-pool noise per the
+  established caveat above):
+  1. <strong>Answer: no, not really</strong> — direct <code>fission_sleigh</code> self-time
+     (<code>CompiledParserWalker::walk</code> + <code>walk_decision_tree</code> +
+     <code>bind_instruction_with_inst_next</code> + <code>select_constructors</code>) totaled
+     ~11% of busy-thread self-time on <code>advanced_patterns_gcc_O2.exe</code>
+     (73 functions). Proportional to instruction count decoded, not a
+     caching gap. Two adjacent, unrelated findings turned out to be
+     much bigger:
+  2. <strong><code>getenv</code>/<code>std::env::var_os</code> cluster was ~7.8% of self-time</strong>
+     (commit <code>a4714641</code>). <code>terminal_reselect_trace_enabled()</code>
+     (<code>fission-sleigh/src/runtime/diagnostics.rs</code>) and an inline
+     <code>FISSION_TRACE_TERMINAL_VERIFY</code> check in <code>decision.rs</code>'s Terminal
+     probe handler ran on <em>every successfully decoded instruction</em>;
+     <code>FISSION_BUILD_DEBUG</code> checks in <code>template.rs</code>/<code>template_eval.rs</code>
+     ran on every matched constructor's p-code template evaluation.
+     None were cached — same "recompute per-call instead of once"
+     shape as every fix this round, just manifesting as a syscall
+     instead of a data-structure rebuild. Cached all three behind
+     <code>OnceLock&lt;bool&gt;</code>.
+  3. <strong><code>--all</code> batch rebuilt <code>FactStore</code> (FID signature matching + name
+     facts + sidecar-patch parsing across the <em>entire binary</em>) once per
+     function instead of once per binary</strong> (commit <code>27552293</code>) — the
+     single biggest win of this round. <code>decompile_with_rust_sleigh</code>'s
+     convenience wrapper calls <code>FactStore::from_binary</code> internally, and
+     every <code>--all</code>-path call site used that wrapper instead of the
+     already-existing <code>decompile_with_rust_sleigh_with_facts</code>, which
+     takes a pre-built <code>&amp;FactStore</code>. A batch of N functions did N
+     redundant whole-binary analyses. Threaded a single
+     <code>facts: Arc&lt;FactStore&gt;</code>, built once in <code>run_with_functions</code>,
+     through <code>render_one_function_on_large_stack</code> /
+     <code>run_worker_fanout_fanin</code> down to <code>render_with_rust_sleigh</code>, which
+     now calls the <code>_with_facts</code> entry point directly. Covers both the
+     worker-fanout <code>--all</code> path and the sequential/single-function path.
+  4. Also noted but not fixed this round: <code>thread_start</code> was ~9.3% of
+     self-time — <code>--all</code> spawns one OS thread per function (with a
+     32MB-by-default stack) rather than reusing a pool of
+     large-stack threads. Real architectural cost, bigger change
+     (thread-pool reuse instead of spawn-per-task), left for a future
+     round. Also noted: <code>fidbf</code>/signature-database parsing frames
+     (<code>parse_raw_fidbf_database</code>/<code>collect_records</code>/<code>decode_record</code>,
+     ~4.7% combined) are now amortized for free by the <code>FactStore</code>
+     fix above (parsed once per binary instead of once per function),
+     so no separate fix was needed there.
+  5. <strong>Result</strong>: <code>advanced_patterns_gcc_O2.exe</code> (73 functions), <code>--all
+     --json</code>: user CPU 6.4s → 3.5s (~45%), wall time 1.3–2.0s → 0.82s.
+     Verified byte-identical decompiled output for all 73 functions,
+     and byte-identical code content across 10 repeat <code>--all</code> runs
+     (only benchmark timing fields legitimately vary run to run).
+  Validated: same checklist as round 6 (workspace check, 1962/1969
+  nextest with the same 7 pre-existing unrelated failures,
+  <code>golden_corpus_check.py</code>, 6-function regression, <code>state_machine_score</code>
+  20/20, release/quick-release byte-identical, plus the 10-run <code>--all</code>
+  code-content determinism check above).
+- <strong>Perf sweep round 8, 2026-07-20 — negative-ish result, recorded for
+  the methodology lesson</strong> (user asked to pursue round 7's flagged-but-
+  unfixed <code>thread_start</code> finding: <code>--all</code> spawns one large-stack OS
+  thread per function via <code>render_one_function_on_large_stack</code>, even
+  though <code>run_worker_fanout_fanin</code>'s persistent worker threads already
+  carry <code>stack_size_bytes</code> of stack themselves):
+  1. Fixed (commit <code>2d6f0d09</code>): inside <code>run_worker_fanout_fanin</code>'s
+     worker loop specifically (not the sequential/single-function path
+     in <code>mod.rs</code>, which runs on the process's default-stack main thread
+     and genuinely needs the spawn for stack headroom), skip the
+     watchdog-thread spawn when no <code>--timeout-ms</code> is configured (the
+     CLI default) and call <code>render_one_function_inner</code> directly.
+     Behavior-preserving: with no timeout, a hang blocks the worker
+     either way, spawned-and-joined or not — confirmed by re-reading
+     <code>render_one_function_on_large_stack</code>'s existing untimed branch,
+     which already just does a blocking <code>handle.join()</code> with no timeout
+     wrapper, so there was no actual hang-protection being removed.
+  2. <strong>Measured impact: none, within noise.</strong> A controlled A/B with
+     <code>FISSION_RUST_DECOMP_WORKERS=1</code> (isolating exactly the
+     spawn-per-task cost against <code>advanced_patterns_gcc_O2.exe</code>'s 73
+     functions, everything else held constant) showed no measurable
+     <code>user</code>-CPU or wall-clock difference before vs after — contradicting
+     round 7's <code>sample</code>-based estimate of ~9.3% self-time. Likely
+     explanation: macOS thread creation with a lazily-committed
+     (not eagerly zeroed) 32MB stack is apparently cheap in actual CPU
+     terms; <code>sample</code>'s 1ms-interval wall-clock sampling can still
+     attribute real leaf-sample weight to a brief per-thread scheduling
+     window (thread exists, hasn't reached user code yet) without that
+     time corresponding to sustained CPU work — so many short-lived
+     threads passing through that window inflates the self-time
+     percentage without inflating measured <code>user</code>/<code>real</code> time.
+  3. <strong>Kept the change anyway</strong>: it removes genuinely dead work (an
+     unconditional spawn+join that buys nothing when untimed) with zero
+     measured downside and zero correctness risk, but the expected win
+     did not materialize on this benchmark/platform.
+  4. <strong>Methodology lesson for future rounds</strong>: a <code>sample</code>-derived
+     self-time percentage is a hypothesis, not a measurement — always
+     close the loop with a controlled before/after timing comparison
+     (ideally isolating the one variable, as the <code>WORKERS=1</code> A/B did
+     here) before trusting the profile's implied win. Rounds 5–7's
+     fixes all had this confirmation step and their measured wins
+     matched expectations; round 8 is the first case this session where
+     the confirmation step caught a profile-based hypothesis that
+     didn't hold up, which is exactly why the step exists.
+  Validated: same checklist as round 7 (workspace check, 1962/1969
+  nextest with the same 7 pre-existing unrelated failures,
+  <code>golden_corpus_check.py</code>, 6-function regression, 10-run <code>--all</code>
+  code-content determinism, <code>state_machine_score</code> 20/20,
+  release/quick-release byte-identical).
+- <strong>Perf sweep round 9, 2026-07-20</strong> (systematic follow-up to round 7's
+  sleigh-only getenv fix — swept <code>fission-pcode</code>, <code>fission-midend-
+  normalize</code>, <code>fission-midend-structuring</code> for the same uncached
+  <code>std::env::var(_os)</code> pattern on hot per-block/per-op paths):
+  1. Cached ~19 diagnostic/feature-flag checks behind <code>OnceLock&lt;bool&gt;</code>
+     (commit <code>5c7ce180</code>), mirroring the existing <code>temp_name_trace_
+     enabled</code>/<code>fission-sleigh::diagnostics</code> precedent. Notable:
+     <code>preview_builder_diag_enabled</code> (~17 call sites in <code>control/
+     terminator.rs</code> alone) and <code>structuring_diag_enabled</code> (~20 call
+     sites across the structuring subsystem) were raw syscalls checked
+     from many places.
+  2. <strong>Left <code>FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION</code>
+     uncached</strong> (<code>fission-midend-normalize/src/analysis/defuse.rs</code>):
+     its own unit tests toggle this exact env var at runtime via
+     <code>set_var</code>/<code>remove_var</code> (<code>WideDeadRerunAdmissionEnvGuard</code>) to
+     exercise both code paths in the same test binary process — a
+     <code>OnceLock</code> would freeze on whichever value the first caller
+     observed, permanently breaking the second path. Audited every
+     other cached flag name across the whole workspace for the same
+     <code>set_var</code>-in-tests hazard; none found. <strong>This is a real hazard for
+     any future env-var-caching sweep — grep for <code>set_var</code> on the exact
+     flag name before caching it, every time.</strong>
+  3. <strong>Caught and fixed a self-inflicted bug before landing</strong>: an
+     earlier mechanical find-and-replace script (converting raw
+     <code>std::env::var_os</code> calls to the new cached helper calls) ran over
+     <code>debug.rs</code> and accidentally rewrote its OWN just-written helper
+     definitions, turning <code>preview_debug_enabled</code>/<code>preview_debug_
+     regdump_enabled</code>'s <code>OnceLock</code> initializer closures into calls to
+     <em>themselves</em> — reentrant <code>OnceLock</code> access on the same thread,
+     which per Rust's docs is unspecified behavior allowed to deadlock
+     (observed) or panic. Root-caused via a full <code>lldb</code> thread
+     backtrace (<code>sample</code>'s tree view was too ambiguous to distinguish
+     real recursion from <code>Once::call</code>'s own internal retry-loop
+     framing — needed <code>lldb -p &lt;pid&gt; -o "thread backtrace all"</code> to see
+     the test thread genuinely parked inside its own <code>Once::call</code>,
+     waiting on itself). ~24 <code>fission-pcode</code> tests were hanging at the
+     nextest slow-test timeout (120s each) before this fix; all pass
+     cleanly (~0.2s each) afterward. <strong>Lesson: a mechanical replace
+     script touching a file it also just wrote to needs the same
+     scrutiny as one touching pre-existing code</strong> — "I just wrote this,
+     it's fine" is exactly the assumption that let this slip through.
+  4. Perf impact of this sweep alone is <strong>inconclusive</strong> on the
+     <code>advanced_patterns_gcc_O2.exe --all</code> benchmark (user CPU stayed in
+     the ~3.4–3.9s range, same ballpark as round 8's already-landed
+     fixes) — recorded honestly per round 8's methodology lesson,
+     rather than claimed as a clear win. The correctness value (closing
+     a real "uncached invariant check on a hot path" bug class, and
+     catching a genuine deadlock before it shipped) is the primary
+     justification for landing this, not a measured speedup.
+  Validated: <code>cargo check --workspace</code> clean, 1962/1969 nextest passing
+  (same 7 pre-existing unrelated failures; all previously-hanging
+  <code>fission-pcode</code> tests now pass in ~21s total for the full run),
+  <code>golden_corpus_check.py</code> clean, 6-function hand-curated regression
+  byte-identical, <code>state_machine_score</code> 20/20 uniform,
+  release/quick-release byte-identical, <code>bounded_tlv_sum</code>/
+  <code>accumulate_pairs</code> output unchanged from round 7's baseline.
+- <strong>Perf sweep round 10, 2026-07-20</strong> (revisited <code>_nl_load_domain</code>,
+  round 4's flagged-but-unresolved outlier — the largest function in
+  the dev corpus, 5332 bytes, <code>control_flow_gcc-aarch64_O2 @
+  0x402600</code> — per explicit user direction to go back to it now that 5
+  rounds of fixes have landed on shared code paths since):
+  1. <strong>Cumulative effect check first</strong>: before any new fix, <code>_nl_load_
+     domain</code> was already down to ~4.5s from round 4's 8.0s, purely
+     from rounds 5–9's fixes landing on code this function happens to
+     exercise (RegisterModel/RegisterNamer, RootReachabilityProof,
+     getenv caching). Worth noting for future "revisit an old outlier"
+     work: check the cumulative baseline before assuming nothing
+     changed.
+  2. Fresh <code>sample</code> profile showed <code>live_call_result_binding_from_
+     predecessors_for_return_register</code> (a recursive predecessor-graph
+     walk checking whether the return register still holds a live call
+     result) at ~10–15% combined self-time. It cloned its <code>visited:
+     HashSet</code> once per predecessor edge before recursing — sibling
+     branches sharing an ancestor block (a diamond in the predecessor
+     graph, common with reconverging if/else) each re-explored that
+     shared ancestor's whole subtree independently, worst-case
+     exponential in diamond-heavy CFGs.
+  3. Fixed (commit <code>4bc9c62d</code>): replaced the cloned <code>visited</code> set with
+     a <code>HashMap&lt;usize, Option&lt;(...)&gt;&gt;</code> memo threaded by <code>&amp;mut</code> through
+     the whole walk — a block's result is computed once and reused by
+     every branch that reaches it; a block still holding the
+     in-progress <code>None</code> placeholder when revisited means a genuine
+     back-edge cycle, preserving the original early-return-on-revisit
+     semantics. Deliberately scoped to one call of <code>live_call_result_
+     binding_for_return_register</code> (not cached on the builder across
+     calls): <code>self.call_result_bindings</code> grows as lowering proceeds, so
+     a longer-lived cache could return a stale answer from before a
+     predecessor block was lowered — the same mutation-safety class of
+     hazard round 9 found for <code>set_var</code>-toggled env flags, just for a
+     mutable <code>HashMap</code> field instead.
+  4. <strong>Measured impact on this specific function: negligible</strong> (~4.5s
+     before and after, confirmed via a <code>git stash</code>-based A/B).
+     <code>_nl_load_domain</code>'s own predecessor graph apparently isn't
+     diamond-heavy enough to trigger the redundant-re-exploration this
+     fixes — its self-time in that call chain is proportional work
+     (many distinct top-level calls across the function, not redundant
+     work within one). Kept the fix anyway: it's strictly safer (a real
+     exponential-blowup pattern removed, for whichever future function
+     does have a diamond-heavy predecessor graph) with zero measured
+     downside.
+  5. This continues round 8's pattern: not every profile-suggested fix
+     produces a measurable win on the specific function that surfaced
+     it, and that's fine to land anyway when the fix is a strict
+     safety/complexity improvement with no downside — the important
+     thing is measuring honestly rather than assuming the profile
+     percentage translates 1:1 into saved wall-clock time.
+  Validated: <code>cargo check --workspace</code> clean, 1962/1969 nextest passing
+  in 19.5s with no hangs (same 7 pre-existing unrelated failures),
+  byte-identical output (release before/after via <code>git stash</code>, release
+  vs quick-release), <code>golden_corpus_check.py</code> clean, 6-function
+  hand-curated regression byte-identical, <code>state_machine_score</code> 20/20
+  uniform, <code>_nl_load_domain</code> itself 20/20 deterministic.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

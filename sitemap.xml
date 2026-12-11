@@ -501,6 +501,34 @@
          <lastmod>2026-12-11</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/project/dir-verification/</loc>
+         <lastmod>2026-12-11</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/project/emulator-jit-followups/</loc>
+         <lastmod>2026-12-11</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/project/emulator-jit-origins/</loc>
+         <lastmod>2026-12-11</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/project/migration-milestones-and-contracts/</loc>
+         <lastmod>2026-12-11</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/project/performance-and-determinism/</loc>
+         <lastmod>2026-12-11</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/project/pipeline-architecture/</loc>
+         <lastmod>2026-12-11</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/project/type-facts-and-parity/</loc>
+         <lastmod>2026-12-11</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-07-03-fission-0.1.2-decompiler-quality/</loc>
          <lastmod>2026-12-11</lastmod>
     </url>

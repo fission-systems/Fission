@@ -1,0 +1,2298 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/project/dir-verification/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Historical DIR/HIR verification experiments - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#historical-dirhir-verification-experiments" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Historical DIR/HIR verification experiments
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.1.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="historical-dirhir-verification-experiments">Historical DIR/HIR verification experiments<a class="headerlink" href="#historical-dirhir-verification-experiments" title="Permanent link">&para;</a></h1>
+<p><a href="https://github.com/fission-systems/Fission/blob/main/PROJECT.md">Project index</a> · Historical working log (July 2026); these entries describe the state at their recorded dates.</p>
+<ul>
+<li><strong>New crate <code>fission-dir</code>: DIR/HIR differential structuring verifier,
+  Phase 1 landed, 2026-07-22.</strong> User's direction: structuring
+  (<code>crates/fission-pcode/src/midend/structuring/</code>) is purely heuristic
+  CFG→AST reconstruction with nothing checking that the <em>structured</em>
+  output still computes what the <em>unstructured</em> input did — the exact gap
+  behind the AArch64 if/else-collapse bug found earlier this session (only
+  caught by manual Ghidra diffing). User explicitly reframed "verify HIR"
+  as splitting NIR's output into two siblings — <strong>HIR</strong> (today's
+  structured output) and <strong>DIR</strong> ("동적으로 일치한 IR", dynamically-verified
+  IR) — and asked for a new crate with <code>fission-emulator</code>/<code>fission-solver</code>
+  wired in aggressively from the start so the emulator, solver, and this
+  verifier can all keep advancing together.</li>
+<li><strong>Key simplification found during design</strong>: DIR is not a new IR type.
+    <code>run_structuring_pipeline(func: &amp;mut HirFunction, ..)</code>
+    (<code>crates/fission-pcode/src/midend/structuring/passes/pipeline.rs:75</code>)
+    mutates <code>HirFunction.body: Vec&lt;HirStmt&gt;</code> in place, and <code>HirStmt</code>
+    already has <code>Goto</code>/<code>Label</code>/<code>Break</code>/<code>Continue</code> variants for exactly the
+    pre-structuring flattened form (builder emits p-code→HIR using them
+    directly, per <code>midend/builder/AGENTS.md</code>). So DIR = a clone of <code>body</code>
+    taken immediately before structuring runs; HIR = the same clone taken
+    immediately after. Same Rust type, same variable namespace
+    (<code>HirFunction::params</code>/<code>locals</code>) — one shared interpreter, fed the
+    same concrete arguments, can evaluate both and diff results with
+    <strong>zero ABI/register modeling and no real machine execution needed</strong> to
+    catch structuring bugs specifically. Real-execution/solver validation
+    (the part that actually needs the emulator/solver) is scoped as
+    Phase 2, since it targets a different bug class (builder/normalize
+    lifting bugs, since DIR/HIR are both downstream of that stage and
+    would agree with each other even if both were wrong relative to real
+    execution).</li>
+<li><strong>Capture hook</strong> (<code>crates/fission-pcode/src/midend/orchestrate.rs</code>):
+    added <code>take_last_dir_snapshot()</code> / <code>store_last_dir_snapshot()</code>,
+    mirroring the pre-existing <code>take_last_layered_pseudocode()</code> thread-local
+    side-channel pattern exactly (same file already does this for
+    dual-layer NIR/HIR text and register-origin extraction) — a clone of
+    <code>hir.body</code> stashed right before <code>run_structuring_pipeline</code> runs, read
+    back by an external caller after the normal decompile call returns.
+    Pure observation, zero change to what structuring computes — confirmed
+    by <code>golden_corpus_check.py check</code> staying byte-identical (160/160
+    functions, determinism holds) after the change. Re-exported through
+    <code>fission-pcode</code>'s and (transitively) <code>fission-decompiler</code>'s public
+    surface.</li>
+<li><strong><code>crates/fission-dir</code> crate</strong> (new): <code>interp.rs</code> — a real
+    tree-walking <code>HirStmt</code>/<code>HirExpr</code> interpreter (<code>Var</code>/<code>Const</code>/<code>Cast</code>/
+    <code>Unary</code>/<code>Binary</code>/<code>Select</code> expressions; <code>Assign</code>/<code>Block</code>/<code>Switch</code>/<code>If</code>/
+    <code>While</code>/<code>DoWhile</code>/<code>For</code>/<code>Label</code>/<code>Goto</code>/<code>Return</code>/<code>Break</code>/<code>Continue</code>
+    statements, including a real goto/label resolution mechanism —
+    <code>exec_block</code> searches its own statement list for a target <code>Label</code> and
+    moves an index cursor there, bubbling an unresolved <code>Goto</code> up to the
+    enclosing block otherwise). Deliberately out of scope for Phase 1 (bails
+    with <code>Err</code>, never silently wrong): <code>Load</code>/<code>Store</code>/<code>Deref</code>/<code>Index</code>/
+    <code>FieldAccess</code>/<code>Call</code>/<code>AggregateCopy</code> — no memory model yet, so
+    verification is scoped to pure/arithmetic functions. <code>diff.rs</code> — the
+    differential harness (<code>diff_dir_hir</code>, <code>default_samples</code>) that runs
+    both snapshots through the interpreter over a boundary-heavy set of
+    concrete integer tuples and reports <code>Equivalent</code>/<code>Diverged</code>/
+    <code>Unsupported</code>, treating a same-input error on <em>both</em> sides as
+    inconclusive (shared UB, e.g. div-by-zero) but an error on only one
+    side as a reportable asymmetry.</li>
+<li>Validated with real, evaluated-result tests (not just "it compiles"):
+    a hand-built <code>max(a,b)</code> pair — HIR as a structured <code>If</code>, DIR as the
+    flattened goto/label form a p-code <code>CBranch</code> would naturally produce
+    — proven <code>Equivalent</code> across <code>default_samples(2)</code>; a deliberately
+    buggy DIR (<code>return a;</code> unconditionally) proven caught as <code>Diverged</code>
+    with the exact reproducing input, not just "equivalent" trivially
+    always passing; a <code>while</code>-loop accumulator (<code>sum(n)</code>) test proving
+    <code>Assign</code>/loop-carried state interpret correctly. 3/3 new tests pass,
+    full <code>cargo build --workspace</code> clean, <code>golden_corpus_check.py check</code>
+    clean.</li>
+<li><strong>Not yet done</strong>: no real-corpus end-to-end run yet (hooking
+    <code>take_last_dir_snapshot</code> up to an actual <code>decompile_with_rust_sleigh</code>
+    call on a real compiled binary and running <code>diff_dir_hir</code> on the
+    result) — everything validated so far is hand-built fixtures. That's
+    the immediate next step before this tool can report real findings.
+    Phase 2 (solver-backed equivalence proof instead of sampling,
+    real-execution fidelity check for DIR itself via the emulator) is
+    unstarted; <code>fission-emulator</code>/<code>fission-solver</code> are wired into
+    <code>fission-dir</code>'s <code>Cargo.toml</code> but not yet imported by any code.</li>
+<li><strong><code>fission-dir</code>: <code>Dir</code>/<code>Hir</code> promoted to real newtypes, first real-binary
+  end-to-end pass, 2 real interpreter gaps found and fixed, 2026-07-22.</strong></li>
+<li><strong>Newtype refinement</strong> (user's own suggestion): <code>Dir(Vec&lt;HirStmt&gt;)</code>/
+    <code>Hir(Vec&lt;HirStmt&gt;)</code> added in <code>crates/fission-midend-core/src/ir/hir.rs</code>,
+    right next to <code>HirStmt</code>. Deliberately still a thin wrapper over the
+    existing grammar, not a parallel AST (DIR and HIR are provably the same
+    grammar -- structuring only rewrites control flow) -- but now an
+    accidental argument swap in <code>diff_dir_hir(dir, hir, ...)</code> is a compile
+    error instead of two same-shaped <code>Vec&lt;HirStmt&gt;</code> silently type-checking
+    while being logically backwards. <code>take_last_dir_snapshot</code> returns <code>Dir</code>;
+    added the missing counterpart <code>take_last_hir_function_snapshot()</code>
+    (returns the full, fully-finalized <code>HirFunction</code> -- body <em>and</em>
+    <code>params</code>/<code>locals</code>, captured right after <code>eliminate_redundant_var_assigns</code>
+    runs, same thread-local side-channel pattern) since nothing previously
+    exposed the raw post-structuring AST at all (only rendered text via
+    <code>take_last_layered_pseudocode</code>).</li>
+<li><strong>First real end-to-end run</strong> (<code>crates/fission-dir/tests/
+    real_binary_end_to_end.rs</code>, fixture <code>testdata/max2.elf</code> /
+    <code>testdata/src_max2.c</code> -- a tiny real <code>-O0</code> static x86-64 binary built
+    for this test via <code>zig cc</code>, deliberately <em>not</em> hand-built p-code, so
+    stack-spilled args/locals actually exercise Fission's stack-slot
+    promotion, not just clean synthetic Vars) through the real public
+    <code>decompile_with_rust_sleigh</code> entrypoint <code>fission_cli</code> itself uses.</li>
+<li><strong>Two real interpreter gaps found this way, neither visible from the
+    hand-built Phase 1 unit tests</strong>:<ol>
+<li>Real x86 comparisons almost never survive to this HIR snapshot as a
+   plain <code>HirBinaryOp</code> comparison -- they go through SLEIGH's flag-
+   recovery machinery (<code>of = __sborrow(a,b); sf = ...; zf = ...; if
+   (zf || xVar) ...</code>), which HIR represents as <code>HirExpr::Call</code> to one
+   of a small, fixed set of pure intrinsic names
+   (<code>fission_pcode::midend::support::expr_util::is_pure_intrinsic_call</code>:
+   <code>__carry</code>/<code>__scarry</code>/<code>__sborrow</code>/<code>__popcount</code>). Without recognizing
+   these specifically, Phase 1 couldn't verify almost any real x86
+   function with a comparison in it. Fixed by adding exactly these four
+   as interpreter builtins (<code>eval_builtin_call</code> in
+   <code>crates/fission-dir/src/interp.rs</code>) — carry/scarry/sborrow computed
+   via <code>i128</code>/<code>u128</code> arithmetic against the true signed/unsigned range
+   for the operand's declared bit width (sidesteps bitwise sign-trick
+   edge cases entirely), popcount via <code>count_ones</code>. Any <em>other</em> <code>Call</code>
+   target still bails — a small whitelist of provably pure intrinsics,
+   not general interprocedural support.</li>
+<li><code>HirFunction::locals</code> doesn't necessarily list every name the body
+   assigns — the real fixture assigns <code>local_4</code> (likely a
+   <code>NirBindingOrigin::ReturnScaffold</code>-style slot) in both <code>if</code> arms with
+   no matching <code>NirBinding</code> declaration anywhere. Fixed by having
+   <code>Assign</code> infer-and-register a fresh variable's type from its RHS the
+   first time it's assigned, instead of requiring every assignment
+   target to be pre-declared.</li>
+</ol>
+</li>
+<li><strong>Serendipitous finding, not caught by this tool's own diff (caught by
+    reading the panic output before the two fixes above), recorded but not
+    investigated further</strong>: the real fixture's printed HIR contains
+    <code>return (zf || xVar11) ? uVar16 : uVar13;</code> where <code>uVar13</code>/<code>uVar16</code> are
+    each assigned in only one arm of a preceding <code>if</code>/<code>else</code> — and the
+    printer's own <code>render::presentation::invariants</code> self-check flags
+    exactly this pair as "became used-without-def after presentation" and
+    rolls back one polish transform, yet the tree it falls back to still
+    has the same shape. <strong>After the fixes above, <code>diff_dir_hir</code> proved DIR
+    and HIR agree on this exact function across all of <code>default_samples</code></strong>
+    — so whatever this is, it does not (on this evidence) change the
+    function's behavior; the redundant <code>(zf || xVar11)</code> condition
+    provably always re-selects the same branch that was actually taken, so
+    neither variable is ever read on the branch where it's unset. Reads as
+    a real C-soundness/readability concern in the presentation layer (a
+    human reading this code has no way to know it's safe) rather than a
+    behavior-changing bug — flagged for a human look, not chased further
+    here.</li>
+<li>Validated: <code>fission-dir --lib</code> + <code>--tests</code> 4/4 (3 hand-built fixture
+    tests + the new real-binary test), full <code>cargo build --workspace</code>
+    clean, <code>golden_corpus_check.py check</code> clean (160/160, determinism
+    holds) confirming the <code>take_last_hir_function_snapshot</code> hook is equally
+    zero-behavior-change.</li>
+<li><strong>DIR promoted to a genuinely independent IR (not <code>HirStmt</code> reused under
+  a different name) -- a real, workspace-wide type split, 2026-07-22.</strong>
+  User's explicit correction after the newtype-over-<code>Vec&lt;HirStmt&gt;</code> design
+  above: DIR must be its own type, produced by <code>fission-pcode</code>'s actual
+  production pipeline (builder emits it natively; structuring performs a
+  real <code>DirFunction -&gt; HirFunction</code> conversion), not something <code>fission-dir</code>
+  privately lowers from someone else's type. Chosen deliberately over the
+  smaller alternative (an independent type defined only inside
+  <code>fission-dir</code>, converted from a captured <code>HirStmt</code> snapshot) once sizing
+  showed the real fix was tractable via a scripted, compiler-verified
+  rename rather than hand-rewriting builder's internals.</li>
+<li><strong>Scope, measured before starting</strong>: a grep for <code>HirStmt</code>/<code>HirExpr</code>
+    returned 16,513 occurrences across 176 files (70 in
+    <code>fission-midend-normalize</code>, 60 in <code>fission-pcode</code>, 27 in
+    <code>fission-midend-structuring</code>, 15 in <code>fission-midend-core</code>, 4 in
+    <code>fission-dir</code>) — because builder, all of normalize, and all of
+    structuring (both the <code>fission-midend-structuring</code> facade crate and
+    <code>fission-pcode</code>'s own <code>midend/structuring/</code>) read and incrementally
+    rewrite one shared tree across dozens of passes. Only <code>render</code>/printer
+    and anything consuming a finished decompile is genuinely HIR.</li>
+<li><strong>Mechanism</strong>: <code>DirStmt</code>/<code>DirExpr</code>/<code>DirLValue</code>/<code>DirBinaryOp</code>/
+    <code>DirUnaryOp</code>/<code>DirSwitchCase</code>/<code>DirFunction</code>/<code>DirBinding</code> defined as
+    genuinely separate enums/structs in
+    <code>crates/fission-midend-core/src/ir/{hir,procedure}.rs</code> — hand-written,
+    not macro-generated from <code>Hir*</code>, deliberately (independence is the
+    point; see the new module doc on <code>DirStmt</code>). <code>NirBinding</code>'s
+    <code>initializer: Option&lt;HirExpr&gt;</code> field meant <code>NirBinding</code> itself needed a
+    <code>DirBinding</code> counterpart too (<code>initializer: Option&lt;DirExpr&gt;</code>) — not
+    purely shared metadata as first assumed; <code>NirType</code>/<code>NirBindingOrigin</code>
+    <em>are</em> genuinely shared (no embedded AST). A real conversion function,
+    <code>dir_stmts_to_hir_stmts</code> (plus the reverse, <code>hir_stmts_to_dir_stmts</code>,
+    needed once for a structuring-side stats pass re-run on a finished
+    tree), does the structural 1:1 walk. <code>DirFunction::into_hir_function</code>
+    carries ABI/param/local metadata across unchanged, converting only
+    <code>body</code>. The rename itself was executed as <code>sed</code>/<code>perl</code> whole-crate
+    passes (<code>fission-midend-normalize</code>, <code>fission-midend-structuring</code>,
+    <code>fission-pcode</code>'s <code>builder</code>/<code>structuring</code>/<code>support</code>/<code>pass</code> dirs), not
+    hand-editing — the compiler then found every remaining mismatch, which
+    is what made a 176-file change tractable in one session.</li>
+<li><strong>Real boundary landed in <code>orchestrate.rs</code></strong>: <code>store_last_dir_snapshot</code>
+    now captures a full <code>DirFunction</code> clone right before
+    <code>run_structuring_pipeline</code> runs; immediately after that plus
+    <code>eliminate_redundant_var_assigns</code> finish, <code>hir</code> is rebound via
+    <code>hir.into_hir_function(dir_stmts_to_hir_stmts(hir.body.clone()))</code> --
+    an explicit, real type conversion at the exact point the DIR/HIR
+    boundary already existed in the pipeline, not a redesign of what
+    structuring computes. <code>take_last_dir_snapshot</code>/
+    <code>take_last_hir_function_snapshot</code> now return the real
+    <code>DirFunction</code>/<code>HirFunction</code> types directly.</li>
+<li><strong>Non-obvious fallout, each found by the compiler rather than
+    inspection</strong>: (1) <code>fission-midend-core</code>'s <code>util</code>/<code>action_pipeline</code>/<code>vsa</code>
+    modules are "pure HIR helpers shared by normalize/structuring/builder"
+    per their own doc comment, but <code>render</code> also calls some of them
+    (<code>expr_type</code>) — <code>action_pipeline</code>/<code>vsa</code> had zero render callers (safe
+    to rename outright), <code>util</code> needed a parallel <code>util_dir</code> module
+    (same function names, <code>Dir*</code>-typed) instead, since render genuinely
+    needs the <code>Hir*</code>-typed originals. (2) <code>fission-pcode</code> has its own
+    <em>second</em>, independent copy of <code>expr_type</code>/<code>is_pure_intrinsic_call</code>/etc.
+    in <code>midend/support/expr_util.rs</code> (not the same as midend-core's <code>util</code>)
+    — this is the file that already defined the canonical
+    <code>__carry</code>/<code>__scarry</code>/<code>__sborrow</code>/<code>__popcount</code> intrinsic list <code>fission-dir</code>
+    reused earlier — it's genuinely builder-only, so renaming it outright
+    was correct, but <code>render/mod.rs</code>'s own <code>expr_type</code> import (via
+    <code>crate::midend::expr_type</code>) turned out to resolve to <em>this</em> file all
+    along, not midend-core's, so render needed its own tiny local
+    <code>expr_type</code> added directly. (3) <code>builder/type_hints.rs</code> (<code>apply_preview_type_hints</code>)
+    lives under <code>builder/</code> by historical location but is only ever called
+    <em>after</em> structuring finishes, on the real <code>HirFunction</code> — reverted to
+    Hir-typed specifically, both in <code>type_hints.rs</code> and its
+    <code>builder/mod.rs</code> wrapper, plus the matching <code>#[cfg(test)]</code> helper.
+    Builder also calls the real printer (<code>print_expr</code>) at ~14 call sites to
+    embed rendered text into diagnostics/evidence fields (not into the
+    AST) — added <code>print_dir_expr</code> (converts via <code>dir_expr_to_hir_expr</code>,
+    reusing the real printer rather than duplicating it) and swapped every
+    Dir-side call site to it.</li>
+<li><strong><code>fission-dir</code> itself</strong>: <code>interp.rs</code> rewritten around one
+    <code>define_interp!</code> macro instantiated twice (<code>dir::interpret</code>/
+    <code>hir::interpret</code>) instead of two hand-written copies or a shared
+    generic/trait — deliberate: the whole point of this crate is
+    comparing DIR vs. HIR execution, so if the two interpreters' <em>logic</em>
+    could silently drift apart, that would corrupt the comparison itself.
+    <code>diff_dir_hir</code> now takes <code>&amp;DirFunction</code>/<code>&amp;HirFunction</code> directly
+    (dropped the old <code>Dir</code>/<code>Hir</code> newtypes entirely) — each side's own
+    <code>params</code>/<code>locals</code> travel with it, so <code>diff_dir_hir</code> no longer needs
+    them as separate arguments. Added <code>dir_assign_and_while_loop_interpreted_correctly</code>,
+    a DIR-side mirror of the existing HIR while-loop test, specifically to
+    prove the macro's two instantiations aren't accidentally different.</li>
+<li>Validated: <code>fission-pcode --lib</code> + <code>--tests</code> 927/927 (zero regressions
+    from the entire rename), <code>fission-midend-normalize</code> 270/270,
+    <code>fission-midend-structuring</code> 99/99, <code>fission-dir</code> 5/5 (including the
+    real <code>max2.elf</code> end-to-end test, now exercising genuinely independent
+    <code>DirFunction</code>/<code>HirFunction</code> instead of two clones of one type), full
+    <code>cargo build --workspace</code> clean, <code>golden_corpus_check.py check</code> clean
+    (160/160, byte-identical, determinism holds — the load-bearing proof
+    that a 176-file type-identity rename plus one real conversion function
+    changed zero decompiler output), <code>cargo nextest run --workspace</code>
+    2157/2164 passed — the same 7 pre-existing, already-documented
+    failures (unrelated memcpy/<code>.text</code>-overrun bug), zero new regressions.</li>
+<li><strong><code>fission-dir</code> crate deleted, 2026-07-22.</strong> After the type-independence
+  split above landed, the user realized <code>fission-dir</code> (the naming
+  suggested an isolated crate) was never actually where isolation
+  happened — <code>DirStmt</code>/<code>DirExpr</code>/etc. live in <code>fission-midend-core</code> (the
+  shared substrate nearly everything depends on) precisely because
+  builder/normalize/structuring needed to construct/consume them directly;
+  <code>fission-dir</code> was always a downstream-only consumer (depended on
+  <code>fission-pcode</code>/<code>fission-decompiler</code>/<code>fission-emulator</code>/<code>fission-solver</code>,
+  nothing depended on it). Deleting it doesn't touch the dependency
+  direction that actually mattered — no core crate ever depended on
+  <code>fission-dir</code> — but it does remove the interpreter/differential-
+  verification tooling itself (Phase 1: <code>interp.rs</code>'s macro-generated
+  <code>dir::interpret</code>/<code>hir::interpret</code>, <code>diff.rs</code>'s <code>diff_dir_hir</code>, the real
+  <code>max2.elf</code> end-to-end test) and the roadmap's Phase 2 (solver-backed
+  equivalence proof, emulator-backed DIR fidelity check).</li>
+<li>Explicitly kept: the <code>DirStmt</code>/<code>HirStmt</code> type-independence split
+    itself (commit <code>08361455</code>) — the user confirmed only the crate should
+    go, not the type-identity refactor, since it has independent value
+    (real, compiler-verified separation between pre- and post-structuring
+    data) regardless of whether anything outside the core pipeline
+    consumes it.</li>
+<li>Removed: <code>crates/fission-dir/</code> entirely, its workspace member entry.
+    Fixed two now-dangling doc-comment references to <code>fission-dir</code>/
+    <code>fission_dir::diff::diff_dir_hir</code> (in <code>fission-midend-core/src/ir/
+    hir.rs</code> and <code>fission-pcode/src/midend/orchestrate.rs</code>) — nothing else
+    in the workspace ever referenced the crate (confirmed via grep before
+    deleting). Also fixed a stale doc reference to a
+    <code>dir_function_to_hir_function</code> function name that was never actually
+    implemented under that name (the real one is <code>dir_stmts_to_hir_stmts</code>)
+    while touching that comment.</li>
+<li>The <code>take_last_dir_snapshot</code>/<code>take_last_hir_function_snapshot</code> hooks
+    in <code>orchestrate.rs</code> are left in place (still real, still zero-
+    behavior-change observational side channels) even though nothing
+    currently reads them — cheap to keep, and exactly what a future
+    verifier (this crate's replacement, or a differently-scoped one)
+    would need again.</li>
+<li>Validated: <code>cargo build --workspace</code> clean, <code>golden_corpus_check.py
+    check</code> clean (160/160, determinism holds).</li>
+<li><strong>New crate <code>fission-midend-dir</code>: split DIR out of <code>fission-midend-core</code>,
+  2026-07-22.</strong> User's follow-up concern after the <code>fission-dir</code> deletion:
+  <code>fission-midend-core</code> (the shared substrate nearly everything depends
+  on) was carrying <em>both</em> <code>Dir*</code> and <code>Hir*</code> IR families plus
+  <code>action_pipeline</code>/<code>vsa</code> (confirmed, while doing this split, to have zero
+  HIR-side callers) — meaning <code>fission-decompiler</code>/<code>fission-cli</code>, which
+  only ever touch the final <code>HirFunction</code>, were compiling in <code>DirStmt</code> and
+  the whole DIR-only pass framework for nothing every time they pulled in
+  <code>fission-midend-core</code>.</li>
+<li><strong>What moved</strong> to the new crate (depends on <code>fission-midend-core</code>, not
+    the reverse — avoids a cycle since the DIR→HIR conversion functions
+    need to see both <code>Dir*</code> and <code>Hir*</code>, and only this direction allows
+    that): <code>DirStmt</code>/<code>DirExpr</code>/<code>DirLValue</code>/<code>DirBinaryOp</code>/<code>DirUnaryOp</code>/
+    <code>DirSwitchCase</code>/<code>DirFunction</code>/<code>DirBinding</code> type definitions (moved via
+    <code>git mv</code> + precise line-range extraction from <code>hir.rs</code>/<code>procedure.rs</code>,
+    not re-derived), the whole <code>action_pipeline</code> and <code>vsa</code> modules
+    (confirmed zero render/HIR-side callers before moving), and
+    <code>util_dir</code> (renamed to plain <code>util</code> inside its new home, since there's
+    no longer an ambiguity to disambiguate against locally). The real
+    <code>dir_stmts_to_hir_stmts</code>/<code>hir_stmts_to_dir_stmts</code> conversion functions
+    moved here too, since this crate is the one place that can legitimately
+    see both type families.</li>
+<li><strong>What stayed</strong> in <code>fission-midend-core</code>: <code>HirStmt</code>/<code>HirExpr</code>/etc,
+    <code>NirType</code>/<code>NirBinding</code>/<code>NirBindingOrigin</code>/<code>CallSummary</code>/etc (genuinely
+    shared, no embedded AST — confirmed by grep: zero Dir/Hir coupling in
+    <code>abi_param.rs</code>/<code>fast_hash.rs</code>/<code>labels.rs</code>/<code>wave_stats.rs</code>/<code>ir/{build_stats,decomp_facts,inference,options,stats_merge}.rs</code>),
+    <code>util</code> (kept <code>Hir</code>-typed for <code>render</code>).</li>
+<li><strong>Real, load-bearing discovery made while splitting, not assumed</strong>:
+    <code>render/mod.rs</code>'s own <code>expr_type</code> import (<code>use crate::midend::{...
+    expr_type}</code>) turned out to resolve through <code>fission-pcode</code>'s <em>own</em>,
+    second, independent <code>expr_type</code> copy in <code>midend/support/expr_util.rs</code>
+    (the file this session's <code>is_pure_intrinsic_call</code> builtin list came
+    from originally) — not <code>fission-midend-core::util::expr_type</code> as
+    assumed. Confirmed via a real build failure once <code>support/expr_util.rs</code>
+    got renamed wholesale to <code>DirExpr</code> (correct, since it's genuinely
+    builder-only) — <code>render</code> needed its own small local <code>expr_type</code>
+    (<code>render/mod.rs</code>), not a redirect to <code>fission-midend-core</code>'s copy,
+    which nothing in <code>render</code> had actually been using all along.</li>
+<li><strong>Mechanism</strong>: same scripted-rename-then-let-the-compiler-find-it
+    discipline as the earlier DIR-independence split, but for import paths
+    rather than identifiers — <code>fission_midend_core::{util_dir,
+    action_pipeline, vsa}::</code> → <code>fission_midend_dir::{util, action_pipeline,
+    vsa}::</code>, plus splitting every mixed <code>use fission_midend_core::ir::{Dir*,
+    Nir*, ...}</code> import into two lines (scripted via a Python regex pass
+    that classifies each imported name against the known <code>Dir*</code> type list,
+    not by hand). <code>fission-midend-normalize</code>/<code>fission-midend-structuring</code>'s
+    preludes/glob-reexports switched from curated re-export lists to plain
+    <code>pub use fission_midend_core::ir::*; pub use fission_midend_dir::ir::*;</code>
+    pairs after a curated list proved to be a whack-a-mole of missed items
+    (<code>StorageClass</code>, <code>ObjectFact</code>, ...) — a glob import of the same
+    underlying item via two paths (both crates re-export
+    <code>NirType</code>/<code>NirBinding</code>/etc identically) is not an ambiguity error in
+    Rust, which is what makes this simplification safe.</li>
+<li>Hit a real, unrelated blocker mid-validation: <code>cargo nextest run
+    --workspace</code> failed with "No space left on device" -- <code>target/</code> had
+    grown to 226GiB. <code>cargo clean</code> freed 289GiB before re-running; not a
+    code issue.</li>
+<li>Validated: <code>fission-midend-core --lib</code> 5/5, <code>fission-midend-dir --lib</code>
+    4/4, <code>fission-midend-normalize</code> 270/270, <code>fission-midend-structuring</code>
+    99/99, <code>fission-pcode</code> 927/927 (all identical counts to before the
+    split — zero regressions), full <code>cargo build --workspace</code> clean with
+    <strong>zero</strong> changes needed in <code>fission-decompiler</code>/<code>fission-cli</code>/
+    <code>fission-emulator</code>/anything else downstream (confirming the split
+    achieved its actual goal), <code>golden_corpus_check.py check</code> clean
+    (160/160, byte-identical), <code>cargo nextest run --workspace --no-fail-fast</code>
+    2152/2159 — the same 7 pre-existing, already-documented failures,
+    zero new regressions.</li>
+<li><strong>CLI <code>decomp --dir</code> flag + Python DIR/HIR structural-signal check
+  (<code>scripts/quality/dir_hir_check.py</code>), found and fixed a real HIR
+  content-loss bug, 2026-07-22.</strong> User's explicit follow-up direction
+  after the <code>fission-dir</code> deletion: do the DIR/HIR comparison in Python
+  (not another Rust interpreter crate), and expose DIR on the CLI.</li>
+<li><strong>CLI</strong>: <code>decomp --dir</code> threaded end-to-end — <code>DecompArgs</code> →
+    <code>OneShotArgs</code> → <code>RenderConfig::dir</code> → <code>render_with_rust_sleigh</code>'s
+    <code>want_dir</code> param (calls <code>take_last_dir_snapshot()</code> immediately after
+    decompile, before any other decompile call on the thread, since the
+    snapshot is a single-slot thread-local) → <code>RustSleighRender::code_dir</code>
+    → <code>CliRustOutcome::Success::code_dir</code> → JSON <code>"code_dir"</code> field
+    (present only when requested) / plain-text <code>// ===== DIR
+    (pre-structuring) =====</code> appended section. <code>print_dir_function</code>
+    (<code>fission-pcode/src/midend/mod.rs</code>) renders a <code>DirFunction</code> snapshot
+    by converting it to <code>HirFunction</code> via the real <code>dir_stmts_to_hir_stmts</code>
+    conversion and reusing the production HIR printer — deliberately not
+    a second hand-written printer, so DIR output can't silently drift
+    from what HIR printing actually does.</li>
+<li><strong>Python tool</strong>: <code>structural_signal()</code> extracts a <code>Counter</code> of
+    control-flow keywords / comparison operators / integer constants from
+    each side's rendered text (identifiers stripped, since DIR and HIR
+    routinely name the same value differently). Flags "high" severity
+    when HIR is missing a control-flow keyword or comparison operator DIR
+    had — the strongest textual hint of a dropped branch. Explicitly a
+    heuristic on rendered text, not an interpreter — the previous
+    session's <code>fission-dir</code> crate was exactly that (a real interpreter)
+    and got deleted by explicit user direction in favor of this cheaper
+    approach.</li>
+<li><strong>Real bug found and fixed, not just a false-positive audit</strong>: running
+    the tool against the full 16-binary/160-function corpus flagged
+    <code>pre_c_init</code> (mingw CRT startup, present verbatim in every corpus
+    binary since it's compiler-injected, not user code) with a
+    conspicuously large diff (<code>missing_in_hir={'if': 3, 'goto': 3, ...}</code>)
+    in all 17 binaries containing it. Root-caused by hand (not guessed):
+    added temporary instrumentation tracing whether a specific label
+    survived through the pipeline at each of the ~20 <code>fission-midend-
+    normalize</code> cleanup passes (all clean), the standalone
+    <code>eliminate_redundant_var_assigns</code> call, the <code>DirFunction → HirFunction</code>
+    conversion, <code>apply_preview_type_hints</code>, and <code>recover_global_symbol_
+    accesses</code> (all clean, label present) — only vanishing inside
+    <code>render_layered_pseudocode</code>'s HIR-only <code>apply_hir_presentation</code> step
+    (<code>fission-pcode/src/render/presentation/mod.rs</code>), specifically
+    <code>prune_unreachable_after_total_return</code>. That pass truncates a
+    statement list right after any unconditional <code>return</code>, on the
+    (usually correct) assumption that anything textually after is dead —
+    but <code>pre_c_init</code>'s DIR shape has a <code>goto</code> earlier in the function that
+    jumps <em>forward past</em> an unconditional return into a labeled block
+    laid out later (PE-header-based subsystem detection, guarding
+    <code>__set_app_type</code>/<code>__p__fmode</code> setup) — genuinely live code, reachable
+    only via that goto. The pass deleted the labeled block anyway, leaving
+    the goto dangling and silently dropping the PE-header detection branch
+    from HIR output (present in DIR and in NIR, since <code>apply_hir_
+    presentation</code> only runs for the HIR profile — this was HIR-only
+    presentation-layer breakage, not a structuring/normalize semantic
+    bug). Confirmed this reproduces in plain <code>decomp --layer hir</code> with no
+    <code>--dir</code> involved — a pre-existing production bug the new tool
+    surfaced, not something the DIR-capture code introduced.</li>
+<li><strong>Fix</strong>: <code>prune_unreachable_after_total_return</code> now computes the set
+    of all <code>goto</code> targets referenced anywhere in the function (<code>collect_
+    goto_targets</code>) before truncating, and — when the tail it's about to
+    discard contains a still-referenced <code>Label</code> — drains only the
+    genuinely dead filler before that label instead of truncating past it,
+    leaving the reachable labeled block intact. Added a regression test
+    (<code>hir_presentation_keeps_goto_target_after_unconditional_return</code>)
+    reproducing the minimal shape (<code>if (c) goto L; x = 1; return x; L: y =
+    2; return y;</code>). The existing <code>check_hir_presentation_invariants</code>
+    revert-on-violation safety net (ADR 0011) did not catch this class of
+    bug — it checks call/load counts, use-without-def, and empty-if
+    shells, not dangling gotos — left as-is rather than expanded, since
+    the root-cause fix in <code>prune_unreachable_after_total_return</code> is the
+    correct place to fix it and a second defense-in-depth layer wasn't
+    needed to close this specific finding.</li>
+<li><strong>Confirmed false positives, not chased further</strong> (both from
+    legitimate <code>apply_hir_presentation</code> folds, documented in <code>dir_hir_
+    check.py</code>'s own docstring): <code>while (1) { if (!c) break; ... }</code> →
+    <code>while (c) { ... }</code> (<code>count_bits</code>, <code>list_sum</code>, <code>sum_array</code>,
+    <code>rolling_hash32</code>), <code>if (c) { return a; } return b;</code> → <code>return c ? a :
+    b;</code> (<code>clamp</code>), and comparison-operand canonicalization <code>k &lt; x</code> → <code>x &gt;
+    k</code> (<code>rc4_init</code>, from <code>canonicalize_presentation_conditions</code>'s "prefer
+    <code>x op k</code> over <code>k op x</code>" rule) plus a single <code>if (c) goto L</code> → <code>if (!c)
+    {...}</code> inversion (<code>fibonacci</code>).</li>
+<li>Validated: <code>golden_corpus_check.py check</code> — the fix changed rendered
+    output for exactly the 16 <code>pre_c_init</code> occurrences (expected, reviewed
+    by hand, snapshot updated via <code>update</code>), then re-ran clean (160/160,
+    determinism holds). <code>dir_hir_check.py check</code> dropped from 22 to 6
+    HIGH-severity findings (the 16 <code>pre_c_init</code> occurrences plus the one
+    Python-classifier count fixed earlier this phase), all 6 remaining
+    confirmed benign by hand. <code>cargo test -p fission-pcode presentation</code>
+    32/32 (31 pre-existing + 1 new regression test).</li>
+<li><strong>New crate <code>fission-verify</code>: solver- and emulator-backed DIR/HIR
+  verification, 2026-07-22.</strong> User's explicit follow-up after the
+  <code>dir_hir_check.py</code> work: connect DIR/HIR correctness checking to the
+  <em>real</em> <code>fission-solver</code> (a from-scratch SAT/SMT-style solver) and the
+  <em>real</em> <code>fission-emulator</code> (production p-code execution engine), not
+  another hand-rolled toy interpreter like the deleted <code>fission-dir</code> crate
+  (whose own doc comment admitted "Phase 2's solver-backed equivalence
+  check is what closes that gap" but never built it). Planned via
+  <code>EnterPlanMode</code>/<code>ExitPlanMode</code> (approved plan preserved at
+  <code>.claude/plans/quirky-coalescing-lemur.md</code>), executed in four
+  incrementally-committed phases.</li>
+<li><strong>Crate placement</strong>: <code>crates/fission-verify</code> depends on <code>fission-core,
+    fission-loader, fission-static, fission-midend-core, fission-midend-dir,
+    fission-decompiler, fission-solver, fission-emulator, fission-sleigh</code>.
+    Confirmed acyclic before creating it: <code>fission-solver</code> has zero
+    <code>fission-*</code> deps; <code>fission-emulator</code> and <code>fission-decompiler</code> don't
+    depend on each other; <code>fission-cli</code> already depended on both, so this
+    crate formalizes an existing coupling rather than inventing a new one.</li>
+<li><strong>Phase 0 (scaffolding)</strong>: <code>decompile_one()</code> wraps
+    <code>decompile_with_rust_sleigh_with_facts</code> + immediate
+    <code>take_last_dir_snapshot</code>/<code>take_last_hir_function_snapshot</code> (the exact
+    pattern <code>decomp --dir</code> already uses) so every tier below consumes the
+    real production decompile output, not a separate path. Shared
+    <code>VerifyOutcome</code>/<code>Divergence</code>/<code>UnsupportedReason</code> report types used by
+    all three tiers.</li>
+<li><strong>Phase 1 (concrete tier, no solver/emulator)</strong>: restored and adapted
+    the deleted <code>fission-dir</code> crate's <code>interp.rs</code>/<code>diff.rs</code>
+    (<code>git show fdae396d^:crates/fission-dir/src/{interp,diff}.rs</code>) into
+    <code>eval.rs</code>/<code>diff.rs</code> -- same <code>define_interp!</code>-style macro generating
+    <code>dir::interpret</code>/<code>hir::interpret</code> from one body so DIR-side/HIR-side
+    logic can't silently drift, same boundary-value cross-product sampling.
+    <code>width_of</code>/<code>is_signed</code>/<code>normalize</code> factored out of the macro to
+    top-level <code>pub fn</code>s so later phases could reuse them instead of a third
+    copy. This tier alone doesn't satisfy the ask (still blind to a bug
+    shared by both DIR and HIR) -- it's the baseline the other two build on.</li>
+<li><strong>Phase 2 (emulator-grounded ground truth)</strong>: the genuinely new
+    capability the deleted crate never had -- checks HIR against what the
+    <em>real machine code</em> actually computes, not just against DIR.<ul>
+<li><strong>One additive change to <code>fission-emulator</code></strong> (<code>core.rs</code>): extracted
+  <code>run()</code>'s loop body into <code>run_inner(stop_pc: Option&lt;u64&gt;) -&gt;
+  Result&lt;RunOutcome&gt;</code>; <code>run()</code> is now a thin wrapper (<code>run_inner(None)</code>,
+  unchanged behavior/signature), and new <code>run_until_pc(stop_pc)</code> reuses
+  the same loop (HLE-trap band, signals, TTD bookkeeping intact)
+  instead of a duplicate one. New exported <code>RunOutcome</code> enum
+  (<code>Returned/Halted/SymGate/HitBudget/ProcessExited/LoopExit/
+  Interrupted</code>) -- distinct, reported outcomes, nothing coerced into a
+  silent pass/fail. <code>fission-emulator</code>'s own suite: 81/88 both before
+  and after (same 7 pre-existing failures).</li>
+<li><code>EmulatorHarness</code> (<code>emu_driver.rs</code>) builds a real, loaded process
+  image mirroring <code>fission-cli</code>'s <code>sandbox</code> setup exactly (format-aware
+  loader, <code>ArchInfo::from_language_id</code> -- confirmed independent of any
+  decompiler-side <code>CallingConvention</code> enum, which nothing in
+  <code>fission-emulator</code>/<code>fission-cli</code>'s emulator path reads), snapshots the
+  post-image-setup baseline, and drives <code>run_until_pc</code> to call one
+  function with concrete args (sentinel return address in the link
+  register or pushed on the stack per the CC) and read back the real
+  return register. Restores the baseline before every call so one
+  sample's global/heap writes can't leak into the next.</li>
+<li><code>ground_truth.rs</code> compares that ground truth against both DIR's and
+  HIR's concrete evaluation -- a <code>dir_eval == hir_eval != emulator</code>
+  result is now catchable, a class of bug Phase 1 structurally cannot
+  see (both decompiler paths sharing the same wrong answer).</li>
+<li><strong>Real bug found while validating the harness itself</strong>: the initial
+  driver only reserved stack space for the pushed return address, not
+  Win64's mandatory 32-byte "shadow space" between it and the first
+  stack argument (<code>stack_arg_offset(0) == 0x28</code> on Win64 vs <code>0x08</code> on
+  SysV64/cdecl -- confirmed by reading <code>Win64Cc</code>/<code>SysV64Cc</code>/<code>Cdecl32Cc</code>
+  directly). A callee whose prologue spills register args into that
+  space (as real <code>-O0</code> compiled functions with 3+ params do) could
+  write into memory outside the intentionally-reserved frame. Fixed by
+  reserving <code>stack_arg_offset(0) - ptr_size</code> extra bytes below the
+  return address slot -- this generalizes correctly to SysV64/cdecl
+  (where the gap is <code>0</code>, a no-op) without a Win64 special case.</li>
+<li>Proven to have teeth, not just pass trivially: a test hand-corrupts a
+  real decompiled HIR body (always-returns-0) and confirms the real
+  emulator catches the divergence.</li>
+</ul>
+</li>
+<li><strong>Phase 3 (solver-backed symbolic DIR/HIR equivalence)</strong>: <code>lower_sym.rs</code>
+    adds a third <code>define_lower_sym!</code> macro instantiation lowering
+    <code>DirExpr</code>/<code>HirExpr</code> to <code>fission_solver::ast::SymExpr</code>, for <strong>loop-free</strong>
+    functions only (acyclic symbolic execution by explicit path
+    enumeration: fork at each <code>If</code>, recurse each branch with its own env/
+    path-condition, resolve <code>Goto</code>/<code>Label</code> exactly like the concrete
+    interpreter since the goto <em>target</em> is always static -- only whether it
+    fires is symbolic -- combine every <code>Return</code> reached into one closed-form
+    <code>SymExpr</code> via a right-fold of <code>Ite</code>s). Excludes <code>Div</code>/<code>Mod</code>/<code>Sar</code>
+    (<code>fission_solver::ast::SymExpr</code> has no <code>Sdiv</code>/<code>Urem</code>/<code>Srem</code>/<code>Ashr</code> yet)
+    and <code>Switch</code> (deferred, not rushed -- its break/fallthrough semantics
+    interacting with path forking is a real design decision).<ul>
+<li><strong>Confirmed by reading <code>fission-solver</code>'s actual AIG bit-blasting
+  (<code>aig.rs</code>), not trusting the doc comment</strong>: <code>SymExpr</code>'s <code>size</code> fields
+  are <em>bit</em> counts everywhere real lowering happens (<code>Const{val,size}</code>
+  emits exactly <code>size</code> bits; <code>Extract{lsb,size}</code> slices bits, not
+  bytes), contradicting <code>Sort::BitVector</code>'s own doc comment ("size in
+  bytes"). Matched the real behavior throughout rather than the stale
+  comment -- this would have been a silent, systemic width bug (e.g.
+  treating a 32-bit int as a 4-<em>bit</em> value) had the comment been
+  trusted instead of verified.</li>
+<li><code>symbolic.rs</code> orchestrates: <strong>one shared <code>SymExpr::Var</code> per parameter
+  index</strong> fed into both DIR- and HIR-side lowering (so "same input" is
+  a meaningful assertion -- two independently-minted Vars would make
+  the equivalence check vacuous), asserts
+  <code>Neq(dir_result, hir_result)</code>, <code>Solver::check_sat()</code>: <code>Unsat</code> is a
+  genuine equivalence proof (not "no counterexample found among a few
+  samples"); <code>Sat</code> returns a real counterexample via <code>get_value</code>.</li>
+<li>Demoed against a real corpus function (<code>clamp</code>, loop-free): DIR and
+  HIR proved equivalent (<code>Unsat</code>), and a hand-corrupted HIR variant
+  proved genuinely different with a real solver-found counterexample.</li>
+</ul>
+</li>
+<li><strong>CLI entry point</strong>: new <code>fission_cli verify BINARY --addr ADDR --tier
+    {concrete,ground-truth,symbolic,all}</code> subcommand (<code>VerifyArgs</code> in
+    <code>cli/args/mod.rs</code>, handler in <code>cli/oneshot/mod.rs</code>, modeled on the
+    existing <code>sandbox</code> handler for emulator setup). Required adding
+    <code>"verify"</code> to <code>CANONICAL_SUBCOMMANDS</code> (<code>cli/args/mod.rs</code>) -- without it,
+    the legacy flat-arg parser silently swallowed the subcommand name as if
+    it were the <code>BINARY</code> positional, a real bug caught by actually running
+    the new command rather than trusting the exhaustive <code>match</code> compiling
+    cleanly. Explicitly a heavy, opt-in "deep verify" tier --
+    <code>dir_hir_check.py</code> stays the fast, no-solver/no-emulator tier that runs
+    routinely across the full corpus.</li>
+<li><strong>Real, separate finding surfaced by the ground-truth tier working as
+    designed</strong> (not fixed this session -- out of scope for a DIR/HIR
+    verification plan, and risky to touch without its own dedicated
+    investigation): running <code>verify --tier ground-truth</code> against <code>clamp</code>
+    showed real, wide divergence from DIR/HIR (which the concrete and
+    symbolic tiers, plus a hand-check, already proved correct and mutually
+    equivalent). Root-caused far enough to characterize precisely: <code>clamp</code>
+    with a <em>negative</em> second argument (e.g. <code>clamp(0, -1, 0)</code>) takes the
+    wrong branch at its first signed comparison (<code>0 &gt;= -1</code> evaluates
+    false) when actually executed. Confirmed the stack layout and spilled
+    argument values were correct via direct memory dumps (<code>[rbp+0x10..
+    0x20]</code> held exactly the intended <code>0, 0xFFFFFFFF, 0</code>), and confirmed
+    <code>fission-emulator</code>'s p-code interpreter (<code>pcode/eval.rs</code>'s <code>IntSLess</code>)
+    correctly sign-extends both operands before comparing -- but confirmed
+    via <code>core.rs</code>'s own doc comment ("JIT-only multi-instruction TB path...
+    Compile fail -&gt; hard error (no interpreter)") that the actual execution
+    path is the Cranelift JIT, not that interpreter, meaning the bug (if
+    real) is JIT-specific and unverified against <code>eval.rs</code>'s logic. Only
+    manifests with a negative 32-bit <em>memory</em> operand in a signed compare
+    -- <code>count_bits</code> (unsigned shift/and only) and <code>clamp</code> calls with
+    all-non-negative args are unaffected, which is why this session's
+    Phase 2 test suite (built around <code>count_bits</code>) stayed green. Flagged
+    here as a concrete, reproducible lead (<code>clamp @ 0x14000155f</code> in
+    <code>control_flow_gcc_O0.exe</code>, args <code>(0, -1, 0)</code>, expected <code>0</code>, actual
+    <code>0xFFFFFFFF</code>) for a future, dedicated JIT-correctness investigation --
+    not chased further this session to avoid scope creep into core x86 JIT
+    semantics under a plan scoped to DIR/HIR verification plumbing.</li>
+<li>Validated: <code>fission-verify</code> test suite 10/10 (2 tests per phase,
+    real-corpus-grounded, each phase's "does it actually catch a bug" claim
+    proven by a corrupted-input test, not just a happy-path pass), full
+    <code>cargo build --workspace</code> clean, <code>cargo nextest run --workspace
+    --no-fail-fast</code> 2163/2170 (same 7 pre-existing unrelated
+    <code>fission-emulator</code> failures throughout every phase, zero new
+    regressions), <code>fission-cli --lib</code> 45/45, <code>golden_corpus_check.py</code>
+    clean (160/160, determinism holds).</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

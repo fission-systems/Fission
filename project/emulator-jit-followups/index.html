@@ -1,0 +1,2588 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/project/emulator-jit-followups/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Historical emulator JIT experiments — follow-up work - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#historical-emulator-jit-experiments-follow-up-work" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Historical emulator JIT experiments — follow-up work
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.1.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="historical-emulator-jit-experiments-follow-up-work">Historical emulator JIT experiments — follow-up work<a class="headerlink" href="#historical-emulator-jit-experiments-follow-up-work" title="Permanent link">&para;</a></h1>
+<p><a href="https://github.com/fission-systems/Fission/blob/main/PROJECT.md">Project index</a> · Historical working log (July 2026); these entries describe the state at their recorded dates.</p>
+<ul>
+<li><strong>Fixed the JIT signed-comparison bug found above, 2026-07-22.</strong> User's
+  explicit follow-up: pursue the <code>clamp @ 0x14000155f</code> lead flagged as a
+  concrete, reproducible finding in the previous entry. User also asked
+  whether the fix needed a self-written JIT compiler and an interpreter
+  fallback — answered no and explained why before touching code: <code>selfjit/</code>
+  already exists but is an intentionally-incomplete experiment (no x86_64
+  host emission, no register allocation, no loops — its own module doc
+  says completing it is future work, not a quick option), and a compile-
+  failure fallback wouldn't have helped regardless, since the JIT compiled
+  <em>successfully</em> here and silently computed the wrong answer — nothing
+  would have triggered a fallback path keyed on compile failure.</li>
+<li><strong>Root cause, confirmed by reading the actual lowering code</strong> (not
+    guessed): <code>crates/fission-emulator/src/jit/compiler.rs</code>'s <code>load_vn!</code>
+    macro always zero-extends a narrower-than-8-byte p-code operand into
+    its Cranelift <code>I64</code> value (<code>ensure_var!</code>'s masking, and the
+    <code>jit_read_space</code> host callback both size-aware but sign-agnostic).
+    Correct for unsigned ops and for ops where input sign doesn't affect
+    the result (<code>Add</code>/<code>Sub</code>/<code>Mul</code> — two's-complement wraparound is
+    identical either way once the output is masked to its own width).
+    <strong>Wrong</strong> for <code>IntSLess</code>/<code>IntSLessEqual</code>/<code>IntSDiv</code>/<code>IntSRem</code>/
+    <code>IntSRight</code>, whose result genuinely depends on the operand's sign: a
+    negative <code>dword</code> <code>-1</code> (<code>0xFFFFFFFF</code>) must sign-extend to
+    <code>0xFFFFFFFF_FFFFFFFF</code>, not stay a huge positive
+    <code>0x00000000_FFFFFFFF</code> — exactly what made <code>clamp(0, -1, 0)</code>'s
+    <code>0 &gt;= -1</code> (<code>IntSLess</code>) evaluate false. Confirmed <code>IntCarry</code>/
+    <code>IntSCarry</code>/<code>IntSBorrow</code> were <em>not</em> affected: their host callout
+    (<code>jit_int_flag</code>/<code>int_flag_op</code> in <code>float_ops.rs</code>) already does its own
+    correct <code>sign_extend_n</code> internally from the explicitly-passed size,
+    independent of the Cranelift-side load.</li>
+<li><strong>Fix</strong>: new <code>sign_extend_val!</code>/<code>load_vn_signed!</code> macros in
+    <code>jit/compiler.rs</code> (reusing the exact <code>ishl</code>/<code>sshr</code>-immediate technique
+    the existing, already-correct <code>IntSExt</code> opcode handler uses), applied
+    at the five affected sites. For the comparison opcodes specifically,
+    the <em>shadow/symbolic taint side-channel</em> (<code>emit_shadow_binop!</code>) still
+    receives the original zero-extended values unchanged — deliberately
+    not touched, since the symbolic layer re-derives its own sign context
+    from each operand's separately-passed declared size and touching it
+    risked destabilizing unrelated, already-working concolic-execution
+    tests for no benefit. For <code>IntSRight</code>, only the value being shifted
+    (<code>a</code>) is sign-extended — the shift <em>count</em> (<code>b</code>) is a plain magnitude,
+    not a signed quantity.</li>
+<li><strong>Also fixed the analogous Win64 ABI bug this same investigation
+    surfaced in <code>EmulatorHarness</code></strong> (<code>fission-verify</code>): the driver only
+    reserved stack space for the return address, not Win64's mandatory
+    32-byte shadow space a callee's prologue spills its register args
+    into — <code>clamp</code> (3 args, <code>-O0</code>, spills-to-stack-homes prologue) was
+    the first function exercised by this session's work that actually
+    needed it.</li>
+<li><strong><code>selfjit/</code>'s identical latent bug, found but <em>not</em> fixed</strong>: <code>load_
+    value</code> has the exact same zero-extension defect via the same
+    <code>jit_read_space</code>-style host callback, affecting <code>IntSLess</code>/
+    <code>IntSLessEqual</code>/<code>IntSDiv</code>/<code>IntSRem</code>/<code>IntSRight</code> there too. Left as a
+    documented gap (module doc comment + inline <code>TODO(correctness)</code>
+    markers at each site, matching this file's own established practice
+    for its other two known gaps — no width truncation, no shift-amount
+    clamping) rather than a hand-assembly AArch64 patch, since
+    <code>SelfJitCompiler</code> is confirmed not wired in anywhere live (<code>Emulator</code>
+    only ever constructs <code>jit::JitCompiler</code>) and the module's own doc
+    already prescribes the right next step before touching any of its
+    correctness gaps: differential-test it against <code>jit::compiler</code> on real
+    corpus binaries first (item 4 in <code>selfjit/mod.rs</code>'s doc).</li>
+<li><strong>New regression coverage</strong>: a <code>jit::compiler::tests</code> module (this
+    file had zero <code>#[test]</code>s before — the actual bug had no unit coverage
+    at all) with <code>signed_ops_on_narrow_negative_memory_operand_are_
+    correct</code>, hand-building the exact <code>dword</code>-negative-operand p-code
+    shape and checking <code>IntSLess</code>/<code>IntSLessEqual</code>/<code>IntSDiv</code>/<code>IntSRem</code>/
+    <code>IntSRight</code> against plain Rust arithmetic on the same values — modeled
+    on <code>selfjit::compiler::tests</code>'s existing, proven pattern
+    (<code>compile_and_run</code>/<code>read_reg</code>/<code>copy_const</code>/<code>binop</code>helpers). Plus an
+    integration-level regression in <code>fission-verify</code>
+    (<code>clamp_matches_real_machine_code_including_negative_args</code>) closing
+    the loop on the exact real-corpus finding that motivated the fix.</li>
+<li>Validated: new <code>jit::compiler</code> unit test + all 6 pre-existing
+    <code>selfjit::compiler</code> tests pass; <code>fission-emulator</code> suite 82/89 (added
+    1 net test; same 7 pre-existing unrelated failures); <code>fission-verify</code>
+    11/11; <code>cargo build --workspace</code> clean; <code>golden_corpus_check.py</code> clean
+    (160/160); <code>fission_cli verify clamp --tier all</code> now reports
+    <code>Equivalent</code> on all three tiers (was <code>Diverged</code> on ground-truth only,
+    before this fix).</li>
+<li><strong>First steps toward removing the Cranelift dependency: <code>selfjit</code>
+  <code>Load</code>/<code>Store</code> + a differential-testing harness, 2026-07-22.</strong> User's
+  explicit direction after the JIT fix above. <code>crates/fission-emulator/
+  src/selfjit/</code> is a self-written AArch64 JIT scaffold whose own doc
+  already states replacing Cranelift as the end goal, not wired in
+  anywhere (<code>core.rs:292</code> always constructs <code>jit::JitCompiler</code>). Planned
+  via <code>EnterPlanMode</code>/<code>ExitPlanMode</code> (plan preserved at <code>.claude/plans/
+  quirky-coalescing-lemur.md</code>), as a concretely-scoped first milestone
+  toward the scaffold's own existing 5-step roadmap, not the whole thing.</li>
+<li><strong>Why <code>Load</code>/<code>Store</code> first, ahead of the roadmap's own literal step
+    1</strong>: confirmed by reading <code>selfjit/compiler.rs</code>'s <code>compile_op</code> match
+    directly that <code>Load</code>/<code>Store</code> were completely unimplemented and not
+    even mentioned in the existing roadmap's priority list -- yet
+    virtually every real-world function does at least one pointer
+    dereference, making this the actual blocker to compiling <em>any</em>
+    representative real function, more load-bearing than what the
+    roadmap listed first.</li>
+<li><strong>Part 1 -- <code>Load</code>/<code>Store</code> (narrow, ≤8-byte path)</strong>: mechanical,
+    confirmed by reading <code>crate::jit::compiler</code>'s (Cranelift, the active
+    backend) own arms first. Resolves the space-id input at compile time;
+    routes the address operand through the existing <code>load_value</code> into a
+    callee-saved register (<code>A_VAL</code>) <em>before</em> setting up the <code>jit_read_
+    space</code>/<code>jit_write_space</code> call's own arguments -- <code>load_value</code> may
+    itself <code>blr</code> into a nested callback call, which the ABI permits to
+    clobber caller-saved registers, so the address needs a slot that
+    survives that (the exact lesson this file's own pre-existing <code>A_VAL</code>/
+    <code>B_VAL</code> doc comment already documents from an earlier bug). Wide
+    (<code>&gt;8</code>-byte) <code>Load</code>/<code>Store</code> returns a descriptive <code>Err</code> rather than
+    silently truncating -- this hand-rolled backend has no stack-slot
+    allocator yet; porting Cranelift's wide-path shape safely is real,
+    separate follow-up work. New tests: a round trip through a <em>computed</em>
+    (not compile-time-constant) address, and a wide-value test proving
+    both opcodes fail loudly rather than corrupt data.</li>
+<li><strong>Part 2 -- <code>selfjit::differential</code></strong> (<code>#[cfg(test)]</code>-only): the
+    scaffold's own roadmap item 4, started now rather than deferred to
+    "later" -- deliberately, since a computed-address memory op
+    (endianness, space-id resolution, self-modifying-code interaction) is
+    exactly the class of bug that slips past hand-built synthetic unit
+    tests (this session's own signed-comparison JIT bug had zero
+    synthetic coverage and was only found by testing against a real
+    binary). Captures real, SLEIGH-decoded translation blocks from a real
+    binary via a newly-<code>pub(crate)</code> <code>Emulator::collect_translation_block</code>,
+    treats <code>JitCompiler</code> (Cranelift) as the trusted pathfinder for real,
+    data-dependent control flow (no calling-convention/argument injection
+    needed -- a pure backend-A-vs-backend-B differential check doesn't
+    need semantically meaningful inputs, only that both backends compute
+    the <em>same</em> thing from whatever's actually there), and replays every
+    TB whose opcodes <code>SelfJitCompiler</code> currently supports independently
+    against a state-synced second <code>Emulator</code>, diffing final register
+    bytes. TBs using an unsupported opcode are skipped and reported, not
+    failed.</li>
+<li><strong>Real, non-obvious finding the harness surfaced almost immediately</strong>:
+    running it against <code>checksum</code> (this session's own corpus,
+    <code>control_flow_gcc_O0.exe</code>, a real <code>Load</code>-in-a-loop function) found
+    <strong>zero</strong> matchable TBs -- not because <code>Load</code>/<code>IntSLess</code>/<code>CBranch</code>
+    themselves are unsupported, but because x86-64 SLEIGH's own lowering
+    of <code>CMP</code> unconditionally emits <code>IntCarry</code>/<code>IntSCarry</code>/<code>IntSBorrow</code>/
+    <code>PopCount</code> as flag-register side effects alongside <em>any</em> comparison,
+    even when the actual branch only reads one flag. The existing roadmap
+    listed those four as merely "next most load-bearing" (after <code>Piece</code>/
+    <code>SubPiece</code>/<code>PtrAdd</code>/<code>PtrSub</code>); this run demonstrates they're closer to
+    a hard prerequisite for covering <em>any</em> real x86 comparison/branch
+    sequence. Updated <code>selfjit/mod.rs</code>'s own roadmap doc with this finding
+    (re-prioritizing item 1) rather than letting it live only in a test's
+    doc comment.</li>
+<li>Zero divergences found on everything the harness <em>could</em> run (a
+    straight-line real-ELF-entry-point smoke test got <code>matched=1</code>,
+    <code>skipped=9</code>, no divergence). Left the (currently thin) match count as
+    an honest signal rather than engineering a more favorable-looking demo
+    -- the finding above is the real value of this pass, not a coverage
+    percentage.</li>
+<li>Validated: 13/13 <code>selfjit::*</code> tests (2 new <code>Load</code>/<code>Store</code>, 2 new
+    differential), <code>fission-emulator</code> suite 86/93 (added 5 net tests; same
+    7 pre-existing unrelated failures throughout), full workspace build
+    clean. <code>selfjit</code> is still not wired in anywhere live, so blast radius
+    to existing behavior is structurally zero.</li>
+<li><strong><code>selfjit</code>: <code>IntCarry</code>/<code>IntSCarry</code>/<code>IntSBorrow</code>/<code>PopCount</code>, and a real,
+  precisely-located lead in <em>production</em> Cranelift found while validating
+  them, 2026-07-22.</strong> User's explicit "다음단계 진행합니다" (proceed with the
+  next step) after the differential harness re-prioritized these four
+  opcodes above the scaffold's original roadmap ordering (see previous
+  entry).</li>
+<li><strong><code>IntCarry</code>/<code>IntSCarry</code>/<code>IntSBorrow</code></strong>: route through <code>jit_int_flag
+    (kind, size, a, b) -&gt; u64</code> -- the exact same pure host callout
+    <code>crate::jit::compiler</code>'s own arm already uses (no <code>emu_ptr</code>, already
+    size-aware/sign-correct internally via <code>int_flag_op</code>'s own <code>sign_
+    extend_n</code>), so unlike <code>IntSLess</code>/<code>IntSDiv</code>/etc there's no narrow-
+    negative-operand trap to fix here -- purely mechanical call-site wiring
+    (X0=kind, X1=size, X2=a, X3=b per AAPCS64, matching the existing
+    <code>load_value</code>/<code>store_value</code> call-setup pattern).</li>
+<li><strong><code>PopCount</code></strong>: no host callout in either backend -- ported Cranelift's
+    own SWAR (SIMD-within-a-register) bit-twiddling algorithm instruction-
+    for-instruction into raw AArch64 ops (<code>and_reg</code>/<code>lsr_reg</code>/<code>add_reg</code>/
+    <code>sub_reg</code>/<code>mul_reg</code>, all already available in <code>emit/aarch64.rs</code> -- no
+    new emitter primitives needed) rather than re-deriving it, since
+    Cranelift's version is already proven correct. Added two new caller-
+    saved scratch constants (<code>TMP1</code>/<code>TMP2</code> = X10/X11) for the algorithm's
+    intermediate values -- safe as caller-saved specifically because this
+    algorithm makes no nested <code>blr</code> between reading and writing them
+    (unlike <code>A_VAL</code>/<code>B_VAL</code>, callee-saved because they <em>do</em> need to survive
+    a nested call -- see this file's own pre-existing bug-postmortem
+    comment on that distinction).</li>
+<li>Both checked against known-correct cases (not just "it ran"): <code>IntCarry
+    /IntSCarry/IntSBorrow</code> against hand-computed carry/signed-overflow
+    cases (<code>u64::MAX+1</code> carries, <code>i64::MAX+1</code> signed-overflows, <code>i64::MIN-1</code>
+    sborrows); <code>PopCount</code> against <code>u64::count_ones</code> for boundary values.</li>
+<li><strong>Re-ran the differential harness with the new opcodes wired into
+    <code>selfjit_supports</code></strong>: <code>checksum</code>'s real <code>Load</code>-in-a-loop (0 matchable
+    TBs before this phase, entirely blocked on these four opcodes per the
+    previous entry's finding) now replays cleanly -- <code>matched=2, skipped=1
+    (only Return remains unsupported), diverged=0</code>.</li>
+<li><strong>A real, precisely-located, unconfirmed lead in <em>production</em>
+    Cranelift, found by this exact validation run</strong> (not a <code>selfjit</code> bug):
+    re-running the ELF-entry-point differential test with the new opcodes
+    exposed a genuine divergence at a <em>later</em> TB (<code>0x10067e4</code>, <code>testdata/
+    x64_static_printf_malloc.elf</code>) that the earlier, narrower opcode
+    coverage never reached before. A plain register-to-register <code>Copy</code>
+    (<code>out=offset:128,size:8 in=offset:56,size:8</code>) -- <code>SelfJitCompiler</code>'s
+    result matches the copy's real 8-byte source value exactly; Cranelift's
+    does not (2 of 8 bytes come out <code>0x00</code>). Investigated by reading
+    <code>crate::jit::compiler</code>'s actual register-caching machinery end to end
+    (<code>ensure_var!</code>'s <code>host_reg_file</code> fast-path load/store, the <code>dirty</code>-
+    entries dedup, <code>jit_reg_bulk_flush</code>'s bulk write-back, <code>MachineState::
+    read_space</code>/<code>write_space</code>'s <code>reg_cache</code> synchronization) rather than
+    guessing -- everything inspected looks individually correct in
+    isolation, so the exact mechanism remains unfound. Confirmed the test
+    harness's own call pattern (<code>func(&amp;mut emu as *mut _)</code>) exactly matches
+    <code>Emulator::run_instruction</code>'s real invocation of a compiled TB, ruling
+    out an obvious "harness calling convention mismatch" explanation.
+    <strong>Not fixed this session</strong> -- flagged precisely rather than patched
+    blind: <code>selfjit::differential::tests::known_issue_cranelift_register_
+    copy_divergence_at_0x10067e4</code> (<code>#[ignore]</code>d, reproducible via <code>cargo
+    test -p fission-emulator -- --ignored</code>), with the full investigation
+    trail in that test's module doc and this entry. The main entry-point
+    differential test is capped at 7 TBs (just short of the divergent one)
+    so this doesn't block CI on an issue outside <code>selfjit</code>'s own scope --
+    a scope decision, not a cover-up: the finding is documented, not
+    hidden, and the isolated repro test keeps it runnable on demand.</li>
+<li>Validated: 15/16 <code>selfjit::*</code> tests passing + 1 correctly <code>#[ignore]</code>d
+    (4 new: 2 <code>IntCarry</code>/<code>IntSCarry</code>/<code>IntSBorrow</code>+<code>PopCount</code>, 1 known-issue
+    repro, plus the checksum differential test's assertions strengthened),
+    <code>fission-emulator</code> suite 88/95 (same 7 pre-existing unrelated failures,
+    1 correctly skipped), full workspace nextest 2171/2178 (zero new
+    regressions), full workspace build clean.</li>
+<li><strong>Cranelift vendored for reference; the register-copy divergence above
+  fully root-caused and fixed, 2026-07-22.</strong> User's explicit direction:
+  continue toward the existing roadmap's end goal (retiring the
+  <code>cranelift-*</code> Cargo dependencies, see <code>selfjit/mod.rs</code>'s own module doc),
+  and it's fine to vendor Cranelift's source as a reference while doing so.</li>
+<li><strong>Vendoring</strong>: copied the exact <code>cranelift-{codegen,frontend,jit,
+    module,native,entity,bforest,isle,codegen-meta,codegen-shared,control,
+    bitset,srcgen,assembler-x64,assembler-x64-meta}</code> 0.133.1 sources (15
+    sub-crates, ~9MB) from the local Cargo registry cache
+    (<code>~/.cargo/registry/src/index.crates.io-*/cranelift-*-0.133.1/</code>) into
+    <code>vendor/cranelift-0.133.1/</code>, following this repo's pre-existing
+    <code>vendor/</code> reference-tree convention (documented in <code>vendor/MANIFEST.md</code><ul>
+<li><code>THIRD_PARTY.md</code>, same format as the existing "RetDec (reference)"
+entry). Deliberately sourced from the Cargo registry cache, not a
+<code>wasmtime</code> git tag/checkout: confirmed wasmtime's own release tags use
+a unified <code>vN.N.N</code> scheme that doesn't correspond 1:1 to
+<code>cranelift-codegen</code>'s independent crates.io version numbers, so the
+registry cache is the only way to guarantee an exact match to what
+<code>Cargo.lock</code> actually resolves. Reference-only, per <code>vendor/</code>'s own
+rules -- not linked into any build; the live dependency still comes
+from crates.io via <code>crates/fission-emulator/Cargo.toml</code> as normal.</li>
+</ul>
+</li>
+<li><strong>Root-caused the register-copy divergence flagged (unconfirmed) in
+    the previous entry.</strong> First ruled out "fresh vs. persistent
+    <code>JitCompiler</code>" (hypothesis: differential harness building a new
+    <code>JitCompiler</code> per TB, vs. production's one persistent <code>Emulator.jit</code>
+    instance, might explain a caching-related bug) by making
+    <code>selfjit::differential::run_differential</code>'s Cranelift compiler
+    persistent across the TB loop and re-running -- bug reproduced
+    identically, hypothesis ruled out (kept the persistent-compiler change
+    anyway: it's a more faithful mirror of production's actual usage
+    pattern, not a special-cased artifact of the test harness).</li>
+<li>Then added a <code>FISSION_JIT_DUMP_IR</code> env var (permanent diagnostic,
+    <code>jit::compiler::compile_translation_block</code>, same precedent as
+    <code>FISSION_DIFF_DEBUG</code>) to dump Cranelift's actual generated IR
+    (<code>self.ctx.func</code>'s <code>Display</code> impl) for each compiled TB, ran the
+    isolated repro test with it, and traced the divergent TB's (<code>0x10067e4</code>)
+    IR SSA value flow by hand: a raw 64-bit <code>load</code> of register offset 56
+    (belonging to the <code>Copy</code>'s source read) got algebraically replaced, via
+    an SSA alias, by a <em>different, earlier</em> p-code op's value -- an
+    <code>IntAnd</code> that also read offset 56, but masked to only its low 4 bytes.
+    The <code>Copy</code>'s store ended up writing that unrelated, masked value
+    instead of its own fresh 64-bit load.</li>
+<li><strong>Confirmed root cause</strong>: <code>jit::compiler</code>'s <code>ensure_var!</code> macro caches
+    Cranelift <code>Variable</code>s in <code>var_map: HashMap&lt;(u64, u64), Variable&gt;</code>,
+    keyed by <code>(space, offset)</code> only -- <strong><code>size</code> was not part of the key</strong>.
+    When the same <code>(space, offset)</code> was read at two different widths
+    within one TB (the <code>IntAnd</code> at 4 bytes, the <code>Copy</code> at 8 bytes later),
+    the second, wider access's <code>ensure_var!</code> call found the first access's
+    cached <code>Variable</code> and reused it as-is -- including its already-applied
+    4-byte mask -- instead of performing a fresh, correctly-sized 8-byte
+    load. This is a genuine, previously-unknown correctness bug in
+    Fission's own Cranelift-glue code (not Cranelift itself, and not
+    <code>selfjit</code>, which has no such cache and is architecturally immune to
+    this bug class) in the <strong>production</strong> JIT path used by every real
+    analysis this emulator performs -- not a <code>selfjit</code>-side risk, as the
+    original framing had it, but a bug in the trusted pathfinder itself.
+    Any TB reading the same register offset at two different widths (very
+    common in real x86-64 code -- e.g. a 32-bit sub-register access
+    followed by a full 64-bit access to the same base register) could
+    silently produce a wrong value.</li>
+<li><strong>Fix</strong>: widened <code>var_map</code>'s key to <code>(space, offset, size)</code>. Reasoned
+    safe because <code>host_reg_file</code> (via <code>MachineState</code>) is the actual source
+    of truth for register values, kept correctly synchronized on the write
+    side (<code>dirty</code> tracking + <code>jit_reg_bulk_flush</code>) regardless of how many
+    differently-sized cached <code>Variable</code>s exist for reads at a given offset
+    -- widening the key just means a differently-sized read now correctly
+    re-loads-and-re-masks from that source of truth instead of wrongly
+    reusing a stale, differently-masked cached value.</li>
+<li><strong>Verified fixed</strong>: re-ran
+    <code>known_issue_cranelift_register_copy_divergence_at_0x10067e4</code> --
+    clean (<code>matched</code> includes the previously-divergent TB, <code>diverged=[]</code>).
+    Un-ignored it (now a normal regression test); restored
+    <code>selfjit_matches_cranelift_on_real_entry_point_tbs</code>'s TB cap from 7
+    back up to 40 (previously capped specifically to dodge this bug).</li>
+<li><strong>Re-validated broadly, checking for behavior changes beyond the
+    targeted bug</strong> (this fix touches the hottest path in the production
+    JIT, so checked for both new passes and new failures, not just
+    "nothing new failed"): <code>fission-emulator</code> nextest 89/96 passing (same
+    7 pre-existing unrelated <code>Decode/lift failed</code> failures, unrelated to
+    this fix; +1 vs. previous baseline purely from un-ignoring the fixed
+    test), full workspace nextest 2172/2179 (same +1, zero regressions),
+    full workspace build clean, <code>golden_corpus_check.py check</code> clean
+    (160/160 functions, determinism holds -- expected, decompilation
+    itself doesn't exercise the emulator/JIT).</li>
+<li><strong><code>selfjit</code>: <code>PtrAdd</code>/<code>PtrSub</code>/<code>Piece</code>/<code>SubPiece</code>/<code>LzCount</code> implemented,
+  2026-07-22.</strong> Continuing the roadmap's opcode-coverage tier (user
+  confirmed this is still scaffold work, not yet a Cranelift-replacement
+  path -- <code>Emulator::new</code> still only ever constructs <code>crate::jit::
+  JitCompiler</code>; <code>selfjit</code> remains reachable only from <code>#[cfg(test)]</code>).</li>
+<li><code>PtrSub</code> folded into the existing <code>IntSub</code>/<code>PtrAdd</code> binop-style match
+    arm group (identical bit-level subtract). <code>PtrAdd</code> (2- or 3-input
+    scaled-offset form), <code>Piece</code> (concatenate high||low via shift+or),
+    and <code>SubPiece</code> (shift-right-then-mask) ported mechanically from
+    <code>crate::jit::compiler</code>'s own already-proven-correct arms, reusing the
+    <code>TMP1</code>/<code>TMP2</code> caller-saved scratch registers <code>PopCount</code> introduced
+    (safe here too: none of these ops make a nested <code>blr</code> between reading
+    and writing them).</li>
+<li><code>LzCount</code> needed one new emitter primitive: <code>clz_reg</code> (<code>emit/
+    aarch64.rs</code>, raw <code>CLZ</code> encoding <code>0xDAC01000 | (Rn&lt;&lt;5) | Rd</code>) --
+    AArch64's hardware CLZ is well-defined for a zero input (<code>clz(0) ==
+    64</code>, unlike x86's BSR), which already makes <code>clz(x) - (64 - width)</code>
+    correct even at <code>x == 0</code> without special-casing -- but branched
+    explicitly anyway, mirroring <code>crate::jit::compiler</code>'s own arm's
+    belt-and-suspenders shape exactly rather than trusting that reasoning
+    unverified.</li>
+<li><strong>Real finding from <code>selfjit::differential</code>, the harness earning its
+    keep again</strong>: re-running the ELF-entry-point differential test after
+    landing these opcodes turned a <code>TB@0x1006754 skipped -- unsupported
+    opcodes: [SubPiece]</code> into a matched, clean TB -- <code>matched</code> went from 5
+    to 8 with <code>diverged=[]</code>. Only <code>Call</code> remains unsupported in this
+    fixture's reachable TBs (expected -- <code>Call</code>/<code>CallInd</code>/<code>CallOther</code> are
+    explicitly a later, larger tier).</li>
+<li>A real test bug caught along the way, not a <code>selfjit</code> bug: the first
+    version of the <code>Piece</code>/<code>SubPiece</code> round-trip test wrote a 2-byte
+    <code>SubPiece</code> output to register-space offsets 24/32 and read back 8
+    bytes, expecting the untouched high 6 bytes to be zero -- they weren't
+    (<code>0x7fffffff3344</code> instead of <code>0x3344</code>), because those offsets are real,
+    already-initialized x86-64 registers (e.g. RSP) in this space, not
+    free scratch. Fixed by zeroing the full 8-byte register first
+    (<code>Load</code>/<code>Store</code>'s own test already avoids this by using far-away
+    offsets 200+; this test instead zero-inits in place). Caught by the
+    test itself, not by inspection.</li>
+<li>Validated: <code>selfjit::*</code> 19/19 passing (3 new opcode tests, <code>PopCount</code>
+    unaffected), <code>fission-emulator</code> nextest 92/99 (same 7 pre-existing
+    unrelated failures, +3 vs. previous baseline from the new tests), full
+    workspace nextest 2175/2182 (same +3, zero regressions), full
+    workspace build clean, <code>golden_corpus_check.py check</code> clean.</li>
+<li><strong><code>selfjit</code>: <code>emit::x86_64</code> implemented and verified via Rosetta 2,
+  2026-07-22.</strong> User asked how to verify the x86-64 host backend given
+  this session's dev machine is Apple Silicon; recommended (and user
+  confirmed) <code>rustup target add x86_64-apple-darwin</code> + <code>cargo test
+  --target x86_64-apple-darwin</code> for fast local iteration (Rosetta 2
+  transparently translates a process's own <em>runtime-generated</em> machine
+  code, not just its statically-linked instructions, so an mmap'd RX page
+  this emitter writes executes correctly there), with real x86-64 CI
+  (GitHub Actions <code>ubuntu-latest</code>) as the eventual authoritative check
+  (not set up this phase -- local verification only).</li>
+<li><strong>Real, structural gap found immediately on attempting the cross-
+    compile</strong>: <code>compiler.rs</code> wasn't actually arch-generic despite
+    <code>emit::x86_64</code>'s stub claiming to "mirror aarch64::Asm's shape" --
+    it directly imported <code>crate::selfjit::emit::aarch64</code> (hardcoding the
+    concrete module, not the re-exported generic <code>Asm</code>/<code>Cond</code>), and
+    leaned on AAPCS64's happenstance of using <strong>the same register (X0)</strong>
+    for both a call's first argument and its return value via a single
+    <code>aarch64_regs_x0()</code> helper used for both roles interchangeably.
+    SysV64 (x86-64) does not share that property -- first argument is
+    RDI, return value is RAX, genuinely different registers -- so that
+    helper's assumption silently doesn't generalize. Fixed by splitting
+    it into two distinct generic constants, <code>ARG0</code> and <code>RET</code>
+    (<code>emit::&lt;arch&gt;::{ARG0,ARG1,ARG2,ARG3,ARG4,RET,EMU_PTR_SLOT,
+    A_VAL_SLOT,B_VAL_SLOT,RESULT_SLOT}</code>, re-exported generically from
+    <code>emit::mod</code>), identical on aarch64 (both still resolve to X0, zero
+    behavior change there -- confirmed via a full native aarch64 rebuild
+    and test run before touching anything else) but genuinely different
+    on x86-64.</li>
+<li><strong>Frame setup (<code>prologue</code>/<code>epilogue_return</code>) stayed genuinely
+    arch-specific</strong> rather than forced through one shape: AArch64 has no
+    hardware call stack (an explicit link register, saved/restored like
+    any other value) and no PUSH/POP; x86-64 has both, and PUSH/POP is
+    the idiomatic way to save callee-saved registers there. Rather than
+    invent a lowest-common-denominator abstraction spanning both (real
+    risk to the already-verified, working aarch64 path for no benefit),
+    these two functions are <code>#[cfg(target_arch = ...)]</code>-gated: aarch64's
+    original SP-immediate-arithmetic-plus-explicit-link-register-save
+    body is untouched; x86-64 gets a new PUSH/POP-based one (4 pushes
+    leave RSP exactly as misaligned as it started, since 4×8=32 bytes is
+    itself 16-aligned -- an extra <code>sub rsp,8</code> pad is needed before this
+    function's own subsequent <code>call</code>s, undone by a matching <code>add rsp,8</code>
+    in the epilogue before popping back in reverse order).</li>
+<li><strong><code>emit::x86_64</code> implemented from scratch</strong>: hand-encoded REX-prefixed
+    ModRM instructions for the full primitive set <code>compiler.rs</code> needs --
+    <code>MOV</code>/<code>ADD</code>/<code>SUB</code>/<code>AND</code>/<code>OR</code>/<code>XOR</code>/<code>CMP</code> (<code>op r/m64,r64</code> shape),
+    <code>IMUL</code>/<code>BSR</code> (reversed <code>op r64,r/m64</code> shape, two-byte <code>0F</code> opcodes),
+    <code>DIV</code>/<code>IDIV</code> (fixed <code>RDX:RAX</code> dividend, not a 3-operand form --
+    always clobbers RAX/RDX as scratch, safe since none of <code>compiler.rs</code>'s
+    named slots are ever mapped there), <code>SHL</code>/<code>SHR</code>/<code>SAR</code> by <code>CL</code>
+    specifically (x86's register-count shift forms, unlike AArch64's
+    LSLV/LSRV/ASRV which take any register), <code>NEG</code> (synthesizes <code>0 - x</code>
+    for the <code>XZR</code> sentinel <code>sub_reg</code>/<code>cmp_reg</code> special-case, since x86 has
+    no literal zero register), <code>CALL r/m64</code>, <code>PUSH</code>/<code>POP</code>, and variable-
+    length <code>Jcc rel32</code>/<code>JMP rel32</code> branch patching (a real difference from
+    aarch64's fixed-4-byte-instruction <code>placeholder()</code>/<code>patch_b*</code> design:
+    x86's <code>Jcc</code> is 6 bytes and <code>JMP</code> is 5, so <code>placeholder()</code> reserves a
+    fixed 6-byte slot always, and <code>patch_b</code>'s 5-byte <code>JMP</code> pads with a
+    trailing <code>NOP</code> to fill it).</li>
+<li><strong>Register aliasing was the main correctness hazard</strong>, since x86 ALU
+    instructions are destructive 2-operand (<code>rd = rd OP rm</code>, no true
+    3-operand form) but <code>compiler.rs</code>'s call sites sometimes pass the same
+    physical register for two of the three logical operands (e.g.
+    <code>PtrAdd</code>'s <code>add_reg(RESULT, A_VAL, RESULT)</code>, <code>rd == rm</code>). Handled via
+    a general <code>binop_general</code> helper: <code>rd == rn</code> emits directly; <code>rd ==
+    rm</code> on a commutative op swaps operands (no correctness issue, just
+    algebra); <code>rd == rm</code> on the one non-commutative op that reaches this
+    path (<code>sub_reg</code>) routes through a dedicated internal scratch register
+    (<code>R15</code>, confirmed disjoint from every role <code>compiler.rs</code> is aware of)
+    so the aliased operand's value survives being read. <code>msub_reg</code>
+    (remainder via multiply-subtract, <code>rd = ra - rn*rm</code>) has the same
+    hazard at its own real call site (<code>msub_reg(RESULT, RESULT, B_VAL,
+    A_VAL)</code>, <code>rd == rn</code>) -- handled by computing <code>rn*rm</code> into RAX
+    <em>before</em> touching <code>rd</code> at all.</li>
+<li><strong>Two real encoding bugs caught by execution, not inspection</strong> --
+    exactly this module's own stated discipline: (1) <code>cmp_reg</code> didn't
+    special-case the <code>XZR</code> sentinel (31) the way <code>sub_reg</code> already did --
+    <code>LzCount</code>'s zero-input branch (<code>cmp_reg(A_VAL, XZR)</code>) silently
+    compared against whatever real register (R15) <code>31</code>'s low 3 bits
+    happened to alias instead of against 0, caught by
+    <code>lzcount_matches_known_cases</code> failing with a wildly wrong result, not
+    by re-reading the encoding. (2) <code>sub_imm</code>/<code>add_imm</code> were initially
+    left as <code>todo!()</code> stubs on the (wrong) assumption that only aarch64's
+    frame setup used them -- <code>LzCount</code>'s <code>63 - bsr(x)</code> adjustment calls
+    <code>sub_imm</code> directly, and the same test caught the <code>todo!()</code> panic
+    immediately. Both fixed; both primitives are now real, implemented
+    encodings, documented as such (not "unused stubs") in the module doc.</li>
+<li><strong>Verified end to end via Rosetta</strong>: <code>emit::x86_64</code>'s own 8 new unit
+    tests (mirroring aarch64.rs's <code>mov_imm64_add_and_ret_roundtrip</code>/
+    <code>cmp_and_conditional_branch</code> pattern, plus dedicated aliasing/DIV/
+    shift/CLZ/PUSH-POP cases), all of <code>selfjit::compiler::tests</code> (19
+    tests, unchanged from the aarch64 suite -- same test code, different
+    compiled backend), and the full <code>selfjit::differential</code> suite
+    (including the previously-fixed <code>known_issue_cranelift_register_copy_
+    divergence_at_0x10067e4</code> regression test) -- <strong>25/25 passing</strong> under
+    <code>cargo test -p fission-emulator --target x86_64-apple-darwin --lib
+    selfjit::</code>. The differential suite result is the most meaningful one:
+    it compiles real, SLEIGH-decoded translation blocks from a real
+    binary into real x86-64 host machine code via this brand-new emitter,
+    executes that code (under Rosetta), and diffs the result against
+    Cranelift byte-for-byte -- clean. Full <code>fission-emulator</code> lib test
+    suite (59 tests, everything, not just <code>selfjit</code>) also 59/59 on this
+    target, confirming the rest of the crate (including Cranelift's own
+    JIT) cross-compiles and runs correctly too.</li>
+<li>Native aarch64 re-validated unchanged throughout (not just at the
+    end): <code>fission-emulator</code> nextest 92/99 (same 7 pre-existing failures),
+    full workspace nextest 2175/2182, full workspace build clean,
+    <code>golden_corpus_check.py check</code> clean.</li>
+<li>Explicitly <strong>not</strong> claimed: equivalence to real x86-64 silicon
+    verification (Rosetta 2 is a real, meaningful check -- it translates
+    this process's own runtime-generated code, not just static
+    instructions -- but isn't the same as running on actual Intel/AMD
+    hardware or under a real Linux/Windows SysV64 host); CI on real
+    x86-64 hardware; wiring <code>SelfJitCompiler</code> into <code>Emulator::new</code> as the
+    active backend (still not done, still gated on full opcode/loop
+    coverage, per this module's own stated bar).</li>
+<li><strong><code>selfjit</code>: intra-instruction relative BRANCH/CBRANCH loops
+  implemented (roadmap item 2), 2026-07-22.</strong> Continuing the roadmap
+  in order; this was the one remaining structural gap between <code>selfjit</code>
+  and a straight-line-only compiler -- SLEIGH lowers some single guest
+  instructions (the canonical example: <code>TZCNT</code>'s bit-scan) into p-code
+  containing a genuine loop <em>within one instruction's own op list</em>, via a
+  relative <code>CBranch</code>/<code>Branch</code> that jumps to another op in that same list,
+  not to a different guest instruction. <code>compiler.rs</code> previously refused
+  to compile any TB containing one (<code>bail!</code>, fail-safe, never silently
+  wrong).</li>
+<li><strong>Reused <code>crate::jit::compiler::remap_relative_branches</code> directly</strong>
+    (made <code>pub(crate)</code>, no logic duplicated): pure <code>PcodeOp</code>/<code>Varnode</code>
+    manipulation with no Cranelift dependency, already fixed a real
+    livelock bug on the Cranelift side (see that function's own doc,
+    referenced repeatedly throughout this session) -- <code>compiler.rs</code> now
+    flattens every <code>GuestInsn</code>'s ops into one TB-wide list (mirroring
+    <code>crate::jit::compiler</code>'s own flattening loop exactly) and runs the
+    same remap over it before compiling anything.</li>
+<li><strong>Two-pass compilation to resolve intra-TB jumps</strong>: unlike Cranelift
+    (separate basic blocks per op, so a jump to any op is just a jump to
+    its block, resolvable in one pass since Cranelift's IR doesn't need
+    real addresses yet), this backend emits linear machine code where an
+    op's real byte offset isn't known until it's actually compiled -- a
+    <em>forward</em> relative branch's target doesn't exist yet when the branch
+    itself is emitted. Solved the same way this file's existing
+    placeholder/patch mechanism already handles same-op forward
+    references (e.g. a comparison's own true/false arms): record each
+    op's real offset as it's compiled (<code>op_offsets[idx]</code>), collect every
+    intra-TB branch as a <code>(Label, Option&lt;Cond&gt;, target_flat_index)</code> in a
+    <code>deferred</code> list instead of resolving immediately, then patch all of
+    them in a second pass once compilation finishes and every offset is
+    known -- correct uniformly for both forward and backward references,
+    no direction-based special-casing needed.</li>
+<li><strong>Livelock fuse ported too, not just the jump mechanism</strong>: an
+    intra-instruction loop needs the exact same protection real guest
+    code does against never terminating under a bounded run --
+    <code>emit_pcode_fuse_check</code> calls the same <code>jit_count_pcode</code> host callback
+    <code>crate::jit::compiler</code> already uses (checked every op, not just inside
+    loops, matching that file's own unconditional placement) and exits
+    early with the TB's natural fallthrough PC if the emulator's
+    <code>max_inst</code> budget is exhausted; <code>emit_insn_count</code> calls the paired
+    <code>jit_count_insn</code> callback at each real guest instruction's first op,
+    for correct instruction-count accounting. Verified with a test whose
+    <code>CBranch</code> condition is hardcoded to always be taken -- genuinely
+    infinite without the fuse, not just slow -- confirming the fuse
+    actually terminates it (<code>max_inst = Some(1)</code>, checked the returned PC
+    is the correct early-exit fallthrough) rather than merely trusting the
+    reasoning; this test would hang the whole test process if the fuse
+    didn't work, not just fail an assertion.</li>
+<li><strong>Real correctness test, not just "it compiled"</strong>: a hand-built
+    single guest instruction whose own op list sums <code>3+2+1=6</code> via a
+    backward relative <code>CBranch</code> looping while a counter is nonzero --
+    checked against the known sum (<code>6</code>, not <code>3</code>, which a single pass
+    would wrongly produce) and confirmed the TB still returns the correct
+    natural fallthrough PC once the loop terminates.</li>
+<li>Re-ran the differential harness against the existing corpus fixtures
+    after this landed -- honest, unchanged result (<code>matched=8</code>/<code>2</code>
+    respectively, <code>diverged=[]</code>, same as before): neither fixture happens
+    to reach a TB with a real relative-branch loop, so this didn't surface
+    a new matched TB by itself, but confirms nothing regressed and the
+    new code path compiles real fixture TBs without error.</li>
+<li>Validated on <strong>both</strong> host backends (aarch64 natively, x86-64 via
+    Rosetta -- same verification method as roadmap item 3): <code>selfjit::*</code>
+    21/21 (aarch64) and 27/27 (x86-64, +2 more from x86-64-only low-level
+    emitter tests) passing, <code>fission-emulator</code> nextest 94/101 (+2 vs.
+    previous baseline from the new tests, same 7 pre-existing unrelated
+    failures), full workspace nextest 2177/2184 (same +2, zero
+    regressions), full workspace build clean, <code>golden_corpus_check.py
+    check</code> clean.</li>
+<li><strong><code>selfjit</code>: narrow-negative-operand sign-extension bug fixed
+  (<code>IntSLess</code>/<code>IntSLessEqual</code>/<code>IntSDiv</code>/<code>IntSRem</code>/<code>IntSRight</code>),
+  2026-07-23.</strong> User asked directly whether <code>selfjit</code> was still short of
+  replacing Cranelift and confirmed to keep going; this was the most
+  concretely-scoped item left in that gap list -- an already-documented,
+  already-diagnosed bug (this module's own doc had flagged it since the
+  differential-harness phase), not a new investigation, and the identical
+  bug class already had a proven fix pattern from <code>crate::jit::compiler</code>
+  (Cranelift) earlier this session.</li>
+<li><code>load_value</code> always zero-extended narrower-than-8-byte operands --
+    correct for unsigned ops, wrong for ops whose result depends on the
+    operand's actual sign: a negative 4-byte <code>-1</code> (<code>0xFFFFFFFF</code>) must
+    sign-extend to a 64-bit <code>-1</code> (<code>0xFFFFFFFF_FFFFFFFF</code>), not stay a huge
+    positive <code>0x00000000_FFFFFFFF</code>.</li>
+<li>Fixed via two new helpers mirroring Cranelift's own <code>sign_extend_val!</code>/
+    <code>load_vn_signed!</code> technique (shift the value into the top of the
+    register, then back down arithmetically, filling with the sign bit):
+    <code>sign_extend_in_place</code> (uses <code>TMP1</code> for the shift amount, deliberately
+    not <code>B_VAL</code>, since callers sign-extend <em>both</em> operands of a binop and
+    <code>B_VAL</code> may itself be the other operand being loaded) and
+    <code>load_value_signed</code> (load then sign-extend). Applied at every affected
+    site: <code>IntSDiv</code>/<code>IntSRem</code> (both operands, only when the opcode is the
+    signed variant -- <code>IntDiv</code>/<code>IntRem</code> stay zero-extended/unsigned),
+    <code>IntSRight</code> (only the value being shifted, <em>not</em> the shift count,
+    which is a plain magnitude -- matches <code>crate::jit::compiler</code>'s own
+    <code>IntSRight</code> arm's identical reasoning), <code>IntSLess</code>/<code>IntSLessEqual</code>
+    (both operands, only for these two -- <code>IntEqual</code>/<code>IntNotEqual</code>/
+    <code>IntLess</code>/<code>IntLessEqual</code> are equality/unsigned, unaffected). <code>IntSExt</code>
+    was refactored to call <code>load_value_signed</code> directly too (it already
+    had its own correct, independent copy of the same shift technique --
+    DRY cleanup, not a behavior change, still covered by its own existing
+    test).</li>
+<li>New regression test, <code>signed_ops_on_narrow_negative_operand_are_
+    correct</code>: 4-byte <code>-1</code>/<code>1</code>/<code>-8</code>/<code>3</code> operands through <code>IntSLess</code>,
+    <code>IntSLessEqual</code>, <code>IntSDiv</code>, <code>IntSRem</code>, <code>IntSRight</code>, checked against
+    the known correct signed results (e.g. <code>-8 / 3 == -2</code>, not the huge
+    positive quotient the zero-extend bug would have produced).</li>
+<li>Validated on both host backends: <code>selfjit::*</code> 22/22 (aarch64,
+    +1 from the new regression test) and 28/28 (x86-64 via Rosetta, +1),
+    <code>fission-emulator</code> nextest 95/102 (+1, same 7 pre-existing unrelated
+    failures), full workspace nextest 2178/2185 (+1, zero regressions),
+    full workspace build clean, <code>golden_corpus_check.py check</code> clean.</li>
+<li><strong><code>selfjit</code>: truncation/shift-clamp gap resolved -- one confirmed as
+  never a real bug, one fixed for real, 2026-07-23.</strong> Continuing down the
+  remaining-gap list from the "still short of replacing Cranelift"
+  question. Before touching any code, verified empirically (via
+  purpose-built probe tests, not just re-reading the old doc comment's
+  reasoning) whether the two halves of this module's own documented
+  "results aren't truncated, shift amounts aren't clamped" gap were
+  actually observable bugs.</li>
+<li><strong>Half 1 (arithmetic truncation): confirmed NOT a real bug.</strong>
+    <code>store_value</code> only ever writes <code>out.size</code> bytes, and this backend has
+    no register caching across ops (every op's result round-trips through
+    real register-space memory via <code>store_value</code>/<code>load_value</code> at <em>every</em>
+    op boundary, unlike Cranelift's SSA values that can stay live across
+    many ops) -- so an untruncated 64-bit intermediate is provably
+    harmless: nothing ever reads it back at a wider size before the
+    truncating write happens. Verified with a real test (4-byte multiply
+    overflow, and shifts by an amount in <code>[width, 64)</code>), not just
+    reasoning: all already came out correct. The doc comment was flagging
+    a real theoretical property of the codegen that turns out not to
+    matter given this specific architecture -- corrected to explain why,
+    not just deleted.</li>
+<li><strong>Half 2 (shift-amount clamping): confirmed a REAL bug, and a more
+    general one than the old doc entry described.</strong> The doc had only
+    flagged "shift amounts &gt;= 64" as the failure mode (AArch64/x86-64's
+    own shift-by-register instructions mask the count mod 64). Testing
+    revealed the actual failure condition is broader: <em>any</em> shift count
+    whose <code>mod 64</code> residue undershoots the varnode's declared width is
+    wrong, not just counts &gt;= 64 -- e.g. a 4-byte value shifted by 74:
+    p-code says <code>74 &gt;= 32</code> so the result should be 0, but <code>74 mod 64 ==
+    10</code>, which is <em>less than</em> 32, so the hardware-masked shift-by-10
+    leaves real nonzero bits inside the very 4 bytes <code>store_value</code>
+    actually writes back. The "truncation-on-write saves us" argument
+    from Half 1 only holds for shift counts that stay <code>&lt; 64</code>; it does not
+    generalize to counts that wrap back below the declared width.</li>
+<li><strong>Fix</strong>: <code>IntLeft</code>/<code>IntRight</code>/<code>IntSRight</code> now explicitly compare the
+    shift count against the varnode's own declared width (compile-time-
+    known from <code>size</code>) at runtime via <code>cmp_reg</code> + a deferred conditional
+    branch (the same if/else idiom the comparison ops already use), and
+    short-circuit to <code>0</code> (or, for <code>IntSRight</code>, a sign-filled <code>-1</code>/<code>0</code> via
+    <code>ASR by 63</code> on the already-sign-extended value -- no separate branch
+    on the sign bit needed) rather than trusting the host shift
+    instruction at all when the count is out of range.</li>
+<li>Two new regression tests: one proving Half 1 is genuinely correct
+    today (not "TODO, assumed fine"), one covering Half 2's fix across
+    both failure shapes (exact multiples of 64 on a full-width value, and
+    the more subtle <code>74 mod 64 &lt; 32</code> narrow-width undershoot case).</li>
+<li>Validated on both host backends: <code>selfjit::*</code> 24/24 (aarch64, +2) and
+    30/30 (x86-64 via Rosetta, +2), <code>fission-emulator</code> nextest 97/104
+    (+2, same 7 pre-existing unrelated failures), full workspace nextest
+    2180/2187 (+2, zero regressions), full workspace build clean,
+    <code>golden_corpus_check.py check</code> clean, differential harness re-run
+    clean (unchanged <code>matched=8</code>, <code>diverged=[]</code>).</li>
+<li><strong><code>selfjit</code>: all 18 <code>Float*</code> opcodes implemented, 2026-07-23.</strong>
+  Continuing opcode coverage down the remaining-gap list. The most
+  mechanical, lowest-risk of the remaining gaps: <code>crate::jit::compiler</code>
+  (Cranelift) already routes every <code>Float*</code> op through two pure host
+  callbacks, <code>jit_float_binop(op, size, a, b) -&gt; u64</code> (8 binops --
+  arithmetic <em>and</em> comparison, the comparisons returning a plain 0/1, not
+  a float bit pattern) and <code>jit_float_unop(op, in_size, out_size, a) -&gt;
+  u64</code> (10 unops, including the two width-converting ones,
+  <code>FloatInt2Float</code>/<code>FloatFloat2Float</code>) -- neither takes <code>emu_ptr</code>, exactly
+  the same pure-function shape <code>jit_int_flag</code> already used for <code>IntCarry</code>/
+  <code>IntSCarry</code>/<code>IntSBorrow</code>. Since <code>selfjit</code> has no native SIMD/FP emitter
+  primitives of its own on either host backend, there was no encoding
+  work to do at all -- just the same call-and-dispatch shape already
+  established, reusing <code>load_value</code>/<code>store_value</code>/<code>ARG0..ARG3</code>/<code>RET</code>
+  exactly as <code>IntCarry</code> does, with the op's own discriminant (matching
+  <code>crate::jit::float_ops::FloatBinOp</code>/<code>FloatUnOp</code>'s <code>#[repr(u32)]</code> values
+  exactly) as the first argument instead of a <code>kind</code>.</li>
+<li>Three new regression tests, checked against real <code>f64</code> arithmetic/math
+    (not just "it ran"): all 8 binops (<code>3.5+2.25</code>, comparisons checked as
+    plain 0/1), 7 of the 10 unops (<code>Neg</code>/<code>Abs</code>/<code>Sqrt</code>/<code>Nan</code>/<code>Ceil</code>/
+    <code>Floor</code>/<code>Round</code>), and the 3 conversion-flavored ones separately
+    (<code>FloatTrunc</code> float-&gt;int, <code>FloatInt2Float</code> int-&gt;float,
+    <code>FloatFloat2Float</code> f64-&gt;f32 width narrowing).</li>
+<li><code>selfjit_supports</code> (the differential harness's opcode-coverage gate)
+    updated to include all 18 -- re-ran the harness against the existing
+    corpus fixtures: unchanged, clean (<code>matched=8</code>/<code>2</code>, <code>diverged=[]</code>),
+    since neither fixture happens to use floating point, but confirms
+    nothing regressed.</li>
+<li>Validated on both host backends: <code>selfjit::*</code> 27/27 (aarch64, +3) and
+    33/33 (x86-64 via Rosetta, +3), <code>fission-emulator</code> nextest 100/107
+    (+3, same 7 pre-existing unrelated failures), full workspace nextest
+    2183/2190 (+3, zero regressions), full workspace build clean,
+    <code>golden_corpus_check.py check</code> clean.</li>
+<li><strong><code>selfjit</code>: <code>Extract</code>/<code>Insert</code> implemented, 2026-07-23.</strong> Continuing
+  opcode coverage. Mechanical ports of <code>crate::jit::compiler</code>'s own arms,
+  reusing the shift+mask shape <code>Piece</code>/<code>SubPiece</code> already established
+  here rather than inventing a new one: <code>Extract</code> (<code>val &gt;&gt; offset_bits</code>,
+  masked to <code>out.size</code>) and <code>Insert</code> (clear the destination's target bit
+  range, then OR in the shifted, masked source). One simplification
+  versus Cranelift's own arm: <code>load_value</code> already handles both a
+  constant and a real register offset operand uniformly, so <code>Extract</code>
+  doesn't need Cranelift's own constant-vs-dynamic bifurcation (that
+  split exists there for Cranelift IR-construction reasons that don't
+  apply to this backend's call-per-operand design). <code>Insert</code>'s
+  position/size stay compile-time-constant-only, matching Cranelift's own
+  arm exactly -- real p-code <code>INSERT</code> always encodes both as immediates,
+  so this isn't cutting a real corner.</li>
+<li>New regression test with hand-computed bit slices: <code>Extract</code> both
+    with and without an explicit offset operand, <code>Insert</code> at a non-zero
+    bit position -- checked against known values (<code>0x1122334455667788</code>
+    extracted at bit-offset 16 -&gt; <code>0x5566</code>; inserting <code>0xAB</code> at bit
+    position 8 into an all-ones 8-byte destination -&gt; exactly
+    <code>0xFFFFFFFFFFFFABFF</code>).</li>
+<li><code>selfjit_supports</code> updated; re-ran the differential harness against
+    existing corpus fixtures -- unchanged and clean (neither fixture's
+    reachable TBs happen to use <code>Extract</code>/<code>Insert</code>, but confirms nothing
+    regressed).</li>
+<li>Validated on both host backends: <code>selfjit::*</code> 28/28 (aarch64, +1) and
+    34/34 (x86-64 via Rosetta, +1), <code>fission-emulator</code> nextest 101/108
+    (+1, same 7 pre-existing unrelated failures), full workspace nextest
+    2184/2191 (+1, zero regressions), full workspace build clean,
+    <code>golden_corpus_check.py check</code> clean.</li>
+<li><strong><code>selfjit</code>: <code>Call</code>/<code>CallInd</code>/<code>BranchInd</code>/<code>Return</code>/<code>MultiEqual</code>/
+  <code>Indirect</code> implemented -- both real-corpus differential fixtures now
+  replay with zero unsupported-opcode skips, 2026-07-23.</strong> Continuing
+  opcode coverage. These turned out far simpler than their names
+  suggested: <code>Call</code>'s destination is always a resolved absolute address
+  (never an intra-instruction relative delta the way <code>Branch</code>/<code>CBranch</code>'s
+  can be), so it needed no <code>remap_relative_branches</code> involvement at all --
+  just the same "compute an address, end the compiled function there"
+  shape <code>Branch</code>'s absolute-address case already had.
+  <code>CallInd</code>/<code>BranchInd</code>/<code>Return</code> share one arm (load the target from a
+  varnode instead of encoding it directly, then the same end-the-function
+  shape). <code>MultiEqual</code>/<code>Indirect</code> are plain passthroughs even in
+  Cranelift's own arm -- this is raw, non-SSA-optimized p-code, not a
+  real phi-merge needing multiple live predecessors resolved.
+  <code>CallOther</code> (Ghidra's generic HLE/pseudo-op mechanism -- syscalls,
+  segment-register reads) is explicitly <em>not</em> attempted here: its host
+  callback needs a real <code>*const u64</code> argument buffer, which needs a
+  stack-slot allocator this backend doesn't have -- the same gap already
+  tracked for <code>Load</code>/<code>Store</code>'s &gt;8-byte path, worth doing once rather than
+  twice.</li>
+<li>New regression tests: <code>Call</code>/<code>Return</code> checked by bypassing
+    <code>compile_and_run</code>'s own hardcoded "returns to the natural fallthrough
+    PC" assertion (these two, unlike every other op this file compiles,
+    legitimately end the TB at a <em>different</em> address) and checking the
+    real target directly; <code>MultiEqual</code> checked as a plain passthrough.</li>
+<li><strong>Real, immediate payoff from <code>selfjit_supports</code> picking these up</strong>:
+    re-ran the differential harness against both existing real-corpus
+    fixtures. The ELF-entry-point walk went from <code>matched=8,
+    skipped_unsupported=2</code> (both skips were <code>Call</code>) to <code>matched=10,
+    skipped_unsupported=0</code> -- every reachable TB now matches. The
+    <code>checksum</code> loop fixture went from <code>matched=2, skipped=1</code> (<code>Return</code>)
+    to <code>matched=3, skipped=0</code>. Both fixtures are now <strong>fully clean</strong> with
+    no remaining opcode-coverage gaps at all -- a real milestone for this
+    differential-testing effort, not just an incremental opcode count.
+    Also caught and fixed a genuinely stale test artifact along the way:
+    <code>selfjit_matches_cranelift_on_real_checksum_loop</code>'s own assertion
+    (<code>skipped_unsupported_opcode &gt; 0</code>) had been left unchanged since
+    <em>before</em> <code>IntCarry</code>/<code>PopCount</code> landed several phases ago -- it was
+    already asserting the wrong thing even before today's change, just
+    hadn't been exercised because <code>Return</code> kept the skip count nonzero by
+    coincidence. Rewrote the doc comment and assertion to reflect the
+    now-fully-clean state honestly.</li>
+<li>Validated on both host backends: <code>selfjit::*</code> 30/30 (aarch64, +2) and
+    36/36 (x86-64 via Rosetta, +2), <code>fission-emulator</code> nextest 103/110
+    (+2, same 7 pre-existing unrelated failures), full workspace nextest
+    2186/2193 (+2, zero regressions), full workspace build clean,
+    <code>golden_corpus_check.py check</code> clean.</li>
+<li><strong><code>selfjit</code>: <code>SegmentOp</code> implemented; differential harness widened past
+  its two hand-picked fixtures to a 16-binary corpus sweep, 2026-07-23.</strong>
+  <code>SegmentOp</code> (simplified to base + offset, matching <code>crate::jit::
+  compiler</code>'s own arm exactly) was the last small mechanical opcode left
+  on the list.</li>
+<li><strong>Widened <code>selfjit::differential</code> to sweep all 16 binaries
+    <code>scripts/quality/golden_corpus_check.py</code>'s own <code>DEFAULT_BINARIES</code>
+    uses</strong> (8 function families x {gcc_O0, gcc_O2}) rather than staying
+    at the two hand-picked fixtures that had already found two real bugs
+    (the Cranelift <code>ensure_var!</code> cache-key bug, the <code>SubPiece</code> opcode
+    gap) -- widening coverage past those two is worth doing for its own
+    sake. New test collects every divergence across all 16 before
+    panicking (not stopping at the first), so one run reports the full
+    picture; errors from <code>run_differential</code> itself are reported but don't
+    fail the test, matching this harness's existing "skips/errors are
+    reported, not failures" philosophy.</li>
+<li><strong>Result: clean across all 16</strong>, no divergences found. <strong>Honest
+    caveat, documented rather than glossed over</strong>: every binary reports
+    exactly <code>matched=4</code> -- all 16 hit the same wall after their shared
+    CRT startup path (same toolchain, same libc init sequence), not each
+    family's actual logic (<code>crypto</code>'s real hashing, <code>math</code>'s real
+    arithmetic, etc.). Still a genuine addition, not a redundant rerun --
+    real, independently-compiled machine code and memory content per
+    binary, not the same bytes 16 times -- but reaching deeper (each
+    family's real <code>main</code> or a named function) needs per-binary symbol-
+    address resolution, a separate undertaking not attempted here.</li>
+<li>Validated on both host backends: <code>selfjit::*</code> 32/32 (aarch64, +1) and
+    38/38 (x86-64 via Rosetta, +1 -- this one noticeably slower under
+    Rosetta translation, ~126s for the full module vs. aarch64's ~46s,
+    expected given it now runs 16 real binaries' worth of TB compilation
+    through both JIT backends on emulated silicon), <code>fission-emulator</code>
+    nextest 105/112 (+1, same 7 pre-existing unrelated failures), full
+    workspace nextest 2188/2195 (+1, zero regressions), full workspace
+    build clean, <code>golden_corpus_check.py check</code> clean.</li>
+<li><strong><code>selfjit</code>: fixed per-TB scratch buffer added, unblocking the &gt;8-byte
+  <code>Load</code>/<code>Store</code> path, 2026-07-23.</strong> User asked to continue with the
+  stack-slot allocator and deeper corpus coverage. The allocator: a
+  generic, cross-arch mechanism, not something bolted onto <code>Load</code>/<code>Store</code>
+  specifically -- reusable by any future opcode that needs a real,
+  addressable host-memory buffer (<code>CallOther</code>'s own argument marshaling
+  will want the same buffer, once it also gets a direct-store primitive
+  this phase doesn't add -- see below).</li>
+<li><strong>Design</strong>: a fixed <code>SCRATCH_BUF_BYTES = 64</code> region reserved in every
+    compiled TB's own prologue (not a per-TB-sized allocator computed from
+    a first pass over the ops -- this backend's whole design already
+    trades "correct and simple" for "fast" everywhere else, so a small
+    always-reserved pool fits that same bar). <code>scratch_buf_addr(dst)</code>
+    computes its address in one instruction on both arches
+    (<code>ADD dst, SP, #offset</code>) via the already-existing, already-tested
+    <code>add_imm</code> primitive -- no new emitter primitive needed, just a new
+    generic <code>SP</code> role constant (<code>emit::aarch64::SP</code>/<code>emit::x86_64::SP</code>,
+    re-exported like <code>ARG0</code>/<code>RET</code>). One real, non-obvious wrinkle
+    documented at the constant itself: AArch64's register 31 is context-
+    dependent -- <code>ADD</code>/<code>SUB</code> <em>immediate</em> forms (what <code>add_imm</code>/<code>sub_imm</code>
+    emit) treat it as SP, but <code>mov_reg</code>'s <code>ORR</code>-based alias would read it
+    as the zero register (XZR) instead -- <code>SP</code> is only ever meant to be
+    passed through <code>add_imm</code>/<code>sub_imm</code>, documented explicitly so a future
+    caller doesn't reach for <code>mov_reg</code> by habit and silently compute from
+    0.</li>
+<li><strong>Frame layout extended on both arches</strong> to reserve the buffer
+    alongside the existing named-register save area: AArch64's
+    <code>FRAME_BYTES</code> grows from 48 to 112 (both individually 16-aligned, so
+    no extra padding needed; buffer starts at SP+48). x86-64's prologue's
+    existing <code>sub rsp, 8</code> alignment pad grows to <code>sub rsp, 72</code> (72 mod 16
+    == 8, the same residue the original 8-byte pad had, so 16-alignment
+    for this function's own subsequent <code>call</code>s is preserved; buffer
+    starts at SP+0, right at the top of the newly reserved region).</li>
+<li><strong>Wide <code>Load</code>/<code>Store</code> wired up</strong>: matches <code>crate::jit::compiler</code>'s own
+    shape exactly -- a plain two-call byte copy through the scratch
+    buffer (<code>jit_read_bytes</code> then <code>jit_write_bytes</code> for <code>Load</code>, the same
+    pair in the same order for <code>Store</code>), never a register-sized value.
+    Kept one Cranelift parity quirk deliberately rather than "fixing" it
+    unilaterally: a <code>&gt;8</code>-byte <em>constant</em> <code>Store</code> value leaves the scratch
+    buffer unpopulated on both backends (real p-code essentially never
+    encodes a &gt;8-byte compile-time constant for a Store's value operand,
+    so this is unreachable in practice, not a live gap). A value wider
+    than the 64-byte buffer still fails loudly (<code>bail!</code>), never silently
+    truncates -- the old <code>wide_load_and_store_fail_loudly_not_silently</code>
+    test (which asserted 16-byte Load/Store <em>must</em> fail) was replaced
+    with a real 16-byte round-trip test plus a new test confirming the
+    <em>actual</em> remaining limit (<code>SCRATCH_BUF_BYTES + 8</code>) still fails loudly.</li>
+<li><strong><code>CallOther</code> explicitly not attempted this phase</strong>, and the reason
+    is now precisely characterized rather than just "needs an allocator":
+    its host callback needs its variadic arguments <em>written</em> into a
+    <code>*const u64</code> buffer directly from native code first (Cranelift does
+    this with a plain <code>stack_store</code> per argument); this file has no
+    "store a register to <code>[scratch_addr + offset]</code>" primitive yet
+    (<code>str_imm</code> is aarch64-only, not part of the generic <code>Asm</code> shape other
+    opcodes use) -- so <code>CallOther</code> needs that additional primitive on top
+    of the buffer this phase adds, not just the buffer itself.</li>
+<li><code>selfjit_supports</code> updated (Load/Store gated on <code>SCRATCH_BUF_BYTES</code>
+    now, not a flat 8); re-ran both hand-picked differential fixtures and
+    the 16-binary sweep -- unchanged, still clean (none of them happen to
+    reach a &gt;8-byte Load/Store in their walked TBs, but confirms the new
+    frame layout doesn't break anything for every <em>other</em> opcode either,
+    since literally every compiled TB now goes through the larger frame).</li>
+<li>Validated on both host backends: <code>selfjit::*</code> 33/33 (aarch64, +1) and
+    39/39 (x86-64 via Rosetta, +1), <code>fission-emulator</code> nextest 106/113
+    (+2, same 7 pre-existing unrelated failures), full workspace nextest
+    2189/2196 (+2, zero regressions), full workspace build clean,
+    <code>golden_corpus_check.py check</code> clean.</li>
+<li><strong><code>selfjit</code>: deeper real-corpus differential coverage -- walks each
+  binary's own <code>main</code>, not just its raw entry point, 2026-07-23.</strong> User
+  asked to continue with deeper corpus coverage specifically. The
+  existing 16-binary sweep's own honest caveat (documented in its own
+  phase's entry above) was that every binary hit the exact same wall
+  after shared CRT startup, never reaching each family's actual logic.</li>
+<li><strong>New test walks from <code>main</code></strong>, addresses found via <code>fission_cli list
+    &lt;binary&gt; --json</code> (the same discovery method the <code>checksum</code>-loop
+    fixture used for one function, back in an earlier phase) and
+    hardcoded, not resolved at test-run time -- keeps this test's runtime
+    cost and dependencies fixed, matching every other test in this
+    module (no shelling out to a CLI binary, no assuming it's already
+    built).</li>
+<li><strong>First run used a 60-TB-per-binary budget and found something real
+    worth knowing, even though it never diverged</strong>: reaching real
+    family logic multiplies <code>run_differential</code>'s own per-TB cost
+    dramatically -- it reconstructs a full <code>Emulator</code> (SLEIGH frontend
+    included) from scratch for <em>every</em> differential-checked TB, not once
+    per binary, an existing inefficiency in the harness's own design
+    (not something this phase introduced or fixes). At a 60-TB budget,
+    several binaries (<code>crypto_gcc_O0</code>/<code>O2</code>, <code>data_structures_gcc_O0</code>,
+    <code>math_gcc_O0</code>/<code>O2</code>) hit the full budget with <code>matched=60,
+    diverged=[]</code> -- genuinely deep, clean coverage of real hashing/
+    arithmetic logic -- but the full 16-binary run took well over 10
+    minutes, confirmed via direct process monitoring (not assumed) to be
+    real, steady progress rather than a hang.</li>
+<li><strong>Tuned down to a 15-TB budget for the version actually committed</strong>:
+    reaching <code>main</code> at all already exercises real family-specific logic
+    (unlike the shallow entry-point sweep, where <em>no</em> depth reaches past
+    CRT startup) even at a shallower walk, so the marginal coverage value
+    of the full 60-TB depth didn't justify a multi-minute test in every
+    routine <code>cargo test</code>/<code>cargo nextest run</code>. The tuned version still
+    took ~89s (nextest flags it <code>SLOW</code>, not a failure) -- an accepted,
+    deliberate cost for this level of real-world coverage, not something
+    to optimize away by cutting it further.</li>
+<li><strong>Result: clean across all 16 at both budgets tested</strong> (60-TB
+    confirmed for the 5 binaries that reached it before being re-tuned;
+    15-TB confirmed for all 16) -- no divergences found reaching real
+    per-family logic, a meaningfully stronger signal than the shallow
+    sweep's CRT-only coverage.</li>
+<li>Validated on both host backends: <code>selfjit::*</code> 34/34 (aarch64, +1) and
+    40/40 (x86-64 via Rosetta, +1, ~305s given Rosetta translation
+    overhead on top of the test's own real cost), <code>fission-emulator</code>
+    nextest 107/114 (+1, same 7 pre-existing unrelated failures -- full
+    workspace nextest at this point also showed a large, separate batch
+    of <code>fission-pcode</code> structuring-test failures from unrelated,
+    concurrently-merged work (a different SESE-structuring effort, not
+    part of this session) -- confirmed unrelated by construction, since
+    this phase's changes don't touch <code>fission-pcode</code> at all), full
+    workspace build clean, <code>golden_corpus_check.py check</code> clean.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
