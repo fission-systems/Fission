@@ -2459,6 +2459,8 @@ fn generate_elf_header_types(
         fields: ehdr_fields,
         size: ehdr_size,
         metadata_address: image_base,
+        vtables: Vec::new(),
+        bases: Vec::new(),
     });
     // Deliberately not registered into `symbols`: this map feeds the
     // constant-pointer-canonicalization pass, which rewrites any raw
@@ -2588,6 +2590,8 @@ fn generate_elf_header_types(
                 fields: phdr_fields,
                 size: u32::try_from((phdr_size as usize).saturating_mul(phnum)).unwrap_or(u32::MAX),
                 metadata_address: phdr_va,
+                vtables: Vec::new(),
+                bases: Vec::new(),
             });
         }
     }
@@ -2732,6 +2736,8 @@ fn generate_elf_header_types(
                 fields: shdr_fields,
                 size: u32::try_from((shdr_size as usize).saturating_mul(shnum)).unwrap_or(u32::MAX),
                 metadata_address: shdr_va,
+                vtables: Vec::new(),
+                bases: Vec::new(),
             });
         }
     }

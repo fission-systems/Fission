@@ -1621,6 +1621,8 @@ fn generate_pe_header_types(
         fields: dos_fields,
         size: 64,
         metadata_address: image_base,
+        vtables: Vec::new(),
+        bases: Vec::new(),
     });
     symbols.insert(image_base, "DOS_HEADER".to_string());
 
@@ -1667,6 +1669,8 @@ fn generate_pe_header_types(
         fields: nt_fields,
         size: nt_size,
         metadata_address: nt_va,
+        vtables: Vec::new(),
+        bases: Vec::new(),
     });
     symbols.insert(nt_va, "NT_HEADERS".to_string());
 
@@ -1743,6 +1747,8 @@ fn generate_pe_header_types(
         fields: sect_fields,
         size: 40 * section_count as u32,
         metadata_address: section_table_va,
+        vtables: Vec::new(),
+        bases: Vec::new(),
     });
     symbols.insert(section_table_va, "SECTION_HEADERS".to_string());
 

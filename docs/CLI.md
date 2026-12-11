@@ -407,6 +407,41 @@ binary's own metadata; each type names the analysis that produced it
 `pe_header`, `elf_header`, `te_header`). Objective-C, Swift and Rust-vtable
 recovery have no test coverage yet, so their types carry `"verified": false`.
 
+Every type in `types --json` also carries `vtables` and `bases`; both are empty
+except for MSVC C++ classes (`source: cpp_rtti` on a PE image). They are read
+from the image's RTTI, in the 32-bit absolute layout (COL signature 0) and the
+64-bit image-relative layout (signature 1):
+
+- `vtables[]` is `{address, offset, col_address, entries[]}`. `address` is slot
+  0, the word after the pointer to the Complete Object Locator (`??_R4`);
+  `offset` is the COL's `offset`, where that vtable's vptr sits in the object
+  (0 for the primary vtable, so a class with several bases has one entry per
+  vtable, all on the one type). `entries` are the slot targets up to the first
+  word that is null, a known COL pointer, or not a pointer into an executable
+  section. A COL pointer with no code after it is not a vtable and adds none.
+- `bases[]` lists the class hierarchy descriptor's base class array (`??_R3` ->
+  `??_R2`) without the class itself: `name`, `type_descriptor`, displacement
+  fields and `direct`. The array is flattened, so an indirect base is listed too
+  with `direct: false`; only direct bases appear in the type's `name`. A
+  hierarchy that does not read cleanly gives an empty list, not a partial one.
+
+A vtable gets the data symbol `Class::vftable` (`Class::vftable_<offset>` for a
+secondary one), unless the image already names that address. A function that is
+a vtable slot is named `Class::vfuncN` only when the primary vtables prove it:
+slot N of one class, or of a set of classes of which one is a base of all the
+others. A function shared by unrelated classes, found in different slots, or
+reachable only through a secondary vtable keeps `vfunc_<address>`. `list` and
+`whatis` show these names as they are; `decomp` prints a `::` as `_x3A_`
+escapes in the code (`fission_symbol_C_x3A__x3A_vfunc1`, the way it already
+spells any name that is not a C identifier) and the real name in its header
+comment. Where a function stores a vtable address, `decomp` now writes the
+`Class::vftable` global instead of the bare integer.
+
+The recovery is checked against real compiler output: the x86-32 and x64
+fixtures under `crates/fission-loader/testdata/` (`msvc_rtti_vtables.cpp`,
+built with clang-cl and lld-link for the MSVC ABI) are compared with the PDB
+written beside each image, with and without the PDB present at load time.
+
 `disasm --json` rows carry `source: {file, line}` wherever a DWARF line table
 covers the instruction; a binary without one gets no `source` key at all.
 
