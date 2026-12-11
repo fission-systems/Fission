@@ -1,0 +1,26 @@
+{
+  "repository": "fission-systems/Fission",
+  "agent_name": "fission-pr-reviewer",
+  "environment_name": "fission-pr-bot",
+  "model": "claude-sonnet-5-5",
+  "effort": "high",
+  "budget_cents": {
+    "review": 200,
+    "fix": 800
+  },
+  "deadline_minutes": {
+    "review": 90,
+    "fix": 150
+  },
+  "allowed_hosts": [
+    "static.rust-lang.org",
+    "index.crates.io",
+    "static.crates.io",
+    "crates.io"
+  ],
+  "console_workspace": "default",
+  "runner": {
+    "max_runs": 6,
+    "timeout_minutes": 60
+  }
+}

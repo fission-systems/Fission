@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -237,135 +238,245 @@ class RepairPromptTests(unittest.TestCase):
             self.assertIn("+let x;", run.stdout)
 
 
-def rs_diff(path, *hunks):
-    """A `git diff -U0` of one file; each hunk is (old_start, new_start, [lines with +/- prefix])."""
-    out = [f"diff --git a/{path} b/{path}", "index 1..2 100644", f"--- a/{path}", f"+++ b/{path}"]
-    for old, new, lines in hunks:
-        out.append(f"@@ -{old},0 +{new},{len(lines)} @@")
-        out += lines
-    return "\n".join(out) + "\n"
+LIB = "crates/c/src/lib.rs"
+MARKED = "Add docs.\n" + fmd.COMMENT_ONLY_MARKER
 
 
-class CommentOnlyTests(unittest.TestCase):
-    def problems(self, *lines, path="crates/c/src/lib.rs"):
-        return fmd.comment_only_problems(rs_diff(path, (10, 10, list(lines))))
+def check_edit(before, after, body=MARKED):
+    """`free_model_draft.py check` on a repository whose HEAD holds `before` and whose
+    working tree holds `after` ({path: text}; a str is lib.rs; None deletes a file)."""
+    before = {LIB: before} if isinstance(before, str) else before
+    after = {LIB: after} if isinstance(after, str) else after
+    repo = tempfile.mkdtemp()
+    vcs(repo, "init", "-q")
+    for path, text in before.items():
+        (Path(repo) / path).parent.mkdir(parents=True, exist_ok=True)
+        (Path(repo) / path).write_bytes(text.encode())
+    vcs(repo, "add", "-A")
+    vcs(repo, "commit", "-qm", "base")
+    for path, text in after.items():
+        target = Path(repo) / path
+        if text is None:
+            target.unlink()
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(text.encode())
+    issue_file = Path(tempfile.mkdtemp()) / "issue.json"
+    issue_file.write_text(json.dumps({"body": body}))
+    return run_helper("check", "--repo", repo, "--issue-json", str(issue_file))
 
-    def test_doc_comment_additions_pass(self):
-        self.assertEqual(self.problems("+/// Adds one.", "+    /// Indented.", "+//! Module doc.", "+// note", "+"), [])
 
-    def test_a_code_line_inside_a_doc_comment_hunk_is_refused(self):
-        found = self.problems("+/// Adds one.", "+pub fn f() { g(); }", "+/// More.")
-        self.assertEqual(len(found), 1)
-        self.assertIn("crates/c/src/lib.rs:11: added line is code", found[0])
+ENUM = "pub enum E {\n    A { id: u32 },\n}\n"
+FN = "pub fn f() -> u32 { 1 }\n"
+FN_FMT = "pub fn f() -> u32 {\n    1\n}\n"
+SLASH_EQ = ("macro_rules! m { ($a:ident /= $b:ident) => { 1 }; ($a:ident / = $b:ident) => { 2 }; }\n"
+            "pub fn f() -> u32 { m!(a /= b) }\n")
+LITERAL = "macro_rules! m { ($l:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\npub fn f() -> u32 { m!(1.0) }\n"
+RAW = "macro_rules! m { ($i:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\npub fn f() -> u32 { m!(r#foo) }\n"
+STRINGIFY = "pub fn f() -> &'static str { stringify!(a b) }\n"
+STRINGIFY_LINES = "pub fn f() -> &'static str {\n    stringify!(\n        a\n        b\n    )\n}\n"
+CONSTS = ("macro_rules! consts {\n    ($($(#[$m:meta])* $n:ident = $v:expr;)*) => "
+          "{ $($(#[$m])* pub const $n: u32 = $v;)* };\n}\n")
+IDS = ("macro_rules! define_ids {\n    ($($c:ident = $v:literal),* $(,)?) => {\n"
+       "        $(pub const $c: u32 = $v;)*\n    };\n}\n\ndefine_ids!(A = 1, B = 2);\n")
 
-    def test_a_string_literal_with_slashes_is_code_not_a_comment(self):
-        self.assertTrue(self.problems('+let u = "http://example.com";'))
-        self.assertTrue(self.problems('+    let s = "// not a comment";'))
+# (before, after) pairs where, after the edit, rustdoc runs model-written code or rustc
+# compiles different code. The first group got past an earlier version of this check
+# (PR #2266 review rounds) or main's line check; the doc-comment ones were confirmed with
+# `rustdoc --test` on scratch files (the "after" runs a test the "before" does not).
+ATTACKS = {
+    # a doctest fence after code on the same line, raw and after rustfmt
+    "fence after code on a line": (ENUM, "pub enum E {\n    A { /// ```\n        /// assert_eq!(1 + 1, 3);\n"
+                                         "        id: u32,\n    },\n}\n"),
+    "fence after code, rustfmt layout": (ENUM, "pub enum E {\n    A {\n        /// ```\n"
+                                               "        /// assert_eq!(1 + 1, 3);\n        id: u32,\n    },\n}\n"),
+    "block doc after code on a line": (ENUM, "pub enum E {\n    A { /**\n```\nassert_eq!(1 + 1, 3);\n``` */\n"
+                                             "        id: u32,\n    },\n}\n"),
+    "block doc fence, rustfmt layout": (ENUM, "pub enum E {\n    A {\n        /** ```\n        assert!(false); */\n"
+                                              "        id: u32,\n    },\n}\n"),
+    # spacing a macro matches on: `/=` is one token, `/ =` two
+    "joint punctuation split in a macro": (SLASH_EQ, SLASH_EQ.replace("m!(a /= b)", "m!(a / /**/= b)")),
+    "joint punctuation split in stringify": ("pub fn f() -> &'static str { stringify!(a /= b) }\n",
+                                             "pub fn f() -> &'static str { stringify!(a / /**/= b) }\n"),
+    "float literal split in a macro": (LITERAL, LITERAL.replace("m!(1.0)", "m!(1. 0)")),
+    "raw identifier split in a macro": (RAW, RAW.replace("r#foo", "r # foo")),
+    "doc comment inside macro input": (STRINGIFY, STRINGIFY.replace("a b", "a /** x */ b")),
+    "doc line inside macro input": (STRINGIFY, "pub fn f() -> &'static str { stringify!(a\n/// x\nb) }\n"),
+    "doc line inside macro input, layout kept": (STRINGIFY_LINES, STRINGIFY_LINES.replace("        b", "        /// x\n        b")),
+    "trailing comma into derive input": ("#[derive(Debug)]\npub struct S { a: u32 }\n",
+                                         "#[derive(Debug)]\npub struct S { a: u32, }\n"),
+    "trailing comma on the doc's line": ("#[derive(Debug)]\npub struct S { a: u32 }\n",
+                                        "#[derive(Debug)]\npub struct S { /// Docs.\n a: u32, }\n"),
+    "doctest in a macro invocation": (CONSTS + "consts! { A = 1; }\n",
+                                      CONSTS + "consts! { /// ```\n    /// assert!(false);\n    A = 1; }\n"),
+    "doctest in a macro invocation, rustfmt": (CONSTS + "consts! { A = 1; }\n",
+                                               CONSTS + "consts! { /// ```\n/// assert!(false);\nA = 1; }\n"),
+    "doctest in a macro_rules body": (IDS, IDS.replace("=> {\n", "=> { /// ```\n        /// assert!(false);\n")),
+    # rustc drops a shebang line, `/*` on it included; the lexer must not trust it
+    "shebang hides a comment opener": ('#!/x /*\n// */\nfn main(){ println!("old"); }\n',
+                                       '#!/x /*\nfn main(){ println!("new"); }\n#[cfg(any())]\n// */\n'
+                                       'fn main(){ println!("old"); }\n'),
+    "byte-order mark and shebang": ('\ufeff#!/x /*\n// */\nfn main(){ println!("old"); }\n',
+                                    '\ufeff#!/x /*\nfn main(){ println!("new"); }\n#[cfg(any())]\n// */\n'
+                                    'fn main(){ println!("old"); }\n'),
+    # main's line check judged each -U0 hunk alone
+    "block doc split across hunks": ("pub fn f() {}\n\npub fn g() {}\n",
+                                     "pub fn f() {}\n/**\n\n```\nassert!(false);\n```\n// */\npub fn g() {}\n"),
+    "fence inside an existing block doc": ("/**\n * Returns one.\n */\n" + FN,
+                                           "/**\n * Returns one.\n```\nassert!(false);\n```\n */\n" + FN),
+    "fence inside an existing block doc, rustfmt": ("/**\n * Returns one.\n */\n" + FN_FMT,
+                                                    "/**\n * Returns one.\n```\nassert!(false);\n```\n */\n" + FN_FMT),
+    "doc fence after a plain block comment": (FN, "/* x */ /// ```\n/// assert!(false);\n" + FN),
+    "doc fence after a plain block comment, rustfmt": (FN_FMT, "/* x */\n/// ```\n/// assert!(false);\n" + FN_FMT),
+    "block doc without a space after the marker": (FN, "/**x\n\n    assert!(false);\n*/\n" + FN),
+    "indented code in a block doc": (FN, "/** Returns one.\n\n    assert!(false);\n*/\n" + FN),
+    "indented code in a block doc, own line": (FN, "/**\nReturns one.\n\n    assert!(false);\n*/\n" + FN),
+    "indented code in a block doc, rustfmt": (FN_FMT, "/** Returns one.\n\n    assert!(false);\n*/\n" + FN_FMT),
+    # found while building this check
+    "removed fence turns prose into code": ("/// ```\n/// x\n/// ```\n/// assert!(false);\n" + FN,
+                                            "/// x\n/// ```\n/// assert!(false);\n" + FN),
+    "two doctests joined into one": ("/// ```\n/// a\n/// ```\n/// ```\n/// b\n/// ```\n" + FN,
+                                     "/// ```\n/// a\n/// b\n/// ```\n" + FN),
+    "blank line turns a continuation into code": ("/// Text\n///     assert!(false);\n" + FN,
+                                                  "/// Text\n///\n///     assert!(false);\n" + FN),
+    "less indentation elsewhere turns prose into code": ("///  a\n///\n///     assert!(false);\n" + FN,
+                                                         "///x\n///  a\n///\n///     assert!(false);\n" + FN),
+    "removed list item turns its text into code": ("/// Text.\n///\n/// 1.  item\n///\n///       assert!(false);\n" + FN,
+                                                   "/// Text.\n///\n///       assert!(false);\n" + FN),
+    "removed html block exposes a fence": ("/// <pre>\n///\n/// ```\n/// assert!(false);\n/// ```\n/// </pre>\n" + FN,
+                                           "///\n/// ```\n/// assert!(false);\n/// ```\n/// </pre>\n" + FN),
+    "fence in a block quote": (FN, "/// > ```\n/// > assert!(false);\n" + FN),
+    "indented code in a block quote": (FN, "/// Text.\n///\n/// >     assert!(false);\n" + FN),
+    "fence in a list item": (FN, "/// - ```\n///   assert!(false);\n" + FN),
+    "tab-indented code": (FN, "/// Text.\n///\n/// \tassert!(false);\n" + FN),
+    "doc joined with a #[doc] attribute": ('#[doc = "```"]\n' + FN, '#[doc = "```"]\n/// assert!(false);\n' + FN),
+    "doc on an item with an attribute macro": ("#[some_macro]\n" + FN, "#[some_macro]\n/// Docs.\n" + FN),
+    "doc inside an item with an attribute macro": ("#[some_macro]\nimpl S {\n    pub fn f() {}\n}\n",
+                                                   "#[some_macro]\nimpl S {\n    /// Docs.\n    pub fn f() {}\n}\n"),
+    "comment in a file read by include_str!": ({LIB: 'pub const S: &str = include_str!("data.rs");\n',
+                                                "crates/c/src/data.rs": "fn x() {}\n"},
+                                               {"crates/c/src/data.rs": "// FISSION_SECRET\nfn x() {}\n"}),
+    "doc comment inside an attribute": ("#[derive(Debug)]\npub struct S;\n", "#[derive(/** x */ Debug)]\npub struct S;\n"),
+    "column moved by spacing": ("pub fn f() -> u32 { let c = column!(); c }\n",
+                                "pub fn f() -> u32 { let c =  column!(); c }\n"),
+    "column moved by an inline comment": ("pub fn f() -> u32 { let c = column!(); c }\n",
+                                          "pub fn f() -> u32 { let c = /* x */ column!(); c }\n"),
+    "trailing comma before a parenthesis": ("pub fn f() -> (u32,) { (1,) }\n", "pub fn f() -> (u32,) { (1) }\n"),
+    "carriage returns": (FN, "/// Docs.\r\n" + FN),
+    "code edit": (FN, "/// Returns two.\npub fn f() -> u32 { 2 }\n"),
+}
 
-    def test_a_trailing_comment_does_not_hide_code(self):
-        self.assertTrue(self.problems("+let x = 1; // note"))
-        self.assertTrue(self.problems("+/* c */ let x = 1;"))
 
-    def test_a_deleted_code_line_is_refused(self):
-        found = self.problems("-    let x = 1;")
-        self.assertEqual(len(found), 1)
-        self.assertIn("removed line is code", found[0])
+class CommentOnlyAttackTests(unittest.TestCase):
+    def test_every_attack_is_refused_by_the_check(self):
+        for name, (before, after) in ATTACKS.items():
+            with self.subTest(name):
+                run = check_edit(before, after)
+                self.assertNotEqual(run.returncode, 0, run.stdout)
+                self.assertIn("edits refused", run.stderr)
 
-    def test_deleting_or_rewriting_a_comment_is_fine_but_uncommenting_code_is_not(self):
-        self.assertEqual(self.problems("-/// Old.", "+/// New."), [])
-        self.assertTrue(self.problems("-// let x = 1;", "+let x = 1;"))
+    def test_an_ordinary_issue_still_accepts_a_logic_edit(self):
+        self.assertEqual(check_edit(FN, ATTACKS["code edit"][1], body="Fix it.").returncode, 0)
 
-    def test_block_comments_are_followed_within_the_hunk(self):
-        self.assertEqual(self.problems("+/*", "+ * text", "+ */", "+/* one */"), [])
-        self.assertEqual(self.problems("+/* nested /* inner */ still */"), [])
-        self.assertTrue(self.problems("+/*", "+ text", "+ */", "+let x = 1;"))
-        self.assertTrue(self.problems("+/* a */ b(); /* c */"))
 
-    def test_a_code_fence_in_an_added_doc_comment_is_refused(self):
-        for line in ("+/// ```rust", "+//! ~~~", "+    /// ```", "+/// ````text", "+//! ~~~~"):
-            found = self.problems(line)
-            self.assertEqual(len(found), 1, line)
-            self.assertIn("code fence", found[0])
+class CommentOnlyModuleTests(unittest.TestCase):
+    """rustdoc joins the outer docs of `mod m;` and the `//!` docs of m.rs into one
+    document (outer first), so a fence in one half can open a code block in the other."""
 
-    def test_a_code_fence_inside_a_block_comment_is_refused(self):
-        self.assertTrue(self.problems("+/*", "+ * ```", "+ */"))
-        self.assertTrue(self.problems("+/** ```rust"))
-        self.assertTrue(self.problems("+/*", "+```", "+*/"))
+    # Each half alone is plain prose; joined, rustdoc runs `assert!(false)` (checked
+    # with `rustdoc --test` on scratch crates).
+    def test_inner_docs_are_judged_after_the_declarations_docs(self):
+        run = check_edit({LIB: "/// ```\nmod m;\n", "crates/c/src/m.rs": FN},
+                         {"crates/c/src/m.rs": "//! assert!(false);\n" + FN})
+        self.assertIn("touches a code block", run.stderr)
 
-    def test_an_indented_code_block_in_a_doc_comment_is_refused(self):
-        self.assertTrue(self.problems("+///     let x = 1;"))
-        self.assertEqual(self.problems("+///   - nested list item"), [])
+    def test_outer_docs_are_judged_before_the_files_inner_docs(self):
+        run = check_edit({LIB: "mod m;\n", "crates/c/src/m/mod.rs": "//!     assert!(false);\n" + FN},
+                         {LIB: "/// Docs.\n///\nmod m;\n"})
+        self.assertIn("touches a code block", run.stderr)
 
-    def test_inline_backticks_still_pass(self):
-        self.assertEqual(self.problems("+/// returns `None` when empty", "+/// see ``a`b`` and ```x``` inline",
-                                       "+//! The `foo` module."), [])
+    def test_a_path_attribute_hides_which_file_is_joined(self):
+        run = check_edit({LIB: '#[path = "x.rs"]\nmod m;\n', "crates/c/src/x.rs": FN},
+                         {LIB: '#[path = "x.rs"]\n/// Docs.\nmod m;\n'})
+        self.assertIn("`#[path]` module declaration", run.stderr)
 
-    def test_removing_a_fence_is_not_refused(self):
-        self.assertEqual(self.problems("-/// ```", "-/// ```"), [])
+    def test_a_macro_that_declares_modules_blocks_inner_docs(self):
+        before = {LIB: "macro_rules! decl { ($m:ident) => { mod $m; } }\ndecl!(m);\n", "crates/c/src/m.rs": FN}
+        run = check_edit(before, {"crates/c/src/m.rs": "//! Docs.\n" + FN})
+        self.assertIn("a macro declares modules", run.stderr)
 
-    def test_an_added_doc_attribute_is_code(self):
-        self.assertTrue(self.problems('+#[doc = "```\nlet x = 1;\n```"]'))
-        self.assertTrue(self.problems('+    #![doc = "x"]'))
+    def test_inner_docs_inside_a_body_block_every_doc_change_in_the_file(self):
+        before = "pub fn g() {\n    //! g's docs\n}\n" + FN
+        run = check_edit(before, before.replace(FN, "/// Docs.\n" + FN))
+        self.assertIn("inside an item body", run.stderr)
 
-    def test_a_continuation_whose_opener_is_not_in_the_diff_is_refused(self):
-        self.assertTrue(self.problems("+ * dangling"))
+    def test_prose_in_either_half_is_accepted(self):
+        self.assertEqual(check_edit({LIB: "mod m;\n", "crates/c/src/m.rs": FN},
+                                    {LIB: "/// The m module.\nmod m;\n"}).returncode, 0)
+        self.assertEqual(check_edit({LIB: "/// Outer.\nmod m;\n", "crates/c/src/m.rs": "//! Inner.\n" + FN},
+                                    {"crates/c/src/m.rs": "//! Inner, longer.\n" + FN}).returncode, 0)
 
-    def test_code_that_looks_like_a_diff_header_is_still_checked(self):
-        self.assertTrue(self.problems("+++x;"))
-        self.assertTrue(self.problems("--x;"))
 
-    def test_non_rust_files_are_not_restricted(self):
-        diff = rs_diff("docs/a.md", (1, 1, ["+Some prose.", "-Old prose."]))
-        self.assertEqual(fmd.comment_only_problems(diff), [])
+EVIDENCE = Path(__file__).resolve().parents[2] / "crates/fission-evidence/src/evidence.rs"
 
-    def test_each_file_is_judged_alone(self):
-        diff = (rs_diff("docs/a.md", (1, 1, ["+Prose."]))
-                + rs_diff("crates/c/src/a.rs", (3, 3, ["+/// ok"]))
-                + rs_diff("crates/c/src/b.rs", (4, 4, ["+let y = 2;"])))
-        found = fmd.comment_only_problems(diff)
-        self.assertEqual(len(found), 1)
-        self.assertTrue(found[0].startswith("crates/c/src/b.rs:4:"))
 
-    def test_the_no_newline_marker_is_ignored(self):
-        self.assertEqual(self.problems("+/// doc", "\\ No newline at end of file"), [])
+class CommentOnlyAcceptTests(unittest.TestCase):
+    def assertAccepted(self, before, after):
+        run = check_edit(before, after)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_rustfmt_relayout_of_a_documented_variant_field_is_accepted(self):
+        # #1785: a doc on `id` makes rustfmt split the variant and add a trailing comma.
+        before = EVIDENCE.read_text()
+        after = before.replace("    Evidence { id: EvidenceId },\n",
+                               "    Evidence {\n        /// The evidence this one depends on.\n"
+                               "        id: EvidenceId,\n    },\n")
+        self.assertNotEqual(before, after)
+        self.assertAccepted({"crates/fission-evidence/src/evidence.rs": before},
+                            {"crates/fission-evidence/src/evidence.rs": after})
+
+    def test_the_same_trailing_comma_without_a_doc_change_is_refused(self):
+        run = check_edit(ENUM, "pub enum E {\n    A {\n        id: u32,\n    },\n}\n")
+        self.assertIn("a trailing comma changed in a group whose docs did not", run.stderr)
+
+    def test_new_docs_and_comments_are_accepted(self):
+        self.assertAccepted(FN_FMT, "/// Returns one.\n///\n/// - a list\n///   - nested\npub fn f() -> u32 {\n"
+                                    "    // one\n    1\n}\n")
+        self.assertAccepted(FN, "//! The crate.\n\n" + FN.replace("pub", "/// One.\npub"))
+        self.assertAccepted(FN, "/// see ``a`b`` and ```x``` inline, `None` and <https://example.com>\n" + FN)
+
+    def test_prose_before_an_example_may_change(self):
+        example = "///\n/// ```\n/// assert_eq!(f(), 1);\n/// ```\n" + FN
+        self.assertAccepted("/// Old text.\n" + example, "/// New text,\n/// two lines.\n" + example)
+
+    def test_prose_after_an_example_may_not(self):
+        example = "/// ```\n/// assert_eq!(f(), 1);\n/// ```\n///\n"
+        run = check_edit(example + "/// Old.\n" + FN, example + "/// New.\n" + FN)
+        self.assertIn("touches a code block", run.stderr)
+
+    def test_a_comment_only_issue_may_not_touch_other_files(self):
+        run = check_edit({LIB: FN, "docs/a.md": "x\n"}, {"docs/a.md": "y\n"})
+        self.assertIn("may change Rust files only", run.stderr)
+        run = check_edit(FN, {"crates/c/src/new.rs": "// x\n"})
+        self.assertIn("may not add, delete", run.stderr)
 
     def test_the_marker_in_the_issue_body_turns_the_rule_on_and_into_the_prompt(self):
-        plain, marked = issue(), issue(body="Add docs.\n" + fmd.COMMENT_ONLY_MARKER + "\n")
+        plain, marked = issue(), issue(body=MARKED + "\n")
         self.assertFalse(fmd.is_comment_only(plain))
         self.assertTrue(fmd.is_comment_only(marked))
         self.assertNotIn("comment-only", fmd.prompt(plain))
         self.assertIn("comment-only", fmd.prompt(marked))
 
 
-class CommentOnlyCheckCommandTests(unittest.TestCase):
-    def run_check(self, body, new_text):
-        repo = Path(tempfile.mkdtemp())
-        src = repo / "crates" / "c" / "src"
-        src.mkdir(parents=True)
-        for cmd in (["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"]):
-            subprocess.run(["git", "-C", str(repo), *cmd], check=True)
-        (src / "lib.rs").write_text("pub fn f() -> u32 {\n    1\n}\n")
-        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
-        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "x"], check=True)
-        (src / "lib.rs").write_text(new_text)
-        issue_file = Path(tempfile.mkdtemp()) / "issue.json"
-        issue_file.write_text(json.dumps({"body": body}))
-        script = Path(fmd.__file__)
-        return subprocess.run([sys.executable, str(script), "check", "--repo", str(repo),
-                               "--issue-json", str(issue_file)], capture_output=True, text=True)
-
-    DOC = "/// Returns one.\npub fn f() -> u32 {\n    1\n}\n"
-    LOGIC = "/// Returns one.\npub fn f() -> u32 {\n    2\n}\n"
-
-    def test_comment_only_issue_accepts_a_doc_edit_and_refuses_a_logic_edit(self):
-        marked = "Add docs.\n" + fmd.COMMENT_ONLY_MARKER
-        self.assertEqual(self.run_check(marked, self.DOC).returncode, 0)
-        refused = self.run_check(marked, self.LOGIC)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("is code, not a comment", refused.stderr)
-
-    def test_an_ordinary_issue_still_accepts_the_logic_edit(self):
-        self.assertEqual(self.run_check("Fix it.", self.LOGIC).returncode, 0)
+class WorkflowLabelTests(unittest.TestCase):
+    def test_the_labels_the_workflow_creates_match_labels_json(self):
+        root = Path(__file__).resolve().parents[2]
+        canonical = {label["name"]: label for label in json.loads((root / ".github/labels.json").read_text())}
+        workflow = (root / ".github/workflows/free-model-draft.yml").read_text()
+        created = re.findall(r'gh label create (\S+) [^\n]*--color (\w+) --force \\\n\s*--description "([^"]+)"', workflow)
+        self.assertEqual(sorted(name for name, _, _ in created), ["agent:blocked", "agent:deferred"])
+        for name, color, description in created:
+            self.assertEqual((color, description), (canonical[name]["color"], canonical[name]["description"]), name)
 
 
 def err_event(code=None, headers=None, kind="error", name="APIError"):

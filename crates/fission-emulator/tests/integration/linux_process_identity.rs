@@ -92,7 +92,7 @@ fn kill_rejects_nonexistent_pid_equal_to_inst_count_and_host_pid() {
             HleResult::Continue
         ));
         assert_eq!(ret_i64(&mut emu), -ESRCH);
-        assert_eq!(emu.signals.pending, 0);
+        assert_eq!(emu.signals.pending_mask(), 0);
     }
 
     // Host PID is inaccessible; kill against host PID fails with -ESRCH even when inst_count matches it.
@@ -195,7 +195,7 @@ fn kill_validates_signals_signal_zero_and_rejects_group_broadcast() {
     // Signal 0 checks existence cleanly without queuing a signal.
     dispatch(&env, &mut emu, 62, [2000, 0, 0, 0, 0, 0]);
     assert_eq!(ret_i64(&mut emu), 0);
-    assert_eq!(emu.signals.pending, 0);
+    assert_eq!(emu.signals.pending_mask(), 0);
 
     // Broadcast (-1) and process group (0, -pgid) are unmodeled -> -ENOSYS (never treated as self!).
     for unmodeled in [-1i64, 0, -2000] {
@@ -210,7 +210,7 @@ fn kill_validates_signals_signal_zero_and_rejects_group_broadcast() {
             -ENOSYS,
             "pid={unmodeled} must fail with -ENOSYS"
         );
-        assert_eq!(emu.signals.pending, 0);
+        assert_eq!(emu.signals.pending_mask(), 0);
     }
 
     // Unknown negative PGID and i32::MIN fail safely with -ESRCH (no overflow).
@@ -270,6 +270,9 @@ fn process_directed_kill_vs_task_directed_tkill_and_tgkill() {
         "masked main thread should not take SIGUSR1 while unblocked sibling exists"
     );
 
+    assert_ne!(emu.signals.shared_pending & usr1_mask, 0);
+    assert_eq!(emu.signals.peek_deliverable(), None);
+
     // Yielding wakes the interrupted worker TID 1001 with -EINTR and pending SIGUSR1.
     assert!(matches!(
         dispatch(&env, &mut emu, 24, [0; 6]),
@@ -277,8 +280,9 @@ fn process_directed_kill_vs_task_directed_tkill_and_tgkill() {
     ));
     assert_eq!(emu.current_tid, 1001);
     assert_eq!(ret_i64(&mut emu), -EINTR);
-    assert_ne!(emu.signals.pending & usr1_mask, 0);
+    assert_ne!(emu.signals.shared_pending & usr1_mask, 0);
 
+    assert_eq!(emu.signals.peek_deliverable(), Some(SIGUSR1));
     // Worker blocks SIGUSR2 too; main thread also blocks SIGUSR2 via mask update on TID 1001 & 1000.
     let usr2_mask = 1u64 << (SIGUSR2 - 1);
     let usr2_ptr = alloc_u64(&mut emu, usr2_mask);
@@ -295,9 +299,10 @@ fn process_directed_kill_vs_task_directed_tkill_and_tgkill() {
     assert_eq!(ret_i64(&mut emu), 0);
     assert_eq!(emu.signals.pending & usr2_mask, 0);
 
+    assert_ne!(emu.signals.shared_pending & usr2_mask, 0);
     // Main thread unblocks SIGUSR2 (SIG_UNBLOCK = 1) -> delivered once from process queue!
     dispatch(&env, &mut emu, 14, [1, usr2_ptr, 0, 8, 0, 0]);
-    assert_ne!(emu.signals.pending & usr2_mask, 0);
+    assert_ne!(emu.signals.shared_pending & usr2_mask, 0);
 
     // tgkill(tgid, tid, sig) validation and routing.
     dispatch(&env, &mut emu, 234, [1000, 1001, SIGUSR2 as u64, 0, 0, 0]);
@@ -379,8 +384,29 @@ fn handler_self_signal_blocked_during_handler_is_delivered_after_rt_sigreturn() 
     dispatch(&env, &mut emu, 15, [0; 6]);
     assert_eq!(emu.signals.blocked_mask() & usr1_mask, 0);
     assert_ne!(
-        emu.signals.pending & usr1_mask,
+        emu.signals.shared_pending & usr1_mask,
         0,
         "queued self-signal must be delivered once rt_sigreturn unblocks it"
     );
+}
+
+#[test]
+fn process_and_thread_signal_order_is_preserved_through_syscalls() {
+    use fission_emulator::os::linux::{DeliverResult, SigAction};
+    let (env, mut emu) = build_x64_emulator(LinuxEnv::new());
+    const SIGTERM: i32 = 15;
+    for signo in [SIGUSR1, SIGTERM] {
+        emu.signals.set_action(signo, SigAction::Ignore, 0);
+    }
+    dispatch(&env, &mut emu, 62, [1000, SIGUSR1 as u64, 0, 0, 0, 0]);
+    dispatch(&env, &mut emu, 234, [1000, 1000, SIGTERM as u64, 0, 0, 0]);
+    assert_eq!(
+        emu.signals.take_delivery(0),
+        DeliverResult::Ignored { signo: SIGTERM }
+    );
+    assert_eq!(
+        emu.signals.take_delivery(0),
+        DeliverResult::Ignored { signo: SIGUSR1 }
+    );
+    assert_eq!(emu.signals.pending_mask(), 0);
 }

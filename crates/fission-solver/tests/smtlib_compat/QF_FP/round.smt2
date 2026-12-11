@@ -1,0 +1,6 @@
+(set-logic QF_FP)
+(set-info :status sat)
+(set-info :source "Fission synthetic compatibility regression")
+(declare-const r RoundingMode)
+(assert (= (fp.add r (fp #b0 #b01111 #b0000000000) (fp #b0 #b00100 #b0000000000)) (fp #b0 #b01111 #b0000000001)))
+(check-sat)

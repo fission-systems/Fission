@@ -87,7 +87,7 @@ def run_z3(z3: str, path: Path, timeout: float) -> dict:
         return {"verdict": "timeout", "seconds": timeout}
     wall = time.monotonic() - started
     first = done.stdout.strip().splitlines()[0] if done.stdout.strip() else ""
-    verdict = first if first in ("sat", "unsat", "unknown") else "error"
+    verdict = first if done.returncode == 0 and first in ("sat", "unsat", "unknown") else "error"
     if first == "timeout":
         verdict = "timeout"
     found = Z3_TIME.search(done.stdout)
@@ -98,9 +98,43 @@ def run_z3(z3: str, path: Path, timeout: float) -> dict:
     return row
 
 
+def validate_model(z3: str, path: Path, model: dict, timeout: float) -> str:
+    """Check a complete scalar witness, not literal equality with Z3's model."""
+    if not model.get("model_complete"):
+        return "unavailable"
+    # Parser accepts non-incremental scripts only. Preserve the original
+    # assertions and pin values before its unique check-sat.
+    source = path.read_text(encoding="utf-8")
+    # Limit this simple splice to an unambiguous standalone command.
+    matches = list(re.finditer(r"(?m)^\s*\(check-sat\)\s*$", source))
+    if len(matches) != 1:
+        return "unavailable"
+    pos = matches[0].start()
+    source = source[:pos] + "\n" + "\n".join(model["model_pins"]) + "\n(check-sat)\n"
+    try:
+        done = subprocess.run([z3, "-in"], input=source, capture_output=True,
+                              text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return "timeout"
+    lines = done.stdout.strip().splitlines()
+    if done.returncode or len(lines) != 1 or lines[0] not in ("sat", "unsat", "unknown"):
+        return "error"
+    return lines[0]
+
+
 def measure(args: argparse.Namespace) -> int:
     corpus = Path(args.corpus)
     files = sorted(p for p in corpus.rglob("*") if p.suffix in (".smt2", ".unsupported"))
+    if args.limit_per_workload is not None:
+        counts: dict[str, int] = {}
+        selected = []
+        for path in files:
+            name = workload(corpus, path)
+            if counts.get(name, 0) < args.limit_per_workload:
+                selected.append(path)
+                counts[name] = counts.get(name, 0) + 1
+        print(f"Deterministic bounded sample: {len(selected)}/{len(files)} files", file=sys.stderr)
+        files = selected
     with open(args.out, "w", encoding="utf-8") as out:
         for index, path in enumerate(files):
             meta = header(path)
@@ -113,9 +147,15 @@ def measure(args: argparse.Namespace) -> int:
                 row["kind"] = "unsupported"
             else:
                 row["kind"] = "query"
+                source = path.read_text(encoding="utf-8", errors="replace")
+                status = re.search(r"(?m)^\s*\(set-info\s+:status\s+(sat|unsat|unknown)\s*\)", source)
+                if status:
+                    row["expected_status"] = status.group(1)
                 row["fission"] = run_fission(args.runner, path, args.timeout)
                 if args.z3:
                     row["z3"] = run_z3(args.z3, path, args.timeout)
+                    if row["fission"]["verdict"] == "sat":
+                        row["model_validation"] = validate_model(args.z3, path, row["fission"], args.timeout)
             out.write(json.dumps(row) + "\n")
             out.flush()
             if (index + 1) % 50 == 0:
@@ -175,6 +215,17 @@ def summary(args: argparse.Namespace) -> int:
               f"recorded-vs-fresh mismatches: {len(status_mismatch)}")
         for r in disagree[:10]:
             print(f"     DISAGREE {r['file']}: fission {r['fission']['verdict']} z3 {r['z3']['verdict']}")
+        models = {}
+        for row in queries:
+            if "model_validation" in row:
+                outcome = row["model_validation"]
+                models[outcome] = models.get(outcome, 0) + 1
+        if models:
+            print(f"   pinned scalar model validation: {dict(sorted(models.items()))}")
+        expected = [r for r in queries if r.get("expected_status", r.get("fission", {}).get("status")) in ("sat", "unsat")]
+        if expected:
+            matches = sum(r.get("expected_status", r["fission"].get("status")) == r["fission"]["verdict"] for r in expected)
+            print(f"   SMT-LIB status match: {matches}/{len(expected)}")
         if both:
             fission_t = [r["fission"]["seconds"] for r in both]
             z3_t = [r["z3"]["seconds"] for r in both]
@@ -225,6 +276,7 @@ def main() -> int:
     m.add_argument("--z3", help="a z3 binary (optional)")
     m.add_argument("--timeout", type=float, default=60.0, help="seconds per file and solver")
     m.add_argument("--out", required=True)
+    m.add_argument("--limit-per-workload", type=int, help="deterministic first N files per first subdirectory")
     s = sub.add_parser("summary", help="summarise a results file")
     s.add_argument("results")
     args = parser.parse_args()

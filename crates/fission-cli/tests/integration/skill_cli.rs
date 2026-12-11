@@ -376,3 +376,92 @@ fn install_flags_need_install() {
     assert_eq!(contract.status.code(), Some(2));
     assert_eq!(stdout_json(&contract)["error"]["code"], "json_required");
 }
+
+#[test]
+fn install_reports_every_target_when_one_cannot_be_read() {
+    let home = Scratch::new("partial-install");
+    // A directory at SKILL.md causes a read error even for uid 0.
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::create_dir_all(home.join(".config/opencode/skills/fission/SKILL.md")).unwrap();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    let out = cli_in_home(&home, &["--contract", "v1", "skill", "--install", "--json"]);
+    let envelope = stdout_json(&out);
+    assert_eq!(out.status.code(), Some(4), "{envelope}");
+    assert_eq!(envelope["ok"], false);
+    assert_eq!(envelope["error"]["code"], "partial_failure");
+    assert_eq!(
+        statuses(&envelope["data"]),
+        vec![
+            pair("installed", "absent"),
+            pair("installed", "absent"),
+            pair("failed", "unknown")
+        ]
+    );
+    assert!(envelope["data"]["targets"][2]["error"].is_string());
+    assert_eq!(
+        std::fs::read(home.join(".claude/skills/fission/SKILL.md")).unwrap(),
+        printed_guide()
+    );
+    let again = cli_in_home(&home, &["skill", "--install", "--json"]);
+    assert_eq!(again.status.code(), Some(1));
+    assert_eq!(
+        statuses(&stdout_json(&again)),
+        vec![
+            pair("unchanged", "same"),
+            pair("unchanged", "same"),
+            pair("failed", "unknown")
+        ]
+    );
+}
+
+#[test]
+fn single_target_failure_retains_report_and_nonzero_exit() {
+    let home = Scratch::new("blocked-install");
+    let blocked = home.join("blocked");
+    std::fs::write(&blocked, b"not a directory").unwrap();
+    let out = cli_in_home(
+        &home,
+        &[
+            "--contract",
+            "v1",
+            "skill",
+            "--install",
+            "--dir",
+            blocked.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    let envelope = stdout_json(&out);
+    assert_eq!(out.status.code(), Some(1), "{envelope}");
+    assert_eq!(envelope["error"]["code"], "all_items_failed");
+    assert_eq!(envelope["data"]["targets"][0]["status"], "failed");
+    assert!(envelope["data"]["targets"][0]["error"].is_string());
+    assert_eq!(std::fs::read(blocked).unwrap(), b"not a directory");
+}
+
+#[cfg(unix)]
+#[test]
+fn install_reports_permission_failure_and_successful_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Scratch::new("partial-install-permission");
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let readonly = home.join(".config/opencode/skills");
+    std::fs::create_dir_all(&readonly).unwrap();
+    std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Privileged runners can bypass mode bits. Restore permissions and skip
+    // only this fault injection; the path-type tests run for every uid.
+    let probe = readonly.join("probe");
+    if std::fs::write(&probe, b"probe").is_ok() {
+        std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let out = cli_in_home(&home, &["--contract", "v1", "skill", "--install", "--json"]);
+    std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let envelope = stdout_json(&out);
+    assert_eq!(out.status.code(), Some(4), "{envelope}");
+    assert_eq!(
+        statuses(&envelope["data"]),
+        vec![pair("installed", "absent"), pair("failed", "absent")]
+    );
+    assert!(envelope["data"]["targets"][1]["error"].is_string());
+}

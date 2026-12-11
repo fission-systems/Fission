@@ -35,6 +35,7 @@ pub(super) fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> 
     printable
         .locals
         .retain(|binding| !decls.contains_key(&binding.name));
+    give_fieldless_references_their_reads(&mut printable);
     let aggregate_typedefs = collect_referenced_aggregate_typedefs(&printable, decls.values());
     PreparedPrint {
         printable,

@@ -1,0 +1,7 @@
+(set-logic QF_FPBV)
+(set-info :status sat)
+(set-info :source "Fission synthetic compatibility regression")
+(declare-const x (_ BitVec 8))
+(assert (= x #xff))
+(assert (fp.isNegative ((_ to_fp 5 11) RNE x)))
+(check-sat)

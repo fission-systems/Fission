@@ -1724,16 +1724,27 @@ fn ppc_fcti_saturates_and_a_nan_is_the_most_negative_value() {
     }
 }
 
-/// One little-endian e500 SPE instruction with `rB = b`; the result is `rD`.
-/// The big-endian language reads the wrong word of a wider unique
-/// (fission-systems/Fission#2010), so these run on `PowerPC:LE:32:e500`.
+/// One e500 SPE instruction with `rB = b`; the result is `rD`.
 fn e500_convert(insn: u32, b: u64) -> u64 {
-    let mut emu = one_insn_machine(
-        "PowerPC:LE:32:e500",
-        ArchInfo::ppc32(),
-        insn.to_le_bytes(),
-        0x6000_0000u32.to_le_bytes(),
-    );
+    e500_convert_for_endian(insn, b, false)
+}
+
+fn e500_convert_for_endian(insn: u32, b: u64, big_endian: bool) -> u64 {
+    let (language, code, padding) = if big_endian {
+        (
+            "PowerPC:BE:32:e500",
+            insn.to_be_bytes(),
+            0x6000_0000u32.to_be_bytes(),
+        )
+    } else {
+        (
+            "PowerPC:LE:32:e500",
+            insn.to_le_bytes(),
+            0x6000_0000u32.to_le_bytes(),
+        )
+    };
+    let mut emu = one_insn_machine(language, ArchInfo::ppc32(), code, padding);
+    assert_eq!(emu.state.spaces_layout.big_endian, big_endian);
     // efdctsiz r5,r4 / efdctui r5,r4 (binutils e500.d) read r4, write r5;
     // evfsctsiz r1,r2 reads r2, writes r1.
     let (src, dst) = if insn == 0x1020_129a {
@@ -1766,6 +1777,58 @@ fn e500_efdctsiz_a_nan_is_zero() {
             e500_convert(insn, v.to_bits()) & 0xffff_ffff,
             want,
             "efdctsiz {v:e}"
+        );
+    }
+}
+
+/// Direct P-code probe: the same low lane is at different byte offsets
+/// in the LE and BE backing storage.
+#[test]
+fn unique_low_word_uses_the_guest_byte_order() {
+    let pattern = 0x1234_5678_7fff_ffffu64;
+    for big_endian in [false, true] {
+        let mut state = MachineState::new();
+        state.spaces_layout.big_endian = big_endian;
+        let wide = slot(0x100, 8);
+        run(
+            &mut state,
+            PcodeOpcode::Copy,
+            &[constant(pattern, 8)],
+            &wide,
+        );
+        let low = slot(wide.offset + if big_endian { 4 } else { 0 }, 4);
+        let zero_extended = slot(0x200, 8);
+        run(&mut state, PcodeOpcode::IntZExt, &[low], &zero_extended);
+        let bytes: [u8; 8] = state
+            .read_space(zero_extended.space_id, zero_extended.offset, 8)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let value = if big_endian {
+            u64::from_be_bytes(bytes)
+        } else {
+            u64::from_le_bytes(bytes)
+        };
+        assert_eq!(value, 0x7fff_ffff, "big_endian={big_endian}");
+    }
+}
+
+/// #2010: the low half of an eight-byte unique lies at +4 on BE,
+/// not at its base. Both languages must return the clipped low word.
+#[test]
+fn e500_big_endian_efdctsiz_reads_the_low_unique_word() {
+    let insn = 0x10a0_22fau32;
+    for (value, expected) in [
+        (f64::NAN, 0u64),
+        (3e9, 0x7fff_ffff),
+        (-3e9, 0x8000_0000),
+        (2.9, 2),
+        (-2.9, 0xffff_fffe),
+    ] {
+        assert_eq!(
+            e500_convert_for_endian(insn, value.to_bits(), true) & 0xffff_ffff,
+            expected,
+            "PowerPC:BE:32:e500 efdctsiz {value:e}"
         );
     }
 }

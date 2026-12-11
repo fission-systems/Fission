@@ -54,7 +54,9 @@ crates/fission-sleigh/
 │   │   ├── codegen.rs         # Deterministic generated artifact renderer
 │   │   └── equivalence.rs     # Compiler-only bucketed equivalence report
 │   └── runtime/
-│       ├── mod.rs             # Public runtime facade, decode contracts, shared types
+│       ├── mod.rs             # Public runtime facade: re-exports, RuntimeSleighFrontend
+│       ├── decode_types.rs    # Decode contracts and shared types (Decoded*, DecodeContract, errors)
+│       ├── sla_maps.rs        # .sla register/userop map cache and intrinsic registry builders
 │       ├── frontend.rs        # Frontend construction and registry selection
 │       ├── frontend_artifact.rs # Runtime frontend artifact: lazily decoded constructors, digest + range checks (#1199)
 │       ├── decode.rs          # Instruction/window decode contract handling
@@ -67,7 +69,7 @@ crates/fission-sleigh/
 │               ├── context.rs # Instruction/context bits
 │               ├── strategy.rs # Compiled-table decode strategy (common spine only)
 │               ├── selection.rs # SLA decision traversal and terminal verification
-│               ├── walker.rs  # ParserWalker-style binding
+│               ├── walker/    # ParserWalker-style binding (drive, operands, context_pattern, export_handle, subtable, checks)
 │               ├── handles.rs # Fixed/exported handle materialization
 │               ├── token.rs   # SLA token field reads (canonical operand bit extraction)
 │               ├── display.rs # Display rendering

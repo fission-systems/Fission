@@ -739,11 +739,11 @@ fn invalid_extract_is_unknown_instead_of_zero_extension() {
 }
 
 #[test]
-fn widths_larger_than_the_u64_model_are_unknown() {
+fn widths_larger_than_backend_cap_are_unknown_and_wide_carry_is_exact() {
     let mut direct_compare = Solver::new();
     direct_compare.assert(SymExpr::Eq(
-        Box::new(SymExpr::new_var("wide", 65)),
-        Box::new(SymExpr::new_const(0, 65)),
+        Box::new(SymExpr::new_var("wide", 513)),
+        Box::new(SymExpr::new_const(0, 513)),
     ));
     assert_eq!(
         direct_compare.check_sat().expect("check_sat"),
@@ -755,34 +755,28 @@ fn widths_larger_than_the_u64_model_are_unknown() {
     folded_compare.assert(SymExpr::new_eq(wrapped_sum, SymExpr::new_const(0, 65)));
     assert_eq!(
         folded_compare.check_sat().expect("check_sat"),
-        SatResult::Unknown,
+        SatResult::Unsat,
         "the u64 payload must not let a wide addition fold to a false value"
     );
 }
 
 #[test]
-fn symbolic_float_operations_without_full_ieee_circuits_are_unknown() {
-    for operation in [
-        "FAdd", "FSub", "FMul", "FDiv", "FSqrt", "FEq", "FNeq", "FLt", "FLe",
-    ] {
-        let a = SymExpr::new_float_var("a", 32);
-        let b = SymExpr::new_float_var("b", 32);
+fn symbolic_float_operations_with_unsupported_width_are_unknown() {
+    for operation in ["FAdd", "FSub", "FMul", "FDiv", "FSqrt"] {
+        let a = SymExpr::new_float_var("a", 24);
+        let b = SymExpr::new_float_var("b", 24);
         let (result, is_boolean) = match operation {
             "FAdd" => (SymExpr::FAdd(Box::new(a), Box::new(b)), false),
             "FSub" => (SymExpr::FSub(Box::new(a), Box::new(b)), false),
             "FMul" => (SymExpr::FMul(Box::new(a), Box::new(b)), false),
             "FDiv" => (SymExpr::FDiv(Box::new(a), Box::new(b)), false),
             "FSqrt" => (SymExpr::FSqrt(Box::new(a)), false),
-            "FEq" => (SymExpr::FEq(Box::new(a), Box::new(b)), true),
-            "FNeq" => (SymExpr::FNeq(Box::new(a), Box::new(b)), true),
-            "FLt" => (SymExpr::FLt(Box::new(a), Box::new(b)), true),
-            "FLe" => (SymExpr::FLe(Box::new(a), Box::new(b)), true),
             _ => unreachable!(),
         };
         let assertion = if is_boolean {
             result
         } else {
-            SymExpr::Eq(Box::new(result), Box::new(SymExpr::new_const(0, 32)))
+            SymExpr::Eq(Box::new(result), Box::new(SymExpr::new_const(0, 24)))
         };
         let mut solver = Solver::new();
         solver.assert(assertion);
@@ -796,7 +790,7 @@ fn symbolic_float_operations_without_full_ieee_circuits_are_unknown() {
 
 #[test]
 fn non_ieee_float_width_is_unknown() {
-    let value = SymExpr::new_float_var("half", 16);
+    let value = SymExpr::new_float_var("unsupported", 24);
     let mut solver = Solver::new();
     solver.assert(SymExpr::new_fisnan(value));
     assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Unknown);

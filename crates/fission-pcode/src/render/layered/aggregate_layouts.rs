@@ -88,6 +88,9 @@ pub(super) struct AggregateShapes {
     /// carrier may be an integer (`p = (long)q; r = (T *)p`), which has no
     /// shape of its own but still hands the pointer on.
     pub(super) var_links: Vec<(String, String)>,
+    /// The members the body reads through each variable whose type recovered
+    /// no members (see `give_fieldless_references_their_reads`).
+    pub(super) var_reads: BTreeMap<String, Members>,
 }
 
 pub(super) type ShapeNode = (u32, AggregateShapeKey);

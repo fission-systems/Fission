@@ -359,6 +359,60 @@ fn logical_shr_view_on_a_copy_alias_does_not_demote_the_signed_source() {
 }
 
 #[test]
+fn logical_shr_keeps_a_local_unsigned_when_a_signed_register_stores_back_into_it() {
+    // ARM -O0 `x >>= 1` on a stack local (#2064): `r0 = x >> 1; x = r0;`
+    // where the shared register binding `r0` holds an `int` that this pass
+    // cannot change (here: a declared surface type; in the binary, operand
+    // evidence from unrelated flag tests that type flow re-applies every
+    // round). The copy back into `x` must not make `x` signed, or C `>>` on
+    // it turns arithmetic and the loop never ends for a negative input.
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let u32_ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let shift = PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var("r0".to_owned()),
+        rhs: PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Var("x".to_owned())),
+            rhs: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        },
+    };
+    let store_back = PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var("x".to_owned()),
+        rhs: PreHirExpr::Var("r0".to_owned()),
+    };
+    for (order, body) in [
+        ("shift first", vec![shift.clone(), store_back.clone()]),
+        ("store first", vec![store_back, shift]),
+    ] {
+        let mut func = local_function(
+            body,
+            vec![
+                make_typed_binding("x", u32_ty.clone(), NirBindingOrigin::StackOffset(-4)),
+                PreHirBinding {
+                    surface_type_name: Some("int".to_owned()),
+                    ..make_typed_binding("r0", i32_ty.clone(), NirBindingOrigin::Temp)
+                },
+            ],
+        );
+
+        apply_use_driven_type_infer_pass(&mut func);
+        assert_eq!(
+            func.locals[0].ty, u32_ty,
+            "logically shifted `x` must stay unsigned ({order})"
+        );
+    }
+}
+
+#[test]
 fn logical_shr_unsigned_constraint_reaches_param_through_copy_alias() {
     let i64_ty = NirType::Int {
         bits: 64,

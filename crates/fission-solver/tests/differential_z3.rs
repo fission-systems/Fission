@@ -1791,3 +1791,216 @@ fn memory_backed_formulas_agree_with_z3() {
         false,
     );
 }
+
+/// Prove the replayable BV encoding against Z3's *native* IEEE FP theory,
+/// for all supported payload pairs, including NaNs and x87 aliases.
+/// x87 uses the native (15,64) sort after independently interpreting J and E.
+#[test]
+#[ignore = "requires independent Z3 process"]
+fn ieee_fp_predicates_against_native_z3_theory() {
+    let z3 = z3_path();
+    for (w, eb, sb) in [
+        (16, 5, 11),
+        (32, 8, 24),
+        (64, 11, 53),
+        (80, 15, 64),
+        (128, 15, 113),
+    ] {
+        let a = SymExpr::new_float_var("a", w);
+        let b = SymExpr::new_float_var("b", w);
+        let result = SymExpr::new_var("predicate", 1);
+        let (sa, sbv, sr) = (
+            smtlib::symbol_for(&a).unwrap(),
+            smtlib::symbol_for(&b).unwrap(),
+            smtlib::symbol_for(&result).unwrap(),
+        );
+        let native_fp = |name: &str| {
+            if w == 80 {
+                // Z3's FP sort has an implicit leading bit; Intel's ext80 has
+                // a stored J bit. Pseudo-denormals have effective exponent 1.
+                format!("(fp ((_ extract 79 79) {name}) (ite (and (= ((_ extract 78 64) {name}) (_ bv0 15)) (= ((_ extract 63 63) {name}) #b1)) (_ bv1 15) ((_ extract 78 64) {name})) ((_ extract 62 0) {name}))")
+            } else {
+                format!("((_ to_fp {eb} {sb}) {name})")
+            }
+        };
+        let valid = |name: &str| {
+            if w == 80 {
+                format!("(or (= ((_ extract 78 64) {name}) (_ bv0 15)) (= ((_ extract 63 63) {name}) #b1))")
+            } else {
+                "true".to_string()
+            }
+        };
+        let (x, y) = (native_fp(&sa), native_fp(&sbv));
+        let ordered = |op: &str| format!("(and {} {} ({op} {x} {y}))", valid(&sa), valid(&sbv));
+        let native_eq = ordered("fp.eq");
+        for (pred, native) in [
+            (SymExpr::new_feq(a.clone(), b.clone()), native_eq.clone()),
+            (
+                SymExpr::new_fneq(a.clone(), b.clone()),
+                format!("(not {native_eq})"),
+            ),
+            (SymExpr::new_flt(a.clone(), b.clone()), ordered("fp.lt")),
+            (SymExpr::new_fle(a.clone(), b.clone()), ordered("fp.leq")),
+            (
+                SymExpr::new_fisnan(a.clone()),
+                format!("(and {} (fp.isNaN {x}))", valid(&sa)),
+            ),
+            (
+                SymExpr::new_fiszero(a.clone()).unwrap(),
+                format!("(and {} (fp.isZero {x}))", valid(&sa)),
+            ),
+            (
+                SymExpr::new_fisinf(a.clone()).unwrap(),
+                format!("(and {} (fp.isInfinite {x}))", valid(&sa)),
+            ),
+            (
+                SymExpr::new_fissubnormal(a.clone()).unwrap(),
+                format!("(and {} (fp.isSubnormal {x}))", valid(&sa)),
+            ),
+            (
+                SymExpr::new_fisnormal(a.clone()).unwrap(),
+                format!("(and {} (fp.isNormal {x}))", valid(&sa)),
+            ),
+            (
+                SymExpr::new_fisunsupported(a.clone()).unwrap(),
+                format!("(not {})", valid(&sa)),
+            ),
+        ] {
+            // Prove the actual AIG/CNF circuit separately from the textual exporter.
+            let mut aig = fission_solver::aig::AigManager::new();
+            let output = aig.lower_expr(&pred);
+            assert!(aig.unsupported().is_empty());
+            assert_eq!(output.len(), 1);
+            let mut cnf = fission_solver::cnf::CnfBuilder::new();
+            aig.to_cnf(&mut cnf);
+            let boolean = |lit: fission_solver::cnf::Lit| {
+                if lit.is_negated() {
+                    format!("(not c{})", lit.var())
+                } else {
+                    format!("c{}", lit.var())
+                }
+            };
+            let mut bindings = String::new();
+            for (v, name) in [(&a, &sa), (&b, &sbv)] {
+                let SymExpr::Var { id, .. } = v else {
+                    unreachable!()
+                };
+                let Some(bits) = aig.get_var_bits(*id) else {
+                    continue;
+                };
+                for (i, bit) in bits.iter().enumerate() {
+                    let c = boolean(cnf.get_cnf_lit(*bit));
+                    bindings += &format!("(assert (= {c} (= ((_ extract {i} {i}) {name}) #b1)))\n");
+                }
+            }
+            let out = match output[0] {
+                fission_solver::aig::AigLit::TRUE => "true".to_string(),
+                fission_solver::aig::AigLit::FALSE => "false".to_string(),
+                lit => boolean(cnf.get_cnf_lit(lit)),
+            };
+            let mut circuit = format!("(set-logic QF_FPBV)\n(declare-const {sa} (_ BitVec {w}))\n(declare-const {sbv} (_ BitVec {w}))\n");
+            for i in 1..=cnf.num_vars() {
+                circuit += &format!("(declare-const c{i} Bool)\n");
+            }
+            circuit += &bindings;
+            for clause in &cnf.clauses {
+                circuit += &format!(
+                    "(assert (or {}))\n",
+                    clause
+                        .0
+                        .iter()
+                        .copied()
+                        .map(boolean)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                );
+            }
+            circuit += &format!("(assert (not (= {out} {native})))\n(check-sat)\n");
+            assert_eq!(
+                run_z3(&z3, &circuit),
+                Verdict::Unsat,
+                "AIG/CNF disagrees for {native}"
+            );
+
+            let export = smtlib::script(&[SymExpr::new_eq(result.clone(), pred)]).unwrap();
+            let query = export.replace("QF_BV", "QF_FPBV").replace(
+                "(check-sat)",
+                &format!("(assert (not (= {sr} (ite {native} #b1 #b0))))\n(check-sat)"),
+            );
+            assert_eq!(run_z3(&z3, &query), Verdict::Unsat, "{query}");
+            // The ordinary recorded script can still be read by Fission.
+            let parsed = smtlib::parse_script(&export).expect("parse exported predicates");
+            let mut solver = Solver::new();
+            for assertion in parsed.assertions {
+                solver.assert(assertion);
+            }
+            assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
+        }
+    }
+}
+
+/// Native SMT-LIB formulas exercise high bits independently of the AST printer.
+/// Check both the native oracle and Fission's exported replay, on positive and
+/// negated assertions; no u64 model conversion is used by these tests.
+#[test]
+#[ignore = "requires external z3"]
+fn wide_bitvector_native_smtlib_agreement() {
+    let z3 = z3_path();
+    for width in [128, 256, 512] {
+        let digits = width / 4;
+        let high = format!("#x8{}", "0".repeat(digits - 1));
+        let ones = format!("#x{}", "f".repeat(digits));
+        let zero = format!("(_ bv0 {width})");
+        let one = format!("(_ bv1 {width})");
+        let carry = format!("#x{}1{}", "0".repeat(digits - 17), "0".repeat(16));
+        let low_ones = format!("(_ bv{} {width})", u64::MAX);
+        let formulas = [
+            format!("(= (bvadd {low_ones} {one}) {carry})"),
+            format!("(= (bvadd x x) {zero})"),
+            format!("(= (bvsub {zero} {one}) {ones})"),
+            format!("(= (bvnot x) #x7{})", "f".repeat(digits - 1)),
+            format!("(= (bvxor x x) {zero})"),
+            format!("(= (bvor x {one}) #x8{}1)", "0".repeat(digits - 2)),
+            format!("(= (bvand x {ones}) x)"),
+            format!("(= (bvlshr x (_ bv{} {width})) {one})", width - 1),
+            format!("(= (bvshl {one} x) {zero})"),
+            format!("(= (bvashr x x) {ones})"),
+            format!("(bvslt x {zero})"),
+            format!("(bvult {zero} x)"),
+            format!("(= ((_ extract {} {}) x) #b1)", width - 1, width - 1),
+            format!(
+                "(= (concat ((_ extract {} 64) x) ((_ extract 63 0) x)) x)",
+                width - 1
+            ),
+            format!("(= (ite (bvult {zero} x) x {one}) x)"),
+        ];
+        for formula in formulas {
+            for negate in [false, true] {
+                let assertion = if negate {
+                    format!("(= (ite {formula} #b1 #b0) #b0)")
+                } else {
+                    formula.clone()
+                };
+                let input = format!("(set-logic QF_BV) (declare-const x (_ BitVec {width})) (assert (= x {high})) (assert {assertion}) (check-sat)");
+                let expected = if negate { Verdict::Unsat } else { Verdict::Sat };
+                assert_eq!(run_z3(&z3, &input), expected, "{input}");
+                let parsed = smtlib::parse_script(&input).unwrap();
+                let exported = smtlib::script(&parsed.assertions).unwrap();
+                assert_eq!(run_z3(&z3, &exported), expected, "{exported}");
+                let mut solver = Solver::new();
+                for a in parsed.assertions {
+                    solver.assert(a);
+                }
+                assert_eq!(
+                    solver.check_sat().unwrap(),
+                    if negate {
+                        SatResult::Unsat
+                    } else {
+                        SatResult::Sat
+                    },
+                    "{input}"
+                );
+            }
+        }
+    }
+}

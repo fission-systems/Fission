@@ -2085,7 +2085,13 @@ a `skill_differs` warning reaches the envelope's `warnings`. With
 `--dry-run`, each status is what a real run would do and nothing is written.
 The `--json` payload is `{dry_run, force, skill, bytes, targets: [{agent,
 path, previous, status}], warnings}`; `agent` is `claude-code`, `codex`,
-`opencode`, or null for `--dir`. Schema: `fission_cli schema skill`
+`opencode`, or null for `--dir`. Failed targets have `status: "failed"`
+and an `error` string, with `previous: "unknown"` if the original content
+could not be read. The installer continues through every target and reports
+all outcomes. It exits 1 outside contract mode; contract mode returns
+`partial_failure` (exit 4) for mixed success/failure or `all_items_failed`
+(exit 1) when every target fails, with the complete report in `data`.
+Schema: `fission_cli schema skill`
 ([`cli-skill-data.v1.schema.json`](schemas/cli-skill-data.v1.schema.json)).
 
 ## MCP server (`mcp`)

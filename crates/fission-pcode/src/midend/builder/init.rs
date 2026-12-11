@@ -335,20 +335,51 @@ impl<'a> PreviewBuilder<'a> {
         let mut register_param_aliases =
             entry_analysis::collect_entry_register_param_aliases(pcode, &register_namer);
         register_param_aliases.retain(|_, idx| *idx < entry_arity);
+        let mut stack_pointer_walk_gated = entry_analysis::unproven_call_pop_reaches_stack_pointer(
+            pcode,
+            options,
+            type_context,
+            &heritage_successors,
+        );
         let (
             stack_frame_size,
             entry_frame_pointer_established,
             rbp_frame_bias,
-            rsp_prologue_delta_table,
-        ) = entry_analysis::infer_entry_stack_layout(pcode, options, type_context);
+            mut rsp_prologue_delta_table,
+        ) = entry_analysis::infer_entry_stack_layout(
+            pcode,
+            options,
+            type_context,
+            stack_pointer_walk_gated,
+        );
+        let frame_pointer_holds_frame = entry_analysis::frame_pointer_holds_frame(pcode, options);
+        // `mov rsp, rbp` returns to the frame only while `rbp` holds it: the
+        // same fact the block walk and the `[rbp+k]` slots read.
         let rsp_frame_coordinate_table = entry_analysis::infer_frame_relative_rsp_offsets(
             pcode,
             options,
             &heritage_successors,
             stack_frame_size,
-            entry_frame_pointer_established,
+            entry_frame_pointer_established && frame_pointer_holds_frame,
             rbp_frame_bias,
         );
+        let block_stack_pointer_table = entry_analysis::infer_block_stack_pointer_table(
+            pcode,
+            options,
+            type_context,
+            &heritage_successors,
+            stack_frame_size,
+            entry_frame_pointer_established.then_some(rbp_frame_bias),
+            stack_pointer_walk_gated,
+        );
+        // A walk lost before a stack-pointer read keeps the old reading in
+        // the whole function, the entry block's table and the argument rules
+        // included, as an unproven pop does.
+        if block_stack_pointer_table.lost_before_a_read {
+            stack_pointer_walk_gated = true;
+            rsp_prologue_delta_table =
+                entry_analysis::infer_entry_stack_layout(pcode, options, type_context, true).3;
+        }
         if preview_builder_diag_enabled() {
             let duplicate_starts = duplicate_block_start_count(pcode);
             if duplicate_starts > 0 {
@@ -409,6 +440,8 @@ impl<'a> PreviewBuilder<'a> {
             materialized_vns: HashMap::default(),
             active_materialized_rhs_keys: BuilderCacheSet::default(),
             runtime_space_numbering: std::cell::Cell::new(None),
+            x86_32_frame_address_escapes: std::cell::Cell::new(None),
+            x86_32_block_definitions: std::cell::RefCell::new(HashMap::default()),
             opaque_global_index: std::sync::OnceLock::new(),
             sized_global_index: std::sync::OnceLock::new(),
             load_address_bindings: HashSet::default(),
@@ -441,6 +474,10 @@ impl<'a> PreviewBuilder<'a> {
             rbp_frame_bias,
             rsp_prologue_delta_table,
             rsp_frame_coordinate_table,
+            block_stack_pointer_deltas: block_stack_pointer_table.deltas,
+            stack_pointer_walk_gated,
+            stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
+            frame_pointer_holds_frame,
             linear_exit_cache: BuilderCacheMap::default(),
             linear_body_cache: BuilderCacheMap::default(),
             active_linear_body_keys: BuilderCacheSet::default(),
