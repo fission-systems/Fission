@@ -10,6 +10,7 @@
 //! binary16/32/64/128 terms. Unsupported operators and sorts are explicit errors.
 //! FP equality is abstract equality (NaNs equal, signed zeros distinct), not fp.eq.
 //! Nullary sort aliases and nonrecursive, typed function definitions are accepted.
+//! Ground BV-array equality is reduced to bounded read and witness axioms.
 //!
 //! The printer encodes a one-bit result as `(ite C #b1 #b0)` and a condition
 //! as `(= T #b1)`; both read back as the one-bit [`SymExpr`] they came from,
@@ -23,6 +24,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use crate::ast::{FpConversion, FpOperation, FpRounding, SymExpr};
+use crate::theory::array::{ground_extensionality, GroundArrayEquality};
 
 /// A script read back: its declarations and assertions in order.
 #[derive(Debug, Clone, Default)]
@@ -124,6 +126,15 @@ pub fn parse_script(text: &str) -> Result<Script, ReadError> {
             }
         }
     }
+    let axioms = ground_extensionality(
+        &reader.script.assertions,
+        &reader.array_equalities.into_inner(),
+    )
+    .map_err(|message| ReadError {
+        offset: 0,
+        message: message.to_owned(),
+    })?;
+    reader.script.assertions.extend(axioms);
     Ok(reader.script)
 }
 
@@ -351,6 +362,7 @@ struct Reader {
     expanded: Cell<usize>,
     exited: bool,
     conversions: RefCell<Vec<(FpConversion, u32, SymExpr, SymExpr, SymExpr)>>,
+    array_equalities: RefCell<Vec<GroundArrayEquality>>,
 }
 
 fn ieee_width(e: u32, m: u32, at: usize) -> Result<u32, ReadError> {
@@ -585,8 +597,12 @@ impl Reader {
                     // not only if a caller happens to use it. Placeholder conversions
                     // are not part of the query; discard their congruence records.
                     let checkpoint = self.conversions.borrow().len();
+                    let array_checkpoint = self.array_equalities.borrow().len();
                     let term = self.function_body(placeholders, body);
                     self.conversions.borrow_mut().truncate(checkpoint);
+                    self.array_equalities
+                        .borrow_mut()
+                        .truncate(array_checkpoint);
                     if TermSort::of(&term?) != result {
                         return error(*at, "define-fun result sort mismatch");
                     }
@@ -1305,7 +1321,19 @@ impl Reader {
                 let (a, b, _) = align(a, b, at)?;
                 Ok(Term::Bool(SymExpr::Eq(Box::new(a), Box::new(b))))
             }
-            _ => error(at, "= of different sorts, or of arrays"),
+            (Term::Array(a, d, r), Term::Array(b, d2, r2)) if (d, r) == (d2, r2) => {
+                if !(1..=64).contains(&d) || !(1..=64).contains(&r) {
+                    return error(at, "array equality requires supported scalar array widths");
+                }
+                let mut equalities = self.array_equalities.borrow_mut();
+                if equalities.len() >= 32 {
+                    return error(at, "array equality count budget exceeded");
+                }
+                let (equality, indicator) = GroundArrayEquality::new(a, b, d, r);
+                equalities.push(equality);
+                Ok(Term::Bool(indicator))
+            }
+            _ => error(at, "= of different sorts"),
         }
     }
 
@@ -1838,6 +1866,58 @@ mod tests {
             "(define-fun f ((x Bool)) Bool (not y))",
         ] {
             assert!(parse_script(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn array_equations_and_disequations_are_extensional() {
+        use crate::{SatResult, Solver};
+
+        let declarations = "(declare-const a (Array (_ BitVec 1) (_ BitVec 8)))\n\
+                            (declare-const b (Array (_ BitVec 1) (_ BitVec 8)))\n\
+                            (declare-const c (Array (_ BitVec 1) (_ BitVec 8)))\n\
+                            (declare-const i (_ BitVec 1))\n\
+                            (declare-const p Bool)";
+        for (formula, expected) in [
+            (
+                "(assert (= a b))(assert (distinct (select a i) (select b i)))",
+                SatResult::Unsat,
+            ),
+            (
+                "(assert (= a b))(assert (= b c))(assert (distinct a c))",
+                SatResult::Unsat,
+            ),
+            ("(assert (distinct a b))", SatResult::Sat),
+            (
+                "(assert (= a (store a i #x42)))(assert (distinct (select a i) #x42))",
+                SatResult::Unsat,
+            ),
+            (
+                "(assert (= (select a i) #x42))(assert (distinct (store a i #x42) a))",
+                SatResult::Unsat,
+            ),
+            (
+                "(assert (= (select a #b0) (select b #b0)))\n\
+                 (assert (= (select a #b1) (select b #b1)))\n\
+                 (assert (distinct a b))",
+                SatResult::Unsat,
+            ),
+            (
+                "(assert p)(assert (distinct (ite p a b) a))",
+                SatResult::Unsat,
+            ),
+            (
+                "(define-fun same ((x (Array (_ BitVec 1) (_ BitVec 8)))) Bool (= x a))\n\
+                 (assert (same b))(assert (distinct (select a i) (select b i)))",
+                SatResult::Unsat,
+            ),
+        ] {
+            let script = parse_script(&format!("{declarations}\n{formula}")).unwrap();
+            let mut solver = Solver::new();
+            for assertion in script.assertions {
+                solver.assert(assertion);
+            }
+            assert_eq!(solver.check_sat().unwrap(), expected, "{formula}");
         }
     }
 

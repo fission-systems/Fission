@@ -467,6 +467,166 @@ impl ArrayTheory {
     }
 }
 
+/// A ground array equation translated to a fresh Boolean indicator and a
+/// fresh extensionality witness. Neither is an SMT-LIB user declaration.
+pub(crate) struct GroundArrayEquality {
+    left: SymExpr,
+    right: SymExpr,
+    domain: u32,
+    range: u32,
+    indicator: SymExpr,
+    witness: SymExpr,
+}
+
+impl GroundArrayEquality {
+    pub(crate) fn new(left: SymExpr, right: SymExpr, domain: u32, range: u32) -> (Self, SymExpr) {
+        let indicator = SymExpr::new_var("array_eq", 1);
+        let witness = SymExpr::new_var("array_eq_witness", domain);
+        (
+            Self {
+                left,
+                right,
+                domain,
+                range,
+                indicator: indicator.clone(),
+                witness,
+            },
+            indicator,
+        )
+    }
+}
+
+fn ground_array_shape(array: &SymExpr) -> Option<(u32, u32)> {
+    let sort_buf;
+    let sort = match resolve_array_base_sort(array) {
+        Some(sort) => sort,
+        None => {
+            sort_buf = array.get_sort();
+            &sort_buf
+        }
+    };
+    match sort {
+        Sort::Array { domain, range } => match (domain.as_ref(), range.as_ref()) {
+            (Sort::BitVector(d), Sort::BitVector(r)) => Some((*d, *r)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Equisatisfiable finite ground reduction for a complete, nonincremental
+/// QF_ABV query. For every equality indicator E and every observed index i
+/// (including all store indices and every disequality witness of that sort),
+/// assert E => select(a,i) = select(b,i). Also assert !E => a and b differ
+/// at its witness. Existing ArrayTheory read-over-write and functional
+/// consistency axioms enforce the values at all these indices.
+///
+/// Completeness: given a satisfying finite assignment, extend each base
+/// array with one common default outside the interpreted observed indices.
+/// Stores cannot alter that default, and array ites select one such array.
+/// Thus true equations hold everywhere, and false ones have witnesses.
+/// This is deliberately not an incremental or native array model interface.
+///
+/// Bound both traversal and cloned AST size rather than silently omitting
+/// an axiom when the input exceeds the budget.
+pub(crate) fn ground_extensionality(
+    assertions: &[SymExpr],
+    equalities: &[GroundArrayEquality],
+) -> Result<Vec<SymExpr>, &'static str> {
+    use std::collections::BTreeMap;
+
+    if equalities.is_empty() {
+        return Ok(Vec::new());
+    }
+    const MAX_TREE_NODES: usize = 200_000;
+    const MAX_INDICES_PER_SORT: usize = 128;
+    const MAX_AXIOMS: usize = 4096;
+
+    let mut indices: BTreeMap<(u32, u32), Vec<SymExpr>> = BTreeMap::new();
+    let mut index_nodes = 0usize;
+    let mut add_index = |shape: (u32, u32), index: &SymExpr| -> Result<(), &'static str> {
+        // Index sorts without any equations are irrelevant to this reduction.
+        if !equalities.iter().any(|e| (e.domain, e.range) == shape) {
+            return Ok(());
+        }
+        let group = indices.entry(shape).or_default();
+        if !group.contains(index) {
+            if group.len() >= MAX_INDICES_PER_SORT {
+                return Err("array extensionality index budget exceeded");
+            }
+            index_nodes = index_nodes.saturating_add(tree_size(index));
+            if index_nodes > MAX_TREE_NODES {
+                return Err("array extensionality index tree budget exceeded");
+            }
+            group.push(index.clone());
+        }
+        Ok(())
+    };
+    let mut stack: Vec<_> = assertions.iter().collect();
+    for eq in equalities {
+        add_index((eq.domain, eq.range), &eq.witness)?;
+        stack.push(&eq.left);
+        stack.push(&eq.right);
+    }
+    let mut visits = 0usize;
+    while let Some(term) = stack.pop() {
+        visits += 1;
+        if visits > MAX_TREE_NODES {
+            return Err("array extensionality traversal budget exceeded");
+        }
+        if let SymExpr::ArraySelect { array, index } | SymExpr::ArrayStore { array, index, .. } =
+            term
+        {
+            if let Some(shape) = ground_array_shape(array) {
+                add_index(shape, index)?;
+            }
+        }
+        push_children(term, &mut stack);
+    }
+
+    fn tree_size(expr: &SymExpr) -> usize {
+        let mut stack = vec![expr];
+        let mut size = 0usize;
+        while let Some(term) = stack.pop() {
+            size = size.saturating_add(1);
+            push_children(term, &mut stack);
+        }
+        size
+    }
+    let mut axioms = Vec::new();
+    let mut generated_nodes = 0usize;
+    for eq in equalities {
+        let select = |array: &SymExpr, index: &SymExpr| SymExpr::ArraySelect {
+            array: Box::new(array.clone()),
+            index: Box::new(index.clone()),
+        };
+        let base_size = tree_size(&eq.left).saturating_add(tree_size(&eq.right));
+        let mut emit = |index: &SymExpr, disequality: bool| -> Result<(), &'static str> {
+            generated_nodes = generated_nodes
+                .saturating_add(base_size)
+                .saturating_add(tree_size(index).saturating_mul(2))
+                .saturating_add(8);
+            if generated_nodes > MAX_TREE_NODES || axioms.len() >= MAX_AXIOMS {
+                return Err("array extensionality axiom budget exceeded");
+            }
+            let a = Box::new(select(&eq.left, index));
+            let b = Box::new(select(&eq.right, index));
+            let (guard, relation) = if disequality {
+                (eq.indicator.clone(), SymExpr::Neq(a, b))
+            } else {
+                (SymExpr::new_not(eq.indicator.clone()), SymExpr::Eq(a, b))
+            };
+            axioms.push(SymExpr::Or(Box::new(guard), Box::new(relation)));
+            Ok(())
+        };
+        emit(&eq.witness, true)?;
+        for index in &indices[&(eq.domain, eq.range)] {
+            emit(index, false)?;
+        }
+    }
+    Ok(axioms)
+}
+
 impl Theory for ArrayTheory {
     fn check(&mut self, _assignments: &[Lit]) -> TheoryStatus {
         if self.pending_cnf_lemmas.is_empty() {
