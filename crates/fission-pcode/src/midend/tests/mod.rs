@@ -25,6 +25,7 @@ mod callee_saved_home_spill;
 mod calling_convention;
 mod clamp_dump;
 mod cross_pass_validation;
+mod declared_width;
 mod entry_param_promotion;
 mod lane_web;
 mod line_provenance;
