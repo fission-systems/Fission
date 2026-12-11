@@ -1049,6 +1049,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#decode-differential-sleigh-decoder-against-llvm-mc-and-objdump" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decode differential (SLEIGH decoder against llvm-mc and objdump)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#toolchain" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1978,6 +1989,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#decode-differential-sleigh-decoder-against-llvm-mc-and-objdump" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decode differential (SLEIGH decoder against llvm-mc and objdump)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#toolchain" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2174,7 +2196,8 @@ enabled lane whose job is skipped, cancelled or failed makes <code>CI Summary</c
 runners. The macOS job enables Developer Tools and signs the test executable.
 Run this job on a real PR before making the merge queue required. The solver
 lane uses a short differential suite with Z3 4.13.4. SLEIGH and interpreter
-changes run the native differential on x86-64 and AArch64 runners (below). Loader changes cover ELF,
+changes run the native differential on x86-64 and AArch64 runners, and the
+decode differential against llvm-mc and GNU objdump (both below). Loader changes cover ELF,
 PE and Mach-O fixtures, and decompiler changes add a small checked-in corpus.
 The verify gate runs <code>fission_cli verify --all</code> (concrete, emulator ground
 truth, solver) over the checked-in fixtures in <code>.github/verify-gate/manifest.txt</code>
@@ -2293,7 +2316,7 @@ such build, from the baseline sweep's commit. The nightly speed check runs it
 on a 3% rise, from the last good night's commit. Both comment the verdict on
 the run's <code>ci-red</code> issue. It can also be dispatched by hand.</p>
 <h2 id="scheduled-runs-report-into-issues">Scheduled runs report into issues<a class="headerlink" href="#scheduled-runs-report-into-issues" title="Permanent link">&para;</a></h2>
-<p>Heavy, fuzz, determinism, the native differential, the toolchain canary and the FreshBench sweep end with <code>reusable-report-red.yml</code>. While a
+<p>Heavy, fuzz, determinism, the native and decode differentials, the toolchain canary and the FreshBench sweep end with <code>reusable-report-red.yml</code>. While a
 workflow is red on main there is one open issue titled <code>CI red: &lt;workflow&gt;</code>
 with the <code>ci-red</code> label; each further red run comments with its SHA and run,
 and the first green run closes it. Cancelled runs report nothing. Fuzzing runs
@@ -2438,6 +2461,52 @@ register, flag, vector register and a 16 KiB scratch buffer.</p>
 <p>The PR and nightly runs share the seed, so every PR case is also a nightly case.
 A divergence only the nightly finds gets a curated case before it is added to
 the baseline, so the PR run reproduces every entry.</p>
+<h2 id="decode-differential-sleigh-decoder-against-llvm-mc-and-objdump">Decode differential (SLEIGH decoder against llvm-mc and objdump)<a class="headerlink" href="#decode-differential-sleigh-decoder-against-llvm-mc-and-objdump" title="Permanent link">&para;</a></h2>
+<p>One wrong instruction length derails a whole function, and the decoder comes
+from the same SLEIGH specs as everything else
+(<a href="../adr/0017-ghidra-is-not-an-oracle/">ADR 0017</a>). The decode differential
+(<code>crates/fission-sleigh/tests/integration/decode_differential/</code>) compares
+Fission's decoder (<code>RuntimeSleighFrontend::decode_single_no_pcode</code>, the decode
+behind <code>fission_cli disasm</code> and function discovery) with two implementations
+independent of SLEIGH and of each other: LLVM (<code>llvm-mc --disassemble</code>) and
+GNU binutils (<code>objdump -b binary -D</code>).</p>
+<ul>
+<li><strong>What.</strong> Structure only, never disassembly text: per byte string, whether
+  it starts with a valid instruction, the instruction's length, and a direct
+  branch or call's target. Both oracles agreeing and Fission differing is
+  DIVERGED (<code>accepts</code>, <code>rejects</code>, <code>length</code>, <code>target</code>, or <code>panic</code>); the
+  oracles disagreeing with each other, or one giving no usable answer, is
+  INCONCLUSIVE, counted and printed with an example, never failing.</li>
+<li><strong>ISAs.</strong> x86-64, i386, AArch64, ARMv7 (A32), Thumb (T32 on ARMv7), MIPS32
+  big- and little-endian, RV64GC and PowerPC 64 big-endian. Both oracles
+  support all nine; a future ISA only one of them supports would be
+  inconclusive-only until a second oracle exists. <code>isa.rs</code> maps each to its
+  Fission language, <code>llvm-mc</code> triple and objdump machine.</li>
+<li><strong>Cases.</strong> Every baseline line's witness, directed encodings (branches and
+  calls of every form, invalid encodings) and seeded random byte strings:
+  4,000 per ISA on PRs, 100,000 nightly, same seed.</li>
+<li><strong>Tools.</strong> External programs, never Rust dependencies: the test runs the
+  paths in <code>FISSION_LLVM_MC</code> and <code>FISSION_OBJDUMP</code> and is <code>#[ignore]</code>d.
+  <code>.github/actions/setup-decode-oracles</code> installs Ubuntu 24.04's
+  release-pocket llvm-18 / libllvm18 1:18.1.3-1 and binutils-multiarch
+  2.42-4ubuntu2 from Launchpad, SHA-256 pinned, cached, unpacked rather than
+  installed, and records both <code>--version</code> lines in the job summary. The lanes
+  set <code>FISSION_REQUIRE_TEST_INPUTS=1</code>, so a missing tool fails the run.</li>
+<li><strong>Gate.</strong> <code>baseline.txt</code> has one line per ISA, kind and mnemonic (or
+  family), each with a witness byte string and a reason. Every run decodes the
+  witnesses, so a line that no longer reproduces fails the run whatever the
+  case count, and a fix removes its line. A divergence no line covers fails
+  with a <code>REPRO</code> (seed, case id, bytes, each side's answer) and a ready
+  baseline line.</li>
+<li><strong>Where.</strong> On pull requests and merge candidates that touch
+  <code>crates/fission-sleigh/</code> (spec source and the test included), the action or
+  the nightly workflow, the <code>decode-diff</code> pre-merge lane runs it on
+  <code>ubuntu-24.04</code>. <code>decode-differential.yml</code> runs it nightly at 03:35 UTC (or
+  dispatched with a case count and seed) and reports into a <code>ci-red</code> issue.
+  Locally:
+  <code>FISSION_LLVM_MC=... FISSION_OBJDUMP=... cargo nextest run -p fission-sleigh --test integration --run-ignored only -E 'test(=decode_differential::decoders_agree)' --no-capture</code>
+  (objdump must be a multi-target build).</li>
+</ul>
 <h2 id="toolchain">Toolchain<a class="headerlink" href="#toolchain" title="Permanent link">&para;</a></h2>
 <p>Fission promises no minimum supported Rust version (MSRV); the owner decided
 this on 2026-12-09 (#1178). No manifest declares <code>rust-version</code>, and CI is the only
