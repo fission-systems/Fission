@@ -31,8 +31,8 @@
 use super::constructor_coverage::ConstructorTracer;
 use super::registry::ExecutionEngineKey;
 use super::{DecodeContract, RuntimeFrontendStatus, RuntimeSleighFrontend};
-use crate::compiler::{EntrySpec, runtime_entry_specs};
-use anyhow::{Context, Result, anyhow, bail};
+use crate::compiler::{runtime_entry_specs, EntrySpec};
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
