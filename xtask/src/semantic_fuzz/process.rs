@@ -225,7 +225,10 @@ mod tests {
     fn a_pipe_held_open_after_the_command_ends_does_not_block() {
         // The background sleep keeps stdout open long after the shell exits.
         let start = Instant::now();
-        let out = sh("echo hi; setsid sleep 30 & exit 0", 5_000, 1024);
+        // A non-interactive shell exits while its background child still owns
+        // the stdout pipe. This POSIX form works on macOS and Linux (unlike
+        // `setsid`, which is not installed on stock macOS).
+        let out = sh("echo hi; sleep 8 & exit 0", 5_000, 1024);
         assert_eq!(out.status, Status::Exit(0));
         assert!(out.truncated);
         assert!(

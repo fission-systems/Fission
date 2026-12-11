@@ -3,9 +3,9 @@ name: Semantic fuzz
 # Csmith end-to-end semantic fuzzing (ADR 0026, docs/SEMANTIC_FUZZ.md):
 # generated programs are decompiled, recompiled and run against the original.
 # Not a gate (ADR 0016): it runs weekly in a fixed budget and reports into an
-# issue instead of turning a push red. Every case id it prints is its whole
-# recipe, so `cargo xtask semantic-fuzz reproduce --case <id>` rebuilds any
-# finding locally, and the retained cases are attached to the run.
+# issue instead of turning a push red. Case IDs encode the source/build
+# matrix; reproducing a verdict also needs the recorded tool versions, Fission
+# binary and runtime options. Retained cases are attached to each run.
 on:
   schedule:
     # Mondays 04:30 UTC, clear of the nightly Fuzz (02:00) and Mutants (Sun 03:15).
