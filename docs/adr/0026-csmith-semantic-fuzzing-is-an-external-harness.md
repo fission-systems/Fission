@@ -1,8 +1,8 @@
 # ADR 0026: Csmith semantic fuzzing is an external, sandboxed harness
 
-**Status:** Proposed, 2026-12-11. Needs the owner's acceptance: it carves a
-second, narrow exception out of ADR 0021's rule on native execution.
-**Last verified:** 2026-12-11, against `origin/main` at `a6c342abb`
+**Status:** Accepted, 2026-12-11. The owner authorized this bounded,
+sandbox-only Csmith exception to ADR 0021's native-execution policy.
+**Last verified:** 2026-12-11, against `origin/main` at `2c997d2ec`
 **Related:** [ADR 0016](0016-ci-signal-integrity.md) (fuzzing reports, it
 does not gate), [ADR 0017](0017-ghidra-is-not-an-oracle.md) (correctness comes
 from native execution and manuals), [ADR 0018](0018-decbench-is-not-a-correctness-oracle.md),

@@ -45,6 +45,12 @@ One row per (Unlace function, language): 448 rows.
 A language id with a fifth, compiler-spec component (`x86:LE:64:default:gcc`) maps to
 the language without it.
 
+The imported `base` and `address` values are in the language's default-space
+addressable units (words for word-addressed languages). Check (a) converts both
+to byte coordinates using the compiled SLA default-space word size before
+slicing the image or invoking the byte-addressed runtime. The word-addressed
+entries are currently compile-only; check (b) tests their refusal.
+
 ## Checks and what they prove
 
 - (a) `fission-sleigh` `runtime::unlace_processor_smoke_tests` (8 shards): the
