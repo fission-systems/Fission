@@ -335,6 +335,8 @@ pub enum MutantOutcome {
     DetectedByTimeout,
     Survived,
     DoesNotCompile,
+    /// The sandbox or a tool failed: the mutant was not tested.
+    NotRun,
 }
 
 impl SelfTestCase {
@@ -356,7 +358,7 @@ impl SelfTestCase {
         let compiled = self
             .mutants
             .iter()
-            .filter(|m| m.2 != MutantOutcome::DoesNotCompile)
+            .filter(|m| !matches!(m.2, MutantOutcome::DoesNotCompile | MutantOutcome::NotRun))
             .count();
         format!(
             "controls {controls}/{} passed, mutants detected {detected}/{compiled}",
@@ -460,6 +462,7 @@ pub fn self_test_case(
                 Verdict::Equivalent => MutantOutcome::Survived,
                 Verdict::Timeout => MutantOutcome::DetectedByTimeout,
                 Verdict::RecompilationFailure => MutantOutcome::DoesNotCompile,
+                Verdict::InfrastructureFailure | Verdict::Unsupported => MutantOutcome::NotRun,
                 _ => MutantOutcome::Detected,
             };
             outcome
@@ -479,7 +482,7 @@ pub struct SelfTest {
     pub controls_failed: usize,
     pub control_failures: Vec<String>,
     /// operator -> (detected, by timeout, survived, does not compile)
-    pub operators: BTreeMap<&'static str, [usize; 4]>,
+    pub operators: BTreeMap<&'static str, [usize; 5]>,
     /// `case operator file:line` of every surviving mutant, to inspect.
     pub survivors: Vec<String>,
 }
@@ -510,13 +513,14 @@ impl SelfTest {
                 MutantOutcome::DetectedByTimeout => 1,
                 MutantOutcome::Survived => 2,
                 MutantOutcome::DoesNotCompile => 3,
+                MutantOutcome::NotRun => 4,
             };
             self.operators.entry(operator).or_default()[slot] += 1;
         }
     }
 
-    fn totals(&self) -> [usize; 4] {
-        let mut totals = [0; 4];
+    fn totals(&self) -> [usize; 5] {
+        let mut totals = [0; 5];
         for counts in self.operators.values() {
             for (total, count) in totals.iter_mut().zip(counts) {
                 *total += count;
@@ -526,7 +530,7 @@ impl SelfTest {
     }
 
     pub fn to_json(&self) -> Json {
-        let [detected, timeout, survived, broken] = self.totals();
+        let [detected, timeout, survived, broken, not_run] = self.totals();
         Json::object()
             .field("cases", self.cases)
             .field("used_cases", self.cases - self.skipped.values().sum::<usize>())
@@ -542,19 +546,21 @@ impl SelfTest {
             .field("mutants_detected_by_timeout", timeout)
             .field("mutants_survived", survived)
             .field("mutants_not_compiling_excluded", broken)
+            .field("mutants_not_run_excluded", not_run)
             .field(
                 "operators",
                 Json::Object(
                     self.operators
                         .iter()
-                        .map(|(name, [d, t, s, b])| {
+                        .map(|(name, [d, t, s, b, n])| {
                             (
                                 name.to_string(),
                                 Json::object()
                                     .field("detected", *d)
                                     .field("detected_by_timeout", *t)
                                     .field("survived", *s)
-                                    .field("does_not_compile", *b),
+                                    .field("does_not_compile", *b)
+                                    .field("not_run", *n),
                             )
                         })
                         .collect(),
@@ -565,7 +571,7 @@ impl SelfTest {
     }
 
     pub fn to_text(&self) -> String {
-        let [detected, timeout, survived, broken] = self.totals();
+        let [detected, timeout, survived, broken, not_run] = self.totals();
         let used = self.cases - self.skipped.values().sum::<usize>();
         let mut out = format!(
             "semantic-fuzz self-test: {used} of {} cases round-tripped as Equivalent and were used\n",
@@ -590,10 +596,10 @@ impl SelfTest {
             out.push_str(&format!("    FAILED {failure}\n"));
         }
         out.push_str(&format!(
-            "  mutation detection rate {} ({timeout} of them by timeout; {broken} mutants did not compile and are excluded)\n",
+            "  mutation detection rate {} ({timeout} of them by timeout; {broken} mutants did not compile and {not_run} could not be run, all excluded)\n",
             ratio(detected + timeout, detected + timeout + survived)
         ));
-        for (name, [d, t, s, b]) in &self.operators {
+        for (name, [d, t, s, b, _]) in &self.operators {
             out.push_str(&format!(
                 "    {name:<12} detected {} of {}, not compiling {b}\n",
                 d + t,

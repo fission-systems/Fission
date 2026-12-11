@@ -513,6 +513,14 @@ pub fn prepare(
             );
         }
         Status::Exit(0) => {}
+        Status::SpawnFailed(reason) => {
+            return fail(
+                result,
+                Verdict::InfrastructureFailure,
+                "execute-original",
+                reason.clone(),
+            );
+        }
         other => {
             return fail(
                 result,
@@ -863,13 +871,26 @@ pub fn reconstruct_and_run(
             None,
         );
     };
-    let behavior = Behavior::from_output(&sandbox.execute(&binary, &paths.dir));
-    let verdict = compare(&prepared.original, &behavior);
+    let mut behavior = Behavior::from_output(&sandbox.execute(&binary, &paths.dir));
+    let mut verdict = compare(&prepared.original, &behavior);
+    if matches!(verdict, Verdict::Timeout | Verdict::InfrastructureFailure) {
+        // A timeout can be load (other workers, a slower -O0 build of the
+        // same code) and a sandbox failure can be transient: run it once
+        // more before keeping either.
+        behavior = Behavior::from_output(&sandbox.execute(&binary, &paths.dir));
+        verdict = compare(&prepared.original, &behavior);
+    }
     let detail = match verdict {
         Verdict::Equivalent => String::new(),
         Verdict::Timeout => {
-            "the reconstruction did not finish within the limits the original met".to_string()
+            "the reconstruction did not finish within the wall limit, twice (the original \
+             finished within it)"
+                .to_string()
         }
+        Verdict::InfrastructureFailure => match &behavior.status {
+            Status::SpawnFailed(reason) => reason.clone(),
+            other => other.describe(),
+        },
         Verdict::ReconstructedExecutionFailure => format!(
             "the reconstruction ended with {}",
             behavior.status.describe()
@@ -1014,7 +1035,11 @@ fn localize(settings: &Settings, prepared: &Prepared, result: &mut CaseResult) {
         }
         let outcome =
             reconstruct_and_run(settings, prepared, "", &tag, Some((&rest_object, &weak)));
-        if outcome.verdict != Verdict::Equivalent {
+        // A substitution that could not be run says nothing about it.
+        if !matches!(
+            outcome.verdict,
+            Verdict::Equivalent | Verdict::InfrastructureFailure | Verdict::Unsupported
+        ) {
             result.culprits.push(target.name.clone());
         }
     }
@@ -1106,6 +1131,14 @@ mod tests {
         assert_eq!(
             compare(&original, &behavior(Status::TimedOut, "")),
             Verdict::Timeout
+        );
+        // The sandbox did not start the program: nothing ran, no verdict on it.
+        assert_eq!(
+            compare(
+                &original,
+                &behavior(Status::SpawnFailed("sandbox: bwrap: ...".into()), "")
+            ),
+            Verdict::InfrastructureFailure
         );
     }
 

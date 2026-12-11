@@ -59,7 +59,11 @@ whose arity disagrees with their call sites).
    cleared environment, `prlimit` limits on address space, CPU, file size and
    descriptors, no core files, a wall-clock limit that kills the process
    group, and a stdout cap. The sandbox proves itself on start (a probe must
-   see only `lo` and a low PID) and the harness refuses to run otherwise.
+   see only `lo` and a low PID) and the harness refuses to run otherwise; an
+   ignored test checks the file-system, limit and kill claims on a real
+   sandbox. A sandbox that fails to start a program is an
+   `InfrastructureFailure`, never the program's behavior. The trusted tools
+   (Csmith, compilers, binutils, `fission_cli`) run unsandboxed.
    Hosts without the backend (macOS, the M4 Pro dev machine included) refuse
    rather than execute on the host.
 
@@ -83,14 +87,18 @@ whose arity disagrees with their call sites).
    `DecompilationFailure` and `RecompilationFailure` are capability gaps;
    `OriginalExecutionFailure`, `InvalidTestCase`, `Unsupported` and
    `InfrastructureFailure` are excluded from the denominators and counted
-   apart. A run that reports a rate prints its numerator, denominator and
+   apart. A reconstruction that times out is run once more before `Timeout`
+   is kept, so load from parallel workers is not reported as a defect. A run that reports a rate prints its numerator, denominator and
    exclusions, and says that sampled equivalence is not a proof.
 
 6. **Every case is its own recipe.** A case id
    (`<profile>-<seed>-<compiler>-<opt>-<arch>-<stripped|unstripped>`)
-   rebuilds the case with one command (`semantic-fuzz reproduce --case ID`);
-   tool versions are pinned in `xtask/semantic-fuzz-tools.lock` and recorded
-   with the Fission commit and binary hash in every run.
+   rebuilds its program with one command (`semantic-fuzz reproduce --case
+   ID`); tool versions are pinned in `xtask/semantic-fuzz-tools.lock` and
+   recorded with the Fission commit and binary hash in every run. The options
+   that can change a verdict (`--recompile-opt`, `--timeout-s`, `--mem-mb`)
+   are recorded in each case and carried in its reproduce command when they
+   are not the defaults.
 
 7. **Not a gate (ADR 0016).** A weekly scheduled job
    (`semantic-fuzz.yml`) runs a bounded campaign and replays a regression
