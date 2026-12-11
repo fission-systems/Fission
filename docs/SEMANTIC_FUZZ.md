@@ -152,9 +152,18 @@ program already in the corpus under another case's build, and records the
 verdict it gives now; a program that is `InvalidTestCase`,
 `Unsupported` or an infrastructure failure here is refused.
 
-The first entries are one gcc -O2 sign-extension defect (`movsbl` of an
-`int8_t` compared as unsigned decompiles to a zero extension) and the same
-program under gcc -O0 and -O1 and clang -O0 and -O2, where it round-trips.
+The first entries are three minimized programs, each with the builds where
+it fails and some where it round-trips:
+
+- `sign-extend-compare`: at gcc -O2, `movsbl` of an `int8_t` compared as
+  unsigned decompiles to a zero extension;
+- `stale-quotient`: at gcc -O2, a quotient is re-evaluated after the
+  variable holding its divisor was overwritten, so the reconstruction
+  divides by zero;
+- `zext-compare`: at clang -O1, a zero-extending 32-bit load is typed `int`
+  and compared with a 64-bit pointer, so it is sign-extended; at -O0 under
+  both compilers, a function whose address is also taken is declared as a
+  variable and then called, which does not compile.
 
 ## Scheduled run
 

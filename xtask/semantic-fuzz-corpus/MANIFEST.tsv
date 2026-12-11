@@ -4,3 +4,9 @@ sign-extend-compare-gcc-o0	sign-extend-compare	scalar-868405494-gcc-O0-x86_64-un
 sign-extend-compare-gcc-o1	sign-extend-compare	scalar-868405494-gcc-O1-x86_64-unstripped	Equivalent	round-trips under this build
 sign-extend-compare-clang-o0	sign-extend-compare	scalar-868405494-clang-O0-x86_64-unstripped	Equivalent	round-trips under this build
 sign-extend-compare-clang-o2	sign-extend-compare	scalar-868405494-clang-O2-x86_64-unstripped	Equivalent	round-trips under this build
+stale-quotient-gcc-o2	stale-quotient	scalar-975157737-gcc-O2-x86_64-unstripped	ReconstructedExecutionFailure	quotient re-evaluated after its divisor variable is overwritten (divides by zero); divisor movslq decompiled as (uint)
+zext-compare-clang-o1	zext-compare	scalar-1602440007-clang-O1-x86_64-unstripped	SemanticMismatch	32-bit load (zero-extends) typed int, then compared with a 64-bit pointer: sign extension instead
+stale-quotient-gcc-o0	stale-quotient	scalar-975157737-gcc-O0-x86_64-unstripped	Equivalent	round-trips under this build
+zext-compare-gcc-o0	zext-compare	scalar-1602440007-gcc-O0-x86_64-unstripped	RecompilationFailure	a function whose address the code also takes is declared as a variable, then called
+stale-quotient-clang-o0	stale-quotient	scalar-975157737-clang-O0-x86_64-unstripped	Equivalent	round-trips under this build
+zext-compare-clang-o0	zext-compare	scalar-1602440007-clang-O0-x86_64-unstripped	RecompilationFailure	a function whose address the code also takes is declared as a variable, then called
