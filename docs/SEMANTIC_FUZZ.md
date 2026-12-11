@@ -37,6 +37,8 @@ cargo xtask semantic-fuzz minimize --case scalar-868405494-gcc-O2-x86_64-unstrip
 cargo xtask semantic-fuzz reproduce --case scalar-868405494-gcc-O2-x86_64-unstripped --minimized
 cargo xtask semantic-fuzz report                             # the latest run again
 cargo xtask semantic-fuzz self-test --cases 40 --mutants 3   # does the harness catch wrong code?
+cargo xtask semantic-fuzz corpus                             # replay the regression corpus
+cargo xtask semantic-fuzz corpus-add --case scalar-868405494-gcc-O2-x86_64-unstripped --name sign-extend-compare-gcc-o2
 ```
 
 `--cases N` is the number of seeds; each seed is expanded across the matrix
@@ -122,6 +124,52 @@ run stops.
 runs cleanly under gcc's UBSan, prints the same
 under gcc and clang at -O0, and still gives the same verdict at the same stage.
 The result is `cases/<id>/minimized.c`.
+
+## Regression corpus
+
+`xtask/semantic-fuzz-corpus/` holds minimized programs and
+`MANIFEST.tsv`, one line per entry: its `name`, its `program`
+(`<program>.c`; one program can serve several entries), the `case` id whose
+compiler, optimization level and architecture it is replayed with, the
+verdict it is `expect`ed to give, and a `note`.
+
+`corpus` replays every entry and compares verdicts:
+
+| Recorded | Now | Outcome | Fails the check |
+| --- | --- | --- | --- |
+| `Equivalent` | `Equivalent` | same | no |
+| `Equivalent` | anything else | regressed | yes |
+| a defect | the same defect | same | no |
+| a defect | `Equivalent` | fixed: change `expect` to `Equivalent` | no |
+| a defect | another failure | changed | no |
+| any | `InfrastructureFailure` | infra | yes |
+| any | `Unsupported` | skipped (another host) | no |
+
+So a guard holds behavior that works today, and a known bug stays visible
+without holding the check red. `corpus-add` copies a case's `minimized.c`
+(or `--source FILE`) as a new program, or with `--program NAME` replays a
+program already in the corpus under another case's build, and records the
+verdict it gives now; a program that is `InvalidTestCase`,
+`Unsupported` or an infrastructure failure here is refused.
+
+The first entries are one gcc -O2 sign-extension defect (`movsbl` of an
+`int8_t` compared as unsigned decompiles to a zero extension) and the same
+program under gcc -O0 and -O1 and clang -O0 and -O2, where it round-trips.
+
+## Scheduled run
+
+`.github/workflows/semantic-fuzz.yml` runs every Monday (and on manual
+dispatch) on `ubuntu-24.04`, whose packages are the versions in the lock:
+100 seeds as gcc and clang at -O0 and -O2 (400 cases) with `--verify`, seeded
+by the run number, then `corpus`. The job summary shows both summaries; the
+retained cases, records and corpus results are attached as
+`semantic-fuzz-<run number>` for 30 days. It is not a gate (ADR 0016): a red
+run (a behavioral difference, an infrastructure failure or a corpus
+regression) opens or updates the `CI red: Semantic fuzz` issue through
+`reusable-report-red.yml` with the counts, and the first green run closes it.
+The campaign finds differences in most runs today, so expect that issue to
+stay open while the defects it counts are being fixed; each weekly comment
+carries the equivalent-of-valid figure, which is the trend to watch.
 
 ## Self-test
 

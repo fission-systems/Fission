@@ -1,0 +1,6 @@
+name	program	case	expect	note
+sign-extend-compare-gcc-o2	sign-extend-compare	scalar-868405494-gcc-O2-x86_64-unstripped	SemanticMismatch	movsbl of an int8_t compared unsigned: decompiled as a zero extension (uchar cast)
+sign-extend-compare-gcc-o0	sign-extend-compare	scalar-868405494-gcc-O0-x86_64-unstripped	Equivalent	round-trips under this build
+sign-extend-compare-gcc-o1	sign-extend-compare	scalar-868405494-gcc-O1-x86_64-unstripped	Equivalent	round-trips under this build
+sign-extend-compare-clang-o0	sign-extend-compare	scalar-868405494-clang-O0-x86_64-unstripped	Equivalent	round-trips under this build
+sign-extend-compare-clang-o2	sign-extend-compare	scalar-868405494-clang-O2-x86_64-unstripped	Equivalent	round-trips under this build
