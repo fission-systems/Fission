@@ -1,0 +1,7 @@
+(set-logic QF_FPBV)
+(set-info :status sat)
+(set-info :source "Fission synthetic compatibility regression")
+(declare-const x Float16)
+(assert (= x ((_ to_fp 5 11) #x3e00)))
+(assert (= ((_ fp.to_sbv 8) RTZ x) #x01))
+(check-sat)

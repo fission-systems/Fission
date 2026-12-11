@@ -3,15 +3,16 @@
 
 Evidence contract
 -----------------
-Line coverage is counted from ``DA`` records; ``LF``/``LH`` are summaries that
-must agree with them. The producer (``cargo llvm-cov report --lcov``, i.e.
-``llvm-cov export -format=lcov``) writes one ``DA`` per instrumented line and
-then ``LF``/``LH`` equal to the unique ``DA`` line counts, so every rule below
-holds for intact producer output:
+Line coverage is counted from ``DA`` records. LLVM's LCOV exporter can
+count a line once per function in ``LF``/``LH`` (e.g. a closure sharing
+its enclosing function's source line), while ``DA`` lists unique lines.
 
-* ``LF``/``LH`` present next to ``DA`` must equal the number of unique ``DA``
-  lines / unique ``DA`` lines with a non-zero count. Disagreement is
-  ``malformed_evidence``: the summary is never trusted over the line data.
+* A summary cannot claim fewer lines or hits than the unique ``DA`` data,
+  or more hits than its own total allows. ``LF`` above the unique ``DA``
+  lines is accepted only when the record's ``FN`` ranges can account for it
+  (functions overlap, e.g. a closure on its parent's lines); it is never used
+  to calculate coverage. Repeated ``FN`` lines count once and an ``FN`` without
+  an end line covers only its start line.
 * Repeated ``DA`` entries for one line (within a record, or across records
   for the same ``SF`` path) are one line whose counts are summed -- the
   merge rule ``lcov`` itself uses -- so a line is hit if any entry hit it.
@@ -201,20 +202,42 @@ def _close_record(
     da: dict[int, int],
     lf: int | None,
     lh: int | None,
+    fn_ranges: list[tuple[int, int | None, str]] | None = None,
 ) -> None:
-    """Check one record's LF/LH against its unique DA lines."""
+    """Check summary bounds without assuming LLVM counts unique lines."""
     if da:
         unique_found = len(da)
         unique_hit = sum(1 for hits in da.values() if hits > 0)
-        if lf is not None and lf != unique_found:
+        if lf is not None and lf < unique_found:
             raise MalformedLcovError(
-                f"line {line_no}: {source}: LF:{lf} disagrees with {unique_found} unique DA lines"
+                f"line {line_no}: {source}: LF:{lf} is smaller than {unique_found} unique DA lines"
             )
-        if lh is not None and lh != unique_hit:
-            raise MalformedLcovError(
-                f"line {line_no}: {source}: LH:{lh} disagrees with {unique_hit} unique "
-                f"executed DA lines"
+        if lf is not None and lf > unique_found:
+            # LLVM sums per-function line counts, so LF may exceed the unique
+            # DA lines only by lines that several functions share. Each
+            # distinct function (FN repeated verbatim counts once) can add at
+            # most the DA lines inside its start..end range; an FN without an
+            # end line (older producers) can vouch only for its own start
+            # line. With no FN records nothing explains the excess, and a
+            # record whose DA lines were cut off must not pass.
+            capacity = sum(
+                (sum(1 for n in da if start <= n <= end) if end is not None else int(start in da))
+                for start, end, _name in set(fn_ranges or [])
             )
+            if lf > capacity:
+                raise MalformedLcovError(
+                    f"line {line_no}: {source}: LF:{lf} disagrees with {unique_found} unique "
+                    f"DA lines and its FN records cover at most {capacity} lines"
+                )
+        if lh is not None:
+            # Each unique unhit line must also have at least one unhit
+            # summary entry, even if other lines occur in several functions.
+            max_hits = (lf if lf is not None else unique_found) - (unique_found - unique_hit)
+            if not unique_hit <= lh <= max_hits:
+                raise MalformedLcovError(
+                    f"line {line_no}: {source}: LH:{lh} contradicts {unique_hit} unique "
+                    f"executed DA lines (maximum {max_hits} with LF:{lf})"
+                )
         return
     if (lf or 0) != 0 or (lh or 0) != 0:
         raise MalformedLcovError(
@@ -237,6 +260,7 @@ def parse_lcov_summary(text: str) -> LcovSummary:
     da: dict[int, int] = {}
     lf: int | None = None
     lh: int | None = None
+    fn_ranges: list[tuple[int, int | None, str]] = []
 
     for line_no, raw_line in enumerate(text.splitlines(), start=1):
         line = raw_line.strip()
@@ -245,7 +269,7 @@ def parse_lcov_summary(text: str) -> LcovSummary:
         if line == "end_of_record":
             if not in_record:
                 raise MalformedLcovError(f"line {line_no}: unexpected end_of_record")
-            _close_record(line_no=line_no, source=source, da=da, lf=lf, lh=lh)
+            _close_record(line_no=line_no, source=source, da=da, lf=lf, lh=lh, fn_ranges=fn_ranges)
             record_count += 1
             if source in seen_sources:
                 duplicate_source_records += 1
@@ -273,6 +297,7 @@ def parse_lcov_summary(text: str) -> LcovSummary:
             da = {}
             lf = None
             lh = None
+            fn_ranges = []
             continue
         if tag not in _RECORD_DIRECTIVES:
             raise MalformedLcovError(f"line {line_no}: unknown LCOV directive: {line!r}")
@@ -281,7 +306,15 @@ def parse_lcov_summary(text: str) -> LcovSummary:
                 f"line {line_no}: directive outside SF..end_of_record: {line!r}"
             )
 
-        if tag == "LF":
+        if tag == "FN":
+            # FN:<start>[,<end>],<name>; the name may itself contain commas.
+            parts = value.split(",", 2)
+            if not parts[0].strip().isdigit():
+                raise MalformedLcovError(f"line {line_no}: malformed FN directive: {line!r}")
+            start = int(parts[0])
+            end = int(parts[1]) if len(parts) == 3 and parts[1].strip().isdigit() else None
+            fn_ranges.append((start, end, parts[-1].strip()))
+        elif tag == "LF":
             if lf is not None:
                 raise MalformedLcovError(f"line {line_no}: duplicate LF entry inside record")
             lf = _parse_non_negative_int(value, "LF", line_no)

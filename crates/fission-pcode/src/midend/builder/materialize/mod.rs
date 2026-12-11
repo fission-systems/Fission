@@ -384,7 +384,7 @@ impl<'a> PreviewBuilder<'a> {
                             }
                             if this.is_callee_saved_push_store(op)
                                 || this.is_call_return_scaffold_store(block, op_idx, op)
-                                || this.x86_32_store_is_recovered_call_arg(block, op_idx)
+                                || this.store_is_recovered_call_arg(block, op_idx)
                             {
                                 return Ok(None);
                             }
@@ -561,7 +561,10 @@ impl<'a> PreviewBuilder<'a> {
         Ok(body)
     }
 
-    fn lowering_block_index(&self, block: &crate::pcode::PcodeBasicBlock) -> usize {
+    pub(in crate::midend::builder) fn lowering_block_index(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+    ) -> usize {
         self.block_position(block).unwrap_or(0)
     }
 
@@ -848,7 +851,7 @@ impl<'a> PreviewBuilder<'a> {
     /// rather than unique. Offsets cannot stand in for this -- a PIE image
     /// maps sections from a low base, so `is_mapped_global` is true of the
     /// runtime's own unique offsets too.
-    fn pcode_uses_runtime_space_numbering(&self) -> bool {
+    pub(in crate::midend::builder) fn pcode_uses_runtime_space_numbering(&self) -> bool {
         if let Some(known) = self.runtime_space_numbering.get() {
             return known;
         }
@@ -864,6 +867,28 @@ impl<'a> PreviewBuilder<'a> {
         });
         self.runtime_space_numbering.set(Some(runtime));
         runtime
+    }
+
+    /// Whether `vn` is storage nothing outside this function sees: a
+    /// register, or a temporary in this function's own space numbering
+    /// ([`Self::pcode_uses_runtime_space_numbering`]). Not memory: SLEIGH
+    /// lifts a directly addressed global (`mov [0x404000], ecx`) to a
+    /// varnode in RAM, space 3 in the runtime numbering, which the legacy
+    /// numbering uses for temporaries.
+    pub(in crate::midend::builder) fn is_scratch_varnode(&self, vn: &Varnode) -> bool {
+        if vn.is_constant {
+            return false;
+        }
+        if self.pcode_uses_runtime_space_numbering() {
+            matches!(
+                vn.space_id,
+                RUST_SLEIGH_UNIQUE_SPACE_ID
+                    | RUST_SLEIGH_REGISTER_SPACE_ID
+                    | RUST_SLEIGH_ALT_REGISTER_SPACE_ID
+            )
+        } else {
+            matches!(vn.space_id, UNIQUE_SPACE_ID | REGISTER_SPACE_ID)
+        }
     }
 
     fn output_is_read_by_phi(&mut self, block_idx: Option<usize>, op_idx: usize) -> bool {
@@ -1578,7 +1603,17 @@ impl<'a> PreviewBuilder<'a> {
         // isn't recognized as `Ptr` until later type inference), leaving the
         // loop's induction variable never reassigned -- an infinite loop at
         // runtime, not merely a readability regression.
+        //
+        // A definition that reaches a merge with no binding of its own
+        // (`MissingMergeBinding`) is in the same position: the merged read
+        // prints the register's name, not this definition's, so a fresh temp
+        // here leaves that read with the value from before it. Measured on an
+        // i686 `-O2` row: `mov ebp, [esi+4]` before a loop that advances
+        // `ebp` printed `p = *(esi + 4)` while the loop read `ebp`, the
+        // caller's value.
         if !lhs_name_is_proven_loop_carried
+            && replacement_plan.rejection_reason()
+                != Some(MaterializationRejectionReason::MissingMergeBinding)
             && self.materialized_lhs_conflicts_with_load_address_role(&lhs_name, &rhs)
         {
             lhs_name = self.bind_materialized_output_to_fresh_temp(

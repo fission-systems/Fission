@@ -464,7 +464,10 @@ fn collect_pure_bv_unsupported(expr: &SymExpr, unsupported: &mut Vec<String>) {
             | SymExpr::FNeq(..)
             | SymExpr::FLt(..)
             | SymExpr::FLe(..)
-            | SymExpr::FIsNan(_) => {
+            | SymExpr::FIsNan(_)
+            | SymExpr::FConvert { .. }
+            | SymExpr::FpEval { .. }
+            | SymExpr::FpBitcast { .. } => {
                 unsupported
                     .push("floating-point operation outside pure-BV certificate scope".to_string());
             }
@@ -787,6 +790,11 @@ pub struct SatSolver {
 
     /// Value assignment for each variable (1-indexed)
     assigns: Vec<LBool>,
+    analysis_profiling: bool,
+    analysis_ns: u64,
+    analysis_reason_literals: u64,
+    // Reuse conflict-analysis marks; only touched variables are cleared.
+    analysis_seen: Vec<bool>,
     /// Meta-data for each variable (reason, level)
     vardata: Vec<VarData>,
 
@@ -908,6 +916,10 @@ impl SatSolver {
         Self {
             clauses: vec![],
             assigns: vec![LBool::Undef], // 0 is unused
+            analysis_profiling: false,
+            analysis_ns: 0,
+            analysis_reason_literals: 0,
+            analysis_seen: Vec::new(),
             vardata: vec![VarData {
                 reason: None,
                 level: 0,
@@ -1228,20 +1240,26 @@ impl SatSolver {
 
     /// Analyze a conflict to find a learned clause and a backtrack level (1UIP).
     fn analyze(&mut self, mut confl: usize) -> (Vec<Lit>, u32) {
+        let started = self.analysis_profiling.then(std::time::Instant::now);
+        let mut reason_literals = 0u64;
         let mut learned = vec![Lit(0)]; // Placeholder for the asserting literal
         let mut path_c = 0;
-        let mut seen = vec![false; self.assigns.len()];
+        let mut seen = std::mem::take(&mut self.analysis_seen);
+        seen.resize(self.assigns.len(), false);
         let mut p = Lit(0);
         let mut idx = self.trail.len() - 1;
         let mut backtrack_level = 0;
 
         loop {
-            let lits = self.clauses[confl].0.clone();
+            let len = self.clauses[confl].0.len();
+            reason_literals += len as u64;
             // Iterate all literals in the reason clause except the one that is true (if p!=0)
             let start = if p.0 == 0 { 0 } else { 1 };
 
-            for j in start..lits.len() {
-                let q = lits[j];
+            for j in start..len {
+                // Bumping VSIDS never mutates the clause database. Copy only
+                // the current literal, not the complete reason clause.
+                let q = self.clauses[confl].0[j];
                 let v = q.var() as usize;
 
                 if !seen[v] && self.vardata[v].level != 0 {
@@ -1282,6 +1300,12 @@ impl SatSolver {
         }
 
         learned[0] = p.not();
+        // Current-level marks were cleared as they were popped from the trail.
+        // Every remaining mark belongs to a lower-level learned literal.
+        for lit in &learned[1..] {
+            seen[lit.var() as usize] = false;
+        }
+        self.analysis_seen = seen;
 
         // Decay activities
         self.var_decay_activity();
@@ -1291,6 +1315,10 @@ impl SatSolver {
             backtrack_level = 0;
         }
 
+        if let Some(started) = started {
+            self.analysis_ns += started.elapsed().as_nanos() as u64;
+            self.analysis_reason_literals += reason_literals;
+        }
         (learned, backtrack_level)
     }
 
@@ -1474,6 +1502,20 @@ impl SatSolver {
     ) -> bool {
         self.solve_with_remaining_budget(theory, assumptions, &mut None)
             .expect("a search without a budget ends in a verdict")
+    }
+
+    /// Enable observational profiling (off by default).
+    pub fn set_analysis_profiling(&mut self, enabled: bool) {
+        self.analysis_profiling = enabled;
+    }
+
+    pub(crate) fn analysis_profiling(&self) -> bool {
+        self.analysis_profiling
+    }
+
+    /// Cumulative conflict analysis wall time and visited reason literals.
+    pub fn analysis_stats(&self) -> (u64, u64) {
+        (self.analysis_ns, self.analysis_reason_literals)
     }
 
     /// Conflicts over this solver's lifetime, every search counted. A
@@ -1735,7 +1777,14 @@ mod retention_regressions {
                 sat.var_bump_activity(var);
             }
         }
+        assert_eq!(sat.analysis_stats(), (0, 0));
+        sat.set_analysis_profiling(true);
         assert!(sat.solve());
+        assert!(sat.analysis_stats().1 > 0, "a reason clause was visited");
+        assert!(
+            sat.analysis_seen.iter().all(|marked| !marked),
+            "learned lower-level marks must not leak into the next conflict"
+        );
         assert!(
             sat.clause_meta.iter().flatten().any(|m| m.lbd == 3),
             "the first learned clause spans three decision levels"

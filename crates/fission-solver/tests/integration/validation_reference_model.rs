@@ -145,6 +145,73 @@ fn model(e: &SymExpr, vars: &mut Vec<(u32, Sort)>) -> Option<Info> {
             let w = float_of(&a, x)?;
             node(Sort::Float(w), false, &[&a])
         }
+        SymExpr::FpBitcast { expr, to_float } => {
+            let a = model(expr, vars)?;
+            let w = match (&a.sort, to_float) {
+                (Sort::BitVector(w), true) | (Sort::Float(w), false) => *w,
+                _ => return None,
+            };
+            fission_solver::FloatLayout::from_width(w)?;
+            node(if *to_float { Sort::Float(w) } else { bv(w) }, false, &[&a])
+        }
+        SymExpr::FpEval {
+            op,
+            mode,
+            a,
+            b,
+            flags,
+        } => {
+            use fission_solver::{FloatLayout, FpConversion, FpOperation};
+            let m = model(mode, vars)?;
+            let aa = model(a, vars)?;
+            (bv_of(&m)? == 3 && op.binary() == b.is_some()).then_some(())?;
+            let w = match op {
+                FpOperation::Convert(FpConversion::IntToFloat { .. }) => {
+                    let w = bv_of(&aa)?;
+                    (1..=128).contains(&w).then_some(())?;
+                    w
+                }
+                _ => {
+                    let w = float_of(&aa, a)?;
+                    FloatLayout::from_width(w)?;
+                    w
+                }
+            };
+            let sort = op.result_sort(&aa.sort);
+            match sort {
+                Sort::Float(w) => {
+                    FloatLayout::from_width(w)?;
+                }
+                Sort::BitVector(w) => {
+                    (1..=128).contains(&w).then_some(())?;
+                }
+                _ => return None,
+            }
+            let sort = if *flags { bv(5) } else { sort };
+            if let Some(b) = b {
+                let bb = model(b, vars)?;
+                (w == float_of(&bb, b)?).then_some(())?;
+                node(sort, false, &[&m, &aa, &bb])
+            } else {
+                node(sort, false, &[&m, &aa])
+            }
+        }
+        SymExpr::FConvert { expr, conversion } => {
+            use fission_solver::{FloatLayout, FpConversion};
+            let a = model(expr, vars)?;
+            let valid_source = match conversion {
+                FpConversion::IntToFloat { .. } => (1..=128).contains(&bv_of(&a)?),
+                _ => FloatLayout::from_width(float_of(&a, expr)?).is_some(),
+            };
+            let sort = conversion.result_sort();
+            let valid_target = match sort {
+                Sort::Float(w) => FloatLayout::from_width(w).is_some(),
+                Sort::BitVector(w) => (1..=128).contains(&w),
+                _ => false,
+            };
+            (valid_source && valid_target).then_some(())?;
+            node(sort, false, &[&a])
+        }
         SymExpr::FIsNan(x) => {
             let a = model(x, vars)?;
             float_of(&a, x)?;

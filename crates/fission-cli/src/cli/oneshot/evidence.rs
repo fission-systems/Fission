@@ -50,30 +50,30 @@ pub(super) fn run(args: &EvidenceArgs) -> Result<()> {
         } => {
             let binary = load_binary(binary)?;
             let image = ImageView::new(&binary)?;
-            let mut ledger = store::load_or_empty(store_path)?;
-            let mut imported = Vec::with_capacity(traces.len());
-            for path in traces {
-                let text = std::fs::read_to_string(path)
-                    .with_context(|| format!("failed to read trace at {}", path.display()))?;
-                let trace = RuntimeTrace::from_json(&text)
-                    .with_context(|| format!("failed to read trace at {}", path.display()))?;
-                let report = import_trace(&image, &trace, &mut ledger)
-                    .with_context(|| format!("cannot import {}", path.display()))?;
-                imported.push(EvidenceImportedTrace {
-                    trace: path.display().to_string(),
-                    run: report.run.0.to_string(),
-                    added: report.added,
-                    duplicate: report.duplicate,
-                    unattributed_sites: report.unattributed_sites,
-                    complete: report.complete,
-                });
-            }
-            // Only now: one refused trace leaves the file as it was.
-            store::save(store_path, &ledger)?;
-            let response = EvidenceImport {
-                claims: ledger.len(),
-                traces: imported,
-            };
+            let response = store::update(store_path, |ledger| -> Result<EvidenceImport> {
+                let mut imported = Vec::with_capacity(traces.len());
+                for path in traces {
+                    let text = std::fs::read_to_string(path)
+                        .with_context(|| format!("failed to read trace at {}", path.display()))?;
+                    let trace = RuntimeTrace::from_json(&text)
+                        .with_context(|| format!("failed to read trace at {}", path.display()))?;
+                    let report = import_trace(&image, &trace, ledger)
+                        .with_context(|| format!("cannot import {}", path.display()))?;
+                    imported.push(EvidenceImportedTrace {
+                        trace: path.display().to_string(),
+                        run: report.run.0.to_string(),
+                        added: report.added,
+                        duplicate: report.duplicate,
+                        unattributed_sites: report.unattributed_sites,
+                        complete: report.complete,
+                    });
+                }
+                // Only commit after all traces have been imported.
+                Ok(EvidenceImport {
+                    claims: ledger.len(),
+                    traces: imported,
+                })
+            })?;
             if args.json {
                 println!("{}", serde_json::to_string_pretty(&response)?);
             } else {

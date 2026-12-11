@@ -33,10 +33,15 @@ pub struct Config {
 /// Resource path overrides loaded from TOML `[paths]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PathsConfig {
+    /// Override for the workspace root path.
     pub workspace_root: String,
+    /// Override for the FID resource directory.
     pub fid_dir: String,
+    /// Override for the GDT resource directory.
     pub gdt_dir: String,
+    /// Override for the DIE resource directory.
     pub die_dir: String,
+    /// Override for the function-start patterns directory.
     pub patterns_dir: String,
 }
 
@@ -63,12 +68,19 @@ impl Config {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkLimitOverrides {
+    /// Override for the total structuring work limit.
     pub structuring_total_work: Option<u64>,
+    /// Override for the condition-recovery subcall limit.
     pub condition_recovery_subcalls: Option<usize>,
+    /// Override for the SESE region proof call limit.
     pub sese_region_proof_calls: Option<u64>,
+    /// Override for the varnode lowering work limit.
     pub varnode_lowering_work: Option<u64>,
+    /// Override for the NIR build work limit.
     pub nir_build_work: Option<u64>,
+    /// Override for the normalization work limit.
     pub normalize_work: Option<u64>,
+    /// Override for the rendering work limit.
     pub render_work: Option<u64>,
 }
 
@@ -162,8 +174,11 @@ pub struct LogConfig {
 /// Log level enumeration
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum LogLevel {
+    /// Trace logging level.
     Trace,
+    /// Debug logging level.
     Debug,
+    /// Informational logging level.
     #[default]
     Info,
     Warn,

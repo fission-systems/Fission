@@ -1,0 +1,5 @@
+(set-logic QF_FP)
+(set-info :status unsat)
+(set-info :source "Fission synthetic compatibility regression")
+(assert (not (fp.isInfinite (fp.div RTZ (fp #b0 #b01111 #b0000000000) (_ +zero 5 11)))))
+(check-sat)
