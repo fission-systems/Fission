@@ -77,7 +77,130 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        self.register_param_for_write(output)
+        // No earlier write in this block is not enough: the value the guarded
+        // write replaces is whatever reaches the block's entry. At a loop
+        // header or any other join that value is the merge's carrier, not the
+        // formal parameter; naming the guarded write after the parameter gives
+        // its two paths two variables, and a read after the skip sees the
+        // wrong one on the path that skipped the write. The guarded write
+        // instead takes the name of the value it replaces.
+        let reaching = self.register_value_reaching_block_entry(block_idx, output)?;
+        // Only a register that can carry a formal parameter was ever handed
+        // one here. Any other register keeps the later naming steps, such as
+        // the primary-return surface, exactly as before.
+        if !matches!(reaching, ReachingRegisterCarrier::Entry)
+            && !self
+                .register_namer()
+                .register_name_with_param_owned(output.offset, output.size)
+                .is_some_and(|(_, index)| index.is_some())
+        {
+            return None;
+        }
+        match reaching {
+            ReachingRegisterCarrier::Entry => self.register_param_for_write(output),
+            ReachingRegisterCarrier::Merge(merge_block) => self
+                .explicit_merge_bindings
+                .get(&(merge_block, VarnodeKey::from(output)))
+                .cloned()
+                .or_else(|| self.dominating_register_write_name(block_idx, op_idx, output)),
+            ReachingRegisterCarrier::DominatingWrite => {
+                self.dominating_register_write_name(block_idx, op_idx, output)
+            }
+        }
+    }
+
+    /// The materialized name of the nearest write of `output` that dominates
+    /// the op at `block_idx`/`op_idx`.
+    ///
+    /// A read is named after that write: every write reaching a merge is
+    /// emitted under one name, so whichever dominates the site carries it.
+    /// `None` until that write has been materialized, or when the nearest
+    /// write is of a different piece of the register.
+    fn dominating_register_write_name(
+        &mut self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<String> {
+        let saved_site = self
+            .current_lowering_site
+            .replace(LoweringSite { block_idx, op_idx });
+        let dominating = self.lookup_dominating_def_site(output);
+        self.current_lowering_site = saved_site;
+        let (_, def_op) = dominating?;
+        let def_output = def_op.output.as_ref()?;
+        if VarnodeKey::from(def_output) != VarnodeKey::from(output) {
+            return None;
+        }
+        self.materialized_vns
+            .get(&MaterializedVarnodeKey::new(def_output, def_op))
+            .cloned()
+    }
+
+    /// Where the value of `output`'s register that reaches the entry of
+    /// `block_idx` comes from, or `None` when a partial or wider merge leaves
+    /// it unknown.
+    ///
+    /// Scalar SSA places a phi wherever writes of a storage merge, and its phi
+    /// placement is not pruned by liveness. So walking the dominator chain
+    /// from the block upward, the first block that merges the register or
+    /// the first strict dominator that writes it owns the reaching value;
+    /// with neither, the function's entry value reaches the block.
+    fn register_value_reaching_block_entry(
+        &self,
+        block_idx: usize,
+        output: &Varnode,
+    ) -> Option<ReachingRegisterCarrier> {
+        let output_end = output.offset.saturating_add(u64::from(output.size));
+        // `Some(true)`: a phi for exactly this storage; `Some(false)`: a phi
+        // that only overlaps it.
+        let merge_here = |block: usize| {
+            let phis = u32::try_from(block)
+                .ok()
+                .and_then(|block| self.scalar_ssa.phis.get(&block))?;
+            phis.iter()
+                .filter(|phi| {
+                    phi.storage.space_id == output.space_id
+                        && phi.storage.offset < output_end
+                        && output.offset
+                            < phi
+                                .storage
+                                .offset
+                                .saturating_add(u64::from(phi.storage.size))
+                })
+                .map(|phi| phi.storage.offset == output.offset && phi.storage.size == output.size)
+                .reduce(|exact, other| exact && other)
+        };
+        let mut block = block_idx;
+        loop {
+            match merge_here(block) {
+                Some(true) => return Some(ReachingRegisterCarrier::Merge(block)),
+                Some(false) => return None,
+                None => {}
+            }
+            match self.heritage_idom.get(block).copied().flatten() {
+                Some(parent) => {
+                    let writes_register = self.pcode.blocks.get(parent).is_some_and(|parent| {
+                        parent.ops.iter().any(|op| {
+                            op.output.as_ref().is_some_and(|written| {
+                                self.varnode_aliases_value(written, output)
+                                    || (written.space_id == output.space_id
+                                        && written.offset < output_end
+                                        && output.offset
+                                            < written
+                                                .offset
+                                                .saturating_add(u64::from(written.size)))
+                            })
+                        })
+                    });
+                    if writes_register {
+                        return Some(ReachingRegisterCarrier::DominatingWrite);
+                    }
+                    block = parent;
+                }
+                None => return (block == 0).then_some(ReachingRegisterCarrier::Entry),
+            }
+        }
     }
 
     /// The name of a call result that reaches a merge together with this
@@ -703,4 +826,14 @@ impl<'a> PreviewBuilder<'a> {
     fn type_is_scalar_live_register_merge(ty: &NirType) -> bool {
         matches!(ty, NirType::Bool | NirType::Int { .. })
     }
+}
+
+/// Where the value of a register that reaches a block's entry lives.
+enum ReachingRegisterCarrier {
+    /// The function's entry value, carried by the ABI parameter.
+    Entry,
+    /// The phi of the register at this block, carried by its merge binding.
+    Merge(usize),
+    /// A write in a strict dominator, with no merge in between.
+    DominatingWrite,
 }
