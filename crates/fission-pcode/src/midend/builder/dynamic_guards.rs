@@ -568,6 +568,20 @@ impl<'a> PointerResolver<'a> {
                     .find(|phi| phi.output == value_id)?;
                 let mut range: Option<PointerRange> = None;
                 for operand in &phi.operands {
+                    // The operand is the predecessor's value at its exit, so a
+                    // guarded write there holds on the path that took the
+                    // write only, not on the edge as a whole.
+                    let operand_value = ssa.value(operand.value)?;
+                    let exit = SsaOpSite {
+                        block: operand.predecessor,
+                        op: pcode
+                            .blocks
+                            .get(operand.predecessor as usize)
+                            .map_or(0, |block| block.ops.len() as u32),
+                    };
+                    if self.skips.reaches_use_on_one_path_only(operand_value, exit) {
+                        return None;
+                    }
                     let operand_range = self.resolve_value(operand.value, budget - 1)?;
                     range = Some(match range {
                         None => operand_range,
@@ -1870,6 +1884,75 @@ mod tests {
         assert!(
             range(false).is_some_and(|range| range.exact),
             "an unconditional r0 = 0 does prove the address: {:?}",
+            range(false)
+        );
+        assert_eq!(range(true), None, "the skipped write proves nothing");
+    }
+
+    /// The same skipped write, reaching the load through a join instead of
+    /// within its block: the phi's operand for that edge is the guarded write,
+    /// but the path that skipped it brings the value from before. The skip is
+    /// a tail-of-block cmov, whose guarded write shares the branch's address
+    /// and whose target is the next block.
+    #[test]
+    fn a_write_behind_a_same_block_skip_proves_nothing_through_a_join() {
+        let options = MlilPreviewOptions::default();
+        let r0 = register(0);
+        let condition = unique(0x100, 1);
+        let address = unique(0x108, 8);
+        let zero = |at: u64| {
+            op(
+                at,
+                PcodeOpcode::Copy,
+                Some(r0.clone()),
+                vec![Varnode::constant(0, 8)],
+            )
+        };
+        let range = |guarded: bool| {
+            let mut skipping = Vec::new();
+            if guarded {
+                skipping.push(op(
+                    0x2000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x2004, 8), condition.clone()],
+                ));
+            }
+            skipping.push(zero(0x2000));
+            let pcode = function(vec![
+                vec![op(
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(r0.clone()),
+                    vec![Varnode::constant(8, 8)],
+                )],
+                skipping,
+                vec![zero(0x3000)],
+                vec![
+                    op(
+                        0x4000,
+                        PcodeOpcode::IntAdd,
+                        Some(address.clone()),
+                        vec![r0.clone(), Varnode::constant(-52, 8)],
+                    ),
+                    op(
+                        0x4004,
+                        PcodeOpcode::Load,
+                        Some(unique(0x110, 8)),
+                        vec![Varnode::constant(SPACE, 8), address.clone()],
+                    ),
+                ],
+            ]);
+            let successors = vec![vec![1, 2], vec![3], vec![3], Vec::new()];
+            let predecessors = predecessors_of(&successors);
+            let ssa = scalar_ssa::build_scalar_ssa(&pcode, &successors, &predecessors);
+            let load = SsaOpSite { block: 3, op: 1 };
+            PointerResolver::new(&pcode, &ssa, &options).input(load, 1)
+        };
+
+        assert!(
+            range(false).is_some_and(|range| range.exact),
+            "r0 = 0 on both edges does prove the address: {:?}",
             range(false)
         );
         assert_eq!(range(true), None, "the skipped write proves nothing");
