@@ -273,3 +273,63 @@ fn plain_text_output_warns_on_stderr_and_keeps_stdout_code_only() {
     );
     assert!(!stderr.contains("@fission-warning"), "stderr: {stderr}");
 }
+
+#[test]
+fn unmapped_address_fails_in_plain_text_and_json() {
+    let fixture = fixture();
+    let mut args = vec!["--no-db", "decomp", &fixture, "--addr", "0xdeadbeef"];
+    let text = run(&args);
+    assert_eq!(text.status.code(), Some(1), "{text:?}");
+    assert!(String::from_utf8_lossy(&text.stdout).contains("Error decompiling"));
+    args.push("--json");
+    let json = run(&args);
+    assert_eq!(json.status.code(), Some(1), "{json:?}");
+    let rows: Value = serde_json::from_slice(&json.stdout).expect("error rows are retained");
+    assert!(rows[0]["error"].is_string(), "{rows}");
+    let (envelope, _) = contract_decomp("0xdeadbeef");
+    assert_eq!(envelope["error"]["code"], "all_items_failed", "{envelope}");
+    assert!(envelope["data"][0]["error"].is_string(), "{envelope}");
+}
+
+#[test]
+fn mixed_address_batch_remains_successful_but_all_failed_batch_does_not() {
+    let fixture = fixture();
+    let dir = fission_util::tempdir::tempdir().expect("temporary directory");
+    let addresses = dir.path().join("addresses.txt");
+    let args = [
+        "--no-db",
+        "decomp",
+        &fixture,
+        "--addresses-file",
+        addresses.to_str().unwrap(),
+        "--json",
+    ];
+    std::fs::write(
+        &addresses,
+        "0xdeadbeef
+0xdeadbeee
+",
+    )
+    .unwrap();
+    let failed = run(&args);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    std::fs::write(
+        &addresses,
+        "0xdeadbeef
+0x201470
+",
+    )
+    .unwrap();
+    let mixed = run(&args);
+    assert!(mixed.status.success(), "{mixed:?}");
+    let rows: Value = serde_json::from_slice(&mixed.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["error"].is_string())
+            .count(),
+        1
+    );
+}
