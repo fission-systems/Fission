@@ -38,19 +38,28 @@ impl Hasher for FnvHasher {
 
 type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FnvHasher>>;
 
+/// Error type for failures while loading API signature data.
 #[derive(Debug, Error)]
 pub enum ApiTypeError {
+    /// No API signature file was found.
     #[error("api signature file was not found")]
     NotFound,
+    /// An API signature file could not be read.
     #[error("failed to read api signature file {path}: {source}")]
     Read {
+        /// Path of the file that could not be read.
         path: PathBuf,
+        /// Underlying I/O error.
         source: std::io::Error,
     },
+    /// An API signature could not be parsed.
     #[error("invalid api signature at {path}:{line}: {reason}")]
     Parse {
+        /// Path of the file being parsed.
         path: PathBuf,
+        /// Line number of the invalid signature.
         line: usize,
+        /// Description of the parse failure.
         reason: String,
     },
 }
@@ -58,8 +67,11 @@ pub enum ApiTypeError {
 /// Parameter type information with optional enum group for context-aware constant resolution.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ParamInfo {
+    /// Parameter name.
     pub name: String,
+    /// Parameter type name.
     pub type_name: String,
+    /// Optional enum group used for constant resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enum_group: Option<String>,
 }
@@ -240,8 +252,11 @@ pub fn pointer_surface_type_name_is_specific(type_name: &str) -> bool {
 /// Function signature with parameter and return types.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ApiSignature {
+    /// Function name.
     pub name: String,
+    /// Function return type.
     pub return_type: String,
+    /// Function parameters.
     pub params: Vec<ParamInfo>,
     #[serde(default)]
     pub is_variadic: bool,
