@@ -144,6 +144,15 @@ input is Csmith's output and the decompiled C.
 (`semantic-fuzz interesting`) keeps a candidate only when it still compiles,
 runs cleanly under gcc's UBSan, prints the same
 under gcc and clang at -O0, and still gives the same verdict at the same stage.
+Before any of that, gcc and clang must both accept it as strict C11
+(`-std=c11 -pedantic-errors`, with a missing return value, an implicit
+declaration, a declaration or definition without a prototype, an
+integer/pointer mix-up, an uninitialized read and a `printf` argument that
+does not match its format made errors; the Csmith headers count as system
+headers). UBSan does not see a function that falls off its end, a call with
+the wrong number of arguments through a declaration without a prototype, a
+pointer compared with an integer or a mismatched `printf` argument, and
+C-Reduce finds all four; every Csmith original passes the check.
 The result is `minimized.c` in the case's directory: `cases/<id>/`, or
 `repro/<id>/` for a case that only `reproduce` rebuilt.
 
@@ -171,21 +180,22 @@ So a guard holds behavior that works today, and a known bug stays visible
 without holding the check red. `corpus-add` copies a case's `minimized.c`
 (or `--source FILE`) as a new program, or with `--program NAME` replays a
 program already in the corpus under another case's build, and records the
-verdict it gives now; a program that is `InvalidTestCase`,
-`Unsupported` or an infrastructure failure here is refused.
+verdict it gives now; a program that is not strict C (as above),
+`InvalidTestCase`, `Unsupported` or an infrastructure failure here is
+refused. `corpus` checks every program for strict C again and fails if one
+is not.
 
 The first entries are three minimized programs, each with the builds where
 it fails and some where it round-trips:
 
-- `sign-extend-compare`: at gcc -O2, `movsbl` of an `int8_t` compared as
-  unsigned decompiles to a zero extension;
+- `sign-extend-compare`: at gcc -O2 and clang -O1 and -O2, an `int8_t`
+  compared as unsigned is zero-extended where it should be sign-extended;
 - `stale-quotient`: at gcc -O2, a quotient is re-evaluated after the
   variable holding its divisor was overwritten, so the reconstruction
   divides by zero;
-- `zext-compare`: at clang -O1, a zero-extending 32-bit load is typed `int`
-  and compared with a 64-bit pointer, so it is sign-extended; at -O0 under
-  both compilers, a function whose address is also taken is declared as a
-  variable and then called, which does not compile.
+- `lost-loop-store`: a store inside a loop is lost: dropped at gcc -O2, taken
+  from an unset register at gcc -O1, and gone with the whole rotated loop at
+  clang -O1.
 
 ## Scheduled run
 
