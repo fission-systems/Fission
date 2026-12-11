@@ -1093,7 +1093,7 @@ fn corpus_add(
     let from = match (source, program) {
         (Some(path), _) => path.to_path_buf(),
         (None, Some(program)) => dir.join(format!("{program}.c")),
-        (None, None) => common.out.join("cases").join(spec.id()).join("minimized.c"),
+        (None, None) => case_dir(common, &spec.id()).join("minimized.c"),
     };
     if !from.is_file() {
         return Err(format!(
