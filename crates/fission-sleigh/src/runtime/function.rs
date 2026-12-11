@@ -1,5 +1,6 @@
 use super::*;
 use fission_pcode_ir::cfg::{AddressCfgSnapshot, AddressEdge};
+use fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID;
 use std::collections::BTreeSet;
 
 fn is_cfg_split_opcode(opcode: PcodeOpcode) -> bool {
@@ -273,7 +274,7 @@ pub fn build_cfg_blocks_with_hints(
 }
 
 /// `CBranch` ops that leave their instruction for its fall-through while the
-/// rest of the instruction goes on to another control exit.
+/// rest of the instruction performs guarded work or takes another exit.
 ///
 /// x86's repeat prefix is the common case: `rep stosq` lowers to
 /// `if (rcx == 0) goto inst_next; rcx--; store; goto inst_start`. The
@@ -592,7 +593,7 @@ fn instruction_control_terminator<'a>(ops: &[&'a PcodeOp]) -> Option<&'a PcodeOp
         .find(|op| is_cfg_split_opcode(op.opcode))
 }
 
-fn cbranch_shares_instruction_with_control_exit(
+fn cbranch_guards_effect_or_exit(
     cbranch_op: &PcodeOp,
     ops_at: &[&PcodeOp],
     ops: &[PcodeOp],
@@ -602,12 +603,26 @@ fn cbranch_shares_instruction_with_control_exit(
     let Some(cbranch_idx) = ops_at.iter().position(|op| std::ptr::eq(*op, cbranch_op)) else {
         return false;
     };
+    let absolute_skip = cbranch_op
+        .inputs
+        .first()
+        .is_some_and(|target| !target.is_constant);
     ops_at[cbranch_idx + 1..].iter().any(|op| match op.opcode {
         PcodeOpcode::Return | PcodeOpcode::BranchInd => true,
         PcodeOpcode::Branch => {
             control_op_splits_instruction_cfg(op, ops, ops_at, op_seq_to_idx, instruction_lengths)
         }
-        _ => false,
+        // An instruction-address skip bypasses these effects. Keeping both
+        // paths in one block would make SSA treat the suffix as unconditional.
+        PcodeOpcode::Store | PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther => {
+            absolute_skip
+        }
+        _ => {
+            absolute_skip
+                && op.output.as_ref().is_some_and(|out| {
+                    !out.is_constant && out.space_id != RUST_SLEIGH_UNIQUE_SPACE_ID
+                })
+        }
     })
 }
 
@@ -620,7 +635,7 @@ fn cbranch_equal_target_is_cfg_split(
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
     fallthrough != cbranch_op.address
-        && cbranch_shares_instruction_with_control_exit(
+        && cbranch_guards_effect_or_exit(
             cbranch_op,
             ops_at,
             ops,
@@ -1018,6 +1033,61 @@ mod instruction_cfg_tests {
             .edges
             .iter()
             .any(|edge| edge.from == entry && edge.to == nop));
+    }
+
+    #[test]
+    fn instruction_cfg_models_both_paths_of_absolute_guarded_write() {
+        let entry = 0x1000;
+        let next = 0x1002;
+        let reg = Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x20,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let ops = vec![
+            PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::CBranch,
+                address: entry,
+                output: None,
+                inputs: vec![
+                    Varnode {
+                        space_id: 3,
+                        offset: next,
+                        ..reg.clone()
+                    },
+                    Varnode {
+                        offset: 0x24,
+                        size: 1,
+                        ..reg.clone()
+                    },
+                ],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                seq_num: 1,
+                opcode: PcodeOpcode::Copy,
+                address: entry,
+                output: Some(reg.clone()),
+                inputs: vec![Varnode::constant(0, 4)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                seq_num: 2,
+                opcode: PcodeOpcode::Return,
+                address: next,
+                output: None,
+                inputs: vec![reg],
+                asm_mnemonic: None,
+            },
+        ];
+        let blocks = build_cfg_blocks_from_ops(entry, ops, &BTreeSet::new());
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        assert_eq!(blocks[0].successors, [1, 2]);
+        assert_eq!(blocks[1].successors, [2]);
+        assert_eq!(blocks[2].start_address, next);
     }
 
     #[test]

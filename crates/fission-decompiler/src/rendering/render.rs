@@ -1125,6 +1125,15 @@ mod tests {
                 abi: None,
                 raw_machine: "aarch64".into(),
             }
+        } else if lang.starts_with("ARM:") {
+            ArchitectureDescriptor {
+                processor: "ARM".into(),
+                endian: "little".into(),
+                bitness: 32,
+                variant: "v8".into(),
+                abi: None,
+                raw_machine: "arm".into(),
+            }
         } else {
             ArchitectureDescriptor {
                 processor: "x86".into(),
@@ -1146,12 +1155,13 @@ mod tests {
             source: "test".to_string(),
         };
         let code_len = code.len() as u64;
+        let is_64bit = architecture.bitness == 64;
         LoadedBinaryBuilder::new(name.to_string(), DataBuffer::Heap(code))
             .format("ELF")
             .architecture(architecture)
             .image_base(0x1000)
             .entry_point(0x1000)
-            .is_64bit(true)
+            .is_64bit(is_64bit)
             .load_spec(load_spec)
             .add_section(SectionInfo {
                 name: ".text".to_string(),
@@ -1312,6 +1322,8 @@ mod tests {
             "expected `return 5;` for AArch64 snippet, got:\n{code}"
         );
     }
+
+    mod thumb_return_tests;
 
     #[test]
     fn render_nir_request_still_accepts_legacy_pcode_json_and_rejects_invalid_native_pcode() {
