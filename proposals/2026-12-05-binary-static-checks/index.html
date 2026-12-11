@@ -1,0 +1,2240 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/proposals/2026-12-05-binary-static-checks/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>RFC: binary static checks on top of leads (CWE checkers, SARIF, emulator observation) - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#rfc-binary-static-checks-on-top-of-leads-cwe-checkers-sarif-emulator-observation" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              RFC: binary static checks on top of leads (CWE checkers, SARIF, emulator observation)
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.1.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-problem" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Problem
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="1. Problem">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-this-is-not-and-why-275-was-not-planned" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What this is not (and why #275 was not planned)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="rfc-binary-static-checks-on-top-of-leads-cwe-checkers-sarif-emulator-observation">RFC: binary static checks on top of <code>leads</code> (CWE checkers, SARIF, emulator observation)<a class="headerlink" href="#rfc-binary-static-checks-on-top-of-leads-cwe-checkers-sarif-emulator-observation" title="Permanent link">&para;</a></h1>
+<ul>
+<li><strong>Status:</strong> proposed. No code in this PR.</li>
+<li><strong>Date:</strong> 2026-12-05</li>
+<li><strong>Surface:</strong> <code>fission_cli leads</code> (CLI JSON contract <code>fission.leads.v1</code>), plus a SARIF output mode.</li>
+<li><strong>Owner crates:</strong> analysis in <code>crates/fission-static/src/analysis/call_leads/</code>
+  (new <code>checks</code> submodule); rendering and SARIF serialization in
+  <code>crates/fission-cli/src/cli/oneshot/leads.rs</code>; dynamic observation in the
+  existing sandbox taint path, connected through the evidence store (ADR 0020).</li>
+<li><strong>Tracking:</strong> #1737 (open follow-ups of <code>leads</code>).</li>
+</ul>
+<p>Every number below is labelled <strong>MEASURED</strong> (with where it came from),
+<strong>REPORTED</strong> (measured by another session, not re-run here) or <strong>ESTIMATED</strong>.
+This RFC makes no precision or recall claim; producing the first ones is
+Phase 1.</p>
+<h2 id="1-problem">1. Problem<a class="headerlink" href="#1-problem" title="Permanent link">&para;</a></h2>
+<p>"SAST" usually means source analysis (CodeQL, Semgrep). Fission's users have a
+binary and no source: firmware, closed-source viewers, bug-bounty targets. The
+question they ask is the one <code>leads</code> was built for (#1737):</p>
+<blockquote>
+<p>Which call sites of dangerous routines can receive data that came from an
+input source, and where did each relevant argument come from?</p>
+</blockquote>
+<p><code>leads</code> answers it today as a <strong>lead list for manual review, never a
+vulnerability verdict</strong>. What it does not do:</p>
+<ol>
+<li><strong>Classify.</strong> Every sink site is reported the same way. A <code>strcpy</code> whose
+   source is a string literal shorter than the destination frame slot and a
+   <code>system</code> whose command is built from <code>recv</code> bytes sit in one list. On real
+   targets that list is long: the bug-bounty pilot reported 1,103 sink sites in
+   one router daemon before the discovery fix in #1776 (<strong>REPORTED</strong>, RAX50
+   <code>upnpd</code>; not re-measured here; PR #1776 reports 1,005 of them were
+   <code>outside_discovered_function</code>, so most were not analysed at all before
+   that fix). Once every site is analysed, the list is that long and
+   unclassified, and the user triages it by hand.</li>
+<li><strong>Speak a format other tools read.</strong> CI systems and code-scanning UIs read
+   SARIF 2.1.0. <code>leads</code> emits only its own JSON. SARIF appears in this repo
+   only as a word in <code>PROJECT.md</code> (<strong>MEASURED</strong>: <code>git grep -i sarif</code>).</li>
+<li><strong>Say whether anything was ever observed.</strong> A static lead is a
+   possibility. The emulator can show that input bytes actually reached the
+   checked argument in a run, but nothing connects the two.</li>
+<li><strong>Know its own error rate.</strong> There is no labelled corpus run, so nobody
+   can say how many leads are noise or how many known bugs are missed.</li>
+</ol>
+<h3 id="what-this-is-not-and-why-275-was-not-planned">What this is not (and why #275 was not planned)<a class="headerlink" href="#what-this-is-not-and-why-275-was-not-planned" title="Permanent link">&para;</a></h3>
+<h1 id="275-proposed-an-automatic-vulnerability-hunter-with-solver-synthesised">275 proposed an automatic "vulnerability hunter" with solver-synthesised<a class="headerlink" href="#275-proposed-an-automatic-vulnerability-hunter-with-solver-synthesised" title="Permanent link">&para;</a></h1>
+<p>exploit payloads and was closed NOT_PLANNED on 2026-11-08. This RFC keeps the
+parts that fit the project's rules and drops the rest:</p>
+<ul>
+<li>No verdicts. The strongest tier says "input reached this argument in this
+  emulator run", never "exploitable" or "vulnerable".</li>
+<li>No exploit or PoC synthesis.</li>
+<li>No claim before measurement (Phase 1 comes first).</li>
+</ul>
+<h2 id="2-goals-and-non-goals">2. Goals and non-goals<a class="headerlink" href="#2-goals-and-non-goals" title="Permanent link">&para;</a></h2>
+<p>Goals:</p>
+<ul>
+<li>Named, versioned <strong>checks</strong> over the facts <code>leads</code> already computes, each
+  mapped to a CWE, each with a written rule a reviewer can verify by hand.</li>
+<li><strong>SARIF 2.1.0</strong> output of leads and checks, deterministic and diffable.</li>
+<li>An <strong>observation tier</strong>: an emulator run that saw input-derived bytes in
+  the checked argument at the sink call site, recorded as evidence.</li>
+<li><strong>Measured</strong> per-check precision and recall on a labelled corpus, reported
+  with counts, before any check is described as useful.</li>
+</ul>
+<p>Non-goals:</p>
+<ul>
+<li><strong>No source analysis.</strong> CodeQL and Semgrep own that; a user with source
+  should use them.</li>
+<li><strong>No verdicts.</strong> No result says "vulnerable", "safe" or "exploitable".</li>
+<li><strong>No host execution.</strong> Only Fission's emulator runs target code. Corpus
+  binaries are compiled, never run on the host.</li>
+<li><strong>No new dependencies.</strong> SARIF is JSON; <code>serde</code>/<code>serde_json</code> are already in
+  the workspace.</li>
+<li><strong>No name or address branches in the analysis.</strong> Routine contracts stay
+  table data in <code>catalog.rs</code>, as they are now; the analysis looks names up
+  there and never branches on them (AGENTS.md core rule 2, Pass-Gate Lint).</li>
+<li><strong>No second taint engine.</strong> Static checks read <code>leads</code> facts; dynamic
+  observation reuses <code>sandbox --taint</code>.</li>
+</ul>
+<h2 id="3-what-exists-today">3. What exists today<a class="headerlink" href="#3-what-exists-today" title="Permanent link">&para;</a></h2>
+<p>All <strong>MEASURED</strong> from <code>origin/main</code> at the time of writing.</p>
+<table>
+<thead>
+<tr>
+<th>Piece</th>
+<th>Where</th>
+<th>What it gives a check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sink catalog</td>
+<td><code>call_leads/catalog.rs</code> <code>DEFAULT_SINKS</code></td>
+<td>20 entries: <code>system</code>, <code>popen</code>, six <code>exec*</code>, <code>strcpy</code>, <code>strcat</code>, <code>strncpy</code>, <code>memcpy</code>, <code>sprintf</code>, <code>vsprintf</code>, <code>snprintf</code>, <code>__strcpy_chk</code>, <code>__strcat_chk</code>, <code>__memcpy_chk</code>, <code>__sprintf_chk</code>, <code>__snprintf_chk</code>; each with checked slots and an optional <code>format_slot</code></td>
+</tr>
+<tr>
+<td>Source catalog</td>
+<td><code>catalog.rs</code> <code>DEFAULT_SOURCES</code></td>
+<td>8 entries: <code>recv</code>, <code>recvfrom</code>, <code>recvmsg</code>, <code>read</code>, <code>fread</code>, <code>fgets</code>, <code>gets</code> (out-buffer) and <code>getenv</code> (return)</td>
+</tr>
+<tr>
+<td>Propagators</td>
+<td><code>catalog.rs</code> <code>PROPAGATORS</code></td>
+<td>routines that copy data into a destination buffer (followed when a local buffer reaching a sink was filled by one)</td>
+</tr>
+<tr>
+<td>Argument origin</td>
+<td><code>call_leads/model.rs</code> <code>OriginKind</code></td>
+<td><code>StringLiteral{address,text}</code>, <code>Constant{value}</code>, <code>DataAddress</code>, <code>CodeAddress</code>, <code>FrameAddress{offset}</code>, <code>Parameter{index}</code>, <code>CallReturn{call_site,callee}</code>, <code>Global{address}</code>, <code>Memory{base}</code>, <code>Unknown{reason}</code></td>
+</tr>
+<tr>
+<td>Unknown reasons</td>
+<td><code>model.rs</code> <code>UnknownReason</code></td>
+<td>17 reasons, including <code>FormatNotLiteral</code>, <code>LoopCarried</code>, <code>LiftIncomplete</code>, <code>OutsideDiscoveredFunction</code>, <code>BudgetExhausted</code></td>
+</tr>
+<tr>
+<td>Call paths, coverage</td>
+<td><code>model.rs</code> <code>CallPath</code>, <code>LeadsCoverage</code></td>
+<td>which caller chain reaches a source, and how many sink sites were analysed</td>
+</tr>
+<tr>
+<td>Dynamic taint</td>
+<td><code>fission_cli sandbox --taint</code></td>
+<td>per-run taint labels in the emulator, with completeness fields (<code>control_tracking_complete</code>)</td>
+</tr>
+<tr>
+<td>Evidence store</td>
+<td><code>fission_cli evidence import/explain</code> (ADR 0020)</td>
+<td>runtime facts kept apart from static output, read only when asked</td>
+</tr>
+<tr>
+<td>Emulator fuzzing</td>
+<td><code>fission_cli fuzz</code> (feature <code>fuzz</code>)</td>
+<td>inputs that drive a function or program; crash records with fault address (from docs/CLI.md and the fuzz RFC, not re-run here)</td>
+</tr>
+</tbody>
+</table>
+<p>Known limits of <code>leads</code> (docs/CLI.md, "Source-to-Sink Leads") that every check
+inherits:</p>
+<ul>
+<li>No points-to analysis: a buffer writer is matched to a sink argument only by
+  an identical frame offset.</li>
+<li>Heap and global data flow are not followed.</li>
+<li>An internal callee's return value is not descended into (#1737 follow-up).</li>
+<li>Indirect calls count only when the xref index resolved them.</li>
+</ul>
+<p>Each check in §4 states which of these limits makes it miss bugs.</p>
+<h2 id="4-checks-v1">4. Checks (v1)<a class="headerlink" href="#4-checks-v1" title="Permanent link">&para;</a></h2>
+<p>A check is a pure function from one <code>SinkSite</code> (with its argument origins and
+call paths) to zero or one <strong>result</strong>. It adds no data flow of its own. Every
+result carries: <code>check</code> id, CWE id, the sink site, the argument slot(s) that
+matched, the origin chain that matched, and a <code>basis</code> string naming the rule
+clause that fired. A site whose deciding origin is <code>Unknown</code> produces a result
+with <code>status: "unknown"</code> and the reason, never silence.</p>
+<table>
+<thead>
+<tr>
+<th>Check id</th>
+<th>CWE</th>
+<th>Rule (fires when)</th>
+<th>Needs</th>
+<th>Misses because of</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>command-from-input</code></td>
+<td>CWE-78</td>
+<td>a command slot of <code>system</code>/<code>popen</code>/<code>exec*</code> has an origin chain ending at a source</td>
+<td>nothing new</td>
+<td>global/heap config strings; callee returns</td>
+</tr>
+<tr>
+<td><code>command-not-literal</code></td>
+<td>CWE-78</td>
+<td>a command slot's origin is anything but <code>StringLiteral</code> (no source required)</td>
+<td>nothing new</td>
+<td>(lower priority tier of the above)</td>
+</tr>
+<tr>
+<td><code>format-not-literal</code></td>
+<td>CWE-134</td>
+<td>a <code>format_slot</code> origin is not <code>StringLiteral</code></td>
+<td>catalog data: <code>printf</code>, <code>fprintf</code>, <code>vprintf</code>, <code>vfprintf</code>, <code>syslog</code>, <code>dprintf</code> and <code>_chk</code> forms as format sinks</td>
+<td>format strings in writable globals</td>
+</tr>
+<tr>
+<td><code>stack-copy-unbounded</code></td>
+<td>CWE-121</td>
+<td>destination origin is <code>FrameAddress</code>; source origin chain ends at a source or is not a literal; the routine has no length bound (<code>strcpy</code>, <code>strcat</code>, <code>sprintf</code>, <code>vsprintf</code>, <code>gets</code>)</td>
+<td>frame room (below)</td>
+<td>heap destinations (CWE-122) are out of scope</td>
+</tr>
+<tr>
+<td><code>stack-copy-length</code></td>
+<td>CWE-121</td>
+<td>destination is <code>FrameAddress</code>; length slot is a <code>Constant</code> larger than the frame room, or originates at a source</td>
+<td>frame room</td>
+<td>lengths computed by arithmetic (needs Phase 5)</td>
+</tr>
+<tr>
+<td><code>dangerous-routine</code></td>
+<td>CWE-242</td>
+<td>any call to <code>gets</code></td>
+<td>catalog data</td>
+<td>(none; informational)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Frame room.</strong> For a <code>FrameAddress{offset}</code> destination, the bytes between
+the destination and the saved return address are an upper bound on what can
+be written without leaving the frame. <strong>ESTIMATED design, not checked against
+code:</strong> the return-address location would come from the cspec (entry stack
+pointer on x86/x86-64, the link register spill slot elsewhere), so the rule is
+written once (ADR 0009). Whether <code>fission-cspec</code> already exposes that location
+is a Phase 3 prerequisite to check. Where the cspec cannot place it, the check
+reports <code>unknown</code> with the reason. A literal source whose
+length plus the terminator fits the room <strong>suppresses</strong> the result; that is
+the main noise filter and the first thing Phase 1 measures.</p>
+<p><strong>Not in v1</strong> (each needs analysis <code>leads</code> does not have):</p>
+<ul>
+<li>CWE-190 into an allocation size (arithmetic provenance on the length slot).</li>
+<li>CWE-252 unchecked return value (a def-use query on the return register, not
+  a source-to-sink question).</li>
+<li>CWE-416/415 use-after-free and double free (a heap model).</li>
+<li>CWE-122 heap overflow (allocation size facts).</li>
+</ul>
+<h2 id="5-result-tiers">5. Result tiers<a class="headerlink" href="#5-result-tiers" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Tier</th>
+<th>Meaning</th>
+<th>Produced by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lead</code></td>
+<td>a check's static rule fired</td>
+<td>Phase 3 checks</td>
+</tr>
+<tr>
+<td><code>unknown</code></td>
+<td>the deciding fact is <code>Unknown</code>; the reason is kept</td>
+<td>Phase 3 checks</td>
+</tr>
+<tr>
+<td><code>observed</code></td>
+<td>in one emulator run, bytes labelled as coming from the source were present in the checked argument (or the memory it points to) when the sink call instruction executed</td>
+<td>Phase 4, from the evidence store</td>
+</tr>
+</tbody>
+</table>
+<p><code>observed</code> is evidence of reachability in that run, with the run's inputs,
+budget and taint completeness attached. It is still not a verdict: a tainted
+command string can be sanitised by the callee's own policy, a tainted
+<code>strcpy</code> source can be shorter than the room. A run that hit an
+unimplemented operation or an HLE miss before the sink never produces
+<code>observed</code> (same rule as <code>fuzz</code>'s emulator stops).</p>
+<h2 id="6-output">6. Output<a class="headerlink" href="#6-output" title="Permanent link">&para;</a></h2>
+<h3 id="json">JSON<a class="headerlink" href="#json" title="Permanent link">&para;</a></h3>
+<p>Results are additive to <code>fission.leads.v1</code>: a new top-level <code>checks</code> array and
+a <code>check</code> summary in <code>coverage</code> (sites checked, results per check, unknowns per
+reason). Whether additive fields keep <code>v1</code> or bump to <code>v2</code> is D5.</p>
+<h3 id="sarif-210-proposed-leads-format-sarif">SARIF 2.1.0 (proposed <code>leads --format sarif</code>)<a class="headerlink" href="#sarif-210-proposed-leads-format-sarif" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>SARIF</th>
+<th>From</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tool.driver.rules[]</code></td>
+<td>one rule per check id, with <code>relationships</code> to the CWE taxonomy entry</td>
+</tr>
+<tr>
+<td><code>result.ruleId</code></td>
+<td>check id</td>
+</tr>
+<tr>
+<td><code>result.kind</code>, <code>result.level</code></td>
+<td>see "kind and level" below (D9)</td>
+</tr>
+<tr>
+<td><code>result.locations[0]</code></td>
+<td><code>physicalLocation.artifactLocation.uri</code> = the binary, <code>physicalLocation.address.absoluteAddress</code> = the call site (a non-negative integer in SARIF, not a hex string; the hex form goes in <code>address.fullyQualifiedName</code> or <code>properties</code>); plus a source <code>region</code> when DWARF line mapping exists for the call site</td>
+</tr>
+<tr>
+<td><code>result.codeFlows[0].threadFlows[0]</code></td>
+<td>the call path from the source call site through each caller to the sink call site</td>
+</tr>
+<tr>
+<td><code>result.partialFingerprints</code></td>
+<td>a Fission key: a hash of check id, sink name, slot, and the containing function's byte hash, so results survive a rebuild that moves addresses (D7)</td>
+</tr>
+<tr>
+<td><code>result.properties</code></td>
+<td>the origin chain, tier, and for <code>observed</code> the evidence record id</td>
+</tr>
+</tbody>
+</table>
+<p>Output is sorted by call site address, then check id, so two runs on one
+binary produce identical bytes.</p>
+<p><strong>kind and level.</strong> SARIF 2.1.0 §3.27.10 allows a <code>level</code> other than <code>none</code>
+only with <code>kind: "fail"</code>. <code>kind: "review"</code> ("requires review by a human user
+to decide if it represents a problem") is the honest value for a lead, but
+then <code>level</code> must be <code>none</code>. GitHub code scanning documents only <code>level</code>
+(<code>note</code>, <code>warning</code>, <code>error</code>) and does not list <code>kind</code>. So the two goals
+conflict:</p>
+<ul>
+<li><strong>A:</strong> <code>kind: "fail"</code> with <code>level: "warning"</code> (lead) / <code>"note"</code> (unknown),
+  and the message and <code>properties</code> saying "lead for review, not a verdict".
+  Rendered by GitHub; <code>fail</code> reads as a verdict to a SARIF-aware tool.</li>
+<li><strong>B:</strong> <code>kind: "review"</code>, <code>level: "none"</code>. Faithful to "never a verdict";
+  GitHub's display of such results is not documented.</li>
+</ul>
+<p>Recommendation: <strong>B</strong> by default, <strong>A</strong> behind an explicit
+<code>--sarif-profile github</code> (D9). Either way, a Phase 2 unit test checks the required
+properties and the §3.27.10 kind/level rule; validation against the OASIS JSON
+schema is a manual step with an external validator, not a new dependency.</p>
+<p><strong>GitHub code scanning needs a source location.</strong> Its SARIF documentation marks
+<code>physicalLocation.artifactLocation.uri</code> and <code>region.startLine</code> as required and
+says code scanning uses only the <code>primaryLocationLineHash</code> partial fingerprint.
+A binary-only result (uri = the binary, no line) is therefore expected to be
+rejected or not displayed, and the Fission fingerprint key is ignored there.
+For GitHub, a DWARF-mapped <code>region</code> is a <strong>requirement</strong>, not an extra: only
+call sites with a line mapping can be uploaded there. Results without one stay
+in the SARIF file for other consumers. D4 only confirms this documented
+behaviour with one upload.</p>
+<h2 id="7-emulator-observation-phase-4">7. Emulator observation (Phase 4)<a class="headerlink" href="#7-emulator-observation-phase-4" title="Permanent link">&para;</a></h2>
+<p>For a lead whose call path starts at a program entry that reads stdin or a
+file the sandbox can supply:</p>
+<ol>
+<li><code>sandbox --taint</code> runs the program with mocked input and stops at the sink
+   call site's address.</li>
+<li>At that instruction it reads the checked argument slot (cspec argument
+   register or stack slot) and, for pointer arguments, the bytes it points to
+   up to the routine's contract (NUL for strings, the length slot for
+   <code>memcpy</code>), and records which carry source labels.</li>
+<li>The record goes into the evidence store with the run's input digest,
+   budget and <code>control_tracking_complete</code>; a proposed <code>leads --evidence STORE</code> option reads it
+   back and upgrades matching results to <code>observed</code>.</li>
+</ol>
+<p>Network daemons and functions reachable only from callbacks are the common
+case on firmware; most leads there will have no harness. The report counts
+leads with no harness rather than hiding them. <code>fuzz</code> can later drive a
+function-level harness (<code>--name</code>) toward a sink, but that is not in v1.</p>
+<h2 id="8-measurement-plan-phase-1-before-any-check-ships">8. Measurement plan (Phase 1, before any check ships)<a class="headerlink" href="#8-measurement-plan-phase-1-before-any-check-ships" title="Permanent link">&para;</a></h2>
+<h3 id="corpus">Corpus<a class="headerlink" href="#corpus" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Juliet C/C++ (NIST SARD).</strong> Each test case has a <code>bad</code> function with the
+  flaw and <code>good*</code> variants without it, across flow variants. Use the
+  Linux-buildable subset of the CWE-78, CWE-134, CWE-121 and CWE-242 test
+  cases whose input variants match the default sources (<code>fgets</code>, <code>recv</code>/socket,
+  environment, file). Compile on a Linux runner or the Azure VM with gcc and
+  clang at -O0 and -O2, with and without debug info. Binaries are compiled,
+  never executed on the host.</li>
+<li><strong>Real binaries with known CVEs</strong> in the covered CWEs, chosen by the owner
+  (D3), only where redistribution is allowed or the binary stays local.</li>
+</ul>
+<p>Juliet's structure and licence and cwe_checker's design are taken from their
+public documentation and were not re-checked for this RFC; Phase 1 confirms
+them before the first run.</p>
+<h3 id="labels-and-metrics">Labels and metrics<a class="headerlink" href="#labels-and-metrics" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Juliet: a result in a <code>bad</code> function at the flaw's sink = true positive; a
+  result in a <code>good*</code> function = false positive; a <code>bad</code> function with no
+  result = false negative; <code>unknown</code> is counted separately and never folded
+  into either.</li>
+<li>Real binaries: precision from manual triage of a uniformly random sample
+  of results (sample size stated with the result), recall against the known
+  CVE call sites counted by instruction address.</li>
+<li>Report per check, per compiler, per optimisation level: TP, FP, FN, unknown,
+  with counts, not only ratios.</li>
+</ul>
+<h3 id="baselines">Baselines<a class="headerlink" href="#baselines" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong><code>leads</code> as it is today</strong> (no checks): how many sink sites per <code>bad</code> and
+  <code>good</code> function. This is the number the checks must beat on noise.</li>
+<li><strong>cwe_checker</strong> (Ghidra P-code based binary checker) on the same compiled
+  set, if the owner approves installing it (D2). Fission does not link or call
+  it; it is a separate measurement run.</li>
+</ul>
+<h3 id="overfit-firewall">Overfit firewall<a class="headerlink" href="#overfit-firewall" title="Permanent link">&para;</a></h3>
+<p>Juliet is regular and easy to fit. Split test cases by flow variant number
+into a tuning half and a held-out half before the first run; any rule change
+is justified on the tuning half and reported on both. A check that only wins
+on the tuning half is not shipped. The same rules as the patch-validation
+pool apply: go/stop evidence, never a target (ADR 0007).</p>
+<h2 id="9-phasing">9. Phasing<a class="headerlink" href="#9-phasing" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Content</th>
+<th>Done when</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0</td>
+<td>This RFC</td>
+<td>owner decisions on §10</td>
+</tr>
+<tr>
+<td>1</td>
+<td>Juliet build scripts, a scorer script, the <code>leads</code>-only baseline table</td>
+<td>baseline table committed under <code>docs/validation/</code> with the commands</td>
+</tr>
+<tr>
+<td>2</td>
+<td>SARIF output of existing leads (no new analysis)</td>
+<td>deterministic SARIF on the test binaries; required properties and kind/level unit-tested</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>checks</code> submodule, catalog additions, JSON + SARIF results</td>
+<td>per-check TP/FP/FN/unknown on both Juliet halves, compared with Phase 1</td>
+</tr>
+<tr>
+<td>4</td>
+<td>Sandbox observation + evidence round trip</td>
+<td><code>observed</code> results on the Juliet subset that has stdin/file harnesses, with counts of leads lacking a harness</td>
+</tr>
+<tr>
+<td>5</td>
+<td>Later checks (CWE-190, CWE-252) and <code>leads</code> limits (callee-return descent, global flow)</td>
+<td>separate RFCs or issues, each with its own measurement</td>
+</tr>
+</tbody>
+</table>
+<p>Each phase is its own PR. Phases 1 and 2 are independent and can run in
+parallel; Phase 3 needs Phase 1's baseline.</p>
+<h2 id="10-decisions-for-the-owner">10. Decisions for the owner<a class="headerlink" href="#10-decisions-for-the-owner" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Question</th>
+<th>Recommendation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>D1</td>
+<td>Extend <code>leads</code> (<code>--check</code>, <code>--format sarif</code>) or add a separate <code>scan</code> command?</td>
+<td>Extend <code>leads</code>. One analysis, one contract, no parallel owner.</td>
+</tr>
+<tr>
+<td>D2</td>
+<td>Install cwe_checker for a baseline run (download and its licence terms)?</td>
+<td>Yes, in a container on the Azure VM, measurement only.</td>
+</tr>
+<tr>
+<td>D3</td>
+<td>Which real CVE binaries, and may they leave the machine?</td>
+<td>Owner picks; default local-only.</td>
+</tr>
+<tr>
+<td>D4</td>
+<td>Upload a SARIF file to a test GitHub repository to confirm the documented handling (binary-only results dropped, DWARF-mapped results shown, <code>kind: review</code> display)?</td>
+<td>Yes, a private scratch repository, after Phase 2.</td>
+</tr>
+<tr>
+<td>D5</td>
+<td>Additive fields in <code>fission.leads.v1</code>, or bump to <code>v2</code>?</td>
+<td>Keep <code>v1</code>: fields are additive and old readers ignore them.</td>
+</tr>
+<tr>
+<td>D6</td>
+<td>Download the Juliet suite (public domain, NIST SARD) to the VM?</td>
+<td>Yes; the archive stays off the repository, only build scripts are committed.</td>
+</tr>
+<tr>
+<td>D7</td>
+<td>Fission fingerprint identity: function byte hash or function name + offset? (GitHub ignores it and uses <code>primaryLocationLineHash</code>.)</td>
+<td>Byte hash: stable across rebuilds that move code, and needs no symbols.</td>
+</tr>
+<tr>
+<td>D9</td>
+<td>SARIF <code>kind</code>/<code>level</code>: <code>review</code>+<code>none</code> (faithful) or <code>fail</code>+<code>warning</code> (GitHub-rendered)?</td>
+<td><code>review</code>+<code>none</code> by default; <code>fail</code>+<code>warning</code> only under <code>--sarif-profile github</code>.</td>
+</tr>
+<tr>
+<td>D8</td>
+<td>Product wording: call it "SAST" in docs and the site?</td>
+<td>Not before Phase 3 numbers exist; until then "binary source-to-sink checks".</td>
+</tr>
+</tbody>
+</table>
+<h2 id="11-risks">11. Risks<a class="headerlink" href="#11-risks" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Noise.</strong> The frame-room suppression is the only filter in v1. If Phase 1
+  shows <code>good*</code> functions producing as many results as <code>bad</code> ones, the checks
+  are not worth shipping and the RFC stops at Phase 2 (SARIF of raw leads).</li>
+<li><strong>Juliet is not real code.</strong> Its flows are short and its sources are libc
+  calls. A good Juliet score says little about firmware with vendor getters
+  (<code>nvram_get</code>, <code>websGetVar</code>), which is why real binaries are a separate row
+  and the vendor-getter presets stay a #1737 follow-up.</li>
+<li><strong>Optimised code.</strong> At -O2, inlined <code>strcpy</code> becomes <code>memcpy</code> or a store
+  sequence with no call. Those sites are invisible to a call-site analysis;
+  Phase 1 reports how many <code>bad</code> functions lose their sink call at -O2.</li>
+<li><strong>Scope creep toward verdicts.</strong> Wording in docs, SARIF messages and the
+  site must say "lead for review", never "vulnerable"; the GitHub profile's
+  <code>kind: fail</code> is a rendering requirement, and its message says so (D9).</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
