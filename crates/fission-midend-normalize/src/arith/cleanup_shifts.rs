@@ -54,38 +54,72 @@ fn simplify_redundant_full_mask_and(
     Some(operand.clone())
 }
 
+/// The operand of a cast that only changes signedness at the same width.
+fn same_width_sign_cast_operand(expr: &PreHirExpr) -> Option<&PreHirExpr> {
+    let PreHirExpr::Cast {
+        ty: NirType::Int { bits, signed },
+        expr: inner,
+    } = expr
+    else {
+        return None;
+    };
+    match expr_type(inner) {
+        NirType::Int {
+            bits: inner_bits,
+            signed: inner_signed,
+        } if inner_bits == *bits && inner_signed != *signed => Some(inner.as_ref()),
+        _ => None,
+    }
+}
+
 pub fn cleanup_arithmetic_wrappers(expr: &PreHirExpr) -> Option<PreHirExpr> {
     match expr {
+        // A test against zero reads the same bits at either signedness, so
+        // the cast an identity fold keeps for an ordered compare is noise
+        // here: `(int)x == 0` is `x == 0`.
+        PreHirExpr::Binary {
+            op: op @ (PreHirBinaryOp::Eq | PreHirBinaryOp::Ne),
+            lhs,
+            rhs,
+            ty,
+        } if is_zero_const(rhs.as_ref()) && same_width_sign_cast_operand(lhs).is_some() => {
+            Some(PreHirExpr::Binary {
+                op: *op,
+                lhs: Box::new(same_width_sign_cast_operand(lhs)?.clone()),
+                rhs: rhs.clone(),
+                ty: ty.clone(),
+            })
+        }
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(rhs.as_ref()) => Some((**lhs).clone()),
+            ty,
+        } if is_zero_const(rhs.as_ref()) => Some(identity_operand(lhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(lhs.as_ref()) => Some((**rhs).clone()),
+            ty,
+        } if is_zero_const(lhs.as_ref()) => Some(identity_operand(rhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Sub,
             lhs,
             rhs,
-            ..
-        } if is_zero_const(rhs.as_ref()) => Some((**lhs).clone()),
+            ty,
+        } if is_zero_const(rhs.as_ref()) => Some(identity_operand(lhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Mul,
             lhs,
             rhs,
-            ..
-        } if is_one_const(rhs.as_ref()) => Some((**lhs).clone()),
+            ty,
+        } if is_one_const(rhs.as_ref()) => Some(identity_operand(lhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Mul,
             lhs,
             rhs,
-            ..
-        } if is_one_const(lhs.as_ref()) => Some((**rhs).clone()),
+            ty,
+        } if is_one_const(lhs.as_ref()) => Some(identity_operand(rhs, ty)),
         PreHirExpr::Binary {
             op: PreHirBinaryOp::Div,
             lhs,
@@ -608,5 +642,79 @@ mod tests {
                 expr: Box::new(PreHirExpr::Var("r9b".to_string())),
             })
         );
+    }
+
+    /// #2064: the identity cleanup that drops `- 0` keeps the result's
+    /// signedness, so a signed compare over `(uint)n - 0` stays signed.
+    #[test]
+    fn identity_cleanup_keeps_the_result_signedness_of_its_operand() {
+        let unsigned_view = PreHirExpr::Cast {
+            ty: u32_ty(),
+            expr: Box::new(PreHirExpr::Var("n".to_string())),
+        };
+        let sub_zero = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub,
+            lhs: Box::new(unsigned_view.clone()),
+            rhs: Box::new(PreHirExpr::Const(0, i32_ty())),
+            ty: i32_ty(),
+        };
+        assert_eq!(
+            cleanup_arithmetic_wrappers(&sub_zero),
+            Some(PreHirExpr::Cast {
+                ty: i32_ty(),
+                expr: Box::new(unsigned_view.clone()),
+            })
+        );
+
+        let mul_one = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Mul,
+            lhs: Box::new(unsigned_view.clone()),
+            rhs: Box::new(PreHirExpr::Const(1, u32_ty())),
+            ty: u32_ty(),
+        };
+        assert_eq!(cleanup_arithmetic_wrappers(&mul_one), Some(unsigned_view));
+    }
+
+    /// A zero test reads the same bits at either signedness, so the cast
+    /// that the identity cleanup keeps goes again there.
+    #[test]
+    fn zero_test_drops_a_same_width_signedness_cast() {
+        let unsigned_view = PreHirExpr::Cast {
+            ty: u32_ty(),
+            expr: Box::new(PreHirExpr::Var("n".to_string())),
+        };
+        let eq_zero = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: i32_ty(),
+                expr: Box::new(unsigned_view.clone()),
+            }),
+            rhs: Box::new(PreHirExpr::Const(0, i32_ty())),
+            ty: NirType::Bool,
+        };
+        assert_eq!(
+            cleanup_arithmetic_wrappers(&eq_zero),
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Eq,
+                lhs: Box::new(unsigned_view.clone()),
+                rhs: Box::new(PreHirExpr::Const(0, i32_ty())),
+                ty: NirType::Bool,
+            })
+        );
+
+        // A narrowing cast changes which bits are tested and stays.
+        let narrowing = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Ne,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: i32_ty(),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: u64_ty(),
+                    expr: Box::new(PreHirExpr::Var("n".to_string())),
+                }),
+            }),
+            rhs: Box::new(PreHirExpr::Const(0, i32_ty())),
+            ty: NirType::Bool,
+        };
+        assert!(cleanup_arithmetic_wrappers(&narrowing).is_none());
     }
 }
