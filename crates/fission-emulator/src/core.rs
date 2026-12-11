@@ -214,6 +214,12 @@ pub struct Emulator {
     /// When set, the run loop executes exactly one guest instruction (or one
     /// HLE dispatch) and returns. See [`Self::step_instruction`].
     single_step: bool,
+    /// Whether the interpreter runs a cached block's compact ops as
+    /// threaded runs of pre-resolved closures (`interp::Threaded`) rather
+    /// than op by op. On by default; off only to compare the two. Not an
+    /// API: public only so the integration tests can turn it off.
+    #[doc(hidden)]
+    pub thread_blocks: bool,
 
     /// The guest's exit code, once it has asked to terminate.
     pub exit_code: Option<u32>,
@@ -635,6 +641,7 @@ impl Emulator {
             solver: fission_solver::Solver::new(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
+            thread_blocks: true,
             exit_code: None,
             scratch: None,
             watchpoints: Vec::new(),
