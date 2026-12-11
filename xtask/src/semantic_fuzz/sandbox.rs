@@ -144,7 +144,11 @@ impl Sandbox {
     /// killed by signal N as exit status 128 + N; that is turned back into
     /// the signal (a program that calls `exit(139)` reads as signal 11).
     pub fn execute(&self, program: &Path, scratch: &Path) -> Output {
-        let args = self.arguments(program, &[]);
+        self.run(program, &[], scratch)
+    }
+
+    fn run(&self, program: &Path, inner: &[&str], scratch: &Path) -> Output {
+        let args = self.arguments(program, inner);
         let mut output = process::run(
             &self.bwrap,
             &args,
@@ -152,7 +156,9 @@ impl Sandbox {
             self.limits.wall,
             self.limits.output_cap,
         );
-        if let Status::Exit(code @ 129..=159) = output.status {
+        if let Some(reason) = launcher_failure(&output) {
+            output.status = Status::SpawnFailed(reason);
+        } else if let Status::Exit(code @ 129..=159) = output.status {
             output.status = Status::Signal(code - 128);
         }
         output
@@ -200,6 +206,20 @@ impl Sandbox {
     }
 }
 
+/// bubblewrap and prlimit report their own failures (a namespace or tmpfs
+/// that cannot be set up, a program that cannot be executed) on stderr as
+/// `bwrap: ...` or `prlimit: ...` with a nonzero exit. The program never ran,
+/// so that is an infrastructure failure, not the program's behavior.
+/// Generated programs write nothing to stderr.
+fn launcher_failure(output: &Output) -> Option<String> {
+    if output.status.success() {
+        return None;
+    }
+    let text = output.stderr_text();
+    let line = text.lines().find(|line| !line.trim().is_empty())?.trim();
+    (line.starts_with("bwrap:") || line.starts_with("prlimit:")).then(|| format!("sandbox: {line}"))
+}
+
 /// Interface names from `/proc/net/dev` (two header lines, then `name: ...`).
 fn network_interfaces(proc_net_dev: &str) -> Vec<String> {
     proc_net_dev
@@ -224,6 +244,41 @@ mod tests {
                     lo:       0       0    0    0    0     0          0         0        0\n  \
                     eth0: 1234 5 0 0 0 0 0 0 99\n";
         assert_eq!(network_interfaces(text), vec!["lo", "eth0"]);
+    }
+
+    fn output(status: Status, stderr: &str) -> Output {
+        Output {
+            status,
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+            truncated: false,
+            elapsed: Duration::ZERO,
+        }
+    }
+
+    #[test]
+    fn a_launcher_failure_is_not_the_program_s_behavior() {
+        let failed = output(
+            Status::Exit(1),
+            "bwrap: Creating new namespace failed: No space left on device\n",
+        );
+        assert_eq!(
+            launcher_failure(&failed).as_deref(),
+            Some("sandbox: bwrap: Creating new namespace failed: No space left on device")
+        );
+        let exec = output(
+            Status::Exit(126),
+            "prlimit: failed to execute /case/prog: Permission denied\n",
+        );
+        assert!(launcher_failure(&exec).is_some());
+        // The program's own nonzero exit, with or without stderr, is behavior.
+        assert_eq!(launcher_failure(&output(Status::Exit(1), "")), None);
+        assert_eq!(launcher_failure(&output(Status::Exit(127), "oops\n")), None);
+        assert_eq!(launcher_failure(&output(Status::Signal(11), "")), None);
+        assert_eq!(
+            launcher_failure(&output(Status::Exit(0), "bwrap: warning\n")),
+            None
+        );
     }
 
     #[test]
@@ -256,5 +311,74 @@ mod tests {
     #[ignore = "needs bubblewrap and unprivileged user namespaces"]
     fn the_sandbox_has_no_network_and_its_own_pid_namespace() {
         Sandbox::new(Limits::default()).expect("sandbox probe");
+    }
+
+    /// The claims the probe does not check: nothing of the host but `/usr`
+    /// is visible and nothing of it is writable, the resource limits bite,
+    /// and the wall-clock kill takes every process inside with it.
+    #[test]
+    #[ignore = "needs bubblewrap and unprivileged user namespaces"]
+    fn the_sandbox_hides_the_host_enforces_its_limits_and_leaves_nothing_running() {
+        let sandbox = Sandbox::new(Limits {
+            wall: Duration::from_secs(2),
+            cpu_seconds: 30,
+            address_space_mb: 64,
+            file_size_mb: 1,
+            tmpfs_mb: 16,
+            output_cap: 1 << 16,
+        })
+        .expect("sandbox probe");
+        let sh = |script: &str| {
+            sandbox.run(
+                Path::new("/usr/bin/sh"),
+                &["/usr/bin/sh", "-c", script],
+                Path::new("/"),
+            )
+        };
+
+        // The host: no /etc, no home, no checkout; /usr and the program are
+        // read-only.
+        let checkout = env!("CARGO_MANIFEST_DIR");
+        let out = sh(&format!(
+            "for p in /etc/hostname /home /root '{checkout}'; do test -e \"$p\" && echo \"seen $p\"; done; \
+             for p in /usr/x /case/prog; do (echo x >> \"$p\") 2>/dev/null && echo \"wrote $p\"; done; \
+             echo done"
+        ));
+        assert_eq!(out.status, Status::Exit(0), "{}", out.stderr_text());
+        assert_eq!(out.stdout_text(), "done\n");
+
+        // File size: a write past the limit is killed by SIGXFSZ (25).
+        let out = sh("head -c 2000000 /dev/zero > /tmp/f; echo $?");
+        assert_eq!(out.stdout_text(), "153\n");
+
+        // Address space: 100 MB does not fit in 64.
+        let out = sh("x=$(head -c 100000000 /dev/zero | tr '\\0' a); echo ${#x}");
+        assert!(
+            !out.stdout_text().contains("100000000"),
+            "{:?} {}",
+            out.status,
+            out.stdout_text()
+        );
+
+        // Wall clock: a busy loop with a long-lived sibling is killed, the
+        // pipes close, and no process of it is left on the host.
+        let marker = "987654321";
+        let start = std::time::Instant::now();
+        let out = sh(&format!("/usr/bin/sleep {marker} & while :; do :; done"));
+        assert_eq!(out.status, Status::TimedOut);
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "{:?}",
+            start.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        let survivors: Vec<String> = std::fs::read_dir("/proc")
+            .expect("/proc")
+            .flatten()
+            .filter_map(|entry| std::fs::read(entry.path().join("cmdline")).ok())
+            .map(|cmdline| String::from_utf8_lossy(&cmdline).replace('\0', " "))
+            .filter(|cmdline| cmdline.contains(marker))
+            .collect();
+        assert!(survivors.is_empty(), "left running: {survivors:?}");
     }
 }

@@ -4,7 +4,8 @@
 the binary it came from. It generates a C program with Csmith, compiles and
 runs it, decompiles its functions, recompiles the decompiled C in their place,
 runs that, and compares the two programs' exit status and output. Every
-program runs inside a sandbox. The design and its limits are in
+generated or reconstructed program runs inside a sandbox; the trusted tools
+(Csmith, the compilers, binutils, `fission_cli`) run on the host. The design and its limits are in
 [ADR 0026](adr/0026-csmith-semantic-fuzzing-is-an-external-harness.md).
 
 It complements `fission_cli verify`, which checks the HIR against Fission's
@@ -44,9 +45,13 @@ cargo xtask semantic-fuzz self-test --cases 40 --mutants 3   # does the harness 
 seeds come from the master `--seed`, so the same command makes the same cases.
 `--jobs N` runs cases in parallel (default: the CPU count, at most 8).
 
-A case id is its whole recipe:
+A case id is the recipe of its program:
 `<profile>-<seed>-<compiler>-<opt>-<arch>-<stripped|unstripped>`. Given the
-same tool versions, `reproduce --case ID` rebuilds it from nothing.
+same tool versions, the same `fission_cli` build and the same verdict options
+(`--recompile-opt`, `--timeout-s`, `--mem-mb`), `reproduce --case ID` rebuilds
+it from nothing. Each case record keeps those options under `options`, its
+`reproduce` command carries any that are not the defaults, and `reproduce`
+says when it ran with different ones.
 
 ## What a case does
 
@@ -77,24 +82,36 @@ same tool versions, `reproduce --case ID` rebuilds it from nothing.
 | `Equivalent` | same exit status and output | success |
 | `SemanticMismatch` | different output or exit status | behavioral defect |
 | `ReconstructedExecutionFailure` | the reconstruction crashed | behavioral defect |
-| `Timeout` | the reconstruction did not finish where the original did | behavioral defect |
+| `Timeout` | the reconstruction did not finish where the original did, on two runs | behavioral defect |
 | `RecompilationFailure` | the printed C does not compile or link | capability gap |
 | `DecompilationFailure` | `fission_cli` failed or did not print a function | capability gap |
 | `OriginalExecutionFailure` | the original crashed | excluded |
 | `InvalidTestCase` | the original does not compile, finish, or repeat | excluded |
 | `Unsupported` | not testable here (stripped, another architecture) | excluded |
-| `InfrastructureFailure` | the harness or a tool failed | excluded, exit 1 |
+| `InfrastructureFailure` | the harness, a tool or the sandbox failed | excluded, exit 1 |
 
 Rates are printed with their numerator and denominator ("valid" cases exclude
 the last four rows; "executed" cases are the first four). Equivalence on the
-sampled inputs is evidence, not a proof.
+sampled inputs is evidence, not a proof, and weak evidence: quote the
+equivalence rates together with the share of valid cases that recompiled and
+the self-test's mutation detection rate (below), which shows which kinds of
+fault a run can see at all.
+
+A reconstruction that times out or that the sandbox fails to start is run
+once more before its verdict is kept: load from parallel workers, or a
+sandbox that could not be set up (`bwrap: ...` or `prlimit: ...` on stderr),
+is not the program's behavior. A sandbox failure is an
+`InfrastructureFailure`, never a defect, and is neither a culprit in
+localization nor a detected mutant in the self-test.
 
 ## Output
 
 Under `target/semantic-fuzz/` (or `--out`):
 
 - `runs/<name>/run.json`: the command, limits, reconstruction contract and
-  provenance (Fission commit and binary hash, tool versions, host).
+  provenance (tool versions, host, the binary hash of `fission_cli` and the
+  commit of the checkout; with `--fission` pointing elsewhere, only the hash
+  identifies the binary under test).
 - `runs/<name>/results.tsv`: one line per case, written as cases finish.
 - `runs/<name>/records/<id>.json`: every case's full record.
 - `runs/<name>/summary.json`, `summary.txt`: the metrics.
@@ -107,13 +124,17 @@ Under `target/semantic-fuzz/` (or `--out`):
 
 ## Sandbox
 
-Every program runs under bubblewrap: all namespaces unshared (no network but
+Every generated and reconstructed program runs under bubblewrap: all namespaces unshared (no network but
 `lo`, its own PID namespace), only `/usr` mounted (read-only), a 16 MiB tmpfs
 at `/tmp`, an empty environment, and `prlimit` limits (address space
 `--mem-mb`, CPU, 16 MiB files, 64 descriptors, no core files). A wall-clock
 limit (`--timeout-s`) kills the whole process group; stdout is capped at
 1 MiB. Before the first case a probe must see only `lo` and a low PID, or the
-run stops.
+run stops. An ignored test (`cargo test -p xtask -- --include-ignored`) checks
+the rest on a real sandbox: no `/etc`, home or checkout, nothing of the host
+writable, the file-size and address-space limits hit, and nothing left running
+after a wall-clock kill. The compilers and binutils are not sandboxed; their
+input is Csmith's output and the decompiled C.
 
 ## Minimizing
 
@@ -121,7 +142,8 @@ run stops.
 (`semantic-fuzz interesting`) keeps a candidate only when it still compiles,
 runs cleanly under gcc's UBSan, prints the same
 under gcc and clang at -O0, and still gives the same verdict at the same stage.
-The result is `cases/<id>/minimized.c`.
+The result is `minimized.c` in the case's directory: `cases/<id>/`, or
+`repro/<id>/` for a case that only `reproduce` rebuilt.
 
 ## Self-test
 

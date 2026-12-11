@@ -198,8 +198,12 @@ impl Options {
         };
 
         let common = Common {
-            out: take("--out")
-                .map_or_else(|| repo_root().join("target/semantic-fuzz"), PathBuf::from),
+            // Absolute: the compilers, the linker and bubblewrap each run in
+            // a directory of their own.
+            out: match take("--out") {
+                Some(v) => std::path::absolute(&v).map_err(|e| format!("--out {v}: {e}"))?,
+                None => repo_root().join("target/semantic-fuzz"),
+            },
             fission: take("--fission").map(PathBuf::from),
             timeout: Duration::from_secs(number(take("--timeout-s"), "--timeout-s", 10)?),
             mem_mb: number(take("--mem-mb"), "--mem-mb", 512)?,
@@ -445,6 +449,42 @@ pub fn reproduce_command(id: &str) -> String {
     format!("cargo xtask semantic-fuzz reproduce --case {id}")
 }
 
+/// The options besides the case id that can change a verdict, as flags.
+/// The `fission_cli` build is the other input (`provenance` records it).
+fn verdict_options(common: &Common) -> String {
+    format!(
+        "--recompile-opt {} --timeout-s {} --mem-mb {}",
+        common.recompile_opt.name(),
+        common.timeout.as_secs(),
+        common.mem_mb
+    )
+}
+
+const DEFAULT_VERDICT_OPTIONS: &str = "--recompile-opt O0 --timeout-s 10 --mem-mb 512";
+
+/// The reproduce command for a case run under `common`: the id, plus the
+/// verdict options when they are not the defaults.
+fn reproduce_command_for(id: &str, common: &Common) -> String {
+    let options = verdict_options(common);
+    if options == DEFAULT_VERDICT_OPTIONS {
+        reproduce_command(id)
+    } else {
+        format!("{} {options}", reproduce_command(id))
+    }
+}
+
+/// Where a case's files are: the run's `cases/<id>`, or the `repro/<id>`
+/// that `reproduce` wrote when the run did not keep the case.
+fn case_dir(common: &Common, id: &str) -> PathBuf {
+    let kept = common.out.join("cases").join(id);
+    let reproduced = common.out.join("repro").join(id);
+    if !kept.join("orig.c").is_file() && reproduced.join("case.json").is_file() {
+        reproduced
+    } else {
+        kept
+    }
+}
+
 /// Runs specs on `jobs` worker threads; `each` sees every result on the
 /// calling thread, in completion order.
 fn run_all(
@@ -563,7 +603,8 @@ fn campaign(common: &Common, options: &RunOptions) -> Result<ExitCode, String> {
         let dir = cases_dir.join(&id);
         let record = result
             .to_json(&reconstruction)
-            .field("reproduce", reproduce_command(&id));
+            .field("options", verdict_options(common))
+            .field("reproduce", reproduce_command_for(&id, common));
         let _ = write(&dir.join("case.json"), &record.render());
         let _ = write(
             &run_dir.join("records").join(format!("{id}.json")),
@@ -646,7 +687,7 @@ fn reproduce(common: &Common, spec: CaseSpec, minimized: bool) -> Result<ExitCod
     let recorded_dir = common.out.join("cases").join(&id);
     let recorded = fs::read_to_string(recorded_dir.join("case.json")).ok();
     let source = if minimized {
-        let path = recorded_dir.join("minimized.c");
+        let path = case_dir(common, &id).join("minimized.c");
         if !path.is_file() {
             return Err(format!(
                 "no {} (run `minimize --case {id}` first)",
@@ -665,7 +706,8 @@ fn reproduce(common: &Common, spec: CaseSpec, minimized: bool) -> Result<ExitCod
     let result = pipeline::run_case(&settings, spec, &dir, &source);
     let record = result
         .to_json(&settings_json(&settings))
-        .field("reproduce", reproduce_command(&id))
+        .field("options", verdict_options(common))
+        .field("reproduce", reproduce_command_for(&id, common))
         .field("provenance", provenance.to_json());
     write(&dir.join("case.json"), &record.render())?;
     println!("{id}: {}", result.verdict);
@@ -681,6 +723,14 @@ fn reproduce(common: &Common, spec: CaseSpec, minimized: bool) -> Result<ExitCod
     println!("  files: {}", dir.display());
     if let Some(text) = recorded {
         let before = json::string_field(&text, "verdict").unwrap_or_default();
+        let recorded_options = json::string_field(&text, "options")
+            .unwrap_or_else(|| DEFAULT_VERDICT_OPTIONS.to_string());
+        if recorded_options != verdict_options(common) {
+            println!(
+                "  recorded with {recorded_options}, reproduced with {}: pass the recorded options",
+                verdict_options(common)
+            );
+        }
         if !minimized && before != result.verdict.name() {
             println!("  recorded verdict was {before}: the case does not reproduce");
             return Ok(ExitCode::from(1));
@@ -779,7 +829,7 @@ fn minimize(
         .clone()
         .ok_or("C-Reduce is not installed (`creduce`)")?;
     let id = spec.id();
-    let case_dir = common.out.join("cases").join(&id);
+    let case_dir = case_dir(common, &id);
     let record = fs::read_to_string(case_dir.join("case.json")).map_err(|_| {
         format!(
             "no recorded case {id} under {} (run or reproduce it first)",
@@ -876,7 +926,10 @@ fn minimize(
         after,
         minimized.display()
     );
-    println!("reproduce: {} --minimized", reproduce_command(&id));
+    println!(
+        "reproduce: {} --minimized",
+        reproduce_command_for(&id, common)
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1046,6 +1099,52 @@ mod tests {
             reproduce_command(&case.id()),
             "cargo xtask semantic-fuzz reproduce --case scalar-123-clang-O2-x86_64-unstripped"
         );
+    }
+
+    #[test]
+    fn options_that_change_a_verdict_go_into_the_reproduce_command() {
+        let id = "scalar-123-clang-O2-x86_64-unstripped";
+        let defaults = parse(&["run"]).unwrap();
+        assert_eq!(verdict_options(&defaults.common), DEFAULT_VERDICT_OPTIONS);
+        assert_eq!(
+            reproduce_command_for(id, &defaults.common),
+            reproduce_command(id)
+        );
+        let changed = parse(&["run", "--recompile-opt", "O2", "--timeout-s", "20"]).unwrap();
+        assert_eq!(
+            reproduce_command_for(id, &changed.common),
+            format!(
+                "{} --recompile-opt O2 --timeout-s 20 --mem-mb 512",
+                reproduce_command(id)
+            )
+        );
+    }
+
+    #[test]
+    fn a_relative_out_is_made_absolute() {
+        let options = parse(&["run", "--out", "out/fuzz"]).unwrap();
+        assert!(options.common.out.is_absolute());
+        assert!(options.common.out.ends_with("out/fuzz"));
+    }
+
+    #[test]
+    fn minimize_finds_a_case_that_only_reproduce_wrote() {
+        let out = std::env::temp_dir().join(format!("sf-case-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&out);
+        let mut options = parse(&["run"]).unwrap();
+        options.common.out = out.clone();
+        let id = "scalar-1-gcc-O0-x86_64-unstripped";
+        assert_eq!(case_dir(&options.common, id), out.join("cases").join(id));
+        write(&out.join("repro").join(id).join("case.json"), "{}").unwrap();
+        assert_eq!(case_dir(&options.common, id), out.join("repro").join(id));
+        // A case the run kept wins.
+        write(
+            &out.join("cases").join(id).join("orig.c"),
+            "int main(void){}",
+        )
+        .unwrap();
+        assert_eq!(case_dir(&options.common, id), out.join("cases").join(id));
+        let _ = fs::remove_dir_all(&out);
     }
 
     #[test]

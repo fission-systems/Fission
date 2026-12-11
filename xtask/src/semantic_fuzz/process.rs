@@ -9,6 +9,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -107,12 +108,20 @@ pub fn run(program: &Path, args: &[String], dir: &Path, timeout: Duration, cap: 
             Err(error) => break Status::SpawnFailed(format!("wait: {error}")),
         }
     };
-    let (stdout, out_truncated) = stdout
-        .map(|handle| handle.join().unwrap_or_default())
-        .unwrap_or_default();
-    let (stderr, err_truncated) = stderr
-        .map(|handle| handle.join().unwrap_or_default())
-        .unwrap_or_default();
+    // The pipes close when the last process holding them exits. A process
+    // that escaped the group kill would hold them open forever, so the wait
+    // for the rest of the output is bounded; output cut short that way is
+    // reported as truncated, which is never a match.
+    let grace_end = Instant::now() + PIPE_GRACE;
+    let collect = |pipe: Option<mpsc::Receiver<(Vec<u8>, bool)>>| {
+        pipe.map(|rx| {
+            rx.recv_timeout(grace_end.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|_| (Vec::new(), true))
+        })
+        .unwrap_or_default()
+    };
+    let (stdout, out_truncated) = collect(stdout);
+    let (stderr, err_truncated) = collect(stderr);
     Output {
         status,
         stdout,
@@ -122,7 +131,11 @@ pub fn run(program: &Path, args: &[String], dir: &Path, timeout: Duration, cap: 
     }
 }
 
-fn drain<R: Read + Send + 'static>(mut pipe: R, cap: usize) -> thread::JoinHandle<(Vec<u8>, bool)> {
+/// How long the output may take to arrive after the command ended.
+const PIPE_GRACE: Duration = Duration::from_secs(5);
+
+fn drain<R: Read + Send + 'static>(mut pipe: R, cap: usize) -> mpsc::Receiver<(Vec<u8>, bool)> {
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut kept = Vec::new();
         let mut truncated = false;
@@ -137,8 +150,9 @@ fn drain<R: Read + Send + 'static>(mut pipe: R, cap: usize) -> thread::JoinHandl
                 }
             }
         }
-        (kept, truncated)
-    })
+        let _ = tx.send((kept, truncated));
+    });
+    rx
 }
 
 #[cfg(unix)]
@@ -202,6 +216,20 @@ mod tests {
         assert_eq!(out.status, Status::TimedOut);
         assert!(
             start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_pipe_held_open_after_the_command_ends_does_not_block() {
+        // The background sleep keeps stdout open long after the shell exits.
+        let start = Instant::now();
+        let out = sh("echo hi; setsid sleep 30 & exit 0", 5_000, 1024);
+        assert_eq!(out.status, Status::Exit(0));
+        assert!(out.truncated);
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
             "{:?}",
             start.elapsed()
         );
