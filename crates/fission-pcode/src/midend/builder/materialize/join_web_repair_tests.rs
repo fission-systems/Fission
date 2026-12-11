@@ -1332,7 +1332,9 @@ fn validation_requires_a_checked_snapshot_branch_even_when_the_body_is_clean() {
         Err(JoinWebRepairFailure::Validation)
     );
     assert_eq!(
-        LAST_GUARD_STAGE.with(|slot| slot.borrow_mut().take()).as_deref(),
+        LAST_GUARD_STAGE
+            .with(|slot| slot.borrow_mut().take())
+            .as_deref(),
         Some("validate#16")
     );
 }
