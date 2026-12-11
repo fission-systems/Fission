@@ -38,6 +38,8 @@ cargo xtask semantic-fuzz minimize --case scalar-868405494-gcc-O2-x86_64-unstrip
 cargo xtask semantic-fuzz reproduce --case scalar-868405494-gcc-O2-x86_64-unstripped --minimized
 cargo xtask semantic-fuzz report                             # the latest run again
 cargo xtask semantic-fuzz self-test --cases 40 --mutants 3   # does the harness catch wrong code?
+cargo xtask semantic-fuzz corpus                             # replay the regression corpus
+cargo xtask semantic-fuzz corpus-add --case scalar-868405494-gcc-O2-x86_64-unstripped --name sign-extend-compare-gcc-o2
 ```
 
 `--cases N` is the number of seeds; each seed is expanded across the matrix
@@ -142,8 +144,73 @@ input is Csmith's output and the decompiled C.
 (`semantic-fuzz interesting`) keeps a candidate only when it still compiles,
 runs cleanly under gcc's UBSan, prints the same
 under gcc and clang at -O0, and still gives the same verdict at the same stage.
+Before any of that, gcc and clang must both accept it as strict C11
+(`-std=c11 -pedantic-errors`, with a missing return value, an implicit
+declaration, a declaration or definition without a prototype, an
+integer/pointer mix-up, an uninitialized read and a `printf` argument that
+does not match its format made errors; the Csmith headers count as system
+headers). UBSan does not see a function that falls off its end, a call with
+the wrong number of arguments through a declaration without a prototype, a
+pointer compared with an integer or a mismatched `printf` argument, and
+C-Reduce finds all four; every Csmith original passes the check.
 The result is `minimized.c` in the case's directory: `cases/<id>/`, or
 `repro/<id>/` for a case that only `reproduce` rebuilt.
+
+## Regression corpus
+
+`xtask/semantic-fuzz-corpus/` holds minimized programs and
+`MANIFEST.tsv`, one line per entry: its `name`, its `program`
+(`<program>.c`; one program can serve several entries), the `case` id whose
+compiler, optimization level and architecture it is replayed with, the
+verdict it is `expect`ed to give, and a `note`.
+
+`corpus` replays every entry and compares verdicts:
+
+| Recorded | Now | Outcome | Fails the check |
+| --- | --- | --- | --- |
+| `Equivalent` | `Equivalent` | same | no |
+| `Equivalent` | anything else | regressed | yes |
+| a defect | the same defect | same | no |
+| a defect | `Equivalent` | fixed: change `expect` to `Equivalent` | no |
+| a defect | another failure | changed | no |
+| any | `InfrastructureFailure` | infra | yes |
+| any | `Unsupported` | skipped (another host) | no |
+
+So a guard holds behavior that works today, and a known bug stays visible
+without holding the check red. `corpus-add` copies a case's `minimized.c`
+(or `--source FILE`) as a new program, or with `--program NAME` replays a
+program already in the corpus under another case's build, and records the
+verdict it gives now; a program that is not strict C (as above),
+`InvalidTestCase`, `Unsupported` or an infrastructure failure here is
+refused. `corpus` checks every program for strict C again and fails if one
+is not.
+
+The first entries are three minimized programs, each with the builds where
+it fails and some where it round-trips:
+
+- `sign-extend-compare`: at gcc -O2 and clang -O1 and -O2, an `int8_t`
+  compared as unsigned is zero-extended where it should be sign-extended;
+- `stale-quotient`: at gcc -O2, a quotient is re-evaluated after the
+  variable holding its divisor was overwritten, so the reconstruction
+  divides by zero;
+- `lost-loop-store`: a store inside a loop is lost: dropped at gcc -O2, taken
+  from an unset register at gcc -O1, and gone with the whole rotated loop at
+  clang -O1.
+
+## Scheduled run
+
+`.github/workflows/semantic-fuzz.yml` runs every Monday (and on manual
+dispatch) on `ubuntu-24.04`, whose packages are the versions in the lock:
+100 seeds as gcc and clang at -O0 and -O2 (400 cases) with `--verify`, seeded
+by the run number, then `corpus`. The job summary shows both summaries; the
+retained cases, records and corpus results are attached as
+`semantic-fuzz-<run number>` for 30 days. It is not a gate (ADR 0016): a red
+run (a behavioral difference, an infrastructure failure or a corpus
+regression) opens or updates the `CI red: Semantic fuzz` issue through
+`reusable-report-red.yml` with the counts, and the first green run closes it.
+The campaign finds differences in most runs today, so expect that issue to
+stay open while the defects it counts are being fixed; each weekly comment
+carries the equivalent-of-valid figure, which is the trend to watch.
 
 ## Self-test
 
