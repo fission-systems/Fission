@@ -107,6 +107,22 @@ const CREATE_EVENT_MANUAL_RESET: u64 = 0x1;
 const CREATE_EVENT_INITIAL_SET: u64 = 0x2;
 
 impl WindowsEnv {
+    /// The trampoline address for the API `name`, allocated on first use.
+    ///
+    /// For an embedder that restores a process image whose import slots hold
+    /// real system-DLL addresses and patches them itself (`fission-fuzz`'s
+    /// Windows snapshot harness): the slot gets this address, and a call
+    /// through it reaches [`OsEnvironment::dispatch_hle`] under `name`. Only
+    /// meaningful after [`OsEnvironment::patch_imports`] has run, because that
+    /// is where the environment learns the process is 32 bits wide and picks
+    /// its trampoline region.
+    pub fn import_stub(&self, name: &str) -> u64 {
+        self.imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stub_for(name)
+    }
+
     fn sync_heap_base(&self, emu: &Emulator) -> u64 {
         let mut heap = self.heap.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(info) = emu.pe_image_info.as_ref() {
