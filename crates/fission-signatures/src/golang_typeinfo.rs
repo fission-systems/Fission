@@ -565,7 +565,7 @@ type DbCacheMap = HashMap<(String, String, String), Option<std::sync::Arc<GoType
 static DB_CACHE: LazyLock<Mutex<DbCacheMap>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 impl GoTypeinfoDatabase {
-    /// Cached variant of [`load_for_binary`]: the JSON is parsed at most once per
+    /// Cached variant of [`GoTypeinfoDatabase::load_for_binary`]: the JSON is parsed at most once per
     /// (version, goos, goarch) triple for the lifetime of the process.
     pub fn get_cached(version: &str, goos: &str, goarch: &str) -> Option<std::sync::Arc<Self>> {
         let key = (version.to_string(), goos.to_string(), goarch.to_string());
