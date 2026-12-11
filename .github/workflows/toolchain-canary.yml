@@ -15,7 +15,8 @@ on:
   schedule:
     # Saturday 07:20 UTC. Every other cron here is daily between 00:17 and
     # 05:17 UTC (determinism 02:45, ci-heavy 02:30, memory-ceiling 02:55,
-    # speed 03:05, native-differential 03:10, freshbench 01:25, miner 05:17),
+    # speed 03:05, native-differential 03:10, decode-differential 03:35,
+    # freshbench 01:25, miner 05:17),
     # Sunday 03:15 (mutants) or Monday 09:00 (ci-cd-monitor). This slot sits
     # after the nightly runs finish and on the weekend, so it competes with
     # none of them for runners.

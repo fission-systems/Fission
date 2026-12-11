@@ -86,9 +86,35 @@ pub fn parse_script(text: &str) -> Result<Script, ReadError> {
     // Undefined FP-to-BV conversions are still functions: identical abstract
     // inputs must produce identical outputs even when SMT-LIB leaves them unspecified.
     let conversions = reader.conversions.into_inner();
+    // The number of conversions alone does not bound the quadratic cloning
+    // cost: each operand can be an expanded function or let expression.
+    // Charge an upper bound on each generated axiom before cloning it.
+    const MAX_CONGRUENCE_TREE_NODES: usize = 200_000;
+    let tree_size = |expr: &SymExpr| {
+        let mut count = 0usize;
+        expr.visit_preorder(&mut |_| count = count.saturating_add(1));
+        count
+    };
+    let costs: Vec<_> = conversions
+        .iter()
+        .map(|(_, _, rm, a, out)| {
+            tree_size(a)
+                .saturating_mul(2) // fp_equal reads the source twice
+                .saturating_add(tree_size(rm))
+                .saturating_add(tree_size(out))
+        })
+        .collect();
+    let mut generated_nodes = 0usize;
     for (i, (c, w, rm, a, out)) in conversions.iter().enumerate() {
-        for (d, v, rm2, b, out2) in &conversions[..i] {
+        for (j, (d, v, rm2, b, out2)) in conversions[..i].iter().enumerate() {
             if (c, w) == (d, v) {
+                generated_nodes = generated_nodes
+                    .saturating_add(costs[i])
+                    .saturating_add(costs[j])
+                    .saturating_add(32); // guard, equality and bitcast wrappers
+                if generated_nodes > MAX_CONGRUENCE_TREE_NODES {
+                    return error(0, "FP conversion congruence tree budget exceeded");
+                }
                 let same = SymExpr::And(
                     Box::new(fp_equal(a.clone(), b.clone())),
                     Box::new(SymExpr::Eq(Box::new(rm.clone()), Box::new(rm2.clone()))),
@@ -332,6 +358,7 @@ struct Reader {
     sorts: BTreeMap<String, TermSort>,
     functions: BTreeMap<String, Function>,
     function_depth: Cell<usize>,
+    function_expansion_steps: Cell<usize>,
     expanded: Cell<usize>,
     exited: bool,
     conversions: RefCell<Vec<(FpConversion, u32, SymExpr, SymExpr, SymExpr)>>,
@@ -757,6 +784,17 @@ impl Reader {
     }
 
     fn term(&self, sexp: &Sexp) -> Result<Term, ReadError> {
+        // Charge every term evaluated inside a function body, including
+        // literals and nested calls that never clone a bound symbol. Keep
+        // this budget across definition checks and calls in the whole script.
+        const MAX_FUNCTION_EXPANSION_STEPS: usize = 200_000;
+        if self.function_depth.get() != 0 {
+            let steps = self.function_expansion_steps.get();
+            if steps >= MAX_FUNCTION_EXPANSION_STEPS {
+                return error(sexp.offset(), "function expansion budget exceeded");
+            }
+            self.function_expansion_steps.set(steps + 1);
+        }
         let result = match sexp {
             Sexp::Atom(text, at) => self.atom_term(text, *at),
             Sexp::List(items, at) => {
@@ -1797,6 +1835,25 @@ mod tests {
     }
 
     #[test]
+    fn constant_function_expansion_has_an_aggregate_budget() {
+        // Each invocation returns a single constant; the per-tree and symbol
+        // clone limits cannot bound the work of repeatedly expanding its body.
+        let mut text = "(define-fun f0 ((x (_ BitVec 8))) (_ BitVec 8) #x00)".to_owned();
+        for n in 1..=17 {
+            let prev = n - 1;
+            text.push_str(&format!(
+                "(define-fun f{n} ((x (_ BitVec 8))) (_ BitVec 8) (f{prev} (f{prev} #x00)))"
+            ));
+        }
+        // Small expansions remain accepted; the cap is not a blanket
+        // rejection of nested definitions.
+        let small = text.split("(define-fun f8 ").next().unwrap();
+        assert!(parse_script(small).is_ok());
+        let err = parse_script(&text).expect_err("constant expansion must be bounded");
+        assert!(err.message.contains("function expansion budget"), "{err}");
+    }
+
+    #[test]
     fn malformed_function_definitions_fail_closed() {
         for text in [
             "(define-sort X () X)",
@@ -1862,6 +1919,22 @@ mod tests {
             }
             assert_eq!(solver.check_sat().unwrap(), expected, "{formula}");
         }
+    }
+
+    #[test]
+    fn fp_conversion_congruence_rejects_excessive_generated_trees() {
+        let mut source = "x".to_string();
+        for _ in 0..7 {
+            source = format!("(fp.add RNE {source} {source})");
+        }
+        let mut text = format!("(declare-const x Float16)(define-fun large () Float16 {source})");
+        for _ in 0..16 {
+            text.push_str("(assert (= ((_ fp.to_ubv 8) RNE large) #x00))");
+        }
+        let Err(err) = parse_script(&text) else {
+            panic!("congruence tree budget must fail closed");
+        };
+        assert!(err.message.contains("congruence tree budget"), "{err}");
     }
 
     /// Anything outside the fragment is an error naming it.
