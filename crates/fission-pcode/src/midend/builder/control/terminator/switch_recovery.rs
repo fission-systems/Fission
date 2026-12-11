@@ -466,7 +466,68 @@ impl<'a> PreviewBuilder<'a> {
         Some(self.restore_table_base_literals(expr))
     }
 
+    /// the rebuilt expression for the value `vn` holds at `use_idx`, falling back to
+    /// the binding that value was emitted into when the rebuild declines.
+    ///
+    /// The rebuild declines where re-evaluating an expression at the dispatch
+    /// could read something that changed since (a frame slot rewritten after
+    /// the reload). A definition the SSA plan emitted into its own binding
+    /// has no such hazard: the binding was assigned at the definition and
+    /// holds that value wherever it is read, so naming it is exact. A value
+    /// with no binding still declines.
     fn rebuild_dispatch_value(
+        &mut self,
+        pcode_idx: usize,
+        use_idx: usize,
+        vn: &Varnode,
+        entry_constants: &[(Varnode, u64)],
+        visiting: &mut HashSet<VarnodeKey>,
+        depth: usize,
+    ) -> Option<PreHirExpr> {
+        if let Some(rebuilt) =
+            self.rebuild_dispatch_expr(pcode_idx, use_idx, vn, entry_constants, visiting, depth)
+        {
+            return Some(rebuilt);
+        }
+        if vn.is_constant {
+            return None;
+        }
+        let block = &self.pcode.blocks[pcode_idx];
+        let def_idx = block.ops[..use_idx].iter().rposition(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+        })?;
+        if block.ops[def_idx].output.as_ref() != Some(vn) {
+            return None;
+        }
+        // The name the definition was emitted under: its SSA binding, or the
+        // binding the builder materialized at the definition.
+        let binding_at = |this: &Self, idx: usize| {
+            this.ssa_emitted_definition(pcode_idx, idx).or_else(|| {
+                let op = &this.pcode.blocks[pcode_idx].ops[idx];
+                let output = op.output.as_ref()?;
+                this.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, op))
+                    .cloned()
+            })
+        };
+        let name = binding_at(self, def_idx)?;
+        // A later write of the same storage that shares the binding (one
+        // variable carried through the block) would overwrite the value
+        // before the dispatch reads it.
+        let block = &self.pcode.blocks[pcode_idx];
+        let shared = (def_idx + 1..block.ops.len()).any(|later| {
+            block.ops[later]
+                .output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+                && binding_at(self, later).as_ref() == Some(&name)
+        });
+        (!shared).then_some(PreHirExpr::Var(name))
+    }
+
+    fn rebuild_dispatch_expr(
         &mut self,
         pcode_idx: usize,
         use_idx: usize,
