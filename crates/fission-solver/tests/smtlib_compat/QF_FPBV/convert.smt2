@@ -1,0 +1,5 @@
+(set-logic QF_FPBV)
+(set-info :status unsat)
+(set-info :source "Fission synthetic compatibility regression")
+(assert (not (= ((_ to_fp 11 53) RNE ((_ to_fp 5 11) #x3c00)) ((_ to_fp 11 53) #x3ff0000000000000))))
+(check-sat)

@@ -1,0 +1,1264 @@
+# Known divergences between Fission's SLEIGH decoder and two independent
+# decoders that agree with each other (llvm-mc and GNU objdump); see mod.rs.
+#
+# One line per divergence group:
+#   <isa> <kind> <mnemonic> <witness> <reason>
+#   isa       x86_64 | i386 | aarch64 | armv7 | thumbv7 | mips32be | mips32le |
+#             riscv64 | ppc64be (isa.rs)
+#   kind      accepts  Fission decodes bytes both oracles reject
+#             rejects  Fission rejects bytes both oracles decode
+#             length   the oracles agree on a length Fission does not give
+#             target   the oracles agree on a direct target Fission does not give
+#             panic    Fission panicked
+#   mnemonic  Fission's mnemonic, lower case (for `rejects`, LLVM's); on x86
+#             it starts with the prefix family read from the bytes, when a
+#             prefix rather than the opcode decides validity: `rex2+` (APX
+#             REX2, 0xD5 in 64-bit mode), `lock+` (a LOCK prefix), `rexrex+`
+#             (two REX prefixes). `*` matches any run of characters, so one
+#             line can cover a family (`vfmadd*`, `lock+*`, `*mopa`)
+#   witness   one byte string that shows it, hex; it is decoded at the start
+#             of the ISA's fixed slots every run, whatever the case count
+#   reason    why, briefly; a spec bug names its candidate fix
+#
+# The gate fails on a divergence no line covers, and on a line whose witness
+# no longer diverges as the line says: a fix removes its line.
+#
+# Initial baseline (2026-12-09): every divergence group the first
+# nightly-scale run found (default seed, 100,000 random cases per ISA, PR
+# #2272), grouped into families. "Candidate spec bug" lines are reviewed
+# against the manual only as far as their reason says; lines that say "not
+# triaged per encoding" were added so the gate starts green, without a
+# per-encoding review. "Extension gap" means the spec predates the
+# extension. One exact line per mnemonic where a glob would also hide common
+# instructions (AArch64 SME reuses `add`, `mov`, `mul`).
+
+# x86_64 rejects: LOCK on an instruction that cannot take it or on a register destination is #UD (SDM Vol. 2A, LOCK); both oracles print it, Fission rejects it as the CPU does
+x86_64 rejects lock+* f04788963671423959aa210653186d LOCK on an instruction that cannot take it or on a register destination is #UD (SDM Vol. 2A, LOCK)
+
+# i386 rejects: LOCK on an instruction that cannot take it or on a register destination is #UD (SDM Vol. 2A, LOCK); both oracles print it, Fission rejects it as the CPU does
+i386 rejects lock+* f050eb97833cf5c790a28649b38354 LOCK on an instruction that cannot take it or on a register destination is #UD (SDM Vol. 2A, LOCK)
+
+# i386 accepts: LOCK on an encoding that is invalid anyway (see the inc line); candidate spec bug
+i386 accepts lock+* f0fe363788caea15cb0db40a35d75b LOCK on an encoding that is invalid anyway (see the inc line)
+
+# x86_64 rejects: APX REX2 prefix (0xD5) is not in the spec; without APX it is #UD in 64-bit mode. Extension gap
+x86_64 rejects rex2+* d5b36f0999969abcdf286a362efaac APX REX2 prefix (0xD5) is not in the spec
+
+# x86_64 length: 0x67 then 0xD5: Fission decodes AAD, which is invalid in 64-bit mode, with its own length; the oracles decode APX REX2. Candidate spec bug: AAD must not decode in 64-bit mode
+x86_64 length rex2+aad 67d500896f5676cb87a06764bc3733 0x67 then 0xD5: Fission decodes AAD, which is invalid in 64-bit mode, with its own length
+
+# x86_64 accepts: 0xD5 in 64-bit mode decoded as AAD (invalid in 64-bit mode); candidate spec bug
+x86_64 accepts rex2+* 67d55f1e6cad3d501a14b2571cdf33 0xD5 in 64-bit mode decoded as AAD (invalid in 64-bit mode)
+
+# x86_64 rejects: two REX prefixes: only the one right before the opcode applies (SDM Vol. 2A, 2.2.1); Fission rejects the encoding. Candidate spec bug
+x86_64 rejects rexrex+* 4748b3c44512529dfa684ccdc0d618 two REX prefixes: only the one right before the opcode applies (SDM Vol. 2A, 2.2.1)
+
+# x86_64 accepts: FE /2-/7 and FF /7 decode as INC; both are #UD (SDM Vol. 2, opcode map groups 4 and 5). Candidate spec bug
+x86_64 accepts inc ff39c39dc55c565c16616e92435a15 FE /2-/7 and FF /7 decode as INC
+
+# i386 accepts: FE /2-/7 and FF /7 decode as INC; both are #UD (SDM Vol. 2, opcode map groups 4 and 5). Candidate spec bug
+i386 accepts inc fe16b52cb9a782c88917737b3f3a1d FE /2-/7 and FF /7 decode as INC
+
+# x86_64 accepts: AAA is invalid in 64-bit mode; candidate spec bug
+x86_64 accepts aaa 674ff237340e17ca20342d85a30119 AAA is invalid in 64-bit mode
+
+# x86_64 accepts: AAM is invalid in 64-bit mode; candidate spec bug
+x86_64 accepts aam 67d4c8a11f7810078336e628d2100c AAM is invalid in 64-bit mode
+
+# x86_64 accepts: DAA is invalid in 64-bit mode; candidate spec bug
+x86_64 accepts daa 6727156defb37221f90f90f23cd968 DAA is invalid in 64-bit mode
+
+# x86_64 accepts: DAS is invalid in 64-bit mode; candidate spec bug
+x86_64 accepts das 672fbf9e649a4c2457dc6d1002dfb3 DAS is invalid in 64-bit mode
+
+# x86_64 accepts: SALC (D6) is invalid in 64-bit mode; candidate spec bug
+x86_64 accepts salc 67d6ef67eb3e47168f5f2e081219d7 SALC (D6) is invalid in 64-bit mode
+
+# x86_64 accepts: INTO is invalid in 64-bit mode; candidate spec bug
+x86_64 accepts into 67ce82618141923a7d3415b9fad147 INTO is invalid in 64-bit mode
+
+# x86_64 accepts: 9A (CALL ptr16:32) is invalid in 64-bit mode; candidate spec bug
+x86_64 accepts callf 679ab0112e734775038a175af63406 9A (CALL ptr16:32) is invalid in 64-bit mode
+
+# x86_64 accepts: EA (JMP ptr16:32) is invalid in 64-bit mode; candidate spec bug
+x86_64 accepts jmpf eae792e6018084763c8734c69f63cd EA (JMP ptr16:32) is invalid in 64-bit mode
+
+# x86_64 accepts: 0F 50 with a memory operand: MOVMSKPS takes a register only (#UD); candidate spec bug
+x86_64 accepts movmskps 0f5010136a77afce45e1d396f26ea0 0F 50 with a memory operand: MOVMSKPS takes a register only (#UD)
+
+# i386 accepts: 0F 50 with a memory operand: MOVMSKPS takes a register only (#UD); candidate spec bug
+i386 accepts movmskps 0f50993f9ab8b48692f78e7bf601d5 0F 50 with a memory operand: MOVMSKPS takes a register only (#UD)
+
+# x86_64 accepts: 0F C5 with a memory operand: PEXTRW (MMX/SSE form) takes a register only; candidate spec bug
+x86_64 accepts pextrw 0fc535e1df3c6da8c2547be1b75cbc 0F C5 with a memory operand: PEXTRW (MMX/SSE form) takes a register only
+
+# i386 accepts: 0F C5 with a memory operand: PEXTRW (MMX/SSE form) takes a register only; candidate spec bug
+i386 accepts pextrw 0fc57f49658871f43b363e6e1ac388 0F C5 with a memory operand: PEXTRW (MMX/SSE form) takes a register only
+
+# x86_64 accepts: 0F 1A/1B hint space with a register form both oracles reject; not triaged
+x86_64 accepts nop 0f1a70a4362393467efe4e150ba369 0F 1A/1B hint space with a register form both oracles reject
+
+# x86_64 accepts: VEX opmask instructions with a reserved field set (VEX.L, VEX.W or vvvv); candidate spec bug, not triaged per encoding
+x86_64 accepts k* c5a144b420fdf48476ac1a10cc2f19 VEX opmask instructions with a reserved field set (VEX.L, VEX.W or vvvv)
+
+# x86_64 accepts: VEX encodings with a reserved field set (vvvv not 1111b where unused, VEX.L on a scalar or 128-bit-only form, a memory form that must be a register); candidate spec bug, not triaged per encoding
+x86_64 accepts v* c5645b1f45e09732a51865027714db VEX encodings with a reserved field set (vvvv not 1111b where unused, VEX.L on a scalar or 128-bit-only form, a memory form that must be a register)
+
+# i386 accepts: VEX encodings with a reserved field set (vvvv not 1111b where unused, VEX.L on a scalar or 128-bit-only form, a memory form that must be a register); candidate spec bug, not triaged per encoding
+i386 accepts v* c5ed5b21cdb57f9c2efaed68b97c1e VEX encodings with a reserved field set (vvvv not 1111b where unused, VEX.L on a scalar or 128-bit-only form, a memory form that must be a register)
+
+# x86_64 length: 67 66 67 2A ...: a repeated 0x67 prefix; Fission decodes 16-bit addressing (7 bytes), both oracles 32-bit (9). Candidate spec bug: a repeated prefix must not toggle the address size again
+x86_64 length sub 6766672aa1f672de0f54e1da165771 67 66 67 2A ...: a repeated 0x67 prefix
+
+# x86_64 target: XBEGIN rel32: Fission reports no direct target; candidate decode bug
+x86_64 target xbegin c7f89ab244cad540ff59652e27435b XBEGIN rel32: Fission reports no direct target
+
+# x86_64 rejects: AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode; extension gap or candidate spec bug, not triaged per encoding
+x86_64 rejects vaddpd 6231914c58a0b6a9c748928636badf AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
+x86_64 rejects vcvtsi2sdl c5e72a66883dfda0d233c9776be0b1 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
+x86_64 rejects vcvtsi2ss c5862aea93cc07769188d52ae2c985 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
+x86_64 rejects vfnmsubpd c443757d5625b120e45f0186052af0 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
+x86_64 rejects vpaddb 62896189fc4883b43c423393b61db7 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
+x86_64 rejects vsubsd c50f5c1db7e8f73a03bc83aaaf3299 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
+
+# i386 rejects: AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode; extension gap or candidate spec bug, not triaged per encoding
+i386 rejects vpshld 8f89a8967c2629fef9857b9d6e34b8 AVX-512 (EVEX), AMD XOP, or a VEX form the spec does not decode
+
+# i386 rejects: 3DNow! is not in the spec. Extension gap
+i386 rejects pf* 0f0f3a9098c565b2a5267954e7e777 3DNow! is not in the spec. Extension gap
+
+# i386 rejects: SYSCALL in 32-bit mode (AMD only; #UD on Intel); the spec rejects it
+i386 rejects syscall 0f05d6e482342b744579ab74ec7658 SYSCALL in 32-bit mode is AMD only (#UD on Intel)
+
+# x86_64 rejects: x86 encoding both oracles decode and Fission rejects; not triaged per encoding
+x86_64 rejects movslq 6763531f3cc81969a0aac537cd7742 x86 encoding both oracles decode and Fission rejects
+
+# x86_64 rejects: REX.W on the 8-bit MOV r8, imm8 (B0+r) form has no effect, so the
+# encoding is valid (SDM Vol. 2B, MOV); the spec rejects it. Candidate spec bug.
+# (Found at 100,000 cases once the family key came from the bytes.)
+x86_64 rejects movb 6749b46141315b3410df549c25365d REX.W on MOV r8, imm8 is valid; candidate spec bug
+
+# aarch64 accepts: FEAT_MOPS CPY* with overlapping or reserved registers (CONSTRAINED UNPREDICTABLE or UNDEFINED); the spec accepts them. Candidate spec bug
+aarch64 accepts cpy* 93c49459 FEAT_MOPS CPY* with overlapping or reserved registers (CONSTRAINED UNPREDICTABLE or UNDEFINED)
+
+# aarch64 accepts: SVE CPY (immediate) with byte elements and sh=1 (size=00, sh=1)
+# is UNDEFINED; the spec accepts it. Candidate spec bug. (The cpy* line above also
+# matches this mnemonic; this line names the SVE case.)
+aarch64 accepts cpy b5701d05 SVE CPY (immediate) with size=00 and sh=1 is UNDEFINED; candidate spec bug
+
+# aarch64 accepts: FEAT_MOPS SET* with overlapping or reserved registers; the spec accepts them. Candidate spec bug
+aarch64 accepts set* 8897ce59 FEAT_MOPS SET* with overlapping or reserved registers
+
+# aarch64 accepts: logical immediate with a reserved bitmask (N=0 and imms=111111 for 64-bit, or N=1 for 32-bit) is UNDEFINED; the spec accepts it. Candidate spec bug
+aarch64 accepts and* c8bd2f92 logical immediate with a reserved bitmask (N=0 and imms=111111 for 64-bit, or N=1 for 32-bit) is UNDEFINED
+
+# aarch64 accepts: logical immediate with a reserved bitmask; see the and* line
+aarch64 accepts orr fadc16b2 logical immediate with a reserved bitmask
+aarch64 accepts eor 16ed1e52 logical immediate with a reserved bitmask
+
+# aarch64 accepts: SVE/AdvSIMD encoding with a reserved size or field value both oracles reject; candidate spec bug, not triaged per encoding
+aarch64 accepts asr 5282f204 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmpeq 8f2ed124 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmpge 4d51cb24 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmpgt 345ac424 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmphi 7fd4d824 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmphs e1c3ca24 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmple 507dd824 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmplo e4ffc524 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmpls d7e3d524 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmplt 2c6edb24 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts cmpne 9e36de24 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts facge d4c10365 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts facgt fee60265 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fcadd c49d0064 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fcmeq 4d600965 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fcmge 67481665 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fcmgt 94550c65 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fcmla 51251264 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fcmne fa6e0865 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fcmuo 47d61865 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fcpy 90c81005 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fmad 198e3265 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fminnmv 3b360565 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fmsb 4aa82765 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fnmad 5dc03f65 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fnmla 3e4c3865 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fnmls 016d3965 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts fnmsb d3e73165 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts frecps 4c191765 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts frintm 8db10265 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ftsmul 900c1865 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ftssel 5bb23404 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ld1h b957ffa4 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ld1rqd 5c099fa5 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ld1rqw 500d1fa5 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ld1sb 5e5b9fa5 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ld1sh 08493fa5 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ld2w c6d43fa5 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ld4h f3cbffa4 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ld4w 11d17fa5 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts ldnt1d 50df9fa5 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts lsr d986e804 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts revw bd852605 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts st1b b44b7fe4 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts st1d eaf7afe5 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts st1h 2e4d9be4 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts st1w a9472be5 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts stnt1b 11661fe4 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts sxtb 62b91004 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts sxth bfaa1204 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+aarch64 accepts uxth 20af1304 SVE/AdvSIMD encoding with a reserved size or field value both oracles reject
+
+# aarch64 rejects: extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...); extension gap, not triaged per encoding
+aarch64 rejects adclt 18d60245 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects add 915baec1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects addhnb 5062a245 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects addhnt 4b64f045 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects addqv 8028c504 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects addspl 125f7e04 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects addsvl 9f5a3804 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects andqv 6a2cde04 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bcax de397504 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bdep 3fb61a45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bext 53b3c845 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfdot f7f24d0f extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmla 14086a64 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmlal 155889c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmlalb b248fa64 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmlalt 2cf2d64f extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmls 6f0c3c64 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmlsl 3ebb8ec1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmlslb f96bf864 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmlslt b86fe764 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmmla dae76064 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmopa 602d9581 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmops 53e49281 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bfmul e12a3764 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bgrp 3fbb9045 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bmopa ca758b80 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bmops 7b428680 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects bsl 003e2104 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cdot ff1adf44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cmla 402dcc44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpyewt 2317801d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpyewtn 95d4861d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpyewtrn 8b94911d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpyewtwn 9656861d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpyfewtwn b0558619 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpyfmwtwn 82564e19 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpyfpwtn 47d41c19 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpyfpwtwn 01540819 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpymwt b216581d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpymwtrn 9697431d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpypwt c4160d1d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects cpypwtn 2fd6061d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects eorbt 6f92c245 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects eorqv f523dd04 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects eortb 4b954045 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ext 870b7e05 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects extq be266505 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects faddp be9bd064 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects faddqv e6ab9064 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fclamp 3a276464 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fdot 58823164 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects flogb 3ba41c65 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmaxp 48929664 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fminnmp 11929564 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fminnmqv 75ba9564 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fminp ee979764 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fminqv c1ab9764 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmla 83e3dac1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmlal a1328ac1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmlalb ff40a064 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmlalt 7f4db464 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmls 2d3874c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmlsl efb683c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmlslb dfa2b164 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmlslt f2a5ac64 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmopa e30dbf81 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects fmops 1469cb80 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects histcnt 25dafa45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects histseg e0a03a45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld1b e75c06e0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld1d 327406a1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld1h 84a215a0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld1q 8ca3dde1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld1rob 7f372ca4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld1rod 4c3eada5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld1roh 0938a2a4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld1row db0622a5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld1w 5a4b1ca0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld2q 94e995a4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld3q 5e9c3ca5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ld4q 0085b8a5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldapur e1bb445d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldclrpa 3b10ab19 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldclrpal 3810e219 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldclrpl 3c106b19 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldiapp da185b99 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldnt1b cb030ea1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldnt1d a3d887c5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldnt1h 313e0ca0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldnt1sb 3e8d0dc4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldnt1sh f78d81c4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldnt1sw 95811ac5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldnt1w 8cdf0cc5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ldsetpal 9633f419 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects match 6c9c3045 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects mla eb0b7f44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects mls 730f7744 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects mov c36c00c0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects mrrs 5c497dd5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects msrr 9e7154d5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects mul 5f612404 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects nmatch 7e917845 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects pmul 74673a04 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects pmullb 47684545 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects pmullt 4c6c1445 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects psel 6854b525 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects raddhnb f069f845 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects raddhnt 786ce045 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwcasa 5b08ae19 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwcasal 9b08fd19 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwcasl 330a7819 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwcaspa c00dbc19 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwclra b292b938 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwclral 9891e838 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwclrpl 6b917519 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwscasa 0008a759 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwscasal e309f159 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsclr c0912e78 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsclra 4590a778 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsclral b391ed78 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsclrl 63936c78 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsclrp 96932959 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsclrpal e090e359 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwset 95b33738 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsetal 23b3f438 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsetpa b2b2a919 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsetpl 33b26619 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsseta deb1b078 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwssetal 98b1fa78 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwssetp ccb22d59 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwssetpal bbb2e859 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsswp d0a23a78 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsswpa bfa1b578 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsswpp 16a22a59 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwsswppa e0a3bd59 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwswpa 61a2a538 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwswpal f9a0f338 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwswpp cda32519 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rcwswppal 21a1e219 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rshrnb 80196245 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rshrnt bd1c3f45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rsubhnb 2c7af345 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects rsubhnt 6d7fb845 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects saba 50fa8745 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sabalb ffc2dd45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sabalt c9c59645 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sabdlb 7d30df45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sabdlt 89365745 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects saddlb 6901c445 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects saddlbt 52808f45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects saddlt 5d07c645 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects saddwb ad415145 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects saddwt bd468a45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sbclb 91d0dc45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sclamp 7cc5f6c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sdot e9177fc1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sel 14887ac1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects shrnb 93107545 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects shrnt 6b156645 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sli aff64345 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sminp 53a55644 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sminqv 133f0e04 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smlal 0117d8c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smlalb ff80b444 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smlall c2c103c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smlalt 8f86b744 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smlsl ee4f67c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smlslb f3518444 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smlsll aa1f0ec1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smlslt dcafa744 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smopa 62e5d5a0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smops b4f0cea0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smulh 40683e04 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smullb a4c0e144 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects smullt 8276cb45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqdmlalb b22be544 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqdmlalbt e8095e44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqdmlalt 8d24ee44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqdmlslb 5831ad44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqdmlslbt dc0c5544 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqdmlslt 926f5044 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqdmulh f5f32944 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqdmullb 8b624745 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqdmullt ed66d945 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrdcmlah 4d32c744 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrdmlah 2973c544 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrdmlsh 8517f744 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrdmulh 58f53e44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrshlr 49830e44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrshrn 87dc67c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrshrnb 802a7c45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrshrnt 232e6e45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrshru 46da64c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrshrunb 470b6345 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqrshrunt f60c6545 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqshl 659d0604 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqshrnb b3216445 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqshrunb ba036645 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sqsub 1b981a44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects srhadd 8991d444 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sri 9bf0cd45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects srsra 3fe9c745 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sshllb 98a24e45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sshllt 74a60b45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ssra 8de31645 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ssublb 22129145 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ssublbt 9589cb45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ssublt 30155345 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ssubltb 8b8f8e45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ssubwb 4f519a45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ssubwt ed57d145 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects st1b 6b3922e0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects st1d e4e1f8e0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects st1h aadd6ce0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects st1q 03fbeee1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects st1w 8db1a0e0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects st2q 7e0871e4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects st3q 0903bbe4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects st4q 4802e0e4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects stilp 590a0bd9 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects stlur f9bb1e1d extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects stnt1b 7a3544e4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects stnt1d 50358be5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects stnt1h d72fd2e4 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects stnt1w 8f476aa0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sub fc3979c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects subhnt 3e74fb45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sudot 6afb164f extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sumlall 550026c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sumopa c2f4a0a0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sumops 72a6e0a0 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects suqadd 9192dc44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects svdot 0ec8dcc1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects swppl 05827a19 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects sysp 7e034cd5 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects tbl b8283e05 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects tbx 742fbd05 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects trn2 9d1cb105 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uaba 49fe8045 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uabalb 77c8c945 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uabalt 66ccdf45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uabdlb 023b9845 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uabdlt 963dda45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uaddlb 05095e45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uaddlt 080f4145 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uaddwb 784a4f45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uaddwt ec4eda45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uclamp 1fc6f0c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects udot 141d5dc1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uhadd 3885d144 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uhsub 8297d344 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uhsubr 318b5744 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umaxqv db218d04 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uminqv 562ecf04 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umlal d76e63c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umlalb 0099bb44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umlall d2639cc1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umlalt 9e9fb244 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umlsl 5fb7c5c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umlslb 3b588144 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umlsll 1ab70ec1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umlslt f65fd644 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ummla e998d845 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umopa 6307e1a1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umops 13f5a9a1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umulh 8e6ee404 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umullb 91789445 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects umullt e17c9445 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uqrshr bdd5e6c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uqrshrn a7ddb5c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uqrshrnb 0c3a7245 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uqrshrnt 3f3d7e45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uqshl d0804704 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uqshrnb 71322945 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uqsubr 5b9e5f44 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects urhadd d0915544 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects urshr ee854d04 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ursqrte a8a98144 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usdot 8cf9b94f extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ushllb 1daa4145 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects ushllt 94af5b45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usmlall c5d004c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usmmla 84998945 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usmopa 23328ca1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usmops 5536d5a1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usra fbe6cd45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usublb 851b5545 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usublt 9b1d5e45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usubwb 34584a45 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects usubwt 205fd745 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uunpk 43e2a5c1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uvdot f14d5ec1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uzp1 0f0aaf05 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects uzp2 750fb405 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects whilege c3137125 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects whilegt fd62b425 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects whilehi 7c693625 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects whilehs d4682125 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects whilele 5a446f25 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects whilelo d85de225 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects whilels ff6db225 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects whilelt 7c56e125 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects xar a035f904 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects zip bad02bc1 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+aarch64 rejects zip1 3b01af05 extension newer than the spec (SME/SME2, SVE2/SVE2.1, FEAT_LRCPC3, FEAT_THE, FEAT_D128, FEAT_LSE128, FP16 LDAPUR/STLUR, ...)
+
+# armv7 accepts: coprocessor 10/11 (VFP/Advanced SIMD space) or other reserved coprocessor encodings decode as generic CDP/LDC/STC/MCR/MRC; candidate spec bug
+armv7 accepts cdp* ad5aa9fe coprocessor 10/11 (VFP/Advanced SIMD space) or other reserved coprocessor encodings decode as generic CDP/LDC/STC/MCR/MRC
+
+# armv7 accepts: see the cdp* line
+armv7 accepts ldc* d48b716c see the cdp* line
+armv7 accepts stc* 41aa6b1c see the cdp* line
+armv7 accepts mcr* dd6a8e3e see the cdp* line
+armv7 accepts mrc* fa7a584e see the cdp* line
+
+# armv7 accepts: REV16/REVSH with should-be-one bits clear; both oracles reject. Candidate spec bug
+armv7 accepts rev* b654bf76 REV16/REVSH with should-be-one bits clear
+
+# armv7 accepts: Advanced SIMD encoding with a reserved field value both oracles reject; candidate spec bug, not triaged per encoding
+armv7 accepts vceq.f16 22de70f2 Advanced SIMD encoding with a reserved field value both oracles reject
+armv7 accepts vext.8 846ff5f2 Advanced SIMD encoding with a reserved field value both oracles reject
+armv7 accepts vld3.16 1486a4f4 Advanced SIMD encoding with a reserved field value both oracles reject
+armv7 accepts vld3.32 e28aecf4 Advanced SIMD encoding with a reserved field value both oracles reject
+armv7 accepts vld3.8 f4e2eef4 Advanced SIMD encoding with a reserved field value both oracles reject
+armv7 accepts vqshlu.s32 3f56b7f2 Advanced SIMD encoding with a reserved field value both oracles reject
+armv7 accepts vqshlu.s64 b476f6f2 Advanced SIMD encoding with a reserved field value both oracles reject
+armv7 accepts vst3.16 119680f4 Advanced SIMD encoding with a reserved field value both oracles reject
+armv7 accepts vst3.32 dcea8af4 Advanced SIMD encoding with a reserved field value both oracles reject
+armv7 accepts vst3.8 952282f4 Advanced SIMD encoding with a reserved field value both oracles reject
+
+# armv7 rejects: UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it; the manual leaves its behaviour UNPREDICTABLE, so no fix is due
+armv7 rejects cmn* b08873a3 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects cmp* a47d54c3 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects teq* aad43273 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects tst* a7721581 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects mvn* 75b5ffa1 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects stmda* 8d4e6318 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects stmdb* 10236ab9 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects stmib* 60dee4a9 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects ldrd* d31a8271 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects strd* f7988a31 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects ldrh* b749b130 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects ldrsb* dacb3dc0 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects ldrsh* f9a8b810 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects strh* bdf12621 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects mrs* 01d54081 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects mul* 91f91e00 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects qadd* 5c090ec1 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects qdadd* 5ac942c1 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects qdsub* 508a6d41 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects smul* c4fc6421 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+armv7 rejects hvc* 77754321 UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+
+# armv7 rejects: ARMv7 encoding both oracles decode and Fission rejects (CDP2/LDC2/STC2/MCR2/MRC2 and others); not triaged per encoding
+armv7 rejects cdp2 c1b803fe ARMv7 encoding both oracles decode and Fission rejects (CDP2/LDC2/STC2/MCR2/MRC2 and others)
+armv7 rejects ldc2 cd783ffd ARMv7 encoding both oracles decode and Fission rejects (CDP2/LDC2/STC2/MCR2/MRC2 and others)
+armv7 rejects ldc2l 42bbd9fc ARMv7 encoding both oracles decode and Fission rejects (CDP2/LDC2/STC2/MCR2/MRC2 and others)
+armv7 rejects mcr2 545d24fe ARMv7 encoding both oracles decode and Fission rejects (CDP2/LDC2/STC2/MCR2/MRC2 and others)
+armv7 rejects mrc2 dc5835fe ARMv7 encoding both oracles decode and Fission rejects (CDP2/LDC2/STC2/MCR2/MRC2 and others)
+armv7 rejects stc2 62cc21fc ARMv7 encoding both oracles decode and Fission rejects (CDP2/LDC2/STC2/MCR2/MRC2 and others)
+armv7 rejects stc2l c6d86ffd ARMv7 encoding both oracles decode and Fission rejects (CDP2/LDC2/STC2/MCR2/MRC2 and others)
+
+# thumbv7 accepts: BLX (immediate) with H (bit 0) set is UNDEFINED; the spec decodes it. Candidate spec bug
+thumbv7 accepts blx f5f3dbeb BLX (immediate) with H (bit 0) set is UNDEFINED
+
+# thumbv7 rejects: IT with condition AL and an 'e' slot, or other UNPREDICTABLE IT masks; the spec rejects them
+thumbv7 rejects it* f2bf9bb5 IT with condition AL and an 'e' slot, or other UNPREDICTABLE IT masks
+
+# thumbv7 rejects: UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it; the manual leaves its behaviour UNPREDICTABLE, so no fix is due
+thumbv7 rejects ldm* 11e931ba UNPREDICTABLE encoding (should-be-zero/one bits set, PC/SP or odd register operands, writeback with user registers): the spec rejects it, both oracles decode it
+
+# thumbv7 accepts: T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms); candidate spec bug, not triaged per encoding
+thumbv7 accepts cdp 88ee640a T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts cdp2 64fe460b T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts clz b3faa4f3 T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts ldc bbedc35b T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts ldcl 7fec2a0a T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts ldrd dfe876f0 T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts mcr a0eeb35a T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts mrc b3ee7faa T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts stc abed467b T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts stcl eaed167a T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts vceq.f16 72ef038e T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts vceq.f32 2fefa3ee T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts vext.8 f9ef09ce T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts vld3.16 acf993e6 T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts vld3.32 ecf9527a T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts vld3.8 ebf9b1b2 T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+thumbv7 accepts vst3.32 c8f93f8a T32 encoding both oracles reject and Fission decodes (coprocessor 10/11 space, UNPREDICTABLE register forms)
+
+# thumbv7 rejects: T32 encoding both oracles decode and Fission rejects; not triaged per encoding
+thumbv7 rejects cdp2 09fe662d T32 encoding both oracles decode and Fission rejects
+thumbv7 rejects hint f0bf3f1c T32 encoding both oracles decode and Fission rejects
+thumbv7 rejects ldc2 3ffcbb38 T32 encoding both oracles decode and Fission rejects
+thumbv7 rejects mcr2 c7fedffd T32 encoding both oracles decode and Fission rejects
+thumbv7 rejects mrc2 7ffedf08 T32 encoding both oracles decode and Fission rejects
+thumbv7 rejects mrrc2 5cfce578 T32 encoding both oracles decode and Fission rejects
+thumbv7 rejects stc2 abfc400c T32 encoding both oracles decode and Fission rejects
+thumbv7 rejects stc2l e4fc643d T32 encoding both oracles decode and Fission rejects
+
+# mips32be accepts: MIPS64 instruction decoded by the MIPS32 language; candidate spec bug (MIPS:*:32:default decodes 64-bit operations)
+mips32be accepts dadd* 65350aee MIPS64 instruction decoded by the MIPS32 language
+
+# mips32le accepts: MIPS64 instruction decoded by the MIPS32 language; candidate spec bug (MIPS:*:32:default decodes 64-bit operations)
+mips32le accepts dadd* 4fbad461 MIPS64 instruction decoded by the MIPS32 language
+
+# mips32be accepts: SPECIAL2 function codes MIPS32r2 leaves reserved decode as a placeholder; candidate spec bug
+mips32be accepts special2 700b886a SPECIAL2 function codes MIPS32r2 leaves reserved decode as a placeholder
+
+# mips32le accepts: SPECIAL2 function codes MIPS32r2 leaves reserved decode as a placeholder; candidate spec bug
+mips32le accepts special2 43232172 SPECIAL2 function codes MIPS32r2 leaves reserved decode as a placeholder
+
+# mips32be accepts: COP2 moves with reserved low bits set; both oracles reject. Candidate spec bug
+mips32be accepts *c2 485e436d COP2 moves with reserved low bits set
+
+# mips32le accepts: COP2 moves with reserved low bits set; both oracles reject. Candidate spec bug
+mips32le accepts *c2 47225d48 COP2 moves with reserved low bits set
+
+# mips32be accepts: MT ASE (MFTR/MTTR and aliases); neither oracle enables MT. Oracle configuration, not a Fission bug
+mips32be accepts mftc0 410cba86 MT ASE (MFTR/MTTR and aliases)
+mips32be accepts mftc1 41106ce2 MT ASE (MFTR/MTTR and aliases)
+mips32be accepts mftgpr 410493f0 MT ASE (MFTR/MTTR and aliases)
+mips32be accepts mftr 410c6137 MT ASE (MFTR/MTTR and aliases)
+mips32be accepts mttc0 41918156 MT ASE (MFTR/MTTR and aliases)
+mips32be accepts mttc1 4186e662 MT ASE (MFTR/MTTR and aliases)
+mips32be accepts mtthc1 4190aa72 MT ASE (MFTR/MTTR and aliases)
+mips32be accepts mttr 41934bf7 MT ASE (MFTR/MTTR and aliases)
+
+# mips32le accepts: MT ASE (MFTR/MTTR and aliases); neither oracle enables MT. Oracle configuration, not a Fission bug
+mips32le accepts mftc0 83150641 MT ASE (MFTR/MTTR and aliases)
+mips32le accepts mfthc1 72801d41 MT ASE (MFTR/MTTR and aliases)
+mips32le accepts mftr 35360a41 MT ASE (MFTR/MTTR and aliases)
+mips32le accepts mttc0 46f08441 MT ASE (MFTR/MTTR and aliases)
+mips32le accepts mttc1 22ba9f41 MT ASE (MFTR/MTTR and aliases)
+mips32le accepts mttgpr 20a98841 MT ASE (MFTR/MTTR and aliases)
+mips32le accepts mttr 31be8f41 MT ASE (MFTR/MTTR and aliases)
+
+# mips32be accepts: MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...); not triaged per encoding
+mips32be accepts bposge32c 041afcd7 MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32be accepts lhux 7c24f50a MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32be accepts rddsp 7cce24b8 MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32be accepts shll.qb 7ef42013 MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32be accepts shra.qb 7d9d9113 MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32be accepts shra_r.qb 7dc08953 MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32be accepts suxc1 4dadb0cd MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32be accepts wrdsp 7d05dcf8 MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+
+# mips32le accepts: MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...); not triaged per encoding
+mips32le accepts lbx 8af5f87e MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32le accepts lhux 0a55967c MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32le accepts shll.qb 1300ae7d MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32le accepts shra_r.qb 53494a7e MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+mips32le accepts suxc1 4d931f4f MIPS32 encoding both oracles reject (DSP ASE without the oracles enabling it, indexed FP loads, ...)
+
+# mips32be rejects: LDC1 with an odd FPR: the spec decodes only even FPRs (FR=0); both oracles decode it. FR mode is a run-time property, so neither is wrong
+mips32be rejects ldc1 d62536b8 LDC1 with an odd FPR: the spec decodes only even FPRs (FR=0)
+
+# mips32le rejects: LDC1 with an odd FPR: the spec decodes only even FPRs (FR=0); both oracles decode it. FR mode is a run-time property, so neither is wrong
+mips32le rejects ldc1 fa43b9d5 LDC1 with an odd FPR: the spec decodes only even FPRs (FR=0)
+
+# mips32be rejects: SDC1 with an odd FPR; see the ldc1 line
+mips32be rejects sdc1 f45fce9f SDC1 with an odd FPR
+
+# mips32le rejects: SDC1 with an odd FPR; see the ldc1 line
+mips32le rejects sdc1 0d9be9f7 SDC1 with an odd FPR
+
+# mips32be target: BLTZAL $zero is NAL (never taken); Fission gives no target, which is right
+mips32be target nal 04101277 BLTZAL $zero is NAL (never taken)
+
+# mips32le target: BLTZAL $zero is NAL (never taken); Fission gives no target, which is right
+mips32le target nal 7c491004 BLTZAL $zero is NAL (never taken)
+
+# riscv64 accepts: custom-0..3 opcode spaces decode as placeholders; both oracles reject them. Spec choice, not a bug
+riscv64 accepts custom* 5b01e164 custom-0..3 opcode spaces decode as placeholders
+
+# riscv64 accepts: vector AMOs from a draft V spec (removed in V 1.0); candidate spec bug
+riscv64 accepts vamo* 2feba661 vector AMOs from a draft V spec (removed in V 1.0)
+
+# riscv64 accepts: compressed encodings with rd=0 (C.LWSP/C.LDSP/C.ADDIW) are reserved; candidate spec bug
+riscv64 accepts c.* 4660769a compressed encodings with rd=0 (C.LWSP/C.LDSP/C.ADDIW) are reserved
+
+# riscv64 accepts: vector encoding from a draft V spec or with reserved widths (EEW 128 and up); candidate spec bug
+riscv64 accepts vdot.vv d7858be6 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vdotu.vv 57855de0 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vfdot.vv 57992de6 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vle128.v 87040af2 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vle128ff.v 870f06d3 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vle256.v 07de0f12 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vlse1024.v 0773bb3a vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vlse128.v 0784addb vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vlse256.v 07d7977b vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vlse512.v 076364b9 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vlxei1024.v 877482dc vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vlxei128.v 8707cfbc vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vlxei256.v 075a8f3d vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vlxei512.v 87e320bc vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vmand.mm 572d0d64 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vmandnot.mm d725df60 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vmnand.mm d7a1f275 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vmnor.mm 57210579 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vmor.mm 57a10268 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vmxnor.mm 57ad2c7c vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vqmacc.vx 57459af5 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vqmaccsu.vv 5708dcff vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vqmaccsu.vx 57444bfc vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vqmaccu.vx 57c22ff3 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vqmaccus.vx d749eff8 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vse1024.v a7fc0ad0 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vse512.v 27690b12 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsse1024.v a77bfbda vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsse128.v a705de1b vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsse256.v a7d8f098 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsse512.v a76db538 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsuxei1024.v a7f74454 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsuxei128.v a70d0e97 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsuxei256.v a75d75d5 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsuxei512.v 27690077 vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsxei1024.v a7fc585e vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsxei128.v 2781145e vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsxei256.v a7db4abd vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+riscv64 accepts vsxei512.v a76ab43c vector encoding from a draft V spec or with reserved widths (EEW 128 and up)
+
+# riscv64 accepts: draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...); both oracles reject it. Candidate spec bug
+riscv64 accepts add32 3fa7a140 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts add64 3f94fac1 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts addiwu 9bcf2786 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts bfp b3f21149 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts bfpw bbfba048 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts bitrev 3f0bd2e7 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts bitrevi 3f8c64e9 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts bpick 3f3b5008 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts clmulrw bb21a90a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts clmulw bb9f7a0a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts cmix 339fe2e6 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts cmov 33d2ea67 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts cmpeq8 3f86204f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts fsl 33904d9c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts fslw bb1fd2fc draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts fsr b354cacc draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts fsriw 9b504d24 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts fsrw 3b5fab5c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts gorc 335ae829 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts gorci 13d2f62c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts grev b3585869 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts grevw bb5aea68 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kadd64 bf979290 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kadd8 3f822519 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kaddw 3f904701 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kcras32 3fada115 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kcrsa16 bf8f8a16 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kcrsa32 3f203916 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kdmabb 3f9601d2 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kdmabb16 3f1e5ad7 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kdmatt 3f1aa4f3 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kdmatt16 bf9630f9 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kdmbb16 3f9d24d8 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kdmbt 3f90681b draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kdmbt16 3f1c75ea draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kdmtt 3f912b2a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kdmtt16 bf13acfa draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts khm16 3f86a987 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts khm8 3f004b8e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts khmbb16 bf1a77da draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts khmbt bf9ad11c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts khmtt16 3f12b9fd draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts khmx8 3f88679f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmabb 3f13a15a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmabb32 3f21605a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmabt32 3fa2236a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmada 3f9feb48 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmadrs32 3f294f6d draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmatt32 3f2c007b draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmaxda32 bfa6b34b draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmaxds32 bfa02a7d draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmda 3f1fbc38 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmmawb.u bf10be56 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmmawb2 3f16c5cf draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmmawb2.u 3f9310dd draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmmawt.u 3f112476 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmmsb.u bf934452 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmmwt2 bf9dcdee draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmmwt2.u bf9cbdbf draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmsda32 3fa3324d draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmsxda bf9bc14e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmsxda32 bf21f14e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmxda bf9fd93b draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kmxda32 3fa15a3b draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ksll bf17a027 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ksll8 bf08e46d draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kslra8 bf0fd45f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kslra8.u 3f08aa6e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kstas16 3f26b5c5 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kstsa16 3fa8b8c6 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kstsa32 bf29dfc3 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ksub16 3f8dd412 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ksub64 bf97c193 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ksubh 3f181106 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ksubw 3f17a203 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts kwmmul.u bf98c372 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts maddr32 3f199fc5 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts maxw bf8238f2 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts mtlbi bf0028f8 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts mtlei bf89affa draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts mulsr64 3f947be0 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts oneop 3f00bfac draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts oneop2 3f0e7faf draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts pack b3ca9b08 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts packh b378e409 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts packuw 3bc2a849 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts pbsad 3f0c8efd draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts pbsada 3f00aeff draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts pkbb16 bf117f0f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts pkbt16 3f1c451f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts pktb16 3f18cb3f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts pktt16 bf91dc2f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts pktt32 bfa8222e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts radd32 bfa6fe00 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts radd8 3f00a009 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts rori 93dd4865 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts rstsa16 3f23c4b7 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts rsub32 bf2e2302 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts rsub64 3f15ca82 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts rsubw 3f9daf22 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts saes32.decs 2ba44646 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts saes32.decsm 2bab4044 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts saes32.encs ab2f3642 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts saes32.encsm 2b27c040 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts saes64.decsm db216613 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts saes64.encs 5bab3311 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts saes64.encsm 5bac030f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sbclri 93956c4f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sbexti 93d9be4f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sbextw 3b51c848 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sbinvi 1398a96e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sbinvw 3b1ebe69 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sbseti 1392bc2c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sbsetw bb1bee28 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts scmplt16 3f8f070c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts scmplt8 3f80990e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts shfli 939d480a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts shflw bb1a4508 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sll16 3f087f54 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sll8 bf098a5d draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts slliu.w 1b99900f draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sloi 931c7521 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smalbb bf116388 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smalbt bf13a399 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smalda bf120b8c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smaldrs 3f10219a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smalxda 3f13f39c draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smalxds bf1942aa draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smax32 bf2c3292 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smax8 bf8f9c8b draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smbt32 3f224718 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smdrs32 bfa1b768 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smds bf127a59 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smds32 bfa7c958 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smin16 3f04f281 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smin32 3fa6ad90 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smin8 3f865889 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smmul.u 3f92c051 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smmwb bf130d45 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smmwt bf18c965 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smmwt.u bf956975 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smsr64 3f9dfd87 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smtt16 bf1cfd28 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smtt32 bfaea428 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smul8 bf8e9fa8 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts smulx8 bf01faab draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sra.u 3f1c3324 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sra16.u 3f094961 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sra32 3fa5d150 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sra32.u 3f23af61 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sra8.u bf0dc368 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srai.u bf1c3ed4 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srai16 3f8ec370 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srai16.u bf866771 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srai32 3fad1e70 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srai8 3f024e78 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srai8.u bf85d178 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sraiw.u 3f126e34 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srl16 bf8be552 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srl16.u 3f8f9f63 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srl8.u 3f85ec6b draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srli16.u 3f8a7873 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srli8.u bf80d27a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sro 33d29d21 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sroi 13d09725 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts sroiw 9bdc5721 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts srow 3bd20d20 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ssha512.sig1h 2bf2f816 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ssha512.sum0r 2bf2a718 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ssha512.sum1r 2bf3671a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ssm4.ed abb34f08 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ssm4.ks abb8248b draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts stas16 bf201cf4 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts stas32 3f2fecf1 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts stsa16 3f2df6f6 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts stsa32 3fa0a6f3 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts subwu 3b860b4a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts uclip32 bf0086f4 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ucmple8 bf09723e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ucmplt8 bf0dad2e draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ukadd8 bf8c0338 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ukaddw bf995411 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ukcras32 3f20f934 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ukcrsa16 bf897236 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ukcrsa32 bfa9d137 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ukmar64 bf13fcb4 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ukstas16 3f2187e4 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ukstsa32 bfaf9be2 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts uksub32 bfa0b632 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts uksub64 bf96e3b3 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts uksub8 3f80233a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts uksubh bf11be17 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts umar64 3f9b0ea5 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts umax32 bf2938a2 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts umin16 3f848191 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts umsr64 bf9914a7 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts umul16 bf8a27b1 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts umul8 3f8bb4b8 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts umulx16 bf8f5cb2 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts umulx16h 3f8e20d2 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts unshfli 13543a0a draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts unshflw bbd0ed08 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts uradd16 3f0fc921 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts uradd64 3f1c32a0 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts urcras16 bf88dc24 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts urcras32 bfa9a924 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts urcrsa32 3fa12427 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts urstsa16 bfa616d7 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ursub32 bfa5bd23 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts ursub64 3f1579a2 draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts wext 3f0511cf draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+riscv64 accepts wexti bf8f65df draft extension the spec still decodes (P, Zbp/Zbe/Zbf/Zbr, Zbt, scalar crypto drafts, ...)
+
+# riscv64 rejects: 0x0000 is the defined illegal instruction; the oracles print it as unimp, Fission rejects it as the CPU does
+riscv64 rejects unimp 00001ad7 0x0000 is the defined illegal instruction
+
+# ppc64be target: absolute branch (AA=1): Fission reports no direct target; candidate decode bug
+ppc64be target b*a 48000102 absolute branch (AA=1): Fission reports no direct target
+
+# ppc64be rejects: ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...); extension gap, not triaged per encoding
+ppc64be rejects addex 7d787b54 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects addpcis 4f0b9c44 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects cmpb 7f231bf8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects daddq fdc09004 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dcbt 7dc21a2c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects ddiv ee12a444 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects ddiv. ec9ce445 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects diex. ecd70ec5 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects divde. 7c55a353 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects divdeo. 7f195f53 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects divdeuo 7f065f12 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects divdeuo. 7de19713 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects divwe 7e659b56 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects divweu. 7cbde317 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects divweuo 7f65a716 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dmxxinstfdmr512 f3975752 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dqua eec00c06 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dqua. eea64e07 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dquai ec37fe86 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dquaiq. ff5eb287 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects drintn. ef6083c7 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects drrnd ed1d0046 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects drrnd. ec896647 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects drrndq ff809646 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects drrndq. fedfb247 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dscli efd81484 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dscliq fe10ac84 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dscri ed259cc4 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dsub. ed8d2405 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects dtstdc ef91e584 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects extswsli 7fe5def4 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects extswsli. 7dc176f7 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects fcfidus. efa05f9d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects fcpsgn. fc81e011 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects hashchk 7d0545e4 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects hashchkp 7cd6b564 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects hashst 7c635da5 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects hashstp 7f462d24 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects icbtls 7d17dbcc ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects isel 7d62bc5e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects iselgt 7cec485e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lbzcix 7de2f6aa ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lfdepx 7d37b4be ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lfiwax 7fc7e6ae ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lfiwzx 7cce8eee ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lhzcix 7f2a3e6a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lq e04afc00 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lwarx 7e755029 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lwat 7ccc0c8c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lwepx 7cda383e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lwzcix 7d065e2a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxsd e54f4586 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxsdx 7e46ac99 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxsibzx 7c73761a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxsihzx 7cee6e5b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxsiwax 7e796898 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxsiwzx 7d733818 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxssp e57248e3 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxv f6a882c9 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvb16x 7fe7c6d8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvd2x 7f47de98 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvdsx 7efc2299 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvl 7ebd3a1a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvll 7ce45a5a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvp 1b0e25a0 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvprl 7e43bc9a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvprll 7c280cda ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvrbx 7dd4f01a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvrhx 7ca6605b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvrl 7e3c941b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvrll 7d2ff45b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvw4x 7fd1a619 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects lxvx 7ef86a19 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects maddhd 12ab76f0 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects maddhdu 125597f1 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects maddld 118b4173 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects modsw 7d0c9e16 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects moduw 7f895216 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects mtfsf. fd1b158f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects mtvsrbmi 13447894 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects mtvsrdd 7d2b0b67 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects pdepd 7fe54138 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects setnbcr 7ed103c0 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stbcx. 7ff91d6d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stbepx 7fba29be ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stdat 7dfe4dcc ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stdbrx 7d714528 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stdcix 7db097ea ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stfdepx 7e85a5be ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects sthcx. 7ffa75ad ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stq fa49f2ae ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stqcx. 7fc9016d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stwcix 7d41bf2a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stwepx 7c74e13e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxsd f5ff6ce6 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxsibx 7ed9d71b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxsihx 7d4b2f5b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxssp f7d6c8b7 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxv f5c7a27d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvb16x 7d56afd8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvd2x 7fcd2798 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvh8x 7d67d758 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvl 7f61231b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvll 7d5b035a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvp 1badb1a1 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvprl 7e8f559a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvprll 7fdc55da ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvpx 7cd92b9a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvrdx 7dcf51da ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvrhx 7c9f615a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvrl 7e12f51b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects stxvw4x 7d119719 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects subfus 7ebccc90 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects tabortdc. 7cb11e5d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects tabortwc. 7e325e1d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects tabortwci. 7fcfbe9d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vclzdm 119dbf84 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vcmpequq. 1285edc7 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vcmpgtuq. 1215b687 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vctzdm 136f1fc4 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vdivesw 11b7138b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vdiveud 1029dacb ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vdiveuw 13c3b28b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vdivsw 100f318b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vextddvlx 1155161e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vextddvrx 12d3311f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vextdubvlx 127c4ed8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vextdubvrx 120886d9 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vextduhvlx 11b5b95a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vextduhvrx 130f0c5b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vextduwvlx 12b89e1c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vextduwvrx 1070eb1d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vgnb 1181bccc ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vinsbrx 127c930f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vinsbvlx 1246900f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vinsbvrx 1003210f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vinsd 13a871cf ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vinsdrx 115493cf ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vinsw 1205a0cf ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vinswlx 13ae7a8f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vinswvrx 1345218f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmodsd 113d0fcb ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmodsq 11f6e70b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmodsw 12cdef8b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmodud 1026c6cb ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmoduq 1187160b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmoduw 13babe8b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmsumcud 1216d717 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmulesd 114833c8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmulhsd 11f47bc9 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmulhsw 114d5b89 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmulhud 111422c9 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmulhuw 10b42a89 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vmulosd 137ba9c8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vpdepd 11943dcd ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vpextd 10a94d8d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vrlqnm 10208945 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vsldbi 11608916 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vslq 124a2105 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vsplth 1318324c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vsrdbi 1328ead6 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects vsrq 11d23205 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsadddp f0f1f901 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsaddqpo fefe0809 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsaddsp f0fa1005 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xscmpeqdp f3fec01b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xscmpexpdp f39cb9de ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xscmpgedp f3a1489d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xscmpgtdp f052605a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xscmpgtqp fff271c8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xscpsgndp f3032586 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xscpsgnqp fc79b0c8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xscvdphp f071c56c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xscvdpuxds f0209520 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsdivdp f2b909c7 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsdivqp fe6bd448 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsdivsp f3bde8c1 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsiexpdp f3ad2f2c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsiexpqp ff5b56c8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaddadp f2a1090d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaddasp f3a0e80c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaddmdp f144494c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaddmsp f225584f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaddqp ff4ff308 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaddqpo fc95ab09 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaxcdp f2e11c06 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaxcqp fe9ecd48 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaxdp f384ad05 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmaxjdp f2616c81 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmincdp f1bfb447 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmincqp fc332dc8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmindp f0a41541 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsminjdp f04db4c0 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmsubadp f0fae18c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmsubasp f3ddf88a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmsubmdp f01fa9cb ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmsubmsp f2c6a8cf ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmsubqp ff72a348 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmuldp f376a981 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmulqpo fec81849 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsmulsp f3096882 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnegqp fc502648 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmaddadp f172050a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmaddasp f301ec08 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmaddmdp f374fd4a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmaddmsp f06adc4f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmaddqpo fed3e389 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmsubadp f2721d8e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmsubasp f035548e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmsubmdp f25a7dc9 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmsubmsp f11544c9 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmsubqp fc8dcbc8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsnmsubqpo ff5a83c9 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsrdpim f0e001e6 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xsrdpip f260f9a6 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xssubdp f2bb6941 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xssubqpo fd30b409 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xssubsp f239e046 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xstdivdp f31059ec ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xststdcdp f26fd5aa ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xststdcqp fffbbd88 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvadddp f0302b00 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvaddsp f3d04205 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvbf16ger2nn ee851794 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvbf16ger2np ee862b96 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvbf16ger2pn ed184592 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpeqdp f23a3b1b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpeqdp. f23b5719 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpeqsp f14af21e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpeqsp. f3cd3e1a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpgedp f1d1639f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpgedp. f391279c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpgesp f1c13a99 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpgesp. f23dce99 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpgtdp f0bce35d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpgtdp. f0cb1f5f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpgtsp f35bca5d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcmpgtsp. f24d5e5b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcpsgndp f22b4781 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvcpsgnsp f3602e87 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvdivdp f09aebc5 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvdivsp f1a50ac1 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvf16ger2 ee1b7898 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvf16ger2np ee9bf292 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvf16ger2pn ef1ff496 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvf32gernp ee0c62d4 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvf32gerpn ed0eecd6 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvf32gerpp ef0698d2 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvi4ger8 ef96791e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvi4ger8pp ed192112 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvi8ger4pp ed8e1816 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xviexpdp f3f9afc7 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xviexpsp f3921ec6 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmaddadp f1fbbb0d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmaddasp f0901209 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmaddmdp f22fcb4f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmaddmsp f238224d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmaxdp f1c15702 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmaxsp f3b3be03 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmindp f06b3f47 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvminsp f393ae45 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmsubadp f33d338c ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmsubasp f0ae328f ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmsubmdp f3e00bce ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmsubmsp f2ea92cf ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmuldp f1a0f386 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvmulsp f1d9ca83 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvnmaddadp f3f7570e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvnmaddasp f281a60e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvnmaddmdp f0f96f4e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvnmaddmsp f2eace4b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvnmsubadp f2f59788 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvnmsubasp f140be8a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvnmsubmdp f02e37c8 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvnmsubmsp f0c376cb ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvsubdp f3047b46 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvsubsp f3e51a41 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvtstdcdp f30977ae ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xvtstdcsp f2ba46ad ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxbrd f0578f6d ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxextractuw f0e2da96 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxgenpcvdm f3ff276a ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxgenpcvhm f0ecaf2b ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxgenpcvwm f140ef69 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxinsertw f22412d5 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxland f1432c11 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxlandc f3d83451 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxleqv f232fdd0 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxlnand f2c9bd95 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxlnor f16b1516 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxlor f2ba9490 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxlorc f3602d54 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxlxor f34714d3 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxmrghd f3c3b857 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxmrghw f3064897 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxmrgld f279d355 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxmrglw f0228196 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxperm f1d548d3 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxpermdi f3f42a54 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxpermr f17de9d4 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxsel f20dcdb1 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+ppc64be rejects xxsldwi f1423016 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
+
+# ppc64be accepts: encoding both oracles reject (reserved bits set, Book E only); candidate spec bug
+ppc64be accepts bcdutrunc. 1279bf41 encoding both oracles reject (reserved bits set, Book E only)
+ppc64be accepts fres. ec2d0031 encoding both oracles reject (reserved bits set, Book E only)
+ppc64be accepts frsqrte. fd239835 encoding both oracles reject (reserved bits set, Book E only)
+ppc64be accepts tlbwe 7d3cd7a5 encoding both oracles reject (reserved bits set, Book E only)
+ppc64be accepts wrtee 7cb9f107 encoding both oracles reject (reserved bits set, Book E only)

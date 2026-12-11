@@ -37,9 +37,12 @@ fn every_query_is_recorded_and_solves_again_to_its_verdict() {
     );
     // 3: `is_true` asks one query (the negation).
     assert!(solver.is_true(&SymExpr::new_ult(x.clone(), SymExpr::new_const(11, 8))));
-    // 4: a float comparison has no circuit and no SMT-LIB term here.
-    let f = SymExpr::new_float_var("f", 32);
-    let float = SymExpr::FLt(Box::new(f.clone()), Box::new(f));
+    // 4: float arithmetic has no circuit and no SMT-LIB term here.
+    let f = SymExpr::new_float_var("f", 24);
+    let float = SymExpr::new_eq(
+        SymExpr::FAdd(Box::new(f.clone()), Box::new(f)),
+        SymExpr::new_const(0, 24),
+    );
     assert_eq!(
         solver.check_sat_with_oracle(None, &[float]).unwrap(),
         SatResult::Unknown

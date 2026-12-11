@@ -34,6 +34,40 @@ fn missing_input_is_an_input_error_with_exit_3() {
 }
 
 #[test]
+fn directory_inputs_are_input_errors_with_exit_3() {
+    let path = std::env::temp_dir().join(format!(
+        "fission-contract-directory-input-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&path).expect("directory input");
+
+    for command in ["info", "list", "strings"] {
+        let output = cli(&[
+            "--contract",
+            "v1",
+            command,
+            path.to_str().expect("utf-8 path"),
+            "--json",
+        ]);
+        let body = envelope(&output);
+        assert_eq!(
+            output.status.code(),
+            Some(3),
+            "{command}: {body} stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(body["ok"], false, "{command}: {body}");
+        assert_eq!(body["command"], command, "{command}: {body}");
+        assert_eq!(
+            body["error"]["code"], "input_not_found",
+            "{command}: {body}"
+        );
+    }
+
+    std::fs::remove_dir(&path).expect("remove directory input");
+}
+
+#[test]
 fn contract_mode_requires_the_commands_own_json_flag() {
     let output = cli(&["--contract", "v1", "list", "no-such-file.exe"]);
     assert_eq!(output.status.code(), Some(2));

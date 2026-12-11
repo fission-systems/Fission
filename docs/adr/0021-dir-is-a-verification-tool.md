@@ -40,7 +40,7 @@ CPU and in Fission's lift and interpreter, comparing every register, flag,
 vector register and buffer byte (ADR 0017 §2.1).
 
 The product contract in `product.rs` (`DirArtifact`, `DirCandidate`,
-assurance reports) and the native pure-region reconstructor (`native.rs`)
+assurance reports) and the native pure-region reconstructor (`native/`)
 have no user outside the crate. The one exception in `product.rs` is the
 foundation identity (`PcodeFoundation`, `FoundationIdentity`), which
 `fission-quotient` uses; it names the validated p-code a check ran against

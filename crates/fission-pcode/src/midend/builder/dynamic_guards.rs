@@ -800,7 +800,8 @@ fn is_call_return_address_scaffold_sub(
         || output.space_id != input.space_id
         || output.offset != input.offset
         || output.size != input.size
-        || signed_constant_delta(&op.inputs[1]) != Some(i64::from(options.pointer_size))
+        || fission_pcode_ir::block_cfg::signed_const_displacement(&op.inputs[1])
+            != Some(i64::from(options.pointer_size))
     {
         return false;
     }
@@ -852,10 +853,6 @@ fn is_call_return_address_scaffold_store(
         },
         sub,
     )
-}
-
-fn signed_constant_delta(varnode: &Varnode) -> Option<i64> {
-    ResolvedConstant::from_literal(varnode)?.signed_at(varnode.size)
 }
 
 fn size_mask(size: u32) -> Option<u64> {

@@ -1938,7 +1938,7 @@ mod tests {
                     ty: ity(64, false),
                     expr: Box::new(PreHirExpr::Const(raw, ity(bits, signed))),
                 };
-                let before = eval_hir_expr_with_const_env(&expr, &HashMap::new()).unwrap();
+                let before = eval_hir_expr_with_const_env(&expr, &HashMap::default()).unwrap();
                 assert_eq!(before.0, expected);
                 assert!(fold_expr_hir(&mut expr));
                 assert_eq!(expr, PreHirExpr::Const(expected, ity(64, false)));
