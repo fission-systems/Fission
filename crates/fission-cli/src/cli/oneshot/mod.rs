@@ -755,6 +755,8 @@ fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::V
                 operator.as_str().to_string(),
                 serde_json::json!({
                     "sites": counts.sites,
+                    "excluded_equivalent": counts.excluded_equivalent,
+                    "excluded_pseudo_calls": counts.excluded_pseudo_calls,
                     "mutants": counts.mutants,
                     "killed": counts.killed,
                     "survived": counts.survived,
@@ -772,6 +774,8 @@ fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::V
                 "operator": s.operator.as_str(),
                 "site": s.site,
                 "address": s.address.map(|a| format!("0x{a:x}")),
+                "before": s.before,
+                "after": s.after,
             })
         })
         .collect();
@@ -791,8 +795,16 @@ fn print_kill_table(matrix: &fission_dir::mutate::KillMatrix) {
     }
     eprintln!("mutation kill rate (killed / (killed + survived)):");
     eprintln!(
-        "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
-        "tier", "operator", "mutants", "killed", "survived", "inconclusive", "rate"
+        "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>10} {:>10} {:>8}",
+        "tier",
+        "operator",
+        "mutants",
+        "killed",
+        "survived",
+        "inconclusive",
+        "equiv_skip",
+        "pseudo_skip",
+        "rate"
     );
     for (tier, total) in matrix.per_tier() {
         for ((cell_tier, operator), counts) in &matrix.cells {
@@ -800,24 +812,28 @@ fn print_kill_table(matrix: &fission_dir::mutate::KillMatrix) {
                 continue;
             }
             eprintln!(
-                "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+                "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>10} {:>10} {:>8}",
                 tier,
                 operator.as_str(),
                 counts.mutants,
                 counts.killed,
                 counts.survived,
                 counts.inconclusive,
+                counts.excluded_equivalent,
+                counts.excluded_pseudo_calls,
                 rate(counts.killed, counts.survived)
             );
         }
         eprintln!(
-            "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+            "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>10} {:>10} {:>8}",
             tier,
             "(all)",
             total.mutants,
             total.killed,
             total.survived,
             total.inconclusive,
+            total.excluded_equivalent,
+            total.excluded_pseudo_calls,
             rate(total.killed, total.survived)
         );
     }
