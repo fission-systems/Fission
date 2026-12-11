@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq csmith gcc clang binutils bubblewrap
+          sudo apt-get install -y -qq csmith libcsmith-dev gcc clang binutils bubblewrap
           # Ubuntu 24.04 lets AppArmor deny unprivileged user namespaces, which
           # the sandbox needs. This affects only this throwaway runner.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
