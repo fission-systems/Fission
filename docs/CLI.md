@@ -56,7 +56,7 @@ These are the commands most users should start with:
 ```bash
 fission_cli info <binary>
 fission_cli list <binary>
-fission_cli disasm <binary> --addr <ADDR>
+fission_cli disasm <binary> --addr <ADDR>   # or --name <NAME>
 fission_cli decomp <binary> --addr <ADDR>
 fission_cli strings <binary>
 fission_cli hex <binary> --addr <ADDR>
@@ -1460,13 +1460,20 @@ Typical workflow:
 
 ## Disasm Command
 
-`disasm` is the address-targeted disassembly surface.
+`disasm` is the address-targeted disassembly surface; a function can also be named instead of addressed.
 
 ### Required option
 
+Exactly one of:
+
 ```bash
 --addr <ADDR>
+--name <NAME>
 ```
+
+`--name` selects the function with that exact name, as `list` prints it, the
+same way `decomp --name` does (see "Disassemble by address" above for the
+errors).
 
 ### Windowed instruction output
 

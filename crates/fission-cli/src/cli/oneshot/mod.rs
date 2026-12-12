@@ -1651,7 +1651,7 @@ fn command_needs_function_discovery(cli: &OneShotArgs) -> bool {
     if cli.strings.is_some() {
         return cli.strings_xrefs || cli.strings_context;
     }
-    if cli.disasm.is_some() || cli.disasm_function.is_some() || cli.disasm_by_name {
+    if cli.disasm.is_some() || cli.disasm_function.is_some() {
         return true;
     }
     true
@@ -1859,8 +1859,9 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     }
 
     // `disasm --name`: the name stands for one entry address, found the same
-    // way `decomp --name` finds it. The result replaces the address fields so
-    // the two branches below run unchanged.
+    // way `decomp --name` finds it. The result fills the address fields, so the
+    // two branches below run unchanged and return before the `decomp --name`
+    // branch further down can see `function_name`.
     let disasm_by_name;
     let cli = match cli.function_name.as_deref() {
         Some(name) if cli.disasm_by_name => {
@@ -1869,8 +1870,6 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             disasm_by_name = OneShotArgs {
                 disasm: (!cli.disasm_whole_function).then_some(address),
                 disasm_function: cli.disasm_whole_function.then_some(address),
-                function_name: None,
-                disasm_by_name: false,
                 ..cli.clone()
             };
             &disasm_by_name
