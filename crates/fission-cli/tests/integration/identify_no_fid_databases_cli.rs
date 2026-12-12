@@ -90,7 +90,7 @@ fn no_database_is_a_warning_in_the_envelope_and_on_stderr() {
         "the message names the way out: {warnings:?}"
     );
     assert!(
-        stderr.contains("warning: no FID database was found"),
+        stderr.contains("warning: no usable FID database was found"),
         "stderr: {stderr}"
     );
 }
