@@ -5,10 +5,14 @@
 //! second one has a cause the caller can fix, and the result used to read the
 //! same either way: `ok: true`, `warnings: []`, `functions_matched: 0`.
 //!
-//! An empty `--resource-root` is how the test makes "no database" certain,
-//! whatever the machine running it has installed. The opposite case (a
-//! database is found, so no warning) depends on what is installed and is not
-//! asserted here.
+//! "No database" is made certain by the means `PathConfig` actually uses: a
+//! resolved bundle without FID falls back to a per-user installed one (ADR
+//! 0022), so an empty `--resource-root` alone is not enough -- a machine that
+//! ran `scripts/install-resources.sh` still finds its databases. The test
+//! therefore also gives the binary a fresh `HOME`, `XDG_DATA_HOME` and working
+//! directory, as `resource_manifest_cli` does. The opposite case (a database
+//! is found, so no warning) depends on what is installed and is not asserted
+//! here.
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -22,14 +26,21 @@ fn fixture() -> String {
         .into_owned()
 }
 
-fn run(args: &[&str]) -> Output {
+/// Run the CLI with nothing installed that FID resolution could find: a fresh
+/// `HOME`, XDG dirs and working directory, and none of the overrides.
+fn run(args: &[&str], home: &std::path::Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(args)
+        .current_dir(home)
+        .env("HOME", home)
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
         .env_remove("FISSION_CONTRACT")
         .env_remove("FISSION_RESOURCE_ROOT")
+        .env_remove("FISSION_ROOT")
+        .env_remove("FISSION_GHIDRA_DATA_DIR")
         .env_remove("FISSION_SIGNATURE_PATH")
         .env("FISSION_BENCHMARK_NO_CACHE", "1")
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
         .output()
         .expect("run fission_cli")
 }
@@ -37,18 +48,21 @@ fn run(args: &[&str]) -> Output {
 /// `--contract v1 identify <fixture> --json` with an empty resource root:
 /// the envelope and the stderr text.
 fn contract_identify_without_databases() -> (Value, String) {
-    let root = fission_util::tempdir::tempdir().expect("empty resource root");
+    let home = fission_util::tempdir::tempdir().expect("temp home");
     let fixture = fixture();
-    let output = run(&[
-        "--contract",
-        "v1",
-        "--no-db",
-        "--resource-root",
-        &root.path().to_string_lossy(),
-        "identify",
-        &fixture,
-        "--json",
-    ]);
+    let output = run(
+        &[
+            "--contract",
+            "v1",
+            "--no-db",
+            "--resource-root",
+            &home.path().to_string_lossy(),
+            "identify",
+            &fixture,
+            "--json",
+        ],
+        home.path(),
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     let envelope: Value = serde_json::from_str(stdout.trim())
         .unwrap_or_else(|error| panic!("stdout is not one JSON value ({error}): {stdout}"));
