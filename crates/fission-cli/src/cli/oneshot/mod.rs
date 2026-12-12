@@ -1858,6 +1858,25 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         )?);
     }
 
+    // `disasm --name`: the name stands for one entry address, found the same
+    // way `decomp --name` finds it. The result fills the address fields, so the
+    // two branches below run unchanged and return before the `decomp --name`
+    // branch further down can see `function_name`.
+    let disasm_by_name;
+    let cli = match cli.function_name.as_deref() {
+        Some(name) if cli.disasm_by_name => {
+            let address = function_select::select_function_address_by_name(&binary, name)
+                .map_err(crate::cli::contract::FunctionSelectorError)?;
+            disasm_by_name = OneShotArgs {
+                disasm: (!cli.disasm_whole_function).then_some(address),
+                disasm_function: cli.disasm_whole_function.then_some(address),
+                ..cli.clone()
+            };
+            &disasm_by_name
+        }
+        _ => cli,
+    };
+
     if let Some(addr) = cli.disasm {
         return Ok(disassemble(
             &binary,
