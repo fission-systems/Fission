@@ -11,11 +11,14 @@ use std::path::PathBuf;
 /// `Eager` is the parsed `.fidbf`, still used where the packed tables are
 /// absent or lack an index.
 pub enum FidDatabase {
+    /// A packed `.fpk` table answered from its hash index.
     Lazy(LazyFidDatabase),
+    /// A parsed `.fidbf` table.
     Eager(Box<FidbfDatabase>),
 }
 
 impl FidDatabase {
+    /// Return the matches for a full and specific hash.
     pub fn identify_by_hashes(&self, full_hash: u64, specific_hash: u64) -> Vec<FidbfMatch> {
         match self {
             Self::Lazy(db) => db.identify_by_hashes(full_hash, specific_hash),
@@ -23,6 +26,7 @@ impl FidDatabase {
         }
     }
 
+    /// Whether any eligible candidate exists for the given hashes.
     pub fn has_eligible_candidate(&self, full_hash: u64, specific_hash: u64) -> bool {
         match self {
             Self::Lazy(db) => db.has_eligible_candidate(full_hash, specific_hash),
@@ -30,6 +34,7 @@ impl FidDatabase {
         }
     }
 
+    /// Return matches for the hashes, using the relation context to disambiguate.
     pub fn identify_by_hashes_with_relations(
         &self,
         full_hash: u64,

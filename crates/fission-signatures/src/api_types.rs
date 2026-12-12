@@ -244,6 +244,7 @@ pub struct ApiSignature {
     pub return_type: String,
     pub params: Vec<ParamInfo>,
     #[serde(default)]
+    /// Whether the function takes a variable number of arguments.
     pub is_variadic: bool,
 }
 
@@ -322,6 +323,8 @@ pub fn runtime_api_parameter_surface_type(name: &str, index: usize, type_name: &
     }
 }
 
+/// Whether `name` names a known variadic runtime symbol, including the
+/// printf-style and scanf-style families.
 pub fn is_known_variadic_runtime_symbol(name: &str) -> bool {
     printf_style_format_string_arg_index(name).is_some()
         || matches!(
@@ -478,6 +481,7 @@ fn merge_candidates(candidates: Vec<ApiSignature>) -> Option<ApiSignature> {
     best
 }
 
+/// A database of API function signatures merged from one or more tables.
 pub struct ApiTypeDatabase {
     /// Records from sources that had no `.fpk`, merged eagerly.
     signatures: FastHashMap<String, ApiSignature>,
@@ -527,10 +531,13 @@ impl std::fmt::Debug for ApiTypeDatabase {
 }
 
 impl ApiTypeDatabase {
+    /// Build a database from the resource signature tables for 64-bit targets.
     pub fn from_utils_signatures() -> Result<Self, ApiTypeError> {
         Self::from_utils_signatures_for_bitness(true)
     }
 
+    /// Build a database from the resource signature tables, selecting the
+    /// 64-bit table when `is_64bit` is true.
     pub fn from_utils_signatures_for_bitness(is_64bit: bool) -> Result<Self, ApiTypeError> {
         // Merge order matters: a later table wins a tie (see `merge_candidates`).
         let mut tables = vec![
@@ -569,6 +576,7 @@ impl ApiTypeDatabase {
         Ok(())
     }
 
+    /// Load a database from a single signature table at `path`.
     pub fn from_path(path: &Path) -> Result<Self, ApiTypeError> {
         let mut db = Self::default();
         db.merge_path(path)?;
@@ -621,6 +629,7 @@ impl ApiTypeDatabase {
         Ok(())
     }
 
+    /// Look up a signature by name, consulting the eager and packed sources.
     pub fn get(&self, name: &str) -> Option<&ApiSignature> {
         if self.packed.is_empty() {
             return self.signatures.get(name);
@@ -692,14 +701,17 @@ impl ApiTypeDatabase {
         })
     }
 
+    /// Iterate over every signature, materialising the packed tables.
     pub fn iter(&self) -> impl Iterator<Item = &ApiSignature> {
         self.all().values()
     }
 
+    /// Number of signatures in the database.
     pub fn len(&self) -> usize {
         self.all().len()
     }
 
+    /// Whether the database holds no signatures.
     pub fn is_empty(&self) -> bool {
         self.all().is_empty()
     }
