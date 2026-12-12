@@ -247,6 +247,20 @@ fission_cli disasm app.exe --addr 0x140001000 --function
 fission_cli disasm app.exe --addr 0x140001000 --function --json
 ```
 
+A function the binary names can be selected by exact name instead of address,
+the same way as `decomp --name`:
+
+```bash
+fission_cli disasm app.exe --name main
+fission_cli disasm app.exe --name main --function
+```
+
+`--name` cannot be combined with `--addr`, and one of them is required. A name
+that no discovered function has fails with `function_not_found`; a name that
+stands for several addresses fails with `function_ambiguous` and lists them,
+and you pass one with `--addr`. Stripped binaries have no names to select by;
+use `list` and `--addr`.
+
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
 With `--json`, `function.size_bytes` is the recorded extent as an integer, or
 `null` with `function.size_unknown_reason: "not_recorded"` when no extent was
