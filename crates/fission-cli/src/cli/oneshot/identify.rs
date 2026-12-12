@@ -8,6 +8,19 @@ use std::io::Write;
 
 use crate::cli::args::OneShotArgs;
 
+/// The warning code `identify` reports when it had no FID database to search.
+pub(super) const NO_FID_DATABASES_CODE: &str = "fid_no_databases";
+
+/// Say that `identify` searched nothing: no usable FID database was found for
+/// this binary (none installed, none for its language, or none that loads), so a count of zero matches means "no database", not "no known
+/// library code". One `warning:` line on stderr and, under `--contract v1`,
+/// an entry in the envelope's `warnings`. The output itself is unchanged.
+fn report_no_fid_databases() {
+    let message = "no usable FID database was found for this binary (none installed, none for its language, or none that could be read), so nothing was searched and zero matches does not mean the binary has no known library code; `fission_cli resources status` shows `fid_dir`, `--signature-path <DIR>` adds a directory of FID databases, and `fission_cli fid build` makes one from the library the binary was linked with".to_string();
+    eprintln!("warning: {message}");
+    crate::cli::contract::emit_child_warning(NO_FID_DATABASES_CODE, &message);
+}
+
 pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<()> {
     let databases = load_fid_databases(binary);
     let Some(identifier) = FidIdentifier::new(binary, &databases) else {
@@ -15,6 +28,11 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
             "FID identification is not available for this binary (no register model or SLEIGH frontend for its language)"
         );
     };
+    // Only once identification is possible does "no database" matter: it is
+    // the reason a zero-match result below carries no information.
+    if databases.is_empty() {
+        report_no_fid_databases();
+    }
 
     let mut stdout = std::io::stdout().lock();
 
