@@ -1028,6 +1028,7 @@ fn run_ground_truth_suite(
     let mut non_error_samples = 0usize;
     let mut first_interpreter_error: Option<String> = None;
     let mut first_unknown: Option<String> = None;
+    let mut first_unknown_frame_memory: Option<String> = None;
     let mut unobserved_stack_argument_runs = 0usize;
     let mut first_emulator_error: Option<String> = None;
 
@@ -2284,7 +2285,7 @@ fn run_ground_truth_suite(
                     &machine.all_writes,
                     &frame_obs.observable,
                     baseline,
-                    &mut frame_obs.unbounded,
+                    &mut frame_obs.unknown_memory,
                 )
             });
         }
@@ -2470,14 +2471,22 @@ fn run_ground_truth_suite(
                     &machine.all_writes,
                     baseline,
                 ) {
-                    frame_reasons.push(format!(
-                        "{} bounded only by the decompiler's inferred extent, and the private \
-                         frame beyond what was compared differs: {diff}",
+                    frame_obs.unknown_memory.push(format!(
+                        "{} bounded only by the decompiler's inferred extent; private-frame \
+                         memory outside that object differs and cannot be attributed safely: {diff}",
                         frame_obs.inferred_only.join(", ")
                     ));
                     break;
                 }
             }
+        }
+        frame_obs.unknown_memory.sort();
+        frame_obs.unknown_memory.dedup();
+        if !frame_reasons.is_empty() {
+            // A genuinely unjustified escape still controls the run's
+            // classification, but retain any observed object-byte difference
+            // in its diagnostic.
+            frame_reasons.extend(frame_obs.unknown_memory.iter().cloned());
         }
         if !frame_reasons.is_empty() {
             let reasons = &frame_reasons;
@@ -2497,6 +2506,40 @@ fn run_ground_truth_suite(
                         raw_slots,
                         admissibility: StateAdmissibility::Unknown,
                         admissibility_reasons: reasons.clone(),
+                    },
+                    args,
+                    stub_summary,
+                    frame_audit: Some(machine.frame_audit),
+                    memory_audit: Some(machine.memory_audit),
+                    machine_termination: machine_term,
+                    hir_termination: hir_term,
+                    prehir_termination: prehir_term,
+                    machine_return: emulator_val,
+                    hir_return: hir_val,
+                    prehir_return: prehir_val,
+                    detail: Some(msg),
+                },
+            );
+            continue;
+        }
+        if !frame_obs.unknown_memory.is_empty() {
+            denominators.unknown_runs += 1;
+            let reasons = frame_obs.unknown_memory;
+            let msg = format!("unknown escaped-frame memory: {}", reasons.join("; "));
+            first_unknown_frame_memory.get_or_insert_with(|| msg.clone());
+            first_unknown.get_or_insert_with(|| msg.clone());
+            push_witness_bounded(
+                &mut witnesses,
+                &mut non_error_samples,
+                ConcreteWitness {
+                    kind: WitnessKind::Unknown,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility: StateAdmissibility::Unknown,
+                        admissibility_reasons: vec![msg.clone()],
                     },
                     args,
                     stub_summary,
@@ -2654,6 +2697,12 @@ fn run_ground_truth_suite(
                  boundary overlap)",
                 denominators.unjustified_frame_runs, denominators.planned_runs
             ),
+        });
+    }
+    if let Some(reason) = first_unknown_frame_memory {
+        unresolved_effects.push(UnresolvedEffect {
+            kind: UnresolvedEffectKind::MemoryAlias,
+            description: format!("escaped-frame memory is unknown: {reason}"),
         });
     }
     if denominators.abi_violation_runs > 0 {
@@ -2835,6 +2884,10 @@ struct EscapedFrameObservation {
     /// Escaped frame addresses no known object bounds. Their reach into the
     /// frame cannot be derived, so a run with any is not agreement.
     unbounded: Vec<String>,
+    /// Machine-only writes inside a bounded object whose extent was inferred
+    /// by the decompiler. These prevent agreement, but do not make the escape
+    /// itself unbounded or the frame exclusion unjustified.
+    unknown_memory: Vec<String>,
     /// Escapes to a callee (or arriving as an input) bounded only by extents
     /// the decompiler inferred. The extent may be too small, so agreement
     /// needs the whole private frame to agree; see
@@ -2996,7 +3049,7 @@ fn compare_escaped_objects(
     machine_all_writes: &BTreeMap<u64, u8>,
     objects: &[KnownObject],
     baseline: impl Fn(u64) -> Option<u8>,
-    unknown: &mut Vec<String>,
+    unknown_memory: &mut Vec<String>,
 ) -> Option<String> {
     let declared = |addr: u64| {
         objects
@@ -3030,9 +3083,9 @@ fn compare_escaped_objects(
                     }
                     if !reported_machine_only {
                         reported_machine_only = true;
-                        unknown.push(format!(
-                            "{msg} (a dropped store, or machine-private state inside the \
-                             object's inferred extent)"
+                        unknown_memory.push(format!(
+                            "{msg} (could be a missing tree write or machine-private state inside \
+                             the inferred object extent)"
                         ));
                     }
                 }
