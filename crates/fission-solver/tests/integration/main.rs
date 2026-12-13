@@ -24,11 +24,15 @@ mod dag_lowering_review_fixes;
 mod drat_checker_contract;
 mod folding_agrees_with_lowering;
 mod fp_const_folding_semantics;
+mod fp_extended_formats;
+mod fp_symbolic_arithmetic;
+mod fp_symbolic_predicates;
 mod issue_regressions;
 mod oracle_scope_identity;
 mod sat_against_brute_force;
 mod sat_core_bruteforce;
 mod sat_refutation_proof;
+mod simd_symbolic;
 mod smtlib_round_trip;
 mod solver_queries;
 mod sort_identity_validation;
@@ -36,6 +40,7 @@ mod soundness_probe;
 mod theory_lemma_regressions;
 mod validation_budget_follows_lowering_budget;
 mod validation_reference_model;
+mod wide_bitvectors;
 
 #[test]
 fn every_file_is_a_module() {
