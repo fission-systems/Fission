@@ -1,5 +1,6 @@
 //! MCP tool schema and argument bounds.
 
+use fission_mcp::DEFAULT_CALL_TIMEOUT_SECS;
 use serde_json::{Map, Value, json};
 
 pub(super) const ADDRESS_DESCRIPTION: &str = "Hex virtual address, e.g. 0x401230";

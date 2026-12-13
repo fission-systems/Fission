@@ -96,13 +96,23 @@ pub(super) fn inline_single_use_pure_assigns(
     let formal: HashSet<&str> = func.params.iter().map(|b| b.name.as_str()).collect();
     let mut def_counts = HashMap::new();
     count_defs_in_stmts(&func.body, &mut def_counts);
-    inline_single_use_in_stmts(&mut func.body, &formal, &def_counts, globals)
+    // A nested list is not a liveness boundary. Reads in its enclosing
+    // condition, continuation or another branch must keep the definition.
+    let mut use_counts = HashMap::new();
+    count_all_uses_in_stmts(&func.body, &mut use_counts);
+    for binding in &func.locals {
+        if let Some(initializer) = &binding.initializer {
+            count_all_uses_in_expr(initializer, &mut use_counts);
+        }
+    }
+    inline_single_use_in_stmts(&mut func.body, &formal, &def_counts, &use_counts, globals)
 }
 
 pub(super) fn inline_single_use_in_stmts(
     stmts: &mut Vec<HirStmt>,
     formal: &HashSet<&str>,
     def_counts: &HashMap<String, usize>,
+    use_counts: &HashMap<String, usize>,
     globals: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
@@ -116,6 +126,7 @@ pub(super) fn inline_single_use_in_stmts(
             } if !formal.contains(name.as_str())
                 && !globals.contains(name.as_str())
                 && def_counts.get(name.as_str()).copied().unwrap_or(0) == 1
+                && use_counts.get(name.as_str()).copied().unwrap_or(0) == 1
                 && (expr_is_presentation_pure(rhs) || expr_is_movable_read(rhs))
                 && !expr_mentions_var(rhs, name) =>
             {
@@ -124,12 +135,13 @@ pub(super) fn inline_single_use_in_stmts(
             _ => None,
         };
         if let Some((name, rhs)) = candidate {
-            // Total uses in the remaining statements (and nested).
+            // The single function-wide use must also lie in this linear
+            // suffix; a use before the definition or after the enclosing
+            // statement is not an inline target.
             let uses_after: usize = stmts[i + 1..]
                 .iter()
                 .map(|s| count_uses_in_stmt(s, &name))
                 .sum();
-            // Also count uses only in this linear tail for adjacent inline.
             if uses_after == 1 {
                 // Find the unique use site in the linear suffix; only inline when
                 // it is an adjacent pure consumer (return / assign) without a
@@ -170,37 +182,49 @@ pub(super) fn inline_single_use_in_stmts(
     for stmt in stmts.iter_mut() {
         match stmt {
             HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-                changed |= inline_single_use_in_stmts(body, formal, def_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(body, formal, def_counts, use_counts, globals);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= inline_single_use_in_stmts(then_body, formal, def_counts, globals);
-                changed |= inline_single_use_in_stmts(else_body, formal, def_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(then_body, formal, def_counts, use_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(else_body, formal, def_counts, use_counts, globals);
             }
             HirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init_stmt) = init {
                     if let HirStmt::Block(b) = init_stmt.as_mut() {
-                        changed |= inline_single_use_in_stmts(b, formal, def_counts, globals);
+                        changed |=
+                            inline_single_use_in_stmts(b, formal, def_counts, use_counts, globals);
                     }
                 }
                 if let Some(upd) = update {
                     if let HirStmt::Block(b) = upd.as_mut() {
-                        changed |= inline_single_use_in_stmts(b, formal, def_counts, globals);
+                        changed |=
+                            inline_single_use_in_stmts(b, formal, def_counts, use_counts, globals);
                     }
                 }
-                changed |= inline_single_use_in_stmts(body, formal, def_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(body, formal, def_counts, use_counts, globals);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |=
-                        inline_single_use_in_stmts(&mut case.body, formal, def_counts, globals);
+                    changed |= inline_single_use_in_stmts(
+                        &mut case.body,
+                        formal,
+                        def_counts,
+                        use_counts,
+                        globals,
+                    );
                 }
-                changed |= inline_single_use_in_stmts(default, formal, def_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(default, formal, def_counts, use_counts, globals);
             }
             _ => {}
         }

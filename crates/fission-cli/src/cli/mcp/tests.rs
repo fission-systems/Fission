@@ -1,5 +1,6 @@
 use super::*;
 use fission_mcp::{Action, Protocol, tool_result};
+use serde_json::json;
 
 fn arguments(value: Value) -> Map<String, Value> {
     value.as_object().expect("object").clone()
@@ -175,7 +176,17 @@ fn emulator_tools_always_deny_host_files() {
 #[test]
 fn tool_children_never_inherit_host_file_env_vars() {
     assert_eq!(FissionTools.removed_env_vars(), HOST_FILE_ENV_VARS);
-    let dynlink = include_str!("../../../../fission-emulator/src/os/linux/dynlink.rs");
+    let dynlink = concat!(
+        include_str!("../../../../fission-emulator/src/os/linux/dynlink/mod.rs"),
+        include_str!("../../../../fission-emulator/src/os/linux/dynlink/options.rs"),
+        include_str!("../../../../fission-emulator/src/os/linux/dynlink/prepare.rs"),
+        include_str!("../../../../fission-emulator/src/os/linux/dynlink/closure.rs"),
+        include_str!("../../../../fission-emulator/src/os/linux/dynlink/elf_read.rs"),
+        include_str!("../../../../fission-emulator/src/os/linux/dynlink/mapping.rs"),
+        include_str!("../../../../fission-emulator/src/os/linux/dynlink/reloc.rs"),
+        include_str!("../../../../fission-emulator/src/os/linux/dynlink/elf_tables.rs"),
+        include_str!("../../../../fission-emulator/src/os/linux/dynlink/tests.rs"),
+    );
     let mut read: Vec<&str> = dynlink
         .match_indices("\"FISSION_")
         .map(|(at, _)| {

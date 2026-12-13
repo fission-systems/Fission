@@ -20,7 +20,7 @@ use anyhow::{Context, Result};
 use fission_mcp::{
     ArgvError, ChildCommand, DEFAULT_CALL_TIMEOUT_SECS, Server, ServerInfo, ToolRunner,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::ffi::OsString;
 use std::time::Duration;
 

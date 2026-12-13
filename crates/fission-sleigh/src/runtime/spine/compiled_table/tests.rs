@@ -1556,7 +1556,21 @@ fn compiled_table_policy_symbols_stay_architecture_neutral() {
         manifest_dir.join("src/runtime/spine/compiled_table/mod.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/strategy.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/selection.rs"),
-        manifest_dir.join("src/runtime/spine/compiled_table/walker.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/mod.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/checks.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/context_pattern.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/drive.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/export_handle.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/operands.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/subtable.rs"),
+        manifest_dir
+            .join("src/runtime/spine/compiled_table/walker/binding_address_witness_tests.rs"),
+        manifest_dir
+            .join("src/runtime/spine/compiled_table/walker/construct_state_offset_tests.rs"),
+        manifest_dir
+            .join("src/runtime/spine/compiled_table/walker/operand_expression_borrow_tests.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/parser_path_tests.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/sleigh_parity_gaps_tests.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/handles.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/template_eval.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/token.rs"),

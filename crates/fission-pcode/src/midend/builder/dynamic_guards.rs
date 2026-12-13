@@ -286,6 +286,78 @@ fn memory_guard(
 /// How deep a pointer chain is followed before it counts as unknown.
 pub(super) const POINTER_RESOLUTION_BUDGET: usize = 64;
 
+/// The guarded bodies of same-block forward skips, per block.
+///
+/// SLEIGH lifts a conditional move, and each conditional instruction of a
+/// Thumb-2 IT block, as `CBranch inst_next, !cond` followed by the guarded
+/// write, all inside one basic block (the cmov-style design in
+/// `fission-sleigh`'s `runtime/function.rs`). Scalar SSA renames a block in
+/// op order, so the guarded write is the only definition it records for every
+/// later read, in this block and in its successors, although the path that
+/// took the skip still holds the earlier value. A pointer or constant proof
+/// that walks through such a write is therefore a fact about one path only.
+/// Only a read inside the same body, after the write, sees it on every path.
+struct GuardedSkips<'a> {
+    pcode: &'a PcodeFunction,
+    spans: crate::fast_hash::FastMap<u32, std::rc::Rc<Vec<(usize, usize)>>>,
+}
+
+impl<'a> GuardedSkips<'a> {
+    fn new(pcode: &'a PcodeFunction) -> Self {
+        Self {
+            pcode,
+            spans: crate::fast_hash::FastMap::default(),
+        }
+    }
+
+    /// The `(branch, target)` op spans of `block`'s same-block forward skips,
+    /// the spans `same_block_forward_cmov_spans` gives the materializer.
+    fn spans(&mut self, block: u32) -> std::rc::Rc<Vec<(usize, usize)>> {
+        let pcode = self.pcode;
+        std::rc::Rc::clone(self.spans.entry(block).or_insert_with(|| {
+            let mut spans = Vec::new();
+            if let Some(pcode_block) = pcode.blocks.get(block as usize) {
+                for (branch, op) in pcode_block.ops.iter().enumerate() {
+                    if op.opcode != PcodeOpcode::CBranch || op.inputs.len() < 2 {
+                        continue;
+                    }
+                    if let Some(target) =
+                        crate::midend::cfg::same_block_forward_branch_target_op_idx(
+                            pcode_block,
+                            branch,
+                            pcode_block.ops.len(),
+                            op,
+                            &op.inputs[0],
+                        )
+                    {
+                        spans.push((branch, target));
+                    }
+                }
+            }
+            std::rc::Rc::new(spans)
+        }))
+    }
+
+    /// True when `value` was written inside a guarded skip body and `use_site`
+    /// is not inside that same body: the read may see the value from before
+    /// the skip instead.
+    fn reaches_use_on_one_path_only(&mut self, value: &SsaValue, use_site: SsaOpSite) -> bool {
+        let SsaValueDefinition::Operation(definition) = value.definition else {
+            return false;
+        };
+        let def_op = definition.op as usize;
+        self.spans(definition.block)
+            .iter()
+            .any(|&(branch, target)| {
+                branch < def_op
+                    && def_op < target
+                    && !(use_site.block == definition.block
+                        && def_op < use_site.op as usize
+                        && (use_site.op as usize) < target)
+            })
+    }
+}
+
 /// What one resolution leaned on besides the SSA graph.
 ///
 /// A value's range is a property of the graph alone unless the walk was cut
@@ -342,6 +414,7 @@ pub(super) struct PointerResolver<'a> {
     visiting: Vec<SsaValueId>,
     resolved: crate::fast_hash::FastMap<SsaValueId, ResolvedPointer>,
     probe: Probe,
+    skips: GuardedSkips<'a>,
     #[cfg(test)]
     pub(super) definitions_walked: usize,
     #[cfg(test)]
@@ -361,6 +434,7 @@ impl<'a> PointerResolver<'a> {
             visiting: Vec::new(),
             resolved: crate::fast_hash::FastMap::default(),
             probe: Probe::new(POINTER_RESOLUTION_BUDGET),
+            skips: GuardedSkips::new(pcode),
             #[cfg(test)]
             definitions_walked: 0,
             #[cfg(test)]
@@ -417,7 +491,8 @@ impl<'a> PointerResolver<'a> {
             return None;
         }
         let value = self.ssa.value(pieces[0].value)?;
-        if value.storage.size != input.size {
+        if value.storage.size != input.size || self.skips.reaches_use_on_one_path_only(value, site)
+        {
             return None;
         }
         self.resolve_value(value.id, budget - 1)
@@ -493,6 +568,20 @@ impl<'a> PointerResolver<'a> {
                     .find(|phi| phi.output == value_id)?;
                 let mut range: Option<PointerRange> = None;
                 for operand in &phi.operands {
+                    // The operand is the predecessor's value at its exit, so a
+                    // guarded write there holds on the path that took the
+                    // write only, not on the edge as a whole.
+                    let operand_value = ssa.value(operand.value)?;
+                    let exit = SsaOpSite {
+                        block: operand.predecessor,
+                        op: pcode
+                            .blocks
+                            .get(operand.predecessor as usize)
+                            .map_or(0, |block| block.ops.len() as u32),
+                    };
+                    if self.skips.reaches_use_on_one_path_only(operand_value, exit) {
+                        return None;
+                    }
                     let operand_range = self.resolve_value(operand.value, budget - 1)?;
                     range = Some(match range {
                         None => operand_range,
@@ -586,6 +675,7 @@ impl<'a> PointerResolver<'a> {
             &mut BTreeSet::new(),
             budget,
             &mut self.probe,
+            &mut self.skips,
         )
     }
 }
@@ -657,6 +747,7 @@ pub(super) fn resolve_constant_input(
         visiting,
         budget,
         &mut Probe::new(budget),
+        &mut GuardedSkips::new(pcode),
     )
 }
 
@@ -668,6 +759,7 @@ fn constant_input(
     visiting: &mut BTreeSet<SsaValueId>,
     budget: usize,
     probe: &mut Probe,
+    skips: &mut GuardedSkips<'_>,
 ) -> Option<i64> {
     if !probe.enter(budget) {
         return None;
@@ -678,7 +770,16 @@ fn constant_input(
         .ops
         .get(site.op as usize)?;
     let input = op.inputs.get(input_index)?;
-    let resolved = constant_input_bits(pcode, ssa, site, input_index, visiting, budget, probe)?;
+    let resolved = constant_input_bits(
+        pcode,
+        ssa,
+        site,
+        input_index,
+        visiting,
+        budget,
+        probe,
+        skips,
+    )?;
     resolved.signed_at(input.size)
 }
 
@@ -690,6 +791,7 @@ fn constant_input_bits(
     visiting: &mut BTreeSet<SsaValueId>,
     budget: usize,
     probe: &mut Probe,
+    skips: &mut GuardedSkips<'_>,
 ) -> Option<ResolvedConstant> {
     if !probe.enter(budget) {
         return None;
@@ -715,10 +817,10 @@ fn constant_input_bits(
         return None;
     }
     let value = ssa.value(pieces[0].value)?;
-    if value.storage.size != input.size {
+    if value.storage.size != input.size || skips.reaches_use_on_one_path_only(value, site) {
         return None;
     }
-    constant_value(pcode, ssa, value.id, visiting, budget - 1, probe)
+    constant_value(pcode, ssa, value.id, visiting, budget - 1, probe, skips)
 }
 
 fn constant_value(
@@ -728,6 +830,7 @@ fn constant_value(
     visiting: &mut BTreeSet<SsaValueId>,
     budget: usize,
     probe: &mut Probe,
+    skips: &mut GuardedSkips<'_>,
 ) -> Option<ResolvedConstant> {
     if !probe.enter(budget) {
         return None;
@@ -752,16 +855,24 @@ fn constant_value(
                     // decompiler-added CAST changes size, its numeric
                     // extension/truncation semantics are not encoded here, so
                     // do not guess them in a pointer proof.
-                    let input =
-                        constant_input_bits(pcode, ssa, site, 0, visiting, budget - 1, probe)?;
+                    let input = constant_input_bits(
+                        pcode,
+                        ssa,
+                        site,
+                        0,
+                        visiting,
+                        budget - 1,
+                        probe,
+                        skips,
+                    )?;
                     (input.size == output_size).then_some(input)
                 }
                 PcodeOpcode::IntZExt => {
-                    constant_input_bits(pcode, ssa, site, 0, visiting, budget - 1, probe)?
+                    constant_input_bits(pcode, ssa, site, 0, visiting, budget - 1, probe, skips)?
                         .zero_extend_to(output_size)
                 }
                 PcodeOpcode::IntSExt => {
-                    constant_input_bits(pcode, ssa, site, 0, visiting, budget - 1, probe)?
+                    constant_input_bits(pcode, ssa, site, 0, visiting, budget - 1, probe, skips)?
                         .sign_extend_to(output_size)
                 }
                 _ => None,
@@ -800,7 +911,8 @@ fn is_call_return_address_scaffold_sub(
         || output.space_id != input.space_id
         || output.offset != input.offset
         || output.size != input.size
-        || signed_constant_delta(&op.inputs[1]) != Some(i64::from(options.pointer_size))
+        || fission_pcode_ir::block_cfg::signed_const_displacement(&op.inputs[1])
+            != Some(i64::from(options.pointer_size))
     {
         return false;
     }
@@ -852,10 +964,6 @@ fn is_call_return_address_scaffold_store(
         },
         sub,
     )
-}
-
-fn signed_constant_delta(varnode: &Varnode) -> Option<i64> {
-    ResolvedConstant::from_literal(varnode)?.signed_at(varnode.size)
 }
 
 fn size_mask(size: u32) -> Option<u64> {
@@ -1715,5 +1823,138 @@ mod tests {
             "{} definitions walked without reuse",
             forgetful.definitions_walked
         );
+    }
+
+    /// `itt eq; moveq r0, #0; popeq {pc}` and then `ldr r2, [r0, #-52]` on
+    /// the fall-through: SLEIGH puts the guarded `r0 = 0` in the same block as
+    /// the load, behind a skip. Scalar SSA hands the load that write, but the
+    /// path that reaches the load is the one that skipped it, so `r0 - 52` is
+    /// no proven address. Proving it gave the load an exact RAM range at -52
+    /// that memory SSA then rejected, and the whole function lost its output.
+    #[test]
+    fn a_write_behind_a_same_block_skip_proves_no_later_address() {
+        let options = MlilPreviewOptions::default();
+        let r0 = register(0);
+        let condition = unique(0x100, 1);
+        let address = unique(0x108, 8);
+        let block = |guarded: bool| {
+            let mut ops = Vec::new();
+            if guarded {
+                ops.push(op(
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x1004, 8), condition.clone()],
+                ));
+            }
+            ops.extend([
+                op(
+                    0x1002,
+                    PcodeOpcode::Copy,
+                    Some(r0.clone()),
+                    vec![Varnode::constant(0, 8)],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::IntAdd,
+                    Some(address.clone()),
+                    vec![r0.clone(), Varnode::constant(-52, 8)],
+                ),
+                op(
+                    0x1004,
+                    PcodeOpcode::Load,
+                    Some(unique(0x110, 8)),
+                    vec![Varnode::constant(SPACE, 8), address.clone()],
+                ),
+            ]);
+            ops
+        };
+        let range = |guarded: bool| {
+            let pcode = function(vec![block(guarded)]);
+            let successors = vec![Vec::new()];
+            let predecessors = predecessors_of(&successors);
+            let ssa = scalar_ssa::build_scalar_ssa(&pcode, &successors, &predecessors);
+            let load = SsaOpSite {
+                block: 0,
+                op: pcode.blocks[0].ops.len() as u32 - 1,
+            };
+            PointerResolver::new(&pcode, &ssa, &options).input(load, 1)
+        };
+
+        assert!(
+            range(false).is_some_and(|range| range.exact),
+            "an unconditional r0 = 0 does prove the address: {:?}",
+            range(false)
+        );
+        assert_eq!(range(true), None, "the skipped write proves nothing");
+    }
+
+    /// The same skipped write, reaching the load through a join instead of
+    /// within its block: the phi's operand for that edge is the guarded write,
+    /// but the path that skipped it brings the value from before. The skip is
+    /// a tail-of-block cmov, whose guarded write shares the branch's address
+    /// and whose target is the next block.
+    #[test]
+    fn a_write_behind_a_same_block_skip_proves_nothing_through_a_join() {
+        let options = MlilPreviewOptions::default();
+        let r0 = register(0);
+        let condition = unique(0x100, 1);
+        let address = unique(0x108, 8);
+        let zero = |at: u64| {
+            op(
+                at,
+                PcodeOpcode::Copy,
+                Some(r0.clone()),
+                vec![Varnode::constant(0, 8)],
+            )
+        };
+        let range = |guarded: bool| {
+            let mut skipping = Vec::new();
+            if guarded {
+                skipping.push(op(
+                    0x2000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x2004, 8), condition.clone()],
+                ));
+            }
+            skipping.push(zero(0x2000));
+            let pcode = function(vec![
+                vec![op(
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(r0.clone()),
+                    vec![Varnode::constant(8, 8)],
+                )],
+                skipping,
+                vec![zero(0x3000)],
+                vec![
+                    op(
+                        0x4000,
+                        PcodeOpcode::IntAdd,
+                        Some(address.clone()),
+                        vec![r0.clone(), Varnode::constant(-52, 8)],
+                    ),
+                    op(
+                        0x4004,
+                        PcodeOpcode::Load,
+                        Some(unique(0x110, 8)),
+                        vec![Varnode::constant(SPACE, 8), address.clone()],
+                    ),
+                ],
+            ]);
+            let successors = vec![vec![1, 2], vec![3], vec![3], Vec::new()];
+            let predecessors = predecessors_of(&successors);
+            let ssa = scalar_ssa::build_scalar_ssa(&pcode, &successors, &predecessors);
+            let load = SsaOpSite { block: 3, op: 1 };
+            PointerResolver::new(&pcode, &ssa, &options).input(load, 1)
+        };
+
+        assert!(
+            range(false).is_some_and(|range| range.exact),
+            "r0 = 0 on both edges does prove the address: {:?}",
+            range(false)
+        );
+        assert_eq!(range(true), None, "the skipped write proves nothing");
     }
 }

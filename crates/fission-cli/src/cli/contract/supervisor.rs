@@ -374,7 +374,13 @@ fn succeed(
     fail_on_partial: bool,
     start: Instant,
 ) -> i32 {
-    let counts = batch_counts(&data);
+    // Skill installation is a side-effecting batch nested in an object.
+    // A failed write must not become a successful partial install by default.
+    let counts = if command == "skill" {
+        batch_counts(&data["targets"])
+    } else {
+        batch_counts(&data)
+    };
     let mut map = base(command, true, start);
     let mut warnings = child_warnings;
     warnings.extend(data_warnings(&data));
@@ -387,7 +393,7 @@ fn succeed(
         );
         let outcome = if total > 0 && failed == total {
             Some(("all_items_failed", "every requested item failed"))
-        } else if failed > 0 && fail_on_partial {
+        } else if failed > 0 && (fail_on_partial || command == "skill") {
             Some(("partial_failure", "some requested items failed"))
         } else {
             None

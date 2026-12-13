@@ -116,8 +116,9 @@ fission_cli --contract v1 types ./target.bin --json
 
 `--addr` takes a hex address. To select by name, use `--name` (exact match; a name
 that stands for several addresses fails with `function_ambiguous` and lists them,
-and a missing one with `function_not_found`). A function without a symbol is listed,
-disassembled and decompiled as `sub_<hex address>`, and `--name` accepts that too.
+and a missing one with `function_not_found`). `disasm` takes `--name` too, with the
+same rules. A function without a symbol is listed, disassembled and decompiled as
+`sub_<hex address>`, and `--name` accepts that too.
 
 ```bash
 fission_cli --contract v1 decomp ./target.bin --name main --json
