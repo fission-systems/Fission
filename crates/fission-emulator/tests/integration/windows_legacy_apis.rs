@@ -514,3 +514,16 @@ fn a_restore_puts_the_lock_counts_back() {
     assert_eq!(call(&mut emu, "GlobalUnlock", &[block]), 0);
     assert_eq!(emu.win_last_error, 158, "ERROR_NOT_LOCKED");
 }
+
+/// The guest chooses the width and precision. The output is cut at 1024 bytes,
+/// so a huge one must not be built first.
+#[test]
+fn wsprintf_bounds_a_guest_chosen_width_and_precision() {
+    let mut emu = windows_emulator();
+    let format = plant(&mut emu, SCRATCH + 0x100, "%.100000d");
+    let out = SCRATCH + 0x1000;
+    assert_eq!(call(&mut emu, "wsprintfA", &[out, format, 7]), 1023);
+    let text = read_c_string(&mut emu, out);
+    assert_eq!(text.len(), 1023);
+    assert!(text.bytes().all(|b| b == b'0'), "{text:?}");
+}

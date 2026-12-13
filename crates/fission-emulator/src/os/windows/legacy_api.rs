@@ -696,7 +696,9 @@ fn wsprintf_a(emu: &mut Emulator) -> Result<()> {
     emu.write_return_val(len as u64)
 }
 
-/// A width or precision: digits, or `*` for the next argument.
+/// A width or precision: digits, or `*` for the next argument. The guest picks
+/// it, and nothing past `WSPRINTF_LIMIT` can reach the output, so it is cut
+/// there rather than padded out in full.
 fn format_number(
     emu: &mut Emulator,
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
@@ -706,7 +708,7 @@ fn format_number(
         chars.next();
         let value = emu.read_arg(*next)? as u32 as i32;
         *next += 1;
-        return Ok(Some(value.max(0) as usize));
+        return Ok(Some((value.max(0) as usize).min(WSPRINTF_LIMIT)));
     }
     let mut value: Option<usize> = None;
     while let Some(digit) = chars.peek().and_then(|d| d.to_digit(10)) {
@@ -718,7 +720,7 @@ fn format_number(
         );
         chars.next();
     }
-    Ok(value)
+    Ok(value.map(|value| value.min(WSPRINTF_LIMIT)))
 }
 
 /// The formatting `wsprintf` supports: `%d %i %u %x %X %c %s %p %%`, the
