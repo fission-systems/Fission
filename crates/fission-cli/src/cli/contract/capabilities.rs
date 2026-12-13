@@ -7,7 +7,9 @@
 
 use super::CONTRACT_ID;
 use super::ERROR_CODES;
-use super::schema::{contract_commands, has_payload_schema, payload_schema_id};
+use super::schema::{
+    contract_commands, has_payload_schema, is_outside_contract, payload_schema_id,
+};
 use crate::cli::args::ignored_flags::{IgnoredFlag, ignored_flags_for};
 use crate::cli::args::{CANONICAL_SUBCOMMANDS, canonical_clap_command};
 use crate::cli::build_identity::build_identity;
@@ -195,7 +197,7 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
     CommandSemantics {
         name: "skill",
         category: "knowledge",
-        effects: &[],
+        effects: &["read", "write"],
         feature_gate: None,
     },
     CommandSemantics {
@@ -546,7 +548,7 @@ fn describe_command(cmd: &Command, name: &str) -> Value {
         supports_json = true;
     }
 
-    let in_contract = !matches!(name, "schema" | "skill" | "mcp");
+    let in_contract = !is_outside_contract(name);
     let feature_gate = semantics.and_then(|s| s.feature_gate);
     // Clap's own help marks a command experimental; read it from there so the
     // catalog cannot call it supported.

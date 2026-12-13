@@ -4,10 +4,9 @@
 //! This separates concerns and allows core functionality to be accessed independently
 //! of the GUI state.
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use crate::app::events::EventBus;
-use crate::plugin::PluginManager;
 
 /// Core application context shared across all components.
 ///
@@ -17,42 +16,22 @@ use crate::plugin::PluginManager;
 pub struct FissionContext {
     /// System-wide event bus for pub/sub communication
     pub event_bus: Arc<EventBus>,
-    /// Plugin manager for extension system
-    pub plugin_manager: Arc<RwLock<PluginManager>>,
 }
 
 impl FissionContext {
     /// Create a new FissionContext with default settings
     pub fn new() -> Self {
-        let event_bus = Arc::new(EventBus::new());
-        let mut plugin_manager = PluginManager::default();
-        plugin_manager.set_event_bus(event_bus.clone());
-
-        Self {
-            event_bus,
-            plugin_manager: Arc::new(RwLock::new(plugin_manager)),
-        }
+        Self::with_event_bus(Arc::new(EventBus::new()))
     }
 
     /// Create a new FissionContext with an existing event bus
     pub fn with_event_bus(event_bus: Arc<EventBus>) -> Self {
-        let mut plugin_manager = PluginManager::default();
-        plugin_manager.set_event_bus(event_bus.clone());
-
-        Self {
-            event_bus,
-            plugin_manager: Arc::new(RwLock::new(plugin_manager)),
-        }
+        Self { event_bus }
     }
 
     /// Publish an event to all subscribers
     pub fn publish(&self, event: crate::app::events::FissionEvent) {
-        self.event_bus.publish(event.clone());
-
-        // Also dispatch to plugins
-        if let Ok(pm) = self.plugin_manager.read() {
-            pm.emit_event(&event);
-        }
+        self.event_bus.publish(event);
     }
 
     /// Log a message through the event system
@@ -88,9 +67,10 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn test_context_creation() {
-        let ctx = FissionContext::new();
-        assert!(ctx.plugin_manager.read().is_ok());
+    fn test_context_shares_the_given_event_bus() {
+        let bus = Arc::new(EventBus::new());
+        let ctx = FissionContext::with_event_bus(bus.clone());
+        assert!(Arc::ptr_eq(&ctx.event_bus, &bus));
     }
 
     #[test]

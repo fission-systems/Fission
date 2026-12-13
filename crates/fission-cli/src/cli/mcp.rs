@@ -1,7 +1,9 @@
 //! `fission_cli mcp`: a Model Context Protocol server on stdio.
 //!
-//! Agents find tools through MCP servers. This one exposes five of the CLI's
-//! commands as MCP tools, and nothing else: each tool call runs this same
+//! Agents find tools through MCP servers. This one exposes the CLI's
+//! production commands as MCP tools (the tables below name them, and
+//! `docs/CLI.md` lists what is deliberately left out), and nothing else:
+//! each tool call runs this same
 //! binary as `fission_cli --contract v1 <command> ... --json` and returns that
 //! envelope as the result. So a tool answers what the command answers, a crash
 //! or a stuck function ends one child process instead of the server, and there
@@ -18,7 +20,7 @@ use anyhow::{Context, Result};
 use fission_mcp::{
     ArgvError, ChildCommand, DEFAULT_CALL_TIMEOUT_SECS, Server, ServerInfo, ToolRunner,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::ffi::OsString;
 use std::time::Duration;
 
@@ -28,7 +30,9 @@ Each tool runs one `fission_cli --contract v1 <command> --json` call and returns
 and read `error.hint` when a call fails. Addresses are hex virtual addresses such as 0x401230. \
 Start with list_functions, then decompile by address or name, and follow callers and data with xrefs. \
 The C is an estimate: confirm an answer-critical branch, width or loop bound with verify or the disassembly before relying on it. \
-Every other command (disasm, strings, callgraph, sandbox, call, patch, db) is on the command line; `fission_cli skill` prints the full guide.";
+Other tools: disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query and evidence_explain read; \
+call, sandbox and fuzz run guest code ONLY inside Fission's emulator, never natively, under an instruction budget; patch writes a new file and never overwrites one. \
+`fission_cli skill` prints the full guide, including the commands that are not tools (debug, script, quotient, db and fid writes).";
 
 /// Per-item fields left out of `decompile` results: optional, untyped
 /// structuring telemetry (`docs/schemas/cli-decomp-data.v1.schema.json`).
@@ -37,145 +41,203 @@ Every other command (disasm, strings, callgraph, sandbox, call, patch, db) is on
 /// them.
 const DECOMP_TELEMETRY_FIELDS: &[&str] = &["preview_build_stats", "preview_hint_stats"];
 
-const ADDRESS_DESCRIPTION: &str = "Hex virtual address, e.g. 0x401230";
-
-/// The tools, as `tools/list` returns them. The properties of each
-/// `inputSchema` are also the only argument keys `tool_argv` accepts.
-fn tool_definitions() -> Vec<Value> {
-    let binary = json!({
-        "type": "string",
-        "description": "Path to the binary (ELF, PE or Mach-O), absolute or relative to the server's working directory"
-    });
-    let read_only = json!({
-        "readOnlyHint": true,
-        "destructiveHint": false,
-        "idempotentHint": true,
-        "openWorldHint": false
-    });
-    vec![
-        json!({
-            "name": "info",
-            "title": "Binary info",
-            "description": "Format, architecture, language ID, compiler and entry point of a binary. Call it first to check that Fission can load the file.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "binary": binary },
-                "required": ["binary"],
-                "additionalProperties": false
-            },
-            "annotations": read_only,
-        }),
-        json!({
-            "name": "list_functions",
-            "title": "List functions",
-            "description": "The functions Fission discovered, each with `address` (hex), `name`, `size`, `kind` and `origin`. On a stripped binary names are empty or `sub_<address>`; select by address and size instead.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "binary": binary },
-                "required": ["binary"],
-                "additionalProperties": false
-            },
-            "annotations": read_only,
-        }),
-        json!({
-            "name": "decompile",
-            "title": "Decompile a function",
-            "description": "Decompile one function to C. Give exactly one of `address` (the function's entry) or `name` (exact, as list_functions prints it). The result item has `code`, `variables`, `line_mappings` (printed line to instruction addresses), `globals`, `frame` and `declared_callees`; a failed item has `error` and `fell_back: true`. The C is an estimate: confirm answer-critical details with verify.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "binary": binary,
-                    "address": { "type": "string", "description": ADDRESS_DESCRIPTION },
-                    "name": { "type": "string", "description": "Exact function name, as list_functions prints it" },
-                    "timeout_ms": { "type": "integer", "minimum": 1, "description": "Time limit for this function; a function that hits it fails with function_timeout" }
-                },
-                "required": ["binary"],
-                "additionalProperties": false
-            },
-            "annotations": read_only,
-        }),
-        json!({
-            "name": "xrefs",
-            "title": "Cross-references",
-            "description": "Cross-references. `to`: every reference that points at this address (who calls a function, which code reads a string or global). `function`: the references made from the function with this entry. Give at least one.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "binary": binary,
-                    "to": { "type": "string", "description": ADDRESS_DESCRIPTION },
-                    "function": { "type": "string", "description": "Function entry, as a hex virtual address" }
-                },
-                "required": ["binary"],
-                "additionalProperties": false
-            },
-            "annotations": read_only,
-        }),
-        json!({
-            "name": "verify",
-            "title": "Verify decompiled code",
-            "description": "Check that a function's decompiled code computes what its machine code computes. Tiers: concrete (fixed inputs, earlier against later tree), ground-truth (runs the machine code in Fission's emulator on seeded inputs and compares return values), symbolic (solver proof, loop-free functions only), all (the default). Nothing runs natively. Report the number of runs checked next to any verdict; a divergence carries the inputs and the seed that reproduce it.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "binary": binary,
-                    "address": { "type": "string", "description": "Function entry, as a hex virtual address" },
-                    "tier": { "type": "string", "enum": ["concrete", "ground-truth", "symbolic", "all"] },
-                    "runs": { "type": "integer", "minimum": 1, "description": "Ground-truth runs" },
-                    "seed": { "type": "integer", "minimum": 0, "description": "Seed for the ground-truth inputs" }
-                },
-                "required": ["binary", "address"],
-                "additionalProperties": false
-            },
-            "annotations": read_only,
-        }),
-    ]
-}
+mod tools;
+use tools::*;
 
 struct ToolArguments<'a> {
     map: &'a Map<String, Value>,
+    /// The tool's `inputSchema.properties`: where each argument's bounds live,
+    /// so the schema an agent reads and the limit this enforces cannot differ.
+    properties: &'a Map<String, Value>,
 }
 
 impl ToolArguments<'_> {
+    /// One schema field of one property (`Null` when absent).
+    fn bound(&self, key: &str, field: &str) -> &Value {
+        self.properties
+            .get(key)
+            .and_then(|property| property.get(field))
+            .unwrap_or(&Value::Null)
+    }
+
     fn string(&self, key: &str) -> Result<Option<&str>, ArgvError> {
+        let text = match self.map.get(key) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::String(text)) if !text.is_empty() => text.as_str(),
+            Some(Value::String(_)) => {
+                return Err(ArgvError::InvalidArguments(format!(
+                    "`{key}` must not be empty"
+                )));
+            }
+            Some(other) => {
+                return Err(ArgvError::InvalidArguments(format!(
+                    "`{key}` must be a string, got {other}"
+                )));
+            }
+        };
+        if let Some(allowed) = self.bound(key, "enum").as_array()
+            && !allowed.iter().any(|value| value == text)
+        {
+            let allowed: Vec<&str> = allowed.iter().filter_map(Value::as_str).collect();
+            return Err(ArgvError::InvalidArguments(format!(
+                "`{key}` must be one of {}, got `{text}`",
+                allowed.join(", ")
+            )));
+        }
+        Ok(Some(text))
+    }
+
+    /// A non-negative integer within the schema's `minimum` and `maximum`.
+    fn integer(&self, key: &str) -> Result<Option<u64>, ArgvError> {
+        let value = match self.map.get(key) {
+            None | Some(Value::Null) => return Ok(None),
+            Some(value) => value.as_u64().ok_or_else(|| {
+                ArgvError::InvalidArguments(format!(
+                    "`{key}` must be a non-negative integer, got {value}"
+                ))
+            })?,
+        };
+        if let Some(minimum) = self.bound(key, "minimum").as_u64()
+            && value < minimum
+        {
+            return Err(ArgvError::InvalidArguments(format!(
+                "`{key}` must be at least {minimum}, got {value}"
+            )));
+        }
+        if let Some(maximum) = self.bound(key, "maximum").as_u64()
+            && value > maximum
+        {
+            return Err(ArgvError::InvalidArguments(format!(
+                "`{key}` must be at most {maximum}, got {value}"
+            )));
+        }
+        Ok(Some(value))
+    }
+
+    /// `true` only when the argument is the JSON `true`; `false` and absent
+    /// both leave the flag off.
+    fn flag(&self, key: &str) -> Result<bool, ArgvError> {
         match self.map.get(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(text)) if !text.is_empty() => Ok(Some(text)),
-            Some(Value::String(_)) => Err(ArgvError::InvalidArguments(format!(
-                "`{key}` must not be empty"
-            ))),
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(value)) => Ok(*value),
             Some(other) => Err(ArgvError::InvalidArguments(format!(
-                "`{key}` must be a string, got {other}"
+                "`{key}` must be true or false, got {other}"
             ))),
         }
     }
 
-    fn integer(&self, key: &str) -> Result<Option<u64>, ArgvError> {
-        match self.map.get(key) {
-            None | Some(Value::Null) => Ok(None),
-            Some(value) => value.as_u64().map(Some).ok_or_else(|| {
-                ArgvError::InvalidArguments(format!(
-                    "`{key}` must be a non-negative integer, got {value}"
-                ))
-            }),
+    /// An array of non-empty strings, at most the schema's `maxItems`.
+    fn strings(&self, key: &str) -> Result<Vec<&str>, ArgvError> {
+        let items = match self.map.get(key) {
+            None | Some(Value::Null) => return Ok(Vec::new()),
+            Some(Value::Array(items)) => items,
+            Some(other) => {
+                return Err(ArgvError::InvalidArguments(format!(
+                    "`{key}` must be an array of strings, got {other}"
+                )));
+            }
+        };
+        if let Some(maximum) = self.bound(key, "maxItems").as_u64()
+            && items.len() as u64 > maximum
+        {
+            return Err(ArgvError::InvalidArguments(format!(
+                "`{key}` takes at most {maximum} items, got {}",
+                items.len()
+            )));
         }
+        items
+            .iter()
+            .map(|item| match item {
+                Value::String(text) if !text.is_empty() => Ok(text.as_str()),
+                other => Err(ArgvError::InvalidArguments(format!(
+                    "`{key}` must hold non-empty strings, got {other}"
+                ))),
+            })
+            .collect()
+    }
+
+    /// A path as one argv word that cannot be read as a flag.
+    fn path(&self, key: &str) -> Result<Option<String>, ArgvError> {
+        Ok(self.string(key)?.map(|path| {
+            if path.starts_with('-') {
+                format!("./{path}")
+            } else {
+                path.to_string()
+            }
+        }))
     }
 
     /// The binary path as one argv word that cannot be read as a flag.
     fn binary(&self) -> Result<String, ArgvError> {
-        let path = self
-            .string("binary")?
-            .ok_or_else(|| ArgvError::InvalidArguments("`binary` is required".to_string()))?;
-        Ok(if path.starts_with('-') {
-            format!("./{path}")
-        } else {
-            path.to_string()
-        })
+        self.path("binary")?
+            .ok_or_else(|| ArgvError::InvalidArguments("`binary` is required".to_string()))
+    }
+
+    fn required_string(&self, key: &str) -> Result<&str, ArgvError> {
+        self.string(key)?
+            .ok_or_else(|| ArgvError::InvalidArguments(format!("`{key}` is required")))
     }
 }
 
 /// `--flag=value` keeps a value that starts with `-` from being read as a flag.
 fn flag(name: &str, value: impl std::fmt::Display) -> String {
     format!("--{name}={value}")
+}
+
+fn invalid(message: impl Into<String>) -> ArgvError {
+    ArgvError::InvalidArguments(message.into())
+}
+
+/// `--name=value` for an optional integer argument.
+fn push_integer(
+    argv: &mut Vec<String>,
+    args: &ToolArguments,
+    key: &str,
+    option: &str,
+) -> Result<(), ArgvError> {
+    if let Some(value) = args.integer(key)? {
+        argv.push(flag(option, value));
+    }
+    Ok(())
+}
+
+/// `--name=value` for an optional string argument.
+fn push_string(
+    argv: &mut Vec<String>,
+    args: &ToolArguments,
+    key: &str,
+    option: &str,
+) -> Result<(), ArgvError> {
+    if let Some(value) = args.string(key)? {
+        argv.push(flag(option, value));
+    }
+    Ok(())
+}
+
+/// `--name` when the boolean argument is true.
+fn push_flag(
+    argv: &mut Vec<String>,
+    args: &ToolArguments,
+    key: &str,
+    option: &str,
+) -> Result<(), ArgvError> {
+    if args.flag(key)? {
+        argv.push(format!("--{option}"));
+    }
+    Ok(())
+}
+
+/// `--name=item` once per item of an array argument.
+fn push_each(
+    argv: &mut Vec<String>,
+    args: &ToolArguments,
+    key: &str,
+    option: &str,
+) -> Result<(), ArgvError> {
+    for item in args.strings(key)? {
+        argv.push(flag(option, item));
+    }
+    Ok(())
 }
 
 /// The command line (after `--contract v1`) for one tool call.
@@ -204,13 +266,17 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
         )));
     }
 
-    let args = ToolArguments { map: arguments };
-    let binary = args.binary()?;
+    let args = ToolArguments {
+        map: arguments,
+        properties: known,
+    };
+    // Words after a `--`, which must come last: the guest's own argv.
+    let mut guest_argv: Vec<String> = Vec::new();
     let mut argv = match tool {
-        "info" => vec!["info".to_string(), binary],
-        "list_functions" => vec!["list".to_string(), binary],
+        "info" => vec!["info".to_string(), args.binary()?],
+        "list_functions" => vec!["list".to_string(), args.binary()?],
         "decompile" => {
-            let mut argv = vec!["decomp".to_string(), binary];
+            let mut argv = vec!["decomp".to_string(), args.binary()?];
             match (args.string("address")?, args.string("name")?) {
                 (Some(address), None) => argv.push(flag("addr", address)),
                 (None, Some(name)) => argv.push(flag("name", name)),
@@ -226,7 +292,7 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
             argv
         }
         "xrefs" => {
-            let mut argv = vec!["xrefs".to_string(), binary];
+            let mut argv = vec!["xrefs".to_string(), args.binary()?];
             let to = args.string("to")?;
             let function = args.string("function")?;
             if to.is_none() && function.is_none() {
@@ -246,7 +312,7 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
             let address = args
                 .string("address")?
                 .ok_or_else(|| ArgvError::InvalidArguments("`address` is required".to_string()))?;
-            let mut argv = vec!["verify".to_string(), binary, flag("addr", address)];
+            let mut argv = vec!["verify".to_string(), args.binary()?, flag("addr", address)];
             if let Some(tier) = args.string("tier")? {
                 argv.push(flag("tier", tier));
             }
@@ -258,9 +324,288 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
             }
             argv
         }
+        "disassemble" => {
+            let mut argv = vec!["disasm".to_string(), args.binary()?];
+            argv.push(flag("addr", args.required_string("address")?));
+            push_flag(&mut argv, &args, "function", "function")?;
+            push_integer(&mut argv, &args, "count", "count")?;
+            argv
+        }
+        "read_bytes" => {
+            let mut argv = vec!["hex".to_string(), args.binary()?];
+            argv.push(flag("addr", args.required_string("address")?));
+            push_integer(&mut argv, &args, "count", "count")?;
+            argv
+        }
+        "strings" => {
+            let mut argv = vec!["strings".to_string(), args.binary()?];
+            let min_len = args.integer("min_len")?.unwrap_or(DEFAULT_STRINGS_MIN_LEN);
+            argv.push(flag("min-len", min_len));
+            push_string(&mut argv, &args, "contains", "contains")?;
+            push_each(&mut argv, &args, "sections", "section")?;
+            push_flag(&mut argv, &args, "xrefs", "xrefs")?;
+            push_flag(&mut argv, &args, "context", "context")?;
+            argv
+        }
+        "search" => {
+            let mut argv = vec!["search".to_string(), args.binary()?];
+            let given = ["bytes", "text", "value"]
+                .iter()
+                .filter(|key| args.map.get(**key).is_some_and(|value| !value.is_null()))
+                .count();
+            if given != 1 {
+                return Err(invalid("give exactly one of `bytes`, `text` or `value`"));
+            }
+            push_string(&mut argv, &args, "bytes", "bytes")?;
+            push_string(&mut argv, &args, "text", "text")?;
+            push_string(&mut argv, &args, "value", "value")?;
+            push_integer(&mut argv, &args, "value_size", "value-size")?;
+            push_each(&mut argv, &args, "sections", "section")?;
+            push_integer(&mut argv, &args, "limit", "limit")?;
+            push_flag(&mut argv, &args, "xrefs", "xrefs")?;
+            argv
+        }
+        "whatis" => {
+            let mut argv = vec!["whatis".to_string(), args.binary()?];
+            argv.push(flag("addr", args.required_string("address")?));
+            argv
+        }
+        "types" => {
+            let mut argv = vec!["types".to_string(), args.binary()?];
+            push_string(&mut argv, &args, "source", "source")?;
+            push_string(&mut argv, &args, "name", "name")?;
+            argv
+        }
+        "callgraph" => {
+            let mut argv = vec!["callgraph".to_string(), args.binary()?];
+            push_string(&mut argv, &args, "function", "function")?;
+            argv
+        }
+        "leads" => {
+            let mut argv = vec!["leads".to_string(), args.binary()?];
+            push_each(&mut argv, &args, "sinks", "sink")?;
+            push_each(&mut argv, &args, "sources", "source")?;
+            push_flag(&mut argv, &args, "no_default_sinks", "no-default-sinks")?;
+            push_flag(&mut argv, &args, "no_default_sources", "no-default-sources")?;
+            push_integer(&mut argv, &args, "max_depth", "max-depth")?;
+            push_integer(&mut argv, &args, "max_flows", "max-flows")?;
+            push_integer(&mut argv, &args, "max_callers", "max-callers")?;
+            argv
+        }
+        "identify" => {
+            let mut argv = vec!["identify".to_string(), args.binary()?];
+            push_string(&mut argv, &args, "function", "function")?;
+            argv
+        }
+        "similar" => {
+            let mut argv = vec!["similar".to_string(), args.binary()?];
+            push_string(&mut argv, &args, "function", "function")?;
+            push_integer(&mut argv, &args, "top", "top")?;
+            push_string(&mut argv, &args, "index", "index")?;
+            argv
+        }
+        "program_metadata" => vec![
+            "inventory".to_string(),
+            "program-metadata".to_string(),
+            args.binary()?,
+        ],
+        "raw_pcode" | "pcode_stages" => {
+            let command = if tool == "raw_pcode" {
+                "raw-pcode"
+            } else {
+                "pcode-stages"
+            };
+            let mut argv = vec![command.to_string(), args.binary()?];
+            argv.push(flag("addr", args.required_string("address")?));
+            push_integer(&mut argv, &args, "max_bytes", "max-bytes")?;
+            push_integer(&mut argv, &args, "instruction_limit", "instruction-limit")?;
+            push_flag(
+                &mut argv,
+                &args,
+                "continue_past_indirect",
+                "continue-past-indirect",
+            )?;
+            push_flag(
+                &mut argv,
+                &args,
+                "strict_indirect_stop",
+                "strict-indirect-stop",
+            )?;
+            argv
+        }
+        "api" => {
+            let name = args.required_string("name")?;
+            if name.starts_with('-') {
+                return Err(invalid("`name` is an API name and cannot start with `-`"));
+            }
+            let mut argv = vec!["api".to_string(), name.to_string()];
+            push_flag(&mut argv, &args, "bits32", "32")?;
+            argv
+        }
+        "languages" => {
+            let mut argv = vec!["languages".to_string()];
+            push_string(&mut argv, &args, "processor", "processor")?;
+            argv
+        }
+        "resources_status" => vec!["resources".to_string(), "status".to_string()],
+        "db_query" => {
+            let query = args.required_string("query")?;
+            let other = args.path("other")?;
+            if (query == "diff") != other.is_some() {
+                return Err(invalid("`other` goes with `diff`, and `diff` needs it"));
+            }
+            let mut argv = vec!["db".to_string(), args.binary()?, query.to_string()];
+            argv.extend(other);
+            argv
+        }
+        "evidence_explain" => {
+            let mut argv = vec![
+                "evidence".to_string(),
+                "explain".to_string(),
+                args.binary()?,
+            ];
+            argv.push(flag("addr", args.required_string("address")?));
+            argv.push(flag("store", args.required_string("store")?));
+            argv
+        }
+        "call" => {
+            let mut argv = vec!["call".to_string(), args.binary()?];
+            argv.push(HOST_FILES_DENY.to_string());
+            match (args.string("address")?, args.string("name")?) {
+                (Some(address), None) => argv.push(flag("addr", address)),
+                (None, Some(name)) => argv.push(flag("name", name)),
+                _ => return Err(invalid("give exactly one of `address` or `name`")),
+            }
+            push_each(&mut argv, &args, "args", "arg")?;
+            push_string(&mut argv, &args, "stub_calls", "stub-calls")?;
+            push_integer(&mut argv, &args, "max_inst", "max-inst")?;
+            argv
+        }
+        "sandbox" => {
+            let mut argv = vec!["sandbox".to_string(), args.binary()?];
+            argv.push(HOST_FILES_DENY.to_string());
+            // Always bounded: the CLI runs until the program exits otherwise.
+            let max_inst = args
+                .integer("max_inst")?
+                .unwrap_or(DEFAULT_SANDBOX_INSTRUCTIONS);
+            argv.push(flag("max-inst", max_inst));
+            let timeout_ms = args
+                .integer("timeout_ms")?
+                .unwrap_or(DEFAULT_SANDBOX_TIMEOUT_MS);
+            argv.push(flag("timeout-ms", timeout_ms));
+            push_string(&mut argv, &args, "stdin", "stdin-mock")?;
+            push_flag(&mut argv, &args, "taint", "taint")?;
+            push_flag(&mut argv, &args, "coverage", "coverage")?;
+            let explore = args.flag("sym_explore")?;
+            let find = args.string("find")?;
+            let avoid = args.strings("avoid")?;
+            if !explore
+                && (find.is_some() || !avoid.is_empty() || args.integer("sym_max_steps")?.is_some())
+            {
+                return Err(invalid(
+                    "`find`, `avoid` and `sym_max_steps` need `sym_explore`",
+                ));
+            }
+            if find.is_none() && !avoid.is_empty() {
+                return Err(invalid("`avoid` needs `find`"));
+            }
+            if explore {
+                argv.push("--sym-explore".to_string());
+            }
+            push_string(&mut argv, &args, "find", "find")?;
+            push_each(&mut argv, &args, "avoid", "avoid")?;
+            push_integer(&mut argv, &args, "sym_max_steps", "sym-max-steps")?;
+            guest_argv = args
+                .strings("args")?
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            argv
+        }
+        "fuzz" => {
+            let mut argv = vec!["fuzz".to_string(), args.binary()?];
+            argv.push(HOST_FILES_DENY.to_string());
+            let function = match (args.string("address")?, args.string("name")?) {
+                (Some(address), None) => {
+                    argv.push(flag("addr", address));
+                    true
+                }
+                (None, Some(name)) => {
+                    argv.push(flag("name", name));
+                    true
+                }
+                (None, None) => false,
+                (Some(_), Some(_)) => {
+                    return Err(invalid("give at most one of `address` or `name`"));
+                }
+            };
+            let call_args = args.strings("args")?;
+            if function
+                && (args.flag("stdin")?
+                    || args.string("file")?.is_some()
+                    || !args.strings("argv")?.is_empty())
+            {
+                return Err(invalid(
+                    "`stdin`, `file` and `argv` are for a whole program: leave out `address` and `name`",
+                ));
+            }
+            if !function && !call_args.is_empty() {
+                return Err(invalid("`args` needs `address` or `name`"));
+            }
+            for call_arg in call_args {
+                argv.push(flag("arg", call_arg));
+            }
+            push_flag(&mut argv, &args, "stdin", "stdin")?;
+            push_string(&mut argv, &args, "file", "file")?;
+            push_each(&mut argv, &args, "argv", "argv")?;
+            push_integer(&mut argv, &args, "seed", "seed")?;
+            // Always bounded, whatever the CLI's own default is.
+            let execs = args.integer("execs")?.unwrap_or(DEFAULT_FUZZ_EXECS);
+            argv.push(flag("execs", execs));
+            push_integer(&mut argv, &args, "max_inst", "max-inst")?;
+            push_integer(&mut argv, &args, "max_len", "max-len")?;
+            if let Some(dict) = args.path("dict")? {
+                argv.push(flag("dict", dict));
+            }
+            push_string(&mut argv, &args, "feedback", "feedback")?;
+            push_flag(&mut argv, &args, "no_cmplog", "no-cmplog")?;
+            push_flag(&mut argv, &args, "stop_on_crash", "stop-on-crash")?;
+            push_string(&mut argv, &args, "snapshot_at", "snapshot-at")?;
+            push_integer(&mut argv, &args, "minimize_execs", "minimize-execs")?;
+            argv
+        }
+        "patch" => {
+            let mut argv = vec!["patch".to_string(), args.binary()?];
+            argv.push(flag("addr", args.required_string("address")?));
+            let bytes = args.string("bytes")?;
+            let nop = args.integer("nop")?;
+            if bytes.is_some() == nop.is_some() {
+                return Err(invalid("give exactly one of `bytes` or `nop`"));
+            }
+            if let Some(bytes) = bytes {
+                let digits = bytes.chars().filter(|c| !c.is_whitespace()).count() as u64;
+                if digits > 2 * MAX_PATCH_BYTES {
+                    return Err(invalid(format!(
+                        "`bytes` is longer than {MAX_PATCH_BYTES} bytes"
+                    )));
+                }
+                argv.push(flag("bytes", bytes));
+            }
+            if let Some(nop) = nop {
+                argv.push(flag("nop", nop));
+            }
+            if let Some(output) = args.path("output")? {
+                argv.push(flag("output", output));
+            }
+            argv
+        }
         other => unreachable!("tool `{other}` is defined but has no command line"),
     };
     argv.push("--json".to_string());
+    if !guest_argv.is_empty() {
+        argv.push("--".to_string());
+        argv.extend(guest_argv);
+    }
     Ok(argv)
 }
 
@@ -285,7 +630,7 @@ fn forwarded_global_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsStri
     forwarded
 }
 
-/// Fission's five tools, for the `fission-mcp` server.
+/// Fission's tools, for the `fission-mcp` server.
 struct FissionTools;
 
 impl ToolRunner for FissionTools {
@@ -295,6 +640,10 @@ impl ToolRunner for FissionTools {
 
     fn argv(&self, tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, ArgvError> {
         tool_argv(tool, arguments)
+    }
+
+    fn removed_env_vars(&self) -> &'static [&'static str] {
+        HOST_FILE_ENV_VARS
     }
 
     /// Only `decompile` is touched, and only to drop the telemetry fields;
@@ -340,230 +689,4 @@ pub fn run_mcp() -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use fission_mcp::{Action, Protocol, tool_result};
-
-    fn arguments(value: Value) -> Map<String, Value> {
-        value.as_object().expect("object").clone()
-    }
-
-    fn reply(line: &str) -> Value {
-        let protocol = Protocol {
-            info: server_info(),
-            tools: FissionTools.tools(),
-        };
-        match protocol.dispatch(line) {
-            Action::Reply(reply) => reply,
-            other => panic!("expected a reply to {line}, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn initialize_names_the_server_and_points_at_the_skill() {
-        let reply = reply(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
-        assert_eq!(reply["result"]["serverInfo"]["name"], "fission");
-        assert_eq!(
-            reply["result"]["serverInfo"]["version"],
-            env!("CARGO_PKG_VERSION")
-        );
-        assert!(
-            reply["result"]["instructions"]
-                .as_str()
-                .unwrap()
-                .contains("fission_cli skill")
-        );
-    }
-
-    #[test]
-    fn tools_list_names_the_five_tools_with_object_schemas() {
-        let tools = reply(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)["result"]["tools"]
-            .as_array()
-            .expect("tools")
-            .clone();
-        let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(
-            names,
-            ["info", "list_functions", "decompile", "xrefs", "verify"]
-        );
-        for tool in &tools {
-            assert_eq!(tool["inputSchema"]["type"], "object", "{tool}");
-            assert!(!tool["description"].as_str().unwrap().is_empty(), "{tool}");
-            for required in tool["inputSchema"]["required"].as_array().unwrap() {
-                assert!(
-                    tool["inputSchema"]["properties"]
-                        .get(required.as_str().unwrap())
-                        .is_some(),
-                    "{tool}: required {required} is not a property"
-                );
-            }
-        }
-    }
-
-    /// One call per tool that sets every argument it accepts.
-    fn full_calls() -> Vec<(&'static str, Map<String, Value>)> {
-        vec![
-            ("info", arguments(json!({"binary": "a.out"}))),
-            ("list_functions", arguments(json!({"binary": "a.out"}))),
-            (
-                "decompile",
-                arguments(json!({"binary": "a.out", "address": "0x401000", "timeout_ms": 500})),
-            ),
-            (
-                "decompile",
-                arguments(json!({"binary": "a.out", "name": "main"})),
-            ),
-            (
-                "xrefs",
-                arguments(json!({"binary": "a.out", "to": "0x401000", "function": "0x401000"})),
-            ),
-            (
-                "verify",
-                arguments(json!({
-                    "binary": "a.out", "address": "0x401000",
-                    "tier": "ground-truth", "runs": 8, "seed": 7
-                })),
-            ),
-        ]
-    }
-
-    /// A renamed or removed flag breaks a tool here, not in an agent's session.
-    #[test]
-    fn every_tool_command_line_parses_in_the_real_command_tree() {
-        for (tool, args) in full_calls() {
-            let argv = tool_argv(tool, &args).unwrap_or_else(|e| panic!("{tool}: {e:?}"));
-            let mut full = vec!["fission_cli".to_string(), "--contract".into(), "v1".into()];
-            full.extend(argv.iter().cloned());
-            if let Err(error) =
-                super::super::args::canonical_clap_command().try_get_matches_from(&full)
-            {
-                panic!("{tool}: {full:?} does not parse:\n{error}");
-            }
-            assert_eq!(argv.last().map(String::as_str), Some("--json"), "{tool}");
-        }
-        // Every tool is exercised above, with every property it declares.
-        for definition in tool_definitions() {
-            let name = definition["name"].as_str().unwrap();
-            let mut covered: Vec<String> = full_calls()
-                .into_iter()
-                .filter(|(tool, _)| *tool == name)
-                .flat_map(|(_, args)| args.keys().cloned().collect::<Vec<_>>())
-                .collect();
-            covered.sort();
-            covered.dedup();
-            let mut declared: Vec<String> = definition["inputSchema"]["properties"]
-                .as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect();
-            declared.sort();
-            assert_eq!(covered, declared, "{name}");
-        }
-    }
-
-    #[test]
-    fn the_command_lines_are_the_documented_ones() {
-        let argv = |tool: &str, value: Value| tool_argv(tool, &arguments(value)).unwrap();
-        assert_eq!(
-            argv("decompile", json!({"binary": "hello", "name": "sum_to"})),
-            ["decomp", "hello", "--name=sum_to", "--json"]
-        );
-        assert_eq!(
-            argv("xrefs", json!({"binary": "hello", "to": "0x10"})),
-            ["xrefs", "hello", "--to=0x10", "--json"]
-        );
-        assert_eq!(
-            argv("verify", json!({"binary": "hello", "address": "0x10"})),
-            ["verify", "hello", "--addr=0x10", "--json"]
-        );
-        // A path or value that looks like a flag stays a value.
-        assert_eq!(
-            argv("list_functions", json!({"binary": "--help"})),
-            ["list", "./--help", "--json"]
-        );
-        assert_eq!(
-            argv(
-                "decompile",
-                json!({"binary": "a", "name": "--output=/tmp/x"})
-            ),
-            ["decomp", "a", "--name=--output=/tmp/x", "--json"]
-        );
-    }
-    #[test]
-    fn wrong_arguments_are_tool_errors_the_agent_can_fix() {
-        let invalid = |tool: &str, value: Value| match tool_argv(tool, &arguments(value)) {
-            Err(ArgvError::InvalidArguments(message)) => message,
-            other => panic!("{tool}: expected invalid arguments, got {other:?}"),
-        };
-        assert!(invalid("info", json!({})).contains("binary"));
-        assert!(invalid("info", json!({"binary": ""})).contains("empty"));
-        assert!(invalid("info", json!({"binary": 3})).contains("string"));
-        assert!(invalid("decompile", json!({"binary": "a"})).contains("exactly one"));
-        assert!(
-            invalid(
-                "decompile",
-                json!({"binary": "a", "address": "0x1", "name": "f"})
-            )
-            .contains("exactly one")
-        );
-        assert!(
-            invalid(
-                "decompile",
-                json!({"binary": "a", "name": "f", "timeout_ms": -1})
-            )
-            .contains("integer")
-        );
-        assert!(invalid("xrefs", json!({"binary": "a"})).contains("`to`"));
-        assert!(invalid("verify", json!({"binary": "a"})).contains("address"));
-        let unknown = invalid("info", json!({"binary": "a", "addr": "0x1"}));
-        assert!(
-            unknown.contains("addr") && unknown.contains("binary"),
-            "{unknown}"
-        );
-        assert_eq!(
-            tool_argv("shell", &Map::new()),
-            Err(ArgvError::UnknownTool("shell".to_string()))
-        );
-    }
-    #[test]
-    fn global_flags_are_forwarded_and_the_contract_flags_are_not() {
-        let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
-        assert_eq!(
-            forwarded_global_args(os(&[
-                "--resource-root",
-                "/r",
-                "--contract",
-                "v1",
-                "mcp",
-                "--no-db",
-                "--fail-on-partial",
-                "--contract=v1",
-            ])),
-            os(&["--resource-root", "/r", "--no-db"])
-        );
-        assert!(forwarded_global_args(os(&["mcp"])).is_empty());
-    }
-
-    #[test]
-    fn decompile_results_drop_only_the_telemetry_fields() {
-        let stdout = r#"{"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n","preview_build_stats":{"a":1},"preview_hint_stats":{"b":2}}],"ok":true}"#;
-        let result = tool_result(
-            "fission_cli",
-            FissionTools.dropped_item_fields("decompile"),
-            stdout,
-            "",
-        );
-        assert_eq!(result["isError"], false);
-        let text: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            text,
-            json!({"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n"}],"ok":true})
-        );
-        // Other tools pass the envelope through byte for byte.
-        for tool in ["info", "list_functions", "xrefs", "verify"] {
-            assert!(FissionTools.dropped_item_fields(tool).is_empty(), "{tool}");
-        }
-    }
-}
+mod tests;

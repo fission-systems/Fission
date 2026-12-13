@@ -74,7 +74,7 @@ pub enum ParsedInvocation {
     /// Machine-readable description of the CLI contract
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
-    Skill,
+    Skill(SkillArgs),
     /// A Model Context Protocol server on stdio
     Mcp,
     /// The SLEIGH language IDs this build can lift
@@ -97,7 +97,7 @@ pub enum ParsedInvocation {
 /// the loaded image, with the arguments given, and report how it ended.
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 #[command(
-    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with the arguments in the calling convention's integer argument slots and a return address nothing maps, and the run ends when it returns there. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThis runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
+    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with the arguments in the calling convention's integer argument slots and a return address nothing maps, and the run ends when it returns there. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThe emulated program may open any existing host file unless `--host-files deny` is given (then only the binary itself exists for it). This runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
     after_help = "Examples:\n  fission_cli call app.elf --name add --arg 2 --arg 3 --json\n  fission_cli call app.elf --addr 0x401130 --arg 0x10 --stub-calls 0 --json"
 )]
 pub struct CallArgs {
@@ -125,6 +125,12 @@ pub struct CallArgs {
     #[arg(long, default_value_t = 1_000_000)]
     pub max_inst: u64,
 
+    /// Host filesystem the emulated program may open: `allow` (default: any
+    /// existing host path, as dynamic-loader library search needs) or `deny`
+    /// (only the binary and files this command was explicitly given)
+    #[arg(long, value_enum, default_value_t = HostFilesArg::Allow)]
+    pub host_files: HostFilesArg,
+
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,
@@ -133,6 +139,25 @@ pub struct CallArgs {
     /// flag of this command's own).
     #[arg(skip)]
     pub load: GlobalLoadFlags,
+}
+
+/// Whether the emulated program may open host files (`--host-files`).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HostFilesArg {
+    /// Any existing host path can be opened (library search, plain files)
+    #[default]
+    Allow,
+    /// Only the binary itself and files given by an explicit flag exist
+    Deny,
+}
+
+impl From<HostFilesArg> for fission_emulator::os::vfs::HostFiles {
+    fn from(value: HostFilesArg) -> Self {
+        match value {
+            HostFilesArg::Allow => Self::Allow,
+            HostFilesArg::Deny => Self::Deny,
+        }
+    }
 }
 
 /// `fission_cli evidence`: runtime observations kept apart from static
@@ -397,6 +422,26 @@ pub struct LanguagesArgs {
     pub processor: Option<String>,
     /// Output in JSON format
     #[arg(short, long)]
+    pub json: bool,
+}
+
+/// `fission_cli skill`: print the agent guide, or install it where coding agents read skills.
+#[derive(Args, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillArgs {
+    /// Write the guide as fission/SKILL.md into the skill directory of each coding agent found (Claude Code, Codex, OpenCode)
+    #[arg(long)]
+    pub install: bool,
+    /// Install into DIR/fission/SKILL.md instead of the agents' directories
+    #[arg(long, value_name = "DIR", requires = "install")]
+    pub dir: Option<PathBuf>,
+    /// Report what would be written without writing anything
+    #[arg(long = "dry-run", requires = "install")]
+    pub dry_run: bool,
+    /// Replace a SKILL.md that differs from this build's guide
+    #[arg(long, requires = "install")]
+    pub force: bool,
+    /// Output the install report in JSON format
+    #[arg(short, long, requires = "install")]
     pub json: bool,
 }
 
@@ -669,14 +714,15 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Fid(FidArgs),
     /// Fuzz a function or program in the emulator, guided by edge coverage
     Fuzz(FuzzArgs),
-    /// Print the agent usage guide (SKILL.md) built into this binary
+    /// Print the agent usage guide (SKILL.md) built into this binary, or install it for coding agents
     #[command(
-        long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running."
+        long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running.\n\nWith --install, write it as fission/SKILL.md into the user skill directory of each coding agent found in your home directory: Claude Code (~/.claude/skills), Codex (~/.agents/skills) and OpenCode (~/.config/opencode/skills). --dir installs into DIR/fission/SKILL.md instead. Nothing is fetched from the network, and a SKILL.md that differs from this build's copy is left alone unless --force is given.",
+        after_help = "Examples:\n  fission_cli skill\n  fission_cli skill --install\n  fission_cli skill --install --dry-run\n  fission_cli skill --install --dir .claude/skills\n  fission_cli --contract v1 skill --install --json"
     )]
-    Skill,
+    Skill(SkillArgs),
     /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
     #[command(
-        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers five tools: info, list_functions, decompile, xrefs and verify. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. Every other command is still available from the command line; `fission_cli skill` is the guide to all of them.",
+        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, quotient, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
         after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  fission_cli --resource-root /opt/fission/share/fission mcp"
     )]
     Mcp,
@@ -946,6 +992,12 @@ pub struct SandboxArgs {
     #[arg(long)]
     pub stdin_mock: Option<String>,
 
+    /// Host filesystem the emulated program may open: `allow` (default: any
+    /// existing host path, as dynamic-loader library search needs) or `deny`
+    /// (only the binary and files this command was explicitly given)
+    #[arg(long, value_enum, default_value_t = HostFilesArg::Allow)]
+    pub host_files: HostFilesArg,
+
     /// Write the emulator's event trace as JSON lines to this file
     ///
     /// The trace records decode errors and high-level-emulation dispatches,
@@ -1175,17 +1227,27 @@ struct ListArgs {
 }
 
 #[derive(Args, Debug)]
+#[command(group(
+    clap::ArgGroup::new("disasm_target")
+        .required(true)
+        .args(["addr", "name"])
+))]
 #[command(
-    long_about = "Disassemble instructions at a specific address or decode the full containing function.\n\nUse `--function` when you want function boundaries rather than a fixed instruction window.",
-    after_help = "Examples:\n  fission_cli disasm app.exe --addr 0x140001000\n  fission_cli disasm app.exe --addr 0x140001000 --count 64\n  fission_cli disasm app.exe --addr 0x140001000 --function --json"
+    long_about = "Disassemble instructions at a specific address or decode the full containing function.\n\nUse `--function` when you want function boundaries rather than a fixed instruction window. `--name` selects a function by its exact name, as `list` prints it, the same way `decomp --name` does.",
+    after_help = "Examples:\n  fission_cli disasm app.exe --addr 0x140001000\n  fission_cli disasm app.exe --addr 0x140001000 --count 64\n  fission_cli disasm app.exe --addr 0x140001000 --function --json\n  fission_cli disasm app.exe --name main --function"
 )]
 struct DisasmArgs {
     /// Path to the binary file to analyze
     binary: PathBuf,
 
     /// Address to disassemble
-    #[arg(long, value_parser = parse_hex_address, required = true)]
-    addr: u64,
+    #[arg(long, value_parser = parse_hex_address)]
+    addr: Option<u64>,
+
+    /// Disassemble the function with this exact name (see `list`); a name
+    /// that is not found, or that stands for several addresses, is an error
+    #[arg(long, value_name = "NAME", conflicts_with = "addr")]
+    name: Option<String>,
 
     /// Disassemble the full function instead of a fixed instruction count
     #[arg(long)]
@@ -1350,8 +1412,8 @@ struct PatchArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Find where a byte pattern, a string, or a value occurs.\n\nEvery other command starts from an address; this is the one that finds it. A magic constant, a crypto table, a signature's bytes, or a pointer to an address you already know.",
-    after_help = "Examples:\n  fission_cli search app.exe --bytes \"48 8b ?? 24\"\n  fission_cli search app.exe --text \"password\"\n  fission_cli search app.exe --value 0x140004000 --xrefs\n  fission_cli search app.exe --bytes 4889e5 --section .text --limit 20"
+    long_about = "Find where a byte pattern, a string, or a value occurs.\n\nEvery other command starts from an address; this is the one that finds it. A magic constant, a crypto table, a signature's bytes, or a pointer to an address you already know. `--crypto` looks for the constants of well-known ciphers, hashes and checksums for you.",
+    after_help = "Examples:\n  fission_cli search app.exe --crypto --xrefs\n  fission_cli search app.exe --bytes \"48 8b ?? 24\"\n  fission_cli search app.exe --text \"password\"\n  fission_cli search app.exe --value 0x140004000 --xrefs\n  fission_cli search app.exe --bytes 4889e5 --section .text --limit 20"
 )]
 struct SearchArgs {
     /// Path to the binary file to analyze
@@ -1384,6 +1446,11 @@ struct SearchArgs {
     /// Also report which functions reference each match (runs disassembly)
     #[arg(long)]
     xrefs: bool,
+
+    /// Find the constants of well-known ciphers, hashes and checksums
+    /// (AES, SHA-1/256, MD5, CRC-32, ChaCha, TEA, MT19937, Base64)
+    #[arg(long)]
+    crypto: bool,
 
     #[command(flatten)]
     common: CommonBinaryOutputArgs,
@@ -1918,7 +1985,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
             ("resources", "resources")
         }
         ParsedInvocation::Schema(_) => ("schema", "schema"),
-        ParsedInvocation::Skill => ("skill", "skill"),
+        ParsedInvocation::Skill(_) => ("skill", "skill"),
         ParsedInvocation::Mcp => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
@@ -2050,10 +2117,16 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.count = disasm.count;
                     args.json = disasm.common.json;
                     args.verbose = disasm.common.verbose;
-                    if disasm.function {
-                        args.disasm_function = Some(disasm.addr);
-                    } else {
-                        args.disasm = Some(disasm.addr);
+                    // `--name` is resolved to an address once the binary is
+                    // loaded (see `execute_command`); until then the target is
+                    // carried in `function_name`, as `decomp --name` does.
+                    args.function_name = disasm.name;
+                    args.disasm_by_name = args.function_name.is_some();
+                    args.disasm_whole_function = disasm.function;
+                    match (disasm.addr, disasm.function) {
+                        (Some(addr), true) => args.disasm_function = Some(addr),
+                        (Some(addr), false) => args.disasm = Some(addr),
+                        (None, _) => {}
                     }
                     args
                 }
@@ -2147,6 +2220,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         sections: search.sections,
                         limit: search.limit,
                         with_xrefs: search.xrefs,
+                        crypto: search.crypto,
                     });
                     args.json = search.common.json;
                     args.verbose = search.common.verbose;
@@ -2293,7 +2367,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Sandbox(sandbox) => return ParsedInvocation::Sandbox(sandbox),
                 CliCommand::Verify(verify) => return ParsedInvocation::Verify(verify),
                 CliCommand::Schema(schema) => return ParsedInvocation::Schema(schema),
-                CliCommand::Skill => return ParsedInvocation::Skill,
+                CliCommand::Skill(skill) => return ParsedInvocation::Skill(skill),
                 CliCommand::Mcp => return ParsedInvocation::Mcp,
                 CliCommand::Languages(languages) => {
                     return ParsedInvocation::Languages(languages);
@@ -2359,7 +2433,7 @@ mod tests {
             ParsedInvocation::Sandbox(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Verify(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Schema(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::Skill => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Skill(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Mcp => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
@@ -2749,6 +2823,52 @@ mod tests {
         assert_eq!(parsed.disasm, Some(0x1400));
         assert_eq!(parsed.disasm_function, None);
         assert_eq!(parsed.count, 32);
+        assert_eq!(parsed.function_name, None);
+        assert!(!parsed.disasm_by_name);
+    }
+
+    #[test]
+    fn disasm_name_is_carried_until_the_binary_is_loaded() {
+        let parsed = parse_canonical(&["fission_cli", "disasm", "bin.exe", "--name", "main"]);
+        // No address yet: the name is resolved once the binary is loaded,
+        // so neither address field may hold a placeholder.
+        assert_eq!(parsed.disasm, None);
+        assert_eq!(parsed.disasm_function, None);
+        assert_eq!(parsed.function_name.as_deref(), Some("main"));
+        assert!(parsed.disasm_by_name);
+        assert!(!parsed.disasm_whole_function);
+
+        let whole = parse_canonical(&[
+            "fission_cli",
+            "disasm",
+            "bin.exe",
+            "--name",
+            "main",
+            "--function",
+        ]);
+        assert_eq!(whole.disasm, None);
+        assert_eq!(whole.disasm_function, None);
+        assert!(whole.disasm_by_name);
+        assert!(whole.disasm_whole_function);
+    }
+
+    #[test]
+    fn disasm_requires_exactly_one_of_addr_and_name() {
+        let neither = CliArgs::try_parse_from(["fission_cli", "disasm", "bin.exe"])
+            .expect_err("disasm with no target must be refused");
+        assert_eq!(neither.kind(), ErrorKind::MissingRequiredArgument);
+
+        let both = CliArgs::try_parse_from([
+            "fission_cli",
+            "disasm",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--name",
+            "main",
+        ])
+        .expect_err("--addr and --name name two targets");
+        assert_eq!(both.kind(), ErrorKind::ArgumentConflict);
     }
 
     #[test]

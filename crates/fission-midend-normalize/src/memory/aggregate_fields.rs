@@ -265,9 +265,11 @@ pub fn apply_aggregate_alias_access_rewrite_pass(func: &mut PreHirFunction) -> b
     let pointer_bytes = if func.is_64bit { 8 } else { 4 };
     let mut changed = rewrite_alias_stmts(&mut func.body, &aliases, pointer_bytes);
     if changed {
+        let init_reads = crate::analysis::defuse::names_read_by_initializers(func);
         func.locals.retain(|binding| {
             let remove = aliases.contains_key(binding.name.as_str())
-                && !stmt_list_uses_var(&func.body, &binding.name);
+                && !stmt_list_uses_var(&func.body, &binding.name)
+                && !init_reads.contains(&binding.name);
             changed |= remove;
             !remove
         });

@@ -182,6 +182,8 @@ fn extract_pdb_struct_types(
             fields: members,
             size: u32::try_from(class.size).unwrap_or(0),
             metadata_address: 0,
+            vtables: Vec::new(),
+            bases: Vec::new(),
         });
     }
     Ok(types)

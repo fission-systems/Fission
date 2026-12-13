@@ -222,6 +222,49 @@ fn a_second_run_adds_evidence_without_changing_the_first() {
 }
 
 #[test]
+fn concurrent_evidence_updates_keep_both_imports_and_failed_update_is_atomic() {
+    let fixture = FIXTURES[0].0;
+    let (first, _) = capture(fixture, Options::args(&[]));
+    let (second, _) = capture(fixture, Options::args(&["extra"]));
+    let directory = fission_util::tempdir::tempdir().unwrap();
+    let file = directory.path().join("evidence.json");
+    let start = std::sync::Barrier::new(2);
+
+    std::thread::scope(|scope| {
+        for trace in [&first, &second] {
+            let file = &file;
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                store::update(file, |ledger| -> Result<(), KernelError> {
+                    // Hold the transaction open so the other writer contends.
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    assert_eq!(import(fixture, trace, ledger), (2, 0));
+                    Ok(())
+                })
+                .unwrap();
+            });
+        }
+    });
+    let ledger = store::load(&file).unwrap();
+    assert_eq!(ledger.len(), 4);
+    let before = std::fs::read(&file).unwrap();
+    let failure = store::update(&file, |ledger| -> Result<(), KernelError> {
+        *ledger = EvidenceLedger::default();
+        Err(KernelError::NoLoadSpec)
+    });
+    assert!(failure.is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+
+    // A failed transaction released the writer lock.
+    store::update(&file, |ledger| -> Result<(), KernelError> {
+        assert_eq!(ledger.len(), 4);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
 fn replay_and_reimport_are_deterministic() {
     for (fixture, ..) in FIXTURES {
         let (first, _) = capture(fixture, Options::args(&[]));
@@ -247,8 +290,8 @@ fn replay_and_reimport_are_deterministic() {
         assert_eq!(std::fs::read(&file).unwrap(), written);
         assert_eq!(
             std::fs::read_dir(directory.path()).unwrap().count(),
-            1,
-            "no temporary file is left behind"
+            2,
+            "only the ledger and its persistent lock remain"
         );
     }
 }

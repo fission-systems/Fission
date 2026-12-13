@@ -64,6 +64,7 @@ mod static_crt_profile;
 mod symbolic_in_place;
 mod taint_flow;
 mod taint_through_memory;
+mod threaded_runs;
 mod throughput_bench;
 mod translation_coverage;
 mod ttd_sym_unit;
@@ -77,6 +78,7 @@ mod watchpoints;
 mod wide_integer_semantics;
 mod windows_crt;
 mod windows_crt_api;
+mod windows_legacy_apis;
 mod windows_threads;
 mod windows_tls;
 

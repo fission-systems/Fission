@@ -6700,11 +6700,17 @@ fn a_definition_named_in_pieces_joins_its_block_as_statements() {
     let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xa0, 8);
     // The merge reads the whole register, so both halves are read there; a
     // half nothing reads is not emitted at all.
-    let pcode = ssa_widened_register_triangle(Some(wide.clone()));
+    let mut pcode = ssa_widened_register_triangle(Some(wide.clone()));
+    // The arm writes only the low half (`r12d = 7`), so the halves can hold
+    // values of different writes and keep names of their own.
+    pcode.blocks[1]
+        .ops
+        .retain(|op| op.opcode != PcodeOpcode::IntZExt);
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
     assert!(builder.ssa_emission_owns(&wide));
+    assert!(builder.ssa_emission.lane_webs.is_empty());
     // `r12 = zext(r12d)` is one op and two emitted halves.
     let halves = builder.ssa_definition_piece_stmts(0, 1, "whole");
     assert_eq!(halves.len(), 2, "{halves:?}");
@@ -6726,6 +6732,29 @@ fn a_definition_named_in_pieces_joins_its_block_as_statements() {
             "{lhs:?} {entry:?}"
         );
     }
+}
+
+#[test]
+fn halves_every_write_covers_whole_share_one_name_and_no_piece_statements() {
+    let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xa0, 8);
+    // Both arms write `r12 = zext(r12d)`: every write covers both halves.
+    let pcode = ssa_widened_register_triangle(Some(wide.clone()));
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(builder.ssa_emission_owns(&wide));
+    let [web] = builder.ssa_emission.lane_webs.as_slice() else {
+        panic!("one lane web: {:?}", builder.ssa_emission.lane_webs);
+    };
+    let web = web.clone();
+    assert!(builder.ssa_definition_piece_stmts(0, 1, "whole").is_empty());
+    let entry = builder.lower_block_stmts(&pcode.blocks[0]).unwrap();
+    assert!(
+        entry.iter().any(
+            |stmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if *name == web)
+        ),
+        "{web} {entry:?}"
+    );
 }
 
 #[test]
@@ -6847,14 +6876,23 @@ fn a_definition_whose_input_is_rewritten_before_its_use_is_not_inlined() {
         .expect("an assignment")
         .trim();
     // Whatever the load dereferences, it is not the variable that already
-    // holds the advanced pointer.
+    // holds the advanced pointer. Names are compared whole: `*ptr` is not a
+    // dereference of `p`.
+    let forms = [
+        format!("*{incremented}"),
+        format!("*({incremented})"),
+        format!("*(unsigned long long *)({incremented})"),
+        format!("*(unsigned long long *){incremented}"),
+    ];
     assert!(
-        !lines[increment + 1..]
-            .iter()
-            .any(|line| line.contains(&format!("*{incremented}"))
-                || line.contains(&format!("*({incremented})"))
-                || line.contains(&format!("*(unsigned long long *)({incremented})"))
-                || line.contains(&format!("*(unsigned long long *){incremented}"))),
+        !lines[increment + 1..].iter().any(|line| {
+            forms.iter().any(|form| {
+                line.match_indices(form.as_str()).any(|(at, found)| {
+                    !line[at + found.len()..]
+                        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+        }),
         "the load reads the pointer after its increment:\n{code}"
     );
 }
@@ -7351,28 +7389,124 @@ fn a_write_before_a_call_is_not_the_exit_value_of_a_join() {
 
 #[test]
 fn aarch64_guarded_loop_exit_recovers_common_low_lane_carrier() {
-    let (pcode, query_x0, w0) = guarded_low_lane_loop_pcode(0x0, 0x1234, false);
+    let (pcode, query_x0, _w0) = guarded_low_lane_loop_pcode(0x0, 0x1234, false);
     let mut options = crate::midend::builder::materialize::test_support::test_options();
     options.calling_convention = CallingConvention::AArch64;
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
 
-    let expected_name = builder
-        .sla_hw_name(w0.offset, w0.size)
-        .expect("w0 hardware name");
+    // The entry seeds x0 whole and the loop writes it whole (`x0 =
+    // zext(w0 + 1)`), so the plan names x0 once, as a lane web: the carrier
+    // is that binding, as wide as the query.
+    let [expected_name] = builder.ssa_emission.lane_webs.as_slice() else {
+        panic!("one lane web: {:?}", builder.ssa_emission.lane_webs);
+    };
+    let expected_name = expected_name.clone();
     builder.current_lowering_site = Some(LoweringSite {
         block_idx: 2,
         op_idx: 0,
     });
     let recovered = builder.loop_exit_materialized_register_binding(&query_x0);
     assert!(
-        matches!(
-            recovered,
-            Some(PreHirExpr::Cast { ref expr, .. })
-                if matches!(expr.as_ref(), PreHirExpr::Var(name) if name == &expected_name)
-        ),
-        "expected AArch64 low-lane carrier `{expected_name}`, got {recovered:?}"
+        matches!(recovered, Some(PreHirExpr::Var(ref name)) if name == &expected_name),
+        "expected AArch64 carrier `{expected_name}`, got {recovered:?}"
     );
+}
+
+/// `call f; test eax, eax` when the call's result is also read as `rax`: the
+/// result binding is 64 bits wide (the widest read), so the 32-bit read is
+/// its low half, not the whole register. Without the narrowing, `eax == 0`
+/// lowers to `rax == 0`, which also tests the upper half the machine ignores.
+#[test]
+fn a_narrow_read_of_a_wider_call_result_is_its_low_part() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+    let saved = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let lower_after_call = |reads: Vec<Varnode>, read: &Varnode| {
+        let mut ops = vec![op(0, PcodeOpcode::Call, None, vec![constant(0x2000)])];
+        for (i, r) in reads.iter().enumerate() {
+            // A narrow read projects into a unique temp, the one shape the
+            // width proof admits; a full read goes to another register.
+            let out = if r.size == 8 {
+                saved.clone()
+            } else {
+                Varnode {
+                    size: r.size,
+                    ..crate::midend::builder::materialize::test_support::varnode(
+                        0x100 + i as u64 * 0x10,
+                    )
+                }
+            };
+            ops.push(op(
+                i as u32 + 1,
+                PcodeOpcode::Copy,
+                Some(out),
+                vec![r.clone()],
+            ));
+        }
+        // A full overwrite ends the result's life, so only these reads size it.
+        ops.push(op(
+            9,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(0)],
+        ));
+        let pcode = pcode_function(vec![block(ops)]);
+        let options = crate::midend::builder::materialize::test_support::test_options();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let site = LoweringSite {
+            block_idx: 0,
+            op_idx: 0,
+        };
+        let name = builder.ensure_call_result_binding(site, &pcode.blocks[0].ops[0]);
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 0,
+            op_idx: 1,
+        });
+        let lowered = builder
+            .lower_varnode(read, &mut HashSet::default())
+            .expect("lowers");
+        (name, lowered)
+    };
+
+    // Read as both `eax` and `rax`: the binding is 64-bit, `eax` its low half.
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &eax);
+    assert_eq!(
+        lowered,
+        PreHirExpr::Cast {
+            ty: type_from_size(4, false),
+            expr: Box::new(PreHirExpr::Var(name.clone())),
+        }
+    );
+    // The full-width read is the binding itself.
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &rax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
+    // Read only as `eax`: the binding is already 32-bit, nothing to narrow.
+    let (name, lowered) = lower_after_call(vec![eax.clone()], &eax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
+    // A read that is not the carrier's low bytes -- the float return register
+    // beside an integer result -- is not a truncation of that result.
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let probe = pcode_function(vec![block(Vec::new())]);
+    let float_ret = PreviewBuilder::new(&probe, &options, None)
+        .register_namer()
+        .float_return_registers()
+        .into_iter()
+        .next()
+        .expect("x64 cspec has a float return register");
+    let xmm0_low = Varnode {
+        size: 4,
+        ..float_ret
+    };
+    let (_, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &xmm0_low);
+    assert!(!matches!(lowered, PreHirExpr::Cast { .. }), "{lowered:?}");
+    // A read in another address space than the carrier: the unique-space
+    // `eax` spelling beside a register-space `rax` carrier. Offsets in
+    // different spaces are not comparable, so the read is not claimed as the
+    // carrier's low part and keeps the binding as before.
+    let unique_eax = register(UNIQUE_SPACE_ID, crate::arch::x86::X86_REG_BASE, 4);
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &unique_eax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
 }
 
 /// Diamond whose join returns the ABI return register without naming it in

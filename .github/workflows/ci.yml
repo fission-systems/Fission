@@ -52,6 +52,7 @@ jobs:
       run_platform_debugger: ${{ steps.filter.outputs.run_platform_debugger }}
       run_solver_diff: ${{ steps.filter.outputs.run_solver_diff }}
       run_native_diff: ${{ steps.filter.outputs.run_native_diff }}
+      run_decode_diff: ${{ steps.filter.outputs.run_decode_diff }}
       run_loader_fixtures: ${{ steps.filter.outputs.run_loader_fixtures }}
       run_decomp_corpus: ${{ steps.filter.outputs.run_decomp_corpus }}
       run_verify_gate: ${{ steps.filter.outputs.run_verify_gate }}
@@ -65,7 +66,6 @@ jobs:
       run_interactive_runtime_tests: ${{ steps.impact.outputs.run_interactive_runtime_tests }}
       run_script_emulator_tests: ${{ steps.impact.outputs.run_script_emulator_tests }}
       run_emulator_softfloat_check: ${{ steps.impact.outputs.run_emulator_softfloat_check }}
-      run_plugin_interactive_check: ${{ steps.impact.outputs.run_plugin_interactive_check }}
       run_cli_alt_feature_checks: ${{ steps.impact.outputs.run_cli_alt_feature_checks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -301,7 +301,6 @@ jobs:
       run_interactive_runtime_tests: ${{ needs.changes.outputs.run_interactive_runtime_tests == 'true' }}
       run_script_emulator_tests: ${{ needs.changes.outputs.run_script_emulator_tests == 'true' }}
       run_emulator_softfloat_check: ${{ needs.changes.outputs.run_emulator_softfloat_check == 'true' }}
-      run_plugin_interactive_check: ${{ needs.changes.outputs.run_plugin_interactive_check == 'true' }}
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
       # Doctests and optional-feature suites run beside nextest, not after it.
       parallel_lanes: true
@@ -424,6 +423,13 @@ jobs:
     uses: ./.github/workflows/reusable-premerge.yml
     with:
       suite: native-diff
+
+  decode-diff:
+    needs: [changes]
+    if: needs.changes.outputs.run_decode_diff == 'true'
+    uses: ./.github/workflows/reusable-premerge.yml
+    with:
+      suite: decode-diff
 
   # One Linux `fission_cli` per run for every job that only runs it: the
   # fixture smokes and the verify gate used to compile the same release CLI
@@ -709,6 +715,7 @@ jobs:
         platform-debugger,
         solver-diff,
         native-diff,
+        decode-diff,
         release-cli,
         loader-fixtures,
         loader-fixtures-macos,
@@ -776,6 +783,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_platform_debugger }}" "platform-debugger" "${{ needs.platform-debugger.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_solver_diff }}" "solver-diff" "${{ needs.solver-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_native_diff }}" "native-diff" "${{ needs.native-diff.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_decode_diff }}" "decode-diff" "${{ needs.decode-diff.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures" "${{ needs.loader-fixtures.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_loader_fixtures }}" "loader-fixtures-macos" "${{ needs.loader-fixtures-macos.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_decomp_corpus }}" "decomp-corpus" "${{ needs.decomp-corpus.result }}" || FAILED=1

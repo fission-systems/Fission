@@ -244,7 +244,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Sandbox(args) => run_sandbox(args),
         ParsedInvocation::Verify(args) => run_verify(args),
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
-        ParsedInvocation::Skill => crate::cli::skill::run_skill(),
+        ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
         ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
@@ -755,6 +755,8 @@ fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::V
                 operator.as_str().to_string(),
                 serde_json::json!({
                     "sites": counts.sites,
+                    "excluded_equivalent": counts.excluded_equivalent,
+                    "excluded_pseudo_calls": counts.excluded_pseudo_calls,
                     "mutants": counts.mutants,
                     "killed": counts.killed,
                     "survived": counts.survived,
@@ -772,6 +774,8 @@ fn kill_matrix_fields(matrix: &fission_dir::mutate::KillMatrix) -> serde_json::V
                 "operator": s.operator.as_str(),
                 "site": s.site,
                 "address": s.address.map(|a| format!("0x{a:x}")),
+                "before": s.before,
+                "after": s.after,
             })
         })
         .collect();
@@ -791,8 +795,16 @@ fn print_kill_table(matrix: &fission_dir::mutate::KillMatrix) {
     }
     eprintln!("mutation kill rate (killed / (killed + survived)):");
     eprintln!(
-        "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
-        "tier", "operator", "mutants", "killed", "survived", "inconclusive", "rate"
+        "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>10} {:>10} {:>8}",
+        "tier",
+        "operator",
+        "mutants",
+        "killed",
+        "survived",
+        "inconclusive",
+        "equiv_skip",
+        "pseudo_skip",
+        "rate"
     );
     for (tier, total) in matrix.per_tier() {
         for ((cell_tier, operator), counts) in &matrix.cells {
@@ -800,24 +812,28 @@ fn print_kill_table(matrix: &fission_dir::mutate::KillMatrix) {
                 continue;
             }
             eprintln!(
-                "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+                "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>10} {:>10} {:>8}",
                 tier,
                 operator.as_str(),
                 counts.mutants,
                 counts.killed,
                 counts.survived,
                 counts.inconclusive,
+                counts.excluded_equivalent,
+                counts.excluded_pseudo_calls,
                 rate(counts.killed, counts.survived)
             );
         }
         eprintln!(
-            "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>8}",
+            "  {:<13} {:<17} {:>7} {:>7} {:>8} {:>12} {:>10} {:>10} {:>8}",
             tier,
             "(all)",
             total.mutants,
             total.killed,
             total.survived,
             total.inconclusive,
+            total.excluded_equivalent,
+            total.excluded_pseudo_calls,
             rate(total.killed, total.survived)
         );
     }
@@ -1346,6 +1362,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Protocol stdout is one JSON document. The guest bytes remain in VFS
     // and are attached to the typed report; text mode keeps console echo.
     emu.set_host_stdout_echo(!args.json);
+    emu.vfs.host_files = args.host_files.into();
 
     if let Some(info) = linux_image {
         emu.apply_linux_image(info)?;
@@ -1841,6 +1858,25 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         )?);
     }
 
+    // `disasm --name`: the name stands for one entry address, found the same
+    // way `decomp --name` finds it. The result fills the address fields, so the
+    // two branches below run unchanged and return before the `decomp --name`
+    // branch further down can see `function_name`.
+    let disasm_by_name;
+    let cli = match cli.function_name.as_deref() {
+        Some(name) if cli.disasm_by_name => {
+            let address = function_select::select_function_address_by_name(&binary, name)
+                .map_err(crate::cli::contract::FunctionSelectorError)?;
+            disasm_by_name = OneShotArgs {
+                disasm: (!cli.disasm_whole_function).then_some(address),
+                disasm_function: cli.disasm_whole_function.then_some(address),
+                ..cli.clone()
+            };
+            &disasm_by_name
+        }
+        _ => cli,
+    };
+
     if let Some(addr) = cli.disasm {
         return Ok(disassemble(
             &binary,
@@ -2219,6 +2255,7 @@ mod verify_fields_tests {
                     sections: Vec::new(),
                     limit: 10,
                     with_xrefs: false,
+                    crypto: false,
                 }),
                 ..base.clone()
             },
@@ -2291,6 +2328,7 @@ mod verify_fields_tests {
                     sections: Vec::new(),
                     limit: 10,
                     with_xrefs: true,
+                    crypto: false,
                 }),
                 ..base.clone()
             },

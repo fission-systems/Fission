@@ -39,23 +39,31 @@ pub enum MutationOperator {
     ConstOffByOne,
     /// A store through a pointer, index or field is deleted.
     DropStore,
-    /// The first two arguments of a call are swapped (when they differ).
+    /// The first two arguments of a real call are swapped (when they differ).
     SwapCallArgs,
     /// A widening cast reads its operand with the opposite signedness, so a
-    /// zero-extension becomes a sign-extension and the reverse.
+    /// zero-extension becomes a sign-extension and the reverse, except when
+    /// an immediate truncation discards every extension bit.
     SwapExtension,
     /// `x & c` (with `c` constant) becomes `x`, at the `&`'s own width.
     RemoveMask,
+    /// A store through a pointer, or to a named global, writes twice its
+    /// width (up to 64 bits): `*(u8 *)p = x` becomes `*(u16 *)p = (u16)x`,
+    /// the value converted to the wider unsigned type (so the extra bytes are
+    /// zeros, or copies of the sign bit for a signed source). Over zero-filled
+    /// memory a byte comparison cannot see them.
+    WidenStore,
 }
 
 impl MutationOperator {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::FlipComparison,
         Self::ConstOffByOne,
         Self::DropStore,
         Self::SwapCallArgs,
         Self::SwapExtension,
         Self::RemoveMask,
+        Self::WidenStore,
     ];
 
     #[must_use]
@@ -67,6 +75,7 @@ impl MutationOperator {
             Self::SwapCallArgs => "swap_call_args",
             Self::SwapExtension => "swap_extension",
             Self::RemoveMask => "remove_mask",
+            Self::WidenStore => "widen_store",
         }
     }
 }
@@ -82,21 +91,27 @@ pub struct Mutant {
     /// printed code. `None` for a statement a pass synthesized.
     pub address: Option<u64>,
     pub hir: HirFunction,
+    pub before: String,
+    pub after: String,
 }
 
 /// How many places in `hir` `operator` can apply to.
 #[must_use]
 pub fn site_count(hir: &HirFunction, operator: MutationOperator) -> usize {
+    count_sites(hir, operator).seen
+}
+
+fn count_sites(hir: &HirFunction, operator: MutationOperator) -> Cursor {
     let mut copy = hir.clone();
     let mut cursor = Cursor::counting();
     walk_body(&mut copy, operator, &mut cursor);
-    cursor.seen
+    cursor
 }
 
 /// `operator` applied at site `site`, or `None` when there is no such site.
 #[must_use]
 pub fn apply(hir: &HirFunction, operator: MutationOperator, site: usize) -> Option<HirFunction> {
-    apply_located(hir, operator, site).map(|(hir, _)| hir)
+    apply_located(hir, operator, site).map(|(hir, _, _, _)| hir)
 }
 
 /// [`apply`], with the address of the instruction the edited statement came
@@ -105,11 +120,13 @@ fn apply_located(
     hir: &HirFunction,
     operator: MutationOperator,
     site: usize,
-) -> Option<(HirFunction, Option<u64>)> {
+) -> Option<(HirFunction, Option<u64>, String, String)> {
     let mut copy = hir.clone();
     let mut cursor = Cursor::at(site);
     walk_body(&mut copy, operator, &mut cursor);
-    cursor.applied.then_some((copy, cursor.applied_at))
+    cursor
+        .applied
+        .then_some((copy, cursor.applied_at, cursor.before, cursor.after))
 }
 
 /// Up to `max_sites` mutants of `hir` for `operator`.
@@ -122,11 +139,13 @@ pub fn mutants(hir: &HirFunction, operator: MutationOperator, max_sites: usize) 
     spread_sites(site_count(hir, operator), max_sites)
         .into_iter()
         .filter_map(|site| {
-            apply_located(hir, operator, site).map(|(hir, address)| Mutant {
+            apply_located(hir, operator, site).map(|(hir, address, before, after)| Mutant {
                 operator,
                 site,
                 address,
                 hir,
+                before,
+                after,
             })
         })
         .collect()
@@ -176,6 +195,10 @@ impl MutantFate {
 pub struct KillCounts {
     /// Places the operator could apply to in the function.
     pub sites: usize,
+    /// Widenings whose extra bits are immediately discarded.
+    pub excluded_equivalent: usize,
+    /// Flag intrinsics are not machine call-argument sites.
+    pub excluded_pseudo_calls: usize,
     /// Mutants actually run (at most the per-operator budget).
     pub mutants: usize,
     pub killed: usize,
@@ -186,6 +209,8 @@ pub struct KillCounts {
 impl KillCounts {
     pub fn add(&mut self, other: &Self) {
         self.sites += other.sites;
+        self.excluded_equivalent += other.excluded_equivalent;
+        self.excluded_pseudo_calls += other.excluded_pseudo_calls;
         self.mutants += other.mutants;
         self.killed += other.killed;
         self.survived += other.survived;
@@ -200,6 +225,8 @@ pub struct Survivor {
     pub operator: MutationOperator,
     pub site: usize,
     pub address: Option<u64>,
+    pub before: String,
+    pub after: String,
 }
 
 /// Every tier's counts for every operator, over one function or a batch.
@@ -248,12 +275,12 @@ pub fn kill_matrix(
     max_sites_per_operator: usize,
     tiers: &mut [MutationTier<'_>],
 ) -> KillMatrix {
-    let all: Vec<(MutationOperator, usize, Vec<Mutant>)> = MutationOperator::ALL
+    let all: Vec<(MutationOperator, Cursor, Vec<Mutant>)> = MutationOperator::ALL
         .iter()
         .map(|&op| {
             (
                 op,
-                site_count(hir, op),
+                count_sites(hir, op),
                 mutants(hir, op, max_sites_per_operator),
             )
         })
@@ -272,7 +299,9 @@ pub fn kill_matrix(
                 .cells
                 .entry((tier.name.to_string(), *op))
                 .or_default();
-            cell.sites += sites;
+            cell.sites += sites.seen;
+            cell.excluded_equivalent += sites.excluded_equivalent;
+            cell.excluded_pseudo_calls += sites.excluded_pseudo_calls;
             for mutant in mutants {
                 cell.mutants += 1;
                 match MutantFate::from_category(&(tier.check)(&mutant.hir)) {
@@ -284,6 +313,8 @@ pub fn kill_matrix(
                             operator: *op,
                             site: mutant.site,
                             address: mutant.address,
+                            before: mutant.before.clone(),
+                            after: mutant.after.clone(),
                         });
                     }
                     MutantFate::Inconclusive(_) => cell.inconclusive += 1,
@@ -307,6 +338,10 @@ struct Cursor {
     origin: Option<u64>,
     /// `origin` at the moment the target site was edited.
     applied_at: Option<u64>,
+    excluded_equivalent: usize,
+    excluded_pseudo_calls: usize,
+    before: String,
+    after: String,
 }
 
 impl Cursor {
@@ -317,6 +352,10 @@ impl Cursor {
             applied: false,
             origin: None,
             applied_at: None,
+            excluded_equivalent: 0,
+            excluded_pseudo_calls: 0,
+            before: String::new(),
+            after: String::new(),
         }
     }
 
@@ -327,6 +366,10 @@ impl Cursor {
             applied: false,
             origin: None,
             applied_at: None,
+            excluded_equivalent: 0,
+            excluded_pseudo_calls: 0,
+            before: String::new(),
+            after: String::new(),
         }
     }
 
@@ -381,13 +424,69 @@ fn walk_stmts(stmts: &mut Vec<HirStmt>, ctx: &Ctx<'_>, cursor: &mut Cursor) {
             cursor.origin = Some(address);
         }
         if ctx.op == MutationOperator::DropStore && is_store(&stmts[i]) && cursor.hit() {
-            stmts.remove(i);
+            cursor.before = format!("{:?}", stmts.remove(i));
+            cursor.after = "<deleted store>".to_owned();
             return;
+        }
+        if ctx.op == MutationOperator::WidenStore {
+            let before = (cursor.target == Some(cursor.seen)).then(|| format!("{:?}", stmts[i]));
+            if widen_store(&mut stmts[i], ctx, cursor) {
+                cursor.before = before.expect("edited target");
+                cursor.after = format!("{:?}", stmts[i]);
+                return;
+            }
         }
         walk_stmt(&mut stmts[i], ctx, cursor);
         cursor.origin = outer;
         i += 1;
     }
+}
+
+/// `WidenStore` at `stmt`: a store through a pointer, or to a named global
+/// (whose width is taken from its value's type: a mutant sees only the tree,
+/// and the global's declared type lives in the grounding), of fewer than 64 bits is rewritten to store
+/// twice as many (at most 64), the value converted to that unsigned type.
+/// Returns true only when it edited the statement.
+fn widen_store(stmt: &mut HirStmt, ctx: &Ctx<'_>, cursor: &mut Cursor) -> bool {
+    let HirStmt::Assign { lhs, rhs, .. } = stmt else {
+        return false;
+    };
+    let bits = match lhs {
+        HirLValue::Deref {
+            ty: NirType::Int { bits, .. },
+            ..
+        } => *bits,
+        HirLValue::Var(name) if !name.is_empty() && !ctx.var_types.contains_key(name.as_str()) => {
+            match operand_type(rhs, ctx) {
+                Some(NirType::Int { bits, .. }) => bits,
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    if !(1..64).contains(&bits) || !cursor.hit() {
+        return false;
+    }
+    let wide = NirType::Int {
+        bits: (bits * 2).min(64),
+        signed: false,
+    };
+    match lhs {
+        HirLValue::Deref { ty, .. } => *ty = wide.clone(),
+        HirLValue::Var(name) => {
+            *lhs = HirLValue::Deref {
+                ptr: Box::new(HirExpr::AddressOfGlobal(std::mem::take(name))),
+                ty: wide.clone(),
+            };
+        }
+        _ => {}
+    }
+    let narrow = std::mem::replace(rhs, HirExpr::Var(String::new()));
+    *rhs = HirExpr::Cast {
+        ty: wide,
+        expr: Box::new(narrow),
+    };
+    true
 }
 
 fn is_store(stmt: &HirStmt) -> bool {
@@ -479,10 +578,22 @@ fn walk_lvalue(lhs: &mut HirLValue, ctx: &Ctx<'_>, cursor: &mut Cursor) {
 }
 
 fn walk_expr(expr: &mut HirExpr, ctx: &Ctx<'_>, cursor: &mut Cursor) {
+    walk_expr_with_parent_cast(expr, ctx, cursor, None);
+}
+
+fn walk_expr_with_parent_cast(
+    expr: &mut HirExpr,
+    ctx: &Ctx<'_>,
+    cursor: &mut Cursor,
+    parent_cast_bits: Option<u32>,
+) {
     if cursor.done() {
         return;
     }
-    if try_mutate(expr, ctx, cursor) {
+    let before = (cursor.target == Some(cursor.seen)).then(|| format!("{expr:?}"));
+    if try_mutate(expr, ctx, cursor, parent_cast_bits) {
+        cursor.before = before.expect("edited target");
+        cursor.after = format!("{expr:?}");
         return;
     }
     match expr {
@@ -490,8 +601,14 @@ fn walk_expr(expr: &mut HirExpr, ctx: &Ctx<'_>, cursor: &mut Cursor) {
         | HirExpr::AddressOfGlobal(_)
         | HirExpr::AddressOfLocal(_)
         | HirExpr::Const(..) => {}
-        HirExpr::Cast { expr, .. }
-        | HirExpr::Unary { expr, .. }
+        HirExpr::Cast { ty, expr } => {
+            let bits = match ty {
+                NirType::Int { bits, .. } => Some(*bits),
+                _ => None,
+            };
+            walk_expr_with_parent_cast(expr, ctx, cursor, bits);
+        }
+        HirExpr::Unary { expr, .. }
         | HirExpr::Load { ptr: expr, .. }
         | HirExpr::PtrOffset { base: expr, .. }
         | HirExpr::FieldAccess { base: expr, .. }
@@ -524,7 +641,12 @@ fn walk_expr(expr: &mut HirExpr, ctx: &Ctx<'_>, cursor: &mut Cursor) {
 
 /// If `expr` is a site for `ctx.op`, count it, and edit it when it is the
 /// target. Returns true only when it was edited.
-fn try_mutate(expr: &mut HirExpr, ctx: &Ctx<'_>, cursor: &mut Cursor) -> bool {
+fn try_mutate(
+    expr: &mut HirExpr,
+    ctx: &Ctx<'_>,
+    cursor: &mut Cursor,
+    parent_cast_bits: Option<u32>,
+) -> bool {
     match ctx.op {
         MutationOperator::FlipComparison => {
             let HirExpr::Binary { op, .. } = expr else {
@@ -552,12 +674,16 @@ fn try_mutate(expr: &mut HirExpr, ctx: &Ctx<'_>, cursor: &mut Cursor) -> bool {
             }
             false
         }
-        MutationOperator::DropStore => false,
+        MutationOperator::DropStore | MutationOperator::WidenStore => false,
         MutationOperator::SwapCallArgs => {
-            let HirExpr::Call { args, .. } = expr else {
+            let HirExpr::Call { target, args, .. } = expr else {
                 return false;
             };
             if args.len() < 2 || args[0] == args[1] {
+                return false;
+            }
+            if crate::scalar_semantics::Intrinsic::from_target(target).is_some() {
+                cursor.excluded_pseudo_calls += 1;
                 return false;
             }
             if cursor.hit() {
@@ -577,6 +703,13 @@ fn try_mutate(expr: &mut HirExpr, ctx: &Ctx<'_>, cursor: &mut Cursor) -> bool {
                 return false;
             };
             if bits == 0 || bits >= *to_bits {
+                return false;
+            }
+            // Both extensions have exactly the same low source-width bits.
+            // An immediate integer cast that keeps no more than those bits
+            // makes the change unobservable, regardless of source signedness.
+            if parent_cast_bits.is_some_and(|parent| parent > 0 && parent <= bits) {
+                cursor.excluded_equivalent += 1;
                 return false;
             }
             if cursor.hit() {
@@ -742,6 +875,59 @@ mod tests {
     }
 
     #[test]
+    fn flag_pseudo_calls_are_not_call_argument_mutants() {
+        let call = |target: &str| HirExpr::Call {
+            target: target.to_owned(),
+            args: vec![var("a"), var("b")],
+            ty: i32_ty(),
+            origin: None,
+        };
+        let hir = HirFunction {
+            body: ["__carry", "__scarry", "__sborrow", "real_call"]
+                .into_iter()
+                .map(|name| HirStmt::Expr(call(name), StmtOrigin::NONE))
+                .collect(),
+            ..HirFunction::default()
+        };
+        let op = MutationOperator::SwapCallArgs;
+        let counts = count_sites(&hir, op);
+        assert_eq!(counts.seen, 1);
+        assert_eq!(counts.excluded_pseudo_calls, 3);
+        let changed = apply(&hir, op, 0).unwrap();
+        assert_eq!(&changed.body[..3], &hir.body[..3]);
+        assert_ne!(changed.body[3], hir.body[3]);
+    }
+
+    #[test]
+    fn extensions_truncated_to_the_source_width_are_not_mutants() {
+        let extension = || HirExpr::Cast {
+            ty: i32_ty(),
+            expr: Box::new(var("c")),
+        };
+        let hir = HirFunction {
+            params: vec![param("c", u8_ty())],
+            body: vec![
+                HirStmt::Expr(
+                    HirExpr::Cast {
+                        ty: u8_ty(),
+                        expr: Box::new(extension()),
+                    },
+                    StmtOrigin::NONE,
+                ),
+                HirStmt::Return(Some(extension()), StmtOrigin::NONE),
+            ],
+            ..HirFunction::default()
+        };
+        let op = MutationOperator::SwapExtension;
+        let counts = count_sites(&hir, op);
+        assert_eq!(counts.seen, 1);
+        assert_eq!(counts.excluded_equivalent, 1);
+        let changed = apply(&hir, op, 0).unwrap();
+        assert_eq!(changed.body[0], hir.body[0]);
+        assert_ne!(changed.body[1], hir.body[1]);
+    }
+
+    #[test]
     fn every_operator_finds_its_sites() {
         let hir = sample();
         let counts: Vec<(MutationOperator, usize)> = MutationOperator::ALL
@@ -757,6 +943,7 @@ mod tests {
                 (MutationOperator::SwapCallArgs, 1),
                 (MutationOperator::SwapExtension, 1),
                 (MutationOperator::RemoveMask, 1),
+                (MutationOperator::WidenStore, 1),
             ]
         );
     }
@@ -821,6 +1008,24 @@ mod tests {
             }
         ));
 
+        let widened = apply(&hir, MutationOperator::WidenStore, 0).unwrap();
+        let HirStmt::If { then_body, .. } = &widened.body[0] else {
+            panic!("if");
+        };
+        let HirStmt::Assign {
+            lhs: HirLValue::Deref { ty, .. },
+            rhs: HirExpr::Cast { ty: cast_ty, .. },
+            ..
+        } = &then_body[0]
+        else {
+            panic!("a widened store of a cast");
+        };
+        let sixty_four = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        assert_eq!((ty, cast_ty), (&sixty_four, &sixty_four));
+
         let unmasked = apply(&hir, MutationOperator::RemoveMask, 0).unwrap();
         let HirStmt::If { then_body, .. } = &unmasked.body[0] else {
             panic!("if");
@@ -829,6 +1034,43 @@ mod tests {
             &then_body[1],
             HirStmt::Return(Some(HirExpr::Cast { expr, .. }), _) if **expr == var("a")
         ));
+    }
+
+    #[test]
+    fn widen_store_covers_a_named_global_store() {
+        let hir = HirFunction {
+            params: vec![param("a", i32_ty())],
+            return_type: i32_ty(),
+            body: vec![HirStmt::Assign {
+                origin: StmtOrigin::default(),
+                lhs: HirLValue::Var("g_bss".to_string()),
+                rhs: var("a"),
+            }],
+            ..HirFunction::default()
+        };
+        assert_eq!(site_count(&hir, MutationOperator::WidenStore), 1);
+        let widened = apply(&hir, MutationOperator::WidenStore, 0).unwrap();
+        let HirStmt::Assign {
+            lhs: HirLValue::Deref { ptr, ty },
+            ..
+        } = &widened.body[0]
+        else {
+            panic!("a store through the global's address");
+        };
+        assert_eq!(**ptr, HirExpr::AddressOfGlobal("g_bss".to_string()));
+        assert_eq!(
+            *ty,
+            NirType::Int {
+                bits: 64,
+                signed: false
+            }
+        );
+        // A local is not a global: no site.
+        let local = HirFunction {
+            locals: vec![param("g_bss", i32_ty())],
+            ..hir
+        };
+        assert_eq!(site_count(&local, MutationOperator::WidenStore), 0);
     }
 
     #[test]
@@ -891,5 +1133,10 @@ mod tests {
             total_mutants,
             "every blind-tier survivor is listed"
         );
+        for survivor in &matrix.survivors {
+            assert!(!survivor.before.is_empty());
+            assert!(!survivor.after.is_empty());
+            assert_ne!(survivor.before, survivor.after);
+        }
     }
 }

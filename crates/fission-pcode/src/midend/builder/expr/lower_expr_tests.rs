@@ -450,6 +450,77 @@ fn a_part_of_a_named_global_is_accessed_through_its_address() {
     assert!(!code.contains("(&pair) + 4"), "{code}");
 }
 
+/// Regression test for #1980: pointer-based `PcodeOpcode::Store` of 4 bytes at
+/// offset 0 of a 16-byte named global must stay a 4-byte dereference
+/// (`*(uint *)(&g_data) = ...`) rather than assigning the whole 16-byte global
+/// and overwriting trailing bytes 4..15.
+#[test]
+fn sub_object_pointer_store_at_global_base_preserves_store_width() {
+    let page = register(0x4000, 8);
+    let ptr = varnode(0x9000);
+    let val = register(0x0, 4);
+    let render = |global_size: Option<u64>| {
+        let mut options = test_options();
+        options.calling_convention = CallingConvention::AArch64;
+        options.format = "ELF64".to_string();
+        options.pe_x64_only = false;
+        options.global_names.insert(0x2201d4, "g_data".to_string());
+        if let Some(size) = global_size {
+            options.global_sizes.insert(0x2201d4, size);
+        }
+        let pcode = pcode_function(vec![block_at(
+            0x210178,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(page.clone()),
+                    vec![constant(0x220000)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::IntAdd,
+                    Some(ptr.clone()),
+                    vec![page.clone(), constant(0x1d4)],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![constant_sized(3, 8), ptr.clone(), val.clone()],
+                ),
+                op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+            ],
+        )]);
+        render_nir_with_context_output(&pcode, "store_data", 0x210178, &options, None, None)
+            .expect("render sub-object global store")
+            .code
+    };
+
+    let narrow_into_16b = render(Some(16));
+    assert!(
+        narrow_into_16b.contains("*(uint *)(&g_data) = "),
+        "4-byte store into 16-byte global must keep 4-byte pointer cast:\n{narrow_into_16b}"
+    );
+    assert!(
+        !narrow_into_16b.contains("g_data = "),
+        "4-byte store must not assign whole 16-byte global:\n{narrow_into_16b}"
+    );
+
+    // Controls: exact-size (4-byte) and unsized globals still assign directly.
+    let exact_4b = render(Some(4));
+    assert!(
+        exact_4b.contains("g_data = "),
+        "matching 4-byte global should assign directly:\n{exact_4b}"
+    );
+    let unknown_size = render(None);
+    assert!(
+        unknown_size.contains("g_data = "),
+        "unsized global should assign directly:\n{unknown_size}"
+    );
+}
+
 #[test]
 fn opaque_wide_store_does_not_create_integer_lane_projection() {
     let source = Varnode {

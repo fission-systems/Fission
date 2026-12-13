@@ -18,7 +18,7 @@ pub fn inline_single_use_temps(
 ) -> bool {
     // Whole-function use counts: nested scopes must see post-loop uses so
     // loop-carried temps (def in loop, use after) are not falsely single-use.
-    let use_counts = DefUseMap::build(stmts).use_count;
+    let use_counts = DefUseMap::build_uses(stmts);
     inline_single_use_temps_recursive(stmts, preserved_temps, &use_counts)
 }
 

@@ -15,6 +15,7 @@
 mod archive_members;
 mod coff_malformed_headers;
 mod detector_gcc_version;
+mod detector_wrapper_evidence;
 mod identity_coverage_and_truncation;
 mod macho_indirect_symbols;
 mod pe_ordinal_imports;

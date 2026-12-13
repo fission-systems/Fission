@@ -196,6 +196,10 @@ def check_more(cli: str, scratch: Path) -> None:
                      ("sandbox", WIN_EXE), ("sandbox", "--srd-diff", *srd)],
          ("sandbox", "missing-fission-fixture.elf")),
         ("api", [("api", "memcpy"), ("api", "CreateFileW")], None),
+        # Installed, then unchanged, then a would-be install over nothing.
+        ("skill", [("skill", "--install", "--dir", str(scratch / "skills")),
+                   ("skill", "--install", "--dir", str(scratch / "skills")),
+                   ("skill", "--install", "--dir", str(scratch / "skills-dry"), "--dry-run")], None),
         ("types", [("types", DWARF5), ("types", PE)], ("types", "missing-fission-fixture.elf")),
         ("whatis", [("whatis", DWARF5, "--addr", "0x201140"), ("whatis", ELF, "--addr", "0x202698"),
                     ("whatis", DYN_ELF, "--addr", "0x1001128")],

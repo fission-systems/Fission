@@ -502,6 +502,29 @@ fn cast_runtime_div_arg(expr: PreHirExpr, bits: u32, signed: bool) -> PreHirExpr
     }
 }
 
+/// The dividend of an unsigned `/` or `%` that replaces a bit operation.
+///
+/// `x & (2^k - 1)` and a logical `x >> k` do not depend on how `x` is typed,
+/// but `%` and `/` do: lowering carries their signedness only in the operand
+/// views (`PreHirBinaryOp::reads_operand_domain`), and C divides a signed
+/// operand with truncation toward zero. Left bare, `x` declared `long long`
+/// would print `x % 281474976710656`, which keeps the sign of a negative `x`
+/// where the mask cleared it. The rewrite therefore states the unsigned view
+/// unless the operand is already known to have it.
+fn unsigned_dividend(lhs: &PreHirExpr, bits: u32) -> PreHirExpr {
+    let unsigned = NirType::Int {
+        bits,
+        signed: false,
+    };
+    if expr_type(lhs) == unsigned {
+        return lhs.clone();
+    }
+    PreHirExpr::Cast {
+        ty: unsigned,
+        expr: Box::new(lhs.clone()),
+    }
+}
+
 fn normalize_unsigned_power_of_two_mod(expr: &PreHirExpr) -> Option<PreHirExpr> {
     let PreHirExpr::Binary {
         op: PreHirBinaryOp::And,
@@ -544,7 +567,7 @@ fn normalize_unsigned_power_of_two_mod(expr: &PreHirExpr) -> Option<PreHirExpr> 
     }
     Some(PreHirExpr::Binary {
         op: PreHirBinaryOp::Mod,
-        lhs: lhs.clone(),
+        lhs: Box::new(unsigned_dividend(lhs, *bits)),
         rhs: Box::new(PreHirExpr::Const(
             divisor as i64,
             NirType::Int {
@@ -603,7 +626,7 @@ fn normalize_unsigned_power_of_two_div(expr: &PreHirExpr) -> Option<PreHirExpr> 
     }
     Some(PreHirExpr::Binary {
         op: PreHirBinaryOp::Div,
-        lhs: lhs.clone(),
+        lhs: Box::new(unsigned_dividend(lhs, width)),
         rhs: Box::new(PreHirExpr::Const(
             divisor,
             NirType::Int {
@@ -1652,5 +1675,63 @@ mod remainder_tests {
         );
         // Positive control: at `k == 1` the logical bias is the sign bit itself.
         assert!(normalize_signed_power_of_two_div(&div(1, 32, 1, &i32_ty, &u32_ty)).is_some());
+    }
+
+    /// The machine computes `x & (2^k - 1)` and a logical `x >> k` on the
+    /// bits; C's `%` and `/` read the operand's declared signedness. With a
+    /// bare variable as the dividend, a later `long long` declaration turned
+    /// `and rcx, 0xffffffffffff` into `x % 281474976710656`, which keeps the
+    /// sign of a negative `x`. The rewritten dividend must carry the unsigned
+    /// view itself.
+    #[test]
+    fn a_bit_operation_rewritten_as_division_reads_the_dividend_unsigned() {
+        let u64_ty = int(64, false);
+        let u32_ty = int(32, false);
+        let mask48 = bin(
+            PreHirBinaryOp::And,
+            var("x"),
+            konst(0xffff_ffff_ffff, u64_ty.clone()),
+            u64_ty.clone(),
+        );
+        let PreHirExpr::Binary {
+            op: PreHirBinaryOp::Mod,
+            lhs,
+            ..
+        } = recognize_mod_div_power_of_two(&mask48).expect("mask is a remainder")
+        else {
+            panic!("mask must become %");
+        };
+        assert_eq!(*lhs, cast(u64_ty.clone(), var("x")));
+
+        let shr = bin(
+            PreHirBinaryOp::Shr,
+            var("y"),
+            konst(12, u32_ty.clone()),
+            u32_ty.clone(),
+        );
+        let PreHirExpr::Binary {
+            op: PreHirBinaryOp::Div,
+            lhs,
+            ..
+        } = recognize_mod_div_power_of_two(&shr).expect("shift is a quotient")
+        else {
+            panic!("logical shift must become /");
+        };
+        assert_eq!(*lhs, cast(u32_ty.clone(), var("y")));
+
+        // A dividend already read unsigned at the same width needs no view.
+        let viewed = cast(u32_ty.clone(), var("z"));
+        let mask = bin(
+            PreHirBinaryOp::And,
+            viewed.clone(),
+            konst(0xff, u32_ty.clone()),
+            u32_ty.clone(),
+        );
+        let PreHirExpr::Binary { lhs, .. } =
+            recognize_mod_div_power_of_two(&mask).expect("mask is a remainder")
+        else {
+            panic!("mask must become %");
+        };
+        assert_eq!(*lhs, viewed);
     }
 }

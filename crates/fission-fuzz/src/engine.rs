@@ -7,7 +7,7 @@
 
 use crate::coverage::GlobalCoverage;
 use crate::harness::{
-    CrashContext, CrashSignature, ExecStatus, Harness, HarnessOptions, HarnessSpec,
+    CrashContext, CrashSignature, ExecStatus, FuzzTarget, Harness, HarnessOptions, HarnessSpec,
 };
 use crate::minimize::minimize;
 use crate::mutate::{havoc, random_input};
@@ -56,6 +56,9 @@ pub struct FuzzConfig {
     pub cmplog: bool,
     /// Executions one input's cmp-log stage may spend.
     pub cmplog_execs: u64,
+    /// Whether the guest may open host files it was not given. `Deny` leaves
+    /// it only the binary and the fuzz input.
+    pub host_files: fission_emulator::os::vfs::HostFiles,
 }
 
 impl Default for FuzzConfig {
@@ -74,6 +77,7 @@ impl Default for FuzzConfig {
             snapshot_at: None,
             cmplog: true,
             cmplog_execs: 256,
+            host_files: fission_emulator::os::vfs::HostFiles::Allow,
         }
     }
 }
@@ -211,9 +215,9 @@ struct Found {
 }
 
 /// The search's state between executions.
-struct Search<'a> {
+struct Search<'a, T: FuzzTarget> {
     config: &'a FuzzConfig,
-    harness: Harness,
+    harness: T,
     rng: Rng,
     global: GlobalCoverage,
     corpus: Vec<Vec<u8>>,
@@ -232,12 +236,28 @@ struct Search<'a> {
     pending_i2s: Vec<usize>,
 }
 
+/// Most distinct emulator-stop messages a report keeps. A message can carry a
+/// guest address, so without a cap the map can grow by one entry per execution.
+const EMULATOR_STOP_MESSAGES: usize = 64;
+/// Counts the stops past that cap.
+const OTHER_EMULATOR_STOPS: &str = "other emulator stops";
+
+fn count_emulator_stop(stops: &mut BTreeMap<String, u64>, message: String) {
+    let kept = stops.len() - usize::from(stops.contains_key(OTHER_EMULATOR_STOPS));
+    let key = if stops.contains_key(&message) || kept < EMULATOR_STOP_MESSAGES {
+        message
+    } else {
+        OTHER_EMULATOR_STOPS.to_string()
+    };
+    *stops.entry(key).or_default() += 1;
+}
+
 /// Most tokens cmp-log adds to the dictionary.
 const AUTO_DICTIONARY_CAP: usize = 256;
 /// Most input positions one comparison operand is replaced at.
 const I2S_POSITIONS: usize = 8;
 
-impl Search<'_> {
+impl<T: FuzzTarget> Search<'_, T> {
     fn search_done(&self) -> bool {
         self.config.stop_on_crash && !self.found.is_empty()
     }
@@ -245,13 +265,13 @@ impl Search<'_> {
     /// Fold one execution's outcome in. Returns whether the input was
     /// admitted to the corpus.
     fn record(&mut self, input: &[u8], status: ExecStatus, is_seed: bool) -> bool {
-        self.instructions += self.harness.last_instructions;
+        self.instructions += self.harness.last_instructions();
         let novelty = self.global.merge(self.harness.edges());
         match status {
             ExecStatus::Ok => {}
             ExecStatus::Timeout => self.timeouts += 1,
             ExecStatus::EmulatorStop(message) => {
-                *self.emulator_stops.entry(message).or_default() += 1;
+                count_emulator_stop(&mut self.emulator_stops, message);
             }
             ExecStatus::Crash(signature) => {
                 if !self.found.iter().any(|f| f.signature == signature) {
@@ -370,8 +390,62 @@ pub fn fuzz(
             map_size_log2: config.map_size_log2,
             edge_coverage: true,
             cmplog: false,
+            host_files: config.host_files,
         },
     )?;
+    run_search(
+        harness,
+        &binary.display().to_string(),
+        spec,
+        config,
+        out_dir,
+    )
+}
+
+/// Fuzz a Windows process snapshot (`FSNP`, see [`crate::winsnap`]): the
+/// same search, report and output directory as [`fuzz`], with the snapshot's
+/// path as `binary` and a `snapshot` harness. `target_modules` and `files`
+/// are [`crate::winsnap::WinSnapOptions`]'s; the snapshot's entry module is
+/// always a target.
+pub fn fuzz_snapshot(
+    snapshot: &Path,
+    target_modules: Vec<String>,
+    files: Vec<(String, Vec<u8>)>,
+    config: &FuzzConfig,
+    out_dir: Option<&Path>,
+) -> Result<FuzzReport> {
+    use crate::winsnap::{SnapImage, WinSnapHarness, WinSnapOptions};
+    let image = SnapImage::load(snapshot)?;
+    let harness = WinSnapHarness::build(
+        &image,
+        &WinSnapOptions {
+            max_inst_per_exec: config.max_inst_per_exec,
+            target_modules,
+            map_size_log2: config.map_size_log2,
+            files,
+        },
+    )?;
+    let spec = HarnessSpec::Snapshot {
+        entry: u64::from(image.entry),
+        target_modules: harness.target_modules().to_vec(),
+    };
+    run_search(
+        harness,
+        &snapshot.display().to_string(),
+        spec,
+        config,
+        out_dir,
+    )
+}
+
+/// The search over one loaded target.
+fn run_search<T: FuzzTarget>(
+    harness: T,
+    binary: &str,
+    spec: HarnessSpec,
+    config: &FuzzConfig,
+    out_dir: Option<&Path>,
+) -> Result<FuzzReport> {
     // Measured from here: loading the image and the Sleigh language is a
     // one-off, not a cost of the search.
     let started = std::time::Instant::now();
@@ -520,7 +594,7 @@ pub fn fuzz(
     let first_crash_at_exec = found.iter().map(|f| f.found_at_exec).min();
     let report = FuzzReport {
         schema: REPORT_SCHEMA,
-        binary: binary.display().to_string(),
+        binary: binary.to_string(),
         harness: spec,
         seed: config.seed,
         feedback: config.feedback,
@@ -597,5 +671,26 @@ fn crash_report(
             .collect(),
         stack_pointer: hex(context.stack_pointer),
         stack: context.stack.into_iter().map(hex).collect(),
+    }
+}
+
+#[cfg(test)]
+mod emulator_stop_tests {
+    use super::*;
+
+    #[test]
+    fn distinct_emulator_stop_messages_are_capped() {
+        let mut stops = BTreeMap::new();
+        for pc in 0..1000u32 {
+            count_emulator_stop(&mut stops, format!("stopped at {pc:#x}"));
+        }
+        // A message already kept still counts under its own name.
+        count_emulator_stop(&mut stops, "stopped at 0x0".to_string());
+        assert_eq!(stops.len(), EMULATOR_STOP_MESSAGES + 1);
+        assert_eq!(stops["stopped at 0x0"], 2);
+        assert_eq!(
+            stops[OTHER_EMULATOR_STOPS],
+            1000 - EMULATOR_STOP_MESSAGES as u64
+        );
     }
 }

@@ -49,7 +49,7 @@ change, and only `release-tag.yml` attaches the results to a release.
 | Fedora / openSUSE | `fission-cli.{x86_64,aarch64}.rpm` | `cd.yml` linux-packages: installed in Fedora 43 | Releases page | `release-tag.yml` |
 | Arch Linux (AUR) | `fission-cli-bin.PKGBUILD`, `.SRCINFO` | `cd.yml` aur: `makepkg` + `pacman -U` in Arch | AUR `fission-cli-bin` | maintainer pushes |
 | Scoop (Windows) | `fission-cli.scoop.json` | `cd.yml` windows-manifests: `scoop install` from a local server | `fission-systems/scoop-bucket` (not created yet) | bucket pulls from the latest release |
-| winget (Windows) | `FissionSystems.FissionCli*.yaml` | `cd.yml` windows-manifests: `winget validate` + portable layout | `microsoft/winget-pkgs` (not submitted yet) | maintainer opens a PR |
+| winget (Windows) | `FissionSystems.FissionCli*.yaml` | `cd.yml` windows-manifests: `winget validate` + portable layout | `microsoft/winget-pkgs` (0.8.0 submitted as microsoft/winget-pkgs#499421) | maintainer opens a PR |
 | Container | none (image) | `cd.yml` container: built and run per architecture | `ghcr.io/fission-systems/fission` | `release-tag.yml` container-image, when `FISSION_PUBLISH_GHCR` is `true` |
 | MCP bundle | `fission-mcp.mcpb` | `cd.yml` mcp-bundle: `mcpb validate`, then the bundled server lists its tools | Releases page (Claude Desktop and other MCPB clients); the official MCP Registry | `release-tag.yml`; mcp-registry, when `FISSION_PUBLISH_MCP_REGISTRY` is `true` |
 
@@ -117,6 +117,14 @@ scoop bucket add fission https://github.com/fission-systems/scoop-bucket
 scoop install fission/fission-cli
 ```
 
+`fission_cli.exe` links the Visual C++ runtime dynamically (it imports
+`VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` and the `api-ms-win-crt-*` sets), so
+it does not start on a machine without the VC++ 2015+ redistributable. The
+manifest names it the way the Main and Extras buckets do,
+`"suggest": {"vcredist": "extras/vcredist2022"}`: Scoop prints the
+suggestion at install time and leaves the admin-only redistributable to the
+user.
+
 The rehearsal installs Scoop from a digest-pinned `install.ps1`, installs the
 manifest from a local server, runs the install smoke through the shim and
 uninstalls.
@@ -126,11 +134,17 @@ uninstalls.
 The same script writes the three winget manifests (schema 1.6.0): a zip
 installer with a portable nested installer, so winget unpacks the whole
 archive into its package directory and links `fission_cli.exe` into its
-Links directory. winget-pkgs accepts only pull requests from a fork; the
+Links directory. The installer manifest declares
+`Dependencies: PackageDependencies: Microsoft.VCRedist.2015+.x64` at root
+level, so winget installs the VC++ runtime the binary imports (see Scoop
+above) before the package. winget-pkgs accepts only pull requests from a fork; the
 first submission is reviewed by hand, and an automated update would need a
 token with access to that fork, which Fission does not hold. The rehearsal
 runs `winget validate` when the runner image has winget and smokes the
-portable layout through a symlink.
+portable layout through a symlink. The runner image already has the
+redistributable, so neither install can notice a missing dependency; a
+separate step checks that both manifests name it whenever the archived
+binary imports `VCRUNTIME140.dll`.
 
 ### Container image
 
