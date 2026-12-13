@@ -26,11 +26,13 @@
 //! Seeds are fixed, so a failure reproduces exactly; the panic message prints
 //! the seed, the program and both final states.
 //!
-//! What this does not cover, stated so the file is not read as more than it
-//! is: memory (`Load`/`Store` and the RAM-space passes), control flow
-//! (`MultiEqual`, branches, per-block liveness), and varnodes whose bytes
-//! overlap (a 4-byte read of a register written as bytes). Those are the
-//! follow-ups, not claims of this test.
+//! Memory is included as globals in space 3, which is RAM under the
+//! Rust-Sleigh numbering and a temporary under the legacy one: with a register
+//! space present the optimizer must resolve that ambiguity itself, and a store
+//! it drops is a lost write. `Load`/`Store` opcodes, control flow
+//! (`MultiEqual`, branches, per-block liveness) and varnodes whose bytes
+//! overlap (a 4-byte read of a register written as bytes) are not covered;
+//! those are follow-ups, not claims of this test.
 
 use super::*;
 
@@ -65,6 +67,9 @@ impl Rng {
 
 const REG: u64 = crate::space::RUST_SLEIGH_REGISTER_SPACE_ID;
 const UNIQ: u64 = crate::space::RUST_SLEIGH_UNIQUE_SPACE_ID;
+/// The Rust-Sleigh runtime numbering puts RAM in space 3 (legacy numbering
+/// uses 3 for temporaries, which is why the optimizer has to resolve it).
+const RAM: u64 = 3;
 
 /// Interesting values: the boundary set every fold has a branch for.
 const INTERESTING: [u64; 14] = [
@@ -99,6 +104,7 @@ fn mask(size: u32) -> u64 {
 struct Slots {
     regs: Vec<Varnode>,
     uniques: Vec<Varnode>,
+    ram: Vec<Varnode>,
 }
 
 impl Slots {
@@ -106,6 +112,7 @@ impl Slots {
         let mut slots = Self {
             regs: Vec::new(),
             uniques: Vec::new(),
+            ram: Vec::new(),
         };
         // Eight register bytes are carved into fixed-size slots, and four
         // unique bytes into temporaries of their own size.
@@ -119,11 +126,19 @@ impl Slots {
             let size = *rng.pick(&[1u32, 2, 4, 8]);
             slots.uniques.push(vn(UNIQ, 0x100 + 8 * rng.below(4), size));
         }
+        // Two globals, one byte and one word. With a register space present the
+        // optimizer must resolve space 3 as RAM, so a store it drops is a lost
+        // memory write, not a dead temporary.
+        slots.ram.push(vn(RAM, 0x404000, 1));
+        slots.ram.push(vn(RAM, 0x404004, 4));
         slots
     }
 
     fn all(&self) -> impl Iterator<Item = &Varnode> {
-        self.regs.iter().chain(self.uniques.iter())
+        self.regs
+            .iter()
+            .chain(self.uniques.iter())
+            .chain(self.ram.iter())
     }
 
     /// A slot of exactly `size` bytes, if the program can use one.
@@ -366,13 +381,14 @@ fn initial_state(rng: &mut Rng, slots: &Slots) -> State {
     state
 }
 
-/// The bytes a caller can observe: registers. A unique (temporary) varnode
-/// holds nothing after the program ends, so an optimizer is free to drop a
-/// write to one, and comparing it would report that correct drop as a bug.
+/// The bytes a caller can observe: registers and RAM. A unique (temporary)
+/// varnode holds nothing after the program ends, so an optimizer is free to
+/// drop a write to one, and comparing it would report that correct drop as a
+/// bug.
 fn observable(state: State) -> State {
     state
         .into_iter()
-        .filter(|((space, _, _), _)| crate::space::is_register_space_id(*space))
+        .filter(|((space, _, _), _)| crate::space::is_register_space_id(*space) || *space == RAM)
         .collect()
 }
 
