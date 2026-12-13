@@ -27,6 +27,51 @@ pub struct PreHirHirPair {
     /// database or from a user signature is the thing under test, and a
     /// wrongly dropped return value must still be seen.
     pub debug_info_declares_void: bool,
+    /// Raw return type string declared by the binary's own debug info (DWARF or
+    /// PDB), when non-empty. Used alongside `hir.surface_return_type_name` to
+    /// distinguish an explicit debug-info signedness overlay (`PreHIR` uint vs
+    /// `HIR` int) from an ungrounded signedness flip inside the decompiler.
+    pub debug_info_return_type: Option<String>,
+}
+
+impl PreHirHirPair {
+    /// Whether `self.prehir` and `self.hir` differ on return type solely
+    /// because debug info declared a non-void integer return type at the same
+    /// bit width (`PreHIR` machine-inferred signedness vs `HIR` debug-overlay
+    /// signedness).
+    pub fn debug_info_overrides_return_signedness(&self) -> bool {
+        self.debug_info_overrides_return_signedness_for(&self.hir)
+    }
+
+    /// Same check parameterized over an arbitrary candidate `hir` (for example,
+    /// during mutation testing against `pair.prehir`).
+    pub fn debug_info_overrides_return_signedness_for(&self, hir: &HirFunction) -> bool {
+        let Some(debug_ret) = self.debug_info_return_type.as_deref() else {
+            return false;
+        };
+        if debug_ret == "void" {
+            return false;
+        }
+        let Some(surface) = hir.surface_return_type_name.as_deref().map(str::trim) else {
+            return false;
+        };
+        if surface != debug_ret {
+            return false;
+        }
+        matches!(
+            (&self.prehir.return_type, &hir.return_type),
+            (
+                fission_midend_core::ir::NirType::Int {
+                    bits: pre_bits,
+                    signed: pre_signed,
+                },
+                fission_midend_core::ir::NirType::Int {
+                    bits: hir_bits,
+                    signed: hir_signed,
+                },
+            ) if pre_bits == hir_bits && pre_signed != hir_signed
+        )
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -72,10 +117,13 @@ pub fn decompile_one(
     let hir = output
         .printed_hir
         .ok_or(DecompileError::MissingHirSnapshot)?;
-    let debug_info_declares_void = facts
+    let debug_info_return_type = facts
         .preferred_debug_function(func.address)
         .and_then(|debug| debug.return_type.as_deref())
-        .is_some_and(|name| name.trim() == "void");
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    let debug_info_declares_void = debug_info_return_type.as_deref() == Some("void");
     Ok(PreHirHirPair {
         prehir,
         hir,
@@ -83,5 +131,6 @@ pub fn decompile_one(
         frame_offsets: output.stack_slot_cfa_offsets,
         declared_callees: output.declared_callees,
         debug_info_declares_void,
+        debug_info_return_type,
     })
 }

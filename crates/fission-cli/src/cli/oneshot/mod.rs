@@ -463,11 +463,12 @@ pub(super) fn verify_function_value(
         Ok(pair) => {
             if run_concrete {
                 let samples = fission_dir::default_samples(pair.hir.params.len());
-                let report = fission_dir::diff_prehir_hir_declared(
+                let report = fission_dir::diff_prehir_hir_with_return_policy(
                     &pair.prehir,
                     &pair.hir,
                     &samples,
                     pair.debug_info_declares_void,
+                    pair.debug_info_overrides_return_signedness(),
                 );
                 tiers.push((
                     "concrete",
@@ -516,7 +517,12 @@ pub(super) fn verify_function_value(
                 let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
                     &pair.prehir,
                     &pair.hir,
-                    symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
+                    symbolic_options_for_pair(
+                        args,
+                        if binary.is_64bit { 64 } else { 32 },
+                        &pair,
+                        &pair.hir,
+                    ),
                 );
                 let assurance = symbolic_assurance_fields(&report);
                 let (category, desc, reason, mut fields) = match report.outcome {
@@ -664,11 +670,12 @@ fn verify_mutation_matrix(
 
     let samples = fission_dir::default_samples(pair.hir.params.len());
     let mut concrete = |hir: &HirFunction| {
-        fission_dir::diff_prehir_hir_declared(
+        fission_dir::diff_prehir_hir_with_return_policy(
             &pair.prehir,
             hir,
             &samples,
             pair.debug_info_declares_void,
+            pair.debug_info_overrides_return_signedness_for(hir),
         )
         .outcome
         .category()
@@ -706,7 +713,7 @@ fn verify_mutation_matrix(
         let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
             &pair.prehir,
             hir,
-            symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
+            symbolic_options_for_pair(args, if binary.is_64bit { 64 } else { 32 }, pair, hir),
         );
         match report.outcome {
             fission_dir::symbolic::SymbolicOutcome::Equivalent => "equivalent",
@@ -918,6 +925,21 @@ fn ground_truth_plan(args: &crate::cli::args::VerifyArgs) -> fission_dir::RunPla
 /// The symbolic tier's options, from the command line.
 /// `pointer_bits`: the binary's pointer width, the width the decompiler
 /// itself reads pointers at (`LoadedBinary::is_64bit`).
+fn symbolic_options_for_pair(
+    args: &crate::cli::args::VerifyArgs,
+    pointer_bits: u32,
+    pair: &fission_dir::PreHirHirPair,
+    hir: &fission_decompiler::HirFunction,
+) -> fission_dir::symbolic::SymbolicVerificationOptions {
+    let mut opts = symbolic_options(args, pointer_bits);
+    if opts.return_mode == fission_dir::symbolic::ReturnComparisonMode::LanguageValue
+        && pair.debug_info_overrides_return_signedness_for(hir)
+    {
+        opts.return_mode = fission_dir::symbolic::ReturnComparisonMode::BitPattern;
+    }
+    opts
+}
+
 fn symbolic_options(
     args: &crate::cli::args::VerifyArgs,
     pointer_bits: u32,
