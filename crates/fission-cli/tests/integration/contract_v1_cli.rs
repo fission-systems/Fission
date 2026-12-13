@@ -34,6 +34,36 @@ fn missing_input_is_an_input_error_with_exit_3() {
 }
 
 #[test]
+fn fid_build_missing_input_is_an_input_error_with_exit_3() {
+    let root = std::env::temp_dir().join(format!(
+        "fission-contract-fid-missing-input-{}",
+        std::process::id()
+    ));
+    let output_dir = root.join("signatures");
+    let missing_input = root.join("missing-library.a");
+    let _ = std::fs::remove_dir_all(&root);
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "fid",
+        "build",
+        missing_input.to_str().expect("utf-8 input path"),
+        "-o",
+        output_dir.to_str().expect("utf-8 output path"),
+        "--name",
+        "test-library",
+        "--json",
+    ]);
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(output.status.code(), Some(3));
+    let body = envelope(&output);
+    assert_eq!(body["command"], "fid");
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"]["code"], "input_not_found");
+    assert_eq!(body["error"]["kind"], "input");
+}
+
+#[test]
 fn directory_inputs_are_input_errors_with_exit_3() {
     let path = std::env::temp_dir().join(format!(
         "fission-contract-directory-input-{}",
