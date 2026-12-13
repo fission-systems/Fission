@@ -55,6 +55,27 @@ impl<'a> PreviewBuilder<'a> {
         self.register_namer().return_registers()
     }
 
+    pub(super) fn callother_is_syscall(&self, op: &PcodeOp) -> bool {
+        if op.opcode != PcodeOpcode::CallOther {
+            return false;
+        }
+        let Some(input) = op.inputs.first() else {
+            return false;
+        };
+        if !input.is_constant {
+            return false;
+        }
+        let index = if input.offset != 0 {
+            Some(input.offset)
+        } else {
+            u64::try_from(input.constant_val).ok()
+        };
+        index
+            .and_then(|idx| u32::try_from(idx).ok())
+            .and_then(|idx| self.options.userops.get(&idx))
+            .is_some_and(|name| name.eq_ignore_ascii_case("syscall"))
+    }
+
     pub(super) fn callother_is_same_instruction_call_marker(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -597,7 +618,9 @@ impl<'a> PreviewBuilder<'a> {
             for op_idx in 0..op_count {
                 let block = &self.pcode.blocks[block_idx];
                 let op = &block.ops[op_idx];
-                if !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                if !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    && !self.callother_is_syscall(op)
+                {
                     continue;
                 }
                 if op.output.is_some() {
