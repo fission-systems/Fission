@@ -17,7 +17,7 @@
 //! Apple Silicon has a different thread-state flavor and is not handled.
 
 use super::mach::{self, WaitOutcome};
-use super::regs;
+use crate::debug::platform::mach_layout::{self, EXCEPTION_STATE_WORDS, MachLayout};
 use crate::debug::platform::trap::{TrapCause, classify_trap, overlay_original_bytes};
 use crate::debug::timeline::Timeline;
 use crate::debug::traits::ExecutionBackend;
@@ -44,6 +44,8 @@ const DETACH_STEP_GRACE: Duration = Duration::from_millis(30);
 /// not authorized. Long enough for a granted request, short enough that a
 /// headless caller is not stuck on a prompt it cannot answer.
 const TASK_PORT_TIMEOUT: Duration = Duration::from_secs(8);
+/// The thread-state layout and CPU facts of the machine this build controls.
+const LAYOUT: &MachLayout = mach_layout::host();
 
 /// A single step that has been started and whose trap has not been seen.
 ///
@@ -206,28 +208,28 @@ impl MacOSDebugger {
     /// breakpoint instruction. `None` when the kernel would not say.
     fn trapped_on_breakpoint(&self, thread_id: u32) -> Option<bool> {
         self.exception_state(thread_id)
-            .map(|words| regs::trapped_on_breakpoint(&words))
+            .map(|words| LAYOUT.trapped_on_breakpoint(&words))
     }
 
     /// Whether the thread's own exception state says it last trapped on a
     /// single step. `None` when the kernel would not say.
     fn trapped_on_single_step(&self, thread_id: u32) -> Option<bool> {
         self.exception_state(thread_id)
-            .map(|words| regs::trapped_on_single_step(&words))
+            .map(|words| LAYOUT.trapped_on_single_step(&words))
     }
 
-    fn exception_state(&self, thread_id: u32) -> Option<[u32; regs::EXCEPTION_STATE_WORDS]> {
+    fn exception_state(&self, thread_id: u32) -> Option<[u32; EXCEPTION_STATE_WORDS]> {
         let port = self.thread_port(thread_id).ok()?;
-        let mut words = [0u32; regs::EXCEPTION_STATE_WORDS];
-        mach::get_thread_state(port, regs::EXCEPTION_STATE_FLAVOR, &mut words).ok()?;
+        let mut words = [0u32; EXCEPTION_STATE_WORDS];
+        mach::get_thread_state(port, LAYOUT.exception_state_flavor, &mut words).ok()?;
         Some(words)
     }
 
     fn set_hardware_single_step(port: mach::mach_port_t, on: bool) -> Result<(), String> {
-        let mut words = vec![0u32; regs::SINGLE_STEP_STATE_WORDS];
-        mach::get_thread_state(port, regs::SINGLE_STEP_STATE_FLAVOR, &mut words)?;
-        regs::set_single_step(&mut words, on);
-        mach::set_thread_state(port, regs::SINGLE_STEP_STATE_FLAVOR, &words)
+        let mut words = vec![0u32; LAYOUT.single_step_words];
+        mach::get_thread_state(port, LAYOUT.single_step_flavor, &mut words)?;
+        LAYOUT.set_single_step(&mut words, on);
+        mach::set_thread_state(port, LAYOUT.single_step_flavor, &words)
     }
 
     /// Start one instruction on the thread at `index`, with every other
@@ -341,8 +343,8 @@ impl MacOSDebugger {
                 continue;
             };
             let cause = classify_trap(
-                regs::program_counter(&words),
-                regs::PC_ADVANCE_AFTER_BREAKPOINT,
+                LAYOUT.program_counter(&words),
+                LAYOUT.isa.pc_advance,
                 false,
                 |address| self.inserted.contains_key(&address),
             );
@@ -367,8 +369,8 @@ impl MacOSDebugger {
 
     fn state_words(&self, thread_id: u32) -> FissionResult<Vec<u32>> {
         let port = self.thread_port(thread_id)?;
-        let mut words = vec![0u32; regs::STATE_WORDS];
-        mach::get_thread_state(port, regs::THREAD_STATE_FLAVOR, &mut words)
+        let mut words = vec![0u32; LAYOUT.state_words];
+        mach::get_thread_state(port, LAYOUT.thread_state_flavor, &mut words)
             .map_err(FissionError::debug)?;
         Ok(words)
     }
@@ -442,16 +444,16 @@ impl MacOSDebugger {
                     let (thread_id, mut words, cause) = self.trap_thread(stepped)?;
                     self.state.last_thread_id = Some(thread_id);
                     self.state.current_thread_id = Some(thread_id);
-                    let pc = regs::program_counter(&words);
+                    let pc = LAYOUT.program_counter(&words);
 
                     if let TrapCause::Breakpoint { address } = cause {
                         if pc != address {
                             // INT3 leaves the PC one byte past the breakpoint;
                             // put it back so the original instruction runs.
-                            regs::set_program_counter(&mut words, address);
+                            LAYOUT.set_program_counter(&mut words, address);
                             mach::set_thread_state(
                                 self.thread_port(thread_id)?,
-                                regs::THREAD_STATE_FLAVOR,
+                                LAYOUT.thread_state_flavor,
                                 &words,
                             )
                             .map_err(FissionError::debug)?;
@@ -459,7 +461,7 @@ impl MacOSDebugger {
                         if let Some(breakpoint) = self.state.breakpoints.get_mut(&address) {
                             breakpoint.hits = breakpoint.hits.saturating_add(1);
                         }
-                        let registers = regs::to_registers(&words);
+                        let registers = LAYOUT.to_registers(&words);
                         self.state.registers = Some(registers.clone());
                         self.record_ttd_snapshot(thread_id, registers);
                         return Ok(Some(DebugEvent::BreakpointHit { address, thread_id }));
@@ -489,14 +491,14 @@ impl MacOSDebugger {
                         self.state.status = DebugStatus::Running;
                         return Ok(None);
                     }
-                    let registers = regs::to_registers(&words);
+                    let registers = LAYOUT.to_registers(&words);
                     self.state.registers = Some(registers.clone());
                     self.record_ttd_snapshot(thread_id, registers);
                     return Ok(Some(DebugEvent::SingleStep { thread_id }));
                 }
 
                 let words = self.state_words(pid)?;
-                let pc = regs::program_counter(&words);
+                let pc = LAYOUT.program_counter(&words);
                 self.state.last_thread_id = Some(pid);
                 self.state.current_thread_id = Some(pid);
                 // Any other signal: report it and deliver it on resume. SIGSTOP
@@ -504,7 +506,7 @@ impl MacOSDebugger {
                 // target a second time, and a debugger resuming from a stop it
                 // reported is what lifts it.
                 self.pending_signal = if signal == SIGSTOP { 0 } else { signal };
-                let registers = regs::to_registers(&words);
+                let registers = LAYOUT.to_registers(&words);
                 self.state.registers = Some(registers.clone());
                 self.record_ttd_snapshot(pid, registers);
                 Ok(Some(DebugEvent::Exception {
@@ -546,7 +548,7 @@ impl MacOSDebugger {
     }
 
     fn write_breakpoint(&self, address: u64) -> FissionResult<()> {
-        mach::write_memory(self.task()?, address, regs::BREAKPOINT_INSTRUCTION)
+        mach::write_memory(self.task()?, address, LAYOUT.isa.breakpoint)
             .map_err(FissionError::debug)
     }
 
@@ -556,7 +558,7 @@ impl MacOSDebugger {
         let step_pc = self
             .state_words(thread_id)
             .ok()
-            .map(|words| regs::program_counter(&words));
+            .map(|words| LAYOUT.program_counter(&words));
         let deadline = Instant::now() + Duration::from_secs(1);
         for _ in 0..MAX_ABSORBED_STEP_TRAPS {
             if mach::ptrace_request(mach::PT_CONTINUE, pid, 1, 0).is_err() {
@@ -584,7 +586,7 @@ impl MacOSDebugger {
                 WaitOutcome::Stopped(SIGTRAP)
                     if step_pc.is_some_and(|pc| {
                         self.state_words(thread_id)
-                            .is_ok_and(|words| regs::program_counter(&words) == pc)
+                            .is_ok_and(|words| LAYOUT.program_counter(&words) == pc)
                     }) && self.trapped_on_breakpoint(thread_id) == Some(false) => {}
                 WaitOutcome::Stopped(signal) => {
                     let signal = if signal == SIGSTOP || (stop_requested && signal == libc::SIGCONT)
@@ -615,7 +617,7 @@ impl MacOSDebugger {
         self.absorbed_step_traps = 0;
         let index = self.current_thread_index();
         let thread_id = self.thread_ids.get(index).copied().unwrap_or(pid);
-        let pc = regs::program_counter(&self.state_words(thread_id)?);
+        let pc = LAYOUT.program_counter(&self.state_words(thread_id)?);
 
         if !self.inserted.contains_key(&pc) {
             if step {
@@ -671,7 +673,7 @@ impl MacOSDebugger {
                 let trapped = matches!(outcome, WaitOutcome::Stopped(SIGTRAP));
                 let at_pc = self
                     .state_words(thread_id)
-                    .is_ok_and(|words| regs::program_counter(&words) == pc);
+                    .is_ok_and(|words| LAYOUT.program_counter(&words) == pc);
                 if trapped && self.trapped_on_breakpoint(thread_id) == Some(true) {
                     self.finish_step();
                     if delivered {
@@ -684,11 +686,11 @@ impl MacOSDebugger {
                     // The breakpoint instruction ran undisturbed: put the
                     // counter back where it stood.
                     let mut after = self.state_words(thread_id)?;
-                    if regs::program_counter(&after) != pc {
-                        regs::set_program_counter(&mut after, pc);
+                    if LAYOUT.program_counter(&after) != pc {
+                        LAYOUT.set_program_counter(&mut after, pc);
                         mach::set_thread_state(
                             self.thread_port(thread_id)?,
-                            regs::THREAD_STATE_FLAVOR,
+                            LAYOUT.thread_state_flavor,
                             &after,
                         )
                         .map_err(FissionError::debug)?;
@@ -750,7 +752,7 @@ impl MacOSDebugger {
                 && empty_traps < MAX_ABSORBED_STEP_TRAPS
                 && self
                     .state_words(thread_id)
-                    .is_ok_and(|words| regs::program_counter(&words) == pc);
+                    .is_ok_and(|words| LAYOUT.program_counter(&words) == pc);
             if !ran_nothing {
                 break outcome;
             }
@@ -1154,7 +1156,7 @@ impl ExecutionBackend for MacOSDebugger {
                 return Err(error);
             }
         };
-        let registers = regs::to_registers(&words);
+        let registers = LAYOUT.to_registers(&words);
         let mut state = DebugState {
             attached_pid: Some(pid),
             main_thread_id: Some(pid),
@@ -1268,9 +1270,9 @@ impl ExecutionBackend for MacOSDebugger {
                 "A breakpoint already exists at 0x{address:x}"
             )));
         }
-        let original = mach::read_memory(task, address, regs::BREAKPOINT_INSTRUCTION.len())
+        let original = mach::read_memory(task, address, LAYOUT.isa.breakpoint.len())
             .map_err(|e| FissionError::debug(format!("Failed to read 0x{address:x}: {e}")))?;
-        if original == regs::BREAKPOINT_INSTRUCTION {
+        if original == LAYOUT.isa.breakpoint {
             return Err(FissionError::debug(format!(
                 "0x{address:x} already holds a breakpoint instruction"
             )));
@@ -1335,19 +1337,19 @@ impl ExecutionBackend for MacOSDebugger {
     }
 
     fn fetch_registers(&mut self, thread_id: u32) -> FissionResult<RegisterState> {
-        Ok(regs::to_registers(&self.state_words(thread_id)?))
+        Ok(LAYOUT.to_registers(&self.state_words(thread_id)?))
     }
 
     fn set_registers(&mut self, thread_id: u32, registers: &RegisterState) -> FissionResult<()> {
         let mut words = self.state_words(thread_id)?;
-        regs::apply_registers(&mut words, registers);
+        LAYOUT.apply_registers(&mut words, registers);
         mach::set_thread_state(
             self.thread_port(thread_id)?,
-            regs::THREAD_STATE_FLAVOR,
+            LAYOUT.thread_state_flavor,
             &words,
         )
         .map_err(FissionError::debug)?;
-        self.state.registers = Some(regs::to_registers(&words));
+        self.state.registers = Some(LAYOUT.to_registers(&words));
         Ok(())
     }
 
