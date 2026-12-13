@@ -616,13 +616,14 @@ macro_rules! define_interp {
                     operand_bits
                 };
 
-                // An IR result type is not a C operand cast. Refuse a
-                // division/remainder whose declared signedness would make
-                // this interpreter compute a different operation from C.
-                let common_bits = if matches!(op, $BinaryOp::Div | $BinaryOp::Mod) {
+                // An IR result type is not a C operand cast. Where C's usual
+                // arithmetic conversions would give another quotient or
+                // remainder than this node's signedness does, this run cannot
+                // vouch for the printed code.
+                if matches!(op, $BinaryOp::Div | $BinaryOp::Mod) {
                     // A constant prints as a bare decimal (the printer drops a
-                    // cast to the constant's own type), so C types it by its
-                    // value, not by the IR type it carries.
+                    // cast to the constant's own type), so C reads and types it
+                    // by its value, not by the IR type it carries.
                     fn printed_literal(expr: &$Expr) -> Option<i64> {
                         match expr {
                             $Expr::Const(value, ty @ NirType::Int { .. }) => {
@@ -647,23 +648,40 @@ macro_rules! define_interp {
                         &c_type(rhs, rhs_literal)?,
                     )
                     .ok_or_else(|| anyhow::anyhow!("interp: unsupported division operand type"))?;
-                    // The value held for a constant must be the one C reads.
-                    let misread = |literal: Option<i64>, held: i64| {
-                        literal.is_some_and(|value| {
-                            unsigned_masked(value, bits) != unsigned_masked(held, bits)
-                        })
+                    if !matches!(ty, NirType::Int { .. }) {
+                        bail!("interp: unsupported division result type");
+                    }
+                    // `None` for a zero divisor, which the division reports.
+                    let apply = |a: i64, b: i64, bits: u32, signed: bool| -> Option<i64> {
+                        if unsigned_masked(b, bits) == 0 {
+                            return None;
+                        }
+                        let (x, y) = if signed {
+                            (sign_extend_i128(a, bits), sign_extend_i128(b, bits))
+                        } else {
+                            (
+                                unsigned_masked(a, bits) as i128,
+                                unsigned_masked(b, bits) as i128,
+                            )
+                        };
+                        let value = if matches!(op, $BinaryOp::Div) {
+                            x / y
+                        } else {
+                            x % y
+                        };
+                        Some(normalize(value as i64, ty))
                     };
-                    if !matches!(ty, NirType::Int { .. })
-                        || signed != is_signed(ty)
-                        || misread(lhs_literal, l)
-                        || misread(rhs_literal, r)
+                    if let Some(held) = apply(l, r, common_bits, is_signed(ty))
+                        && apply(
+                            lhs_literal.unwrap_or(l),
+                            rhs_literal.unwrap_or(r),
+                            bits,
+                            signed,
+                        ) != Some(held)
                     {
                         bail!("interp: division/remainder signedness disagrees with C operand conversions");
                     }
-                    bits
-                } else {
-                    common_bits
-                };
+                }
 
                 let raw = match op {
                     $BinaryOp::Add => l.wrapping_add(r),
