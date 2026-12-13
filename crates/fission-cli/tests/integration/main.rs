@@ -20,6 +20,7 @@ mod call_and_reverse_step_cli;
 mod call_argument_fixtures_cli;
 mod callee_arity_cli;
 mod contract_data_schemas_cli;
+mod contract_unmapped_address_cli;
 mod contract_v1_cli;
 mod crypto_search_cli;
 mod debug_capabilities_cli;
