@@ -1,7 +1,7 @@
 # Solver Bitvector Conformance
 
 The initial solver conformance surface is the pure bitvector fragment printed
-by `fission-solver::smtlib`. Supported scalar widths are 1 through 64 bits, and
+by `fission-solver::smtlib`. Supported scalar bitvector widths are 1 through 512 bits, and
 all widths in this fragment are measured in bits.
 The AST may represent more theories, but they are not part of this matrix until
 their semantics have an independent definition-based check.
@@ -42,14 +42,162 @@ questions in a row. `crates/fission-solver/AGENTS.md` lists its modes.
 A query may be bounded with `Solver::set_conflict_budget`. One that runs out
 returns `Unknown` with `UnknownReason::ConflictBudget`; it is never a verdict.
 
+## Wide bitvectors (65 through 512 bits)
+
+The AIG backend lowers wide variables, constants, concatenation, extraction,
+modular arithmetic, bitwise operations, comparisons, shifts and ITE without
+truncating at 64 bits. `SymExpr::new_bv_from_le_bytes` constructs exact
+literals with existing AST nodes. The SMT-LIB reader accepts binary, hex
+and fitting decimal literals through 512 bits; wide `bvnot` inverts every bit.
+
+Registered wide variables use `Solver::get_wide_model_value` (little-endian
+bytes, width and assignment status), while the compatibility u64 model and
+enumeration/min/max remain narrow and never return truncated values.
+Unconstrained registrations are explicitly default-completed. The wide
+model follows the same query epoch and invalidation rules as the u64 model.
+
+Regression coverage checks carry across bit 63, witness recovery, stale-model
+invalidation and SMT-LIB round trips. The external Z3 test compares native and
+exported SMT-LIB at 128/256/512 bits, with positive and negated cases.
+This is bounded support, not a complete SMT-COMP qualification: wide arrays,
+the narrow pure-BV certificate/affine optimizers, and wide scalar enumeration
+are outside this extension. Multiplication and division remain subject to
+the existing lowering and SAT budgets; exhaustive wide validation is pending.
+
+## Symbolic FP value predicates (binary16/32/64/128 and x87 extended80)
+
+`FEq`, `FNeq`, `FLt` and `FLe` now lower to exact AIG circuits. NaNs
+are unordered, including signaling NaNs; numeric inequality is the negation
+of numeric equality. Both signs of zero compare equal, infinities and
+subnormal values retain their IEEE numerical order. Raw payload equality
+(`Eq`) remains distinct from numeric equality (`FEq`).
+
+The value theory supports binary16, binary32, binary64, binary128, and the
+x87 80-bit stored format. The public `FloatLayout` describes each format;
+`classify_le_bytes` distinguishes raw zero, subnormal, normal, infinity,
+quiet/signaling NaN, and x87 pseudo-denormal/unsupported encodings.
+The helpers `new_fiszero`, `new_fisinf`, `new_fissubnormal`,
+`new_fisnormal` and `new_fisunsupported` compose symbolic predicates.
+FP80/FP128 registered variable payloads are recovered losslessly through
+`get_wide_model_value`. Literal-only concatenations from
+`new_bv_from_le_bytes` are accepted as matching raw FP80/FP128 constants;
+arbitrary symbolic BV operands remain invalid.
+
+For x87, the explicit integer bit J is at bit 63, exponent at bits 64–78,
+sign at bit 79. Per Intel SDM vol. 1 §8.2.2, E=0,J=1 is a pseudo-denormal
+representing the same value as E=1,J=1; numeric comparison and numeric
+normal classification use the effective exponent. E!=0,J=0 is an unsupported
+encoding, not a genuine NaN. In the **masked-invalid value abstraction** it is
+unordered (FEq/FLt/FLe false, FNeq true), while FIsNan remains false.
+No denormal/invalid exception, exception mask or trap is modeled here.
+
+The SMT-LIB recorder exports the predicates and the existing `FIsNan`,
+`FNeg`, `FAbs` circuits as replayable bitvector terms. Float variables
+are declared as their raw bitvector payloads. Export declines excessive
+operand expansion rather than building unbounded strings.
+
+Independent checks:
+- Pinned symbolic comparisons against native IEEE value definitions on
+  800 binary32/64 boundary pairs (3,200 predicate checks), plus unconstrained
+  identities. Additional independently ranked binary16/80/128 boundary pairs
+  include signed zero, extrema, pseudo-denormal aliases and invalid x87 patterns.
+- Z3 native value predicates and class predicates: two independent
+  encodings (AIG/CNF and the SMT-LIB exporter), five formats, ten predicates,
+  100 counterexample queries over all input payloads. The x87 oracle uses
+  native FP(15,64) with an independently interpreted explicit integer bit.
+- Packed lane predicate mask composition and exported-script replay.
+
+Scope: numeric predicate results only, not FP exceptions, sticky flags,
+DAZ/FTZ or rounding environments. Host arithmetic folding remains
+binary32/64 only. The separate pure-BV certificate API continues to refuse FP operations.
+
+## Symbolic FP arithmetic and conversions
+
+`FAdd`, `FSub`, `FMul`, `FDiv`, and `FSqrt` lower to pure-Rust AIG
+value circuits for all five layouts. `FConvert` explicitly distinguishes
+FP-to-FP, signed/unsigned integer-to-FP, and FP-to-signed/unsigned integer
+conversions. Integer widths are 1–128 bits. Arithmetic and conversions to
+FP use round-to-nearest, ties-to-even (RNE); FP-to-integer uses round-toward-zero
+(RTZ). The legacy constructors retain those defaults. The explicit `FpEval`
+node takes a 3-bit symbolic rounding operand: RNE=0, RNA=1, RTP=2,
+RTN=3, RTZ=4; reserved 5–7 alias RNE (not an ISA encoding). It returns
+either the rounded result or a five-bit mask in invalid, divide-by-zero,
+overflow, underflow, inexact order. All five modes apply to conversions
+as well as arithmetic. Underflow uses tininess after rounding with inexactness;
+invalid integer conversions suppress inexact and leave the value unspecified.
+Signaling NaNs and unsupported x87 encodings raise invalid; quiet NaNs alone
+do not, except when converting to integer.
+
+The circuits use widened signed unbiased exponents, normalized significands,
+right-shift-with-jam for alignment and gradual underflow, full products,
+restoring division, digit-pair integer square root, and a shared
+Guard/Round/Sticky rounding and packing stage. Signed zeros, infinities,
+subnormals and quiet NaN results are handled explicitly. Arithmetic NaN sign
+and payload remain unconstrained apart from the quiet NaN encoding;
+unsupported x87 encodings use the masked-invalid value abstraction.
+NaN/infinity/out-of-range FP-to-integer conversions yield unspecified
+bitvectors, not an architectural indefinite integer or an exception flag.
+
+Checks include symbolic gate evaluation compared against host binary32/64
+arithmetic (21,120 cases), optional native Z3 FP arithmetic across five
+formats (20,800 cases), and native Z3 FP conversion checks (9,090 defined
+cases). These are finite differential samples, not proofs over all inputs.
+Integrated SAT/UNSAT checks cover pinned operands, typed conversions,
+rounding ties, and unspecified NaN/integer payloads. The external oracle
+is test-only and runs in a separate process.
+
+`FpExceptionUpdate` composes sticky flags and reports whether any newly
+raised exception is unmasked (mask bit 1 suppresses the exception).
+It does not decide trap priority, instruction retirement, or architectural
+register writes. MXCSR/x87/FPCR/FPSR packing, DAZ/FTZ, denormal-operand
+exceptions and x87 precision control remain architecture-layer work.
+The SMT-LIB recorder/exporter and pure-BV certificate API still explicitly
+refuse these arithmetic, conversion and exception terms. Native Z3 checks
+validate rounded values, not exception flags; pinned mathematical boundary
+tests and invalid conversion range checks validate the flag contract.
+
+## Packed SIMD and opmask value semantics
+
+The `simd` module composes existing scalar AIG/BV/FP operations using a
+checked `PackedShape` and `PackedVector`. Packed widths are 128, 256 and
+512 bits, lane widths are 8, 16, 32, 64 and 128 bits; lane zero occupies
+the least-significant bits. Integer add/subtract/multiply, logical ops,
+shifts, signed and unsigned saturating add/subtract and comparisons act
+independently on each lane. Static two-source shuffle and symbolic
+permutation have explicit lane-index/group contracts; permutation ignores
+control bits above the group's index width.
+
+`FpBitcast` reinterprets a same-width BV as FP and vice versa without
+changing payload bits. It is explicitly validated and prints as a raw
+bitvector identity (numeric FP arithmetic export remains unsupported).
+Packed FP16/32/64/128 arithmetic reuses `FpEval` and supports all scalar
+rounding modes. Numeric packed FP comparison distinguishes unordered,
+ordered-not-equal and numeric-not-equal. Comparisons return a 64-bit mask
+with high unused bits cleared; all-ones/all-zero lane expansion is explicit.
+
+`Opmask` is a 64-bit symbolic value, with width-specific mask logic
+and zeroed unused high bits. `WriteMask` distinguishes unmasked,
+merge and zero behavior; disabled lanes preserve the old bits or
+become zero, including raw NaN payloads. FP raised flags are ORed only
+from enabled lanes. Mask-register compare destinations clear disabled bits.
+K0-as-unmasked, ISA register aliasing, upper-register clearing, instruction
+specific shuffle constraints, signaling-comparison exceptions, masked
+memory accesses and architectural trap/flag state are caller responsibilities.
+This is value semantics, not a claim of complete AVX-512 instruction support.
+
+Tests exercise packed SAT/UNSAT boundaries and native Z3 integer
+counterexample queries plus sampled native FP packed addition. The Z3
+integer queries compare the exported BV terms against widened mathematical
+reference formulas; SAT integration tests exercise the actual AIG.
+
 ## Unsupported Operations
 
 An operation without an exact circuit or a formula outside the supported
-width/shape rules (including widths above 64 bits) must make
+width/shape rules (including bitvector widths above 512 bits) must make
 `Solver::check_sat()` return `Unknown`. Fresh,
 unconstrained bits may stand in for the result internally, but they are never a
-verdict. In particular, symbolic IEEE arithmetic and comparisons that do not
-yet model all IEEE cases must not be consumed as `Sat` or `Unsat`. The DIR
+verdict. In particular, symbolic IEEE arithmetic that does not yet model
+all IEEE cases must not be consumed as `Sat` or `Unsat`. The DIR
 verifiers share one result classifier: only `Unsat` maps to `Equivalent`.
 
 Arrays are outside this QF_BV matrix and are checked through the solver's

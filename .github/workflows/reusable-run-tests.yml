@@ -36,11 +36,6 @@ on:
         required: false
         default: 1
         description: "nextest --retries for flaky tests (1 = one retry)"
-      install_gui_sysdeps:
-        type: boolean
-        required: false
-        default: false
-        description: "Install webkit/GTK sysdeps (only needed for dioxus / full GUI workspace)"
       run_interactive_runtime_tests:
         type: boolean
         required: false
@@ -174,14 +169,6 @@ jobs:
             file \
             pkg-config
 
-      - name: Install system dependencies (Linux · GUI)
-        if: runner.os == 'Linux' && inputs.install_gui_sysdeps
-        run: |
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev \
-            librsvg2-dev \
-            libayatana-appindicator3-dev
-
       # macOS runners use Bash 3.2, where `set -u` rejects direct expansion of
       # an empty array. Keep array expansions in the `${array[@]+...}` form.
       # --- Specific crates mode (single cargo/nextest process) ---
@@ -242,7 +229,7 @@ jobs:
             ${{ inputs.profile == 'release' && '--release' || '' }}
           # The next run writes its own junit.xml; keep this one.
           mv target/nextest/ci/junit.xml target/nextest/ci/junit-workspace.xml
-          # fission-static is often excluded from workspace GUI path; still test it.
+          # fission-static is excluded from the workspace run above; test it here.
           if echo "${FISSION_IN_EXCLUDE_CRATES}" | tr ',' '\n' | grep -qx 'fission-static'; then
             cargo nextest run \
               -p fission-static \

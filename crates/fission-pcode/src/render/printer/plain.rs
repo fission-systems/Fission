@@ -339,10 +339,23 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                 };
                 (format!("{lhs_out} >> {rhs_str}"), prec)
             } else {
-                let lhs_str = print_expr_prec(lhs, prec, depth + 1);
                 let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
-                let mut lhs_str = lhs_str;
-                let mut rhs_str = print_expr_prec(rhs, rhs_parent_prec, depth + 1);
+                // No bindings here: a bare variable's type is unknown, so a
+                // comparison with one keeps its operands as they are.
+                let operand_ty = |operand: &HirExpr| compare_operand_type(operand, |_| None);
+                let [lhs_cast, rhs_cast] = signed_compare_operand_casts(
+                    *op,
+                    [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))],
+                );
+                let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast
+                {
+                    Some(cast) => {
+                        format!("({cast}){}", print_expr_prec(operand, 110, depth + 1))
+                    }
+                    None => print_expr_prec(operand, parent_prec, depth + 1),
+                };
+                let mut lhs_str = print_operand(lhs, lhs_cast, prec);
+                let mut rhs_str = print_operand(rhs, rhs_cast, rhs_parent_prec);
                 // Same rule the ctx-aware path applies: a pointer cannot be an
                 // operand of `* / % & | ^ << >>`, and cannot sit on the right
                 // of `-` or opposite another pointer under `+`.
@@ -388,7 +401,9 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
             ..
         } => {
             let prec = 20;
-            let cond = print_expr_prec(cond, prec, depth + 1);
+            // The conditional operator is right-associative: its condition
+            // cannot itself be an unparenthesized conditional expression.
+            let cond = print_expr_prec(cond, prec + 1, depth + 1);
             let then_expr = print_expr_prec(then_expr, prec, depth + 1);
             let else_expr = print_expr_prec(else_expr, prec, depth + 1);
             (format!("{cond} ? {then_expr} : {else_expr}"), prec)

@@ -1,6 +1,209 @@
 use super::record::{
     AbortedRenderKind, CliRustDecompileRecord, CliRustOutcome, InfrastructureFailureKind,
 };
+use serde::Serialize;
+use serde::ser::{SerializeMap, Serializer};
+
+struct StreamingBudgetExhausted(fission_core::work_budget::BudgetExhausted);
+
+impl Serialize for StreamingBudgetExhausted {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(2))?;
+        map.serialize_entry("limit", &self.0.limit)?;
+        map.serialize_entry("stage", self.0.stage.as_str())?;
+        map.end()
+    }
+}
+
+/// Typed streaming serializer for a single decompile record, matching
+/// [`record_to_json`] (plus optional `debug_decomp`) without allocating
+/// intermediate `serde_json::Value` DOM trees.
+pub(crate) struct StreamingRecordJson<'a> {
+    pub record: &'a CliRustDecompileRecord,
+    pub benchmark: bool,
+    pub debug_decomp: Option<&'a serde_json::Value>,
+}
+
+impl Serialize for StreamingRecordJson<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let entry = self.record;
+        let addr_args = format_args!("0x{:x}", entry.func.address);
+        let mut map = serializer.serialize_map(None)?;
+        match &entry.outcome {
+            CliRustOutcome::Success {
+                code,
+                code_prehir,
+                fell_back,
+                fallback_reason,
+                build_stats,
+                hint_stats,
+                decomp_sec,
+                variables,
+                line_mappings,
+                globals,
+                frame,
+                declared_callees,
+                code_language,
+            } => {
+                map.serialize_entry("address", &addr_args)?;
+                map.serialize_entry("call_mapping_source", "fission_pcode_call_operation")?;
+                map.serialize_entry("code", code)?;
+                if *code_language != fission_decompiler::OutputLanguage::C {
+                    map.serialize_entry("code_language", code_language.as_str())?;
+                }
+                if let Some(prehir) = code_prehir {
+                    map.serialize_entry("code_prehir", prehir)?;
+                }
+                if let Some(debug_decomp) = self.debug_decomp {
+                    map.serialize_entry("debug_decomp", debug_decomp)?;
+                }
+                map.serialize_entry("declared_callees", declared_callees)?;
+                if self.benchmark {
+                    let rounded = (decomp_sec * 1_000_000.0).round() / 1_000_000.0;
+                    map.serialize_entry("decomp_sec", &rounded)?;
+                }
+                map.serialize_entry("engine_used", "rust_sleigh")?;
+                map.serialize_entry("fallback_reason", fallback_reason)?;
+                map.serialize_entry("fell_back", fell_back)?;
+                map.serialize_entry("frame", frame)?;
+                map.serialize_entry("globals", globals)?;
+                map.serialize_entry("line_mapping_source", "fission_statement_origin")?;
+                map.serialize_entry("line_mappings", line_mappings)?;
+                map.serialize_entry("name", &entry.func.name)?;
+                if self.benchmark {
+                    map.serialize_entry("postprocess_sec", &0.0f64)?;
+                }
+                if let Some(stats) = build_stats {
+                    map.serialize_entry("preview_build_stats", stats)?;
+                }
+                if let Some(stats) = hint_stats {
+                    map.serialize_entry("preview_hint_stats", stats)?;
+                }
+                map.serialize_entry("size", &entry.func.size)?;
+                map.serialize_entry("variables", variables)?;
+            }
+            CliRustOutcome::AssemblyFallback {
+                fallback_code,
+                original_error,
+                decomp_sec,
+            } => {
+                map.serialize_entry("address", &addr_args)?;
+                map.serialize_entry("code", fallback_code)?;
+                if let Some(debug_decomp) = self.debug_decomp {
+                    map.serialize_entry("debug_decomp", debug_decomp)?;
+                }
+                if self.benchmark {
+                    let rounded = (decomp_sec * 1_000_000.0).round() / 1_000_000.0;
+                    map.serialize_entry("decomp_sec", &rounded)?;
+                }
+                map.serialize_entry("engine_used", "rust_sleigh")?;
+                map.serialize_entry("fallback", "assembly")?;
+                map.serialize_entry(
+                    "fallback_reason",
+                    &format_args!("assembly_fallback: {}", original_error),
+                )?;
+                map.serialize_entry("fell_back", &true)?;
+                map.serialize_entry("name", &entry.func.name)?;
+                if self.benchmark {
+                    map.serialize_entry("postprocess_sec", &0.0f64)?;
+                }
+                map.serialize_entry("size", &entry.func.size)?;
+            }
+            CliRustOutcome::HardError {
+                error_text,
+                decomp_sec,
+            } => {
+                map.serialize_entry("address", &addr_args)?;
+                if let Some(debug_decomp) = self.debug_decomp {
+                    map.serialize_entry("debug_decomp", debug_decomp)?;
+                }
+                if self.benchmark {
+                    let rounded = (decomp_sec * 1_000_000.0).round() / 1_000_000.0;
+                    map.serialize_entry("decomp_sec", &rounded)?;
+                }
+                map.serialize_entry("engine_used", "rust_sleigh")?;
+                map.serialize_entry("error", error_text)?;
+                map.serialize_entry(
+                    "fallback_reason",
+                    &format_args!("rust_sleigh: {}", error_text),
+                )?;
+                map.serialize_entry("fell_back", &true)?;
+                map.serialize_entry("name", &entry.func.name)?;
+                if self.benchmark {
+                    map.serialize_entry("postprocess_sec", &0.0f64)?;
+                }
+                map.serialize_entry("size", &entry.func.size)?;
+            }
+            CliRustOutcome::WorkerInternalError {
+                kind,
+                message,
+                assembly_fallback_code,
+            } => {
+                map.serialize_entry("address", &addr_args)?;
+                match kind {
+                    AbortedRenderKind::AnalysisPanicked => {
+                        map.serialize_entry("analysis_status", "panicked")?;
+                    }
+                    AbortedRenderKind::BudgetExhausted(exhausted) => {
+                        map.serialize_entry("analysis_status", "budget_exhausted")?;
+                        map.serialize_entry(
+                            "budget_exhausted",
+                            &StreamingBudgetExhausted(*exhausted),
+                        )?;
+                    }
+                    AbortedRenderKind::Infrastructure(_) => {}
+                }
+                if let Some(code) = assembly_fallback_code {
+                    map.serialize_entry("code", code)?;
+                } else {
+                    map.serialize_entry(
+                        "code",
+                        &format_args!(
+                            "// Error decompiling {} (0x{:x}): {}",
+                            entry.func.name, entry.func.address, message
+                        ),
+                    )?;
+                }
+                if let Some(debug_decomp) = self.debug_decomp {
+                    map.serialize_entry("debug_decomp", debug_decomp)?;
+                }
+                if self.benchmark {
+                    map.serialize_entry("decomp_sec", &0.0f64)?;
+                }
+                map.serialize_entry("engine_used", "rust_sleigh")?;
+                map.serialize_entry("error", message)?;
+                match kind {
+                    AbortedRenderKind::AnalysisPanicked | AbortedRenderKind::BudgetExhausted(_) => {
+                        map.serialize_entry("failure_domain", "analysis")?;
+                    }
+                    AbortedRenderKind::Infrastructure(_) => {
+                        map.serialize_entry("failure_domain", "job_infrastructure")?;
+                    }
+                }
+                if assembly_fallback_code.is_some() {
+                    map.serialize_entry("fallback", "assembly")?;
+                }
+                map.serialize_entry("fallback_reason", kind.fallback_reason())?;
+                map.serialize_entry("fell_back", &true)?;
+                if let AbortedRenderKind::Infrastructure(infra) = kind {
+                    map.serialize_entry("job_status", infra.job_status())?;
+                }
+                map.serialize_entry("name", &entry.func.name)?;
+                if self.benchmark {
+                    map.serialize_entry("postprocess_sec", &0.0f64)?;
+                }
+                map.serialize_entry("size", &entry.func.size)?;
+                if matches!(
+                    kind,
+                    AbortedRenderKind::Infrastructure(InfrastructureFailureKind::TimedOut)
+                ) {
+                    map.serialize_entry("timed_out", &true)?;
+                }
+            }
+        }
+        map.end()
+    }
+}
 
 pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) -> serde_json::Value {
     let addr_str = format!("0x{:x}", entry.func.address);
@@ -159,6 +362,7 @@ pub(crate) fn record_to_json(entry: &CliRustDecompileRecord, benchmark: bool) ->
     }
 }
 
+#[cfg(test)]
 pub(crate) fn record_plain_output(entry: &CliRustDecompileRecord) -> String {
     match &entry.outcome {
         CliRustOutcome::Success {
@@ -189,5 +393,145 @@ pub(crate) fn record_plain_output(entry: &CliRustDecompileRecord) -> String {
                 entry.func.name, entry.func.address, message
             )
         }),
+    }
+}
+
+pub(crate) fn record_into_plain_output(entry: CliRustDecompileRecord) -> String {
+    match entry.outcome {
+        CliRustOutcome::Success {
+            mut code,
+            code_prehir,
+            ..
+        } => {
+            if let Some(prehir) = code_prehir {
+                code.push_str("\n\n// ===== PreHIR (pre-structuring) =====\n");
+                code.push_str(&prehir);
+            }
+            code
+        }
+        CliRustOutcome::AssemblyFallback { fallback_code, .. } => fallback_code,
+        CliRustOutcome::HardError { error_text, .. } => format!(
+            "// Error decompiling {} (0x{:x}): {}",
+            entry.func.name, entry.func.address, error_text
+        ),
+        CliRustOutcome::WorkerInternalError {
+            message,
+            assembly_fallback_code,
+            ..
+        } => assembly_fallback_code.unwrap_or_else(|| {
+            format!(
+                "// Error decompiling {} (0x{:x}): {}",
+                entry.func.name, entry.func.address, message
+            )
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fission_core::work_budget::{BudgetExhausted, WorkStage};
+    use fission_loader::loader::FunctionInfo;
+
+    fn sample_func() -> FunctionInfo {
+        FunctionInfo {
+            name: "sample_fn".to_string(),
+            address: 0x401234,
+            size: 64,
+            ..Default::default()
+        }
+    }
+
+    fn assert_streaming_matches_dom(
+        record: &CliRustDecompileRecord,
+        benchmark: bool,
+        debug_decomp: Option<&serde_json::Value>,
+    ) {
+        let mut expected = record_to_json(record, benchmark);
+        if let Some(debug) = debug_decomp {
+            expected["debug_decomp"] = debug.clone();
+        }
+        let streaming = StreamingRecordJson {
+            record,
+            benchmark,
+            debug_decomp,
+        };
+        let encoded = serde_json::to_string_pretty(&streaming).expect("stream serialize");
+        let parsed: serde_json::Value = serde_json::from_str(&encoded).expect("valid json");
+        assert_eq!(parsed, expected);
+    }
+
+    #[test]
+    fn streaming_record_json_matches_record_to_json_across_all_variants() {
+        let debug_val = serde_json::json!({"ok": true, "stage": "nir"});
+        let cases = vec![
+            CliRustDecompileRecord {
+                func: sample_func(),
+                outcome: CliRustOutcome::Success {
+                    code: "int sample_fn(void) { return 0; }".to_string(),
+                    code_prehir: Some("return 0;".to_string()),
+                    fell_back: false,
+                    fallback_reason: None,
+                    build_stats: Some(Default::default()),
+                    hint_stats: Some(Default::default()),
+                    decomp_sec: 0.1234567,
+                    variables: Vec::new(),
+                    line_mappings: Vec::new(),
+                    globals: Vec::new(),
+                    frame: Vec::new(),
+                    declared_callees: vec!["puts".to_string()],
+                    code_language: fission_decompiler::OutputLanguage::Rust,
+                },
+            },
+            CliRustDecompileRecord {
+                func: sample_func(),
+                outcome: CliRustOutcome::AssemblyFallback {
+                    fallback_code: "// asm".to_string(),
+                    original_error: "failed".to_string(),
+                    decomp_sec: 0.25,
+                },
+            },
+            CliRustDecompileRecord {
+                func: sample_func(),
+                outcome: CliRustOutcome::HardError {
+                    error_text: "bad opcode".to_string(),
+                    decomp_sec: 0.5,
+                },
+            },
+            CliRustDecompileRecord {
+                func: sample_func(),
+                outcome: CliRustOutcome::WorkerInternalError {
+                    kind: AbortedRenderKind::AnalysisPanicked,
+                    message: "panic".to_string(),
+                    assembly_fallback_code: None,
+                },
+            },
+            CliRustDecompileRecord {
+                func: sample_func(),
+                outcome: CliRustOutcome::WorkerInternalError {
+                    kind: AbortedRenderKind::BudgetExhausted(BudgetExhausted {
+                        stage: WorkStage::Normalize,
+                        limit: 99,
+                    }),
+                    message: "budget".to_string(),
+                    assembly_fallback_code: Some("// budget asm".to_string()),
+                },
+            },
+            CliRustDecompileRecord {
+                func: sample_func(),
+                outcome: CliRustOutcome::WorkerInternalError {
+                    kind: AbortedRenderKind::Infrastructure(InfrastructureFailureKind::TimedOut),
+                    message: "timeout".to_string(),
+                    assembly_fallback_code: Some("// timeout asm".to_string()),
+                },
+            },
+        ];
+
+        for record in &cases {
+            for benchmark in [false, true] {
+                assert_streaming_matches_dom(record, benchmark, None);
+                assert_streaming_matches_dom(record, benchmark, Some(&debug_val));
+            }
+        }
     }
 }

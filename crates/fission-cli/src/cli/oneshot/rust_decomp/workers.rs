@@ -2274,11 +2274,11 @@ mod tests {
             // Presentation order: (address ASC, original task_id ASC) -> alias_first (1) before alias_second (2), then fn_other (0).
             assert_eq!(report.results.len(), 3);
             assert_eq!(report.results[0].task_id(), Some(BatchTaskId(1)));
-            assert_eq!(report.results[0].plain_output, "// alias_first");
+            assert_eq!(report.results[0].plain_output(), "// alias_first");
             assert_eq!(report.results[1].task_id(), Some(BatchTaskId(2)));
-            assert_eq!(report.results[1].plain_output, "// alias_second");
+            assert_eq!(report.results[1].plain_output(), "// alias_second");
             assert_eq!(report.results[2].task_id(), Some(BatchTaskId(0)));
-            assert_eq!(report.results[2].plain_output, "// fn_other");
+            assert_eq!(report.results[2].plain_output(), "// fn_other");
             assert!(report.accounting.reconciles());
             assert_eq!(report.accounting.accepted, 3);
             assert_eq!(report.accounting.analysis_completed, 3);
@@ -2337,7 +2337,7 @@ mod tests {
                     "alias_first"
                 };
                 assert_ne!(
-                    row.plain_output,
+                    row.plain_output(),
                     format!("// {other}"),
                     "row for {own} carries the other alias's result"
                 );
@@ -2348,13 +2348,14 @@ mod tests {
             assert!(report.accounting.reconciles());
             assert_one_row_per_task(&report, 2);
             for row in &report.results {
-                assert_eq!(row.json_entry["job_status"], "infrastructure_failed");
+                let entry = row.json_entry();
+                assert_eq!(entry["job_status"], "infrastructure_failed");
                 assert!(
-                    row.json_entry["error"]
+                    entry["error"]
                         .as_str()
                         .is_some_and(|e| e.contains("rendered for a different task")),
                     "{}",
-                    row.json_entry["error"]
+                    entry["error"]
                 );
             }
         }
@@ -2409,8 +2410,8 @@ mod tests {
                     assert_eq!(report.accounting.infrastructure_failed, 2);
                 } else {
                     assert_eq!(report.accounting.identity_mismatches, 0);
-                    assert_eq!(report.results[0].plain_output, "// task 0");
-                    assert_eq!(report.results[1].plain_output, "// task 1");
+                    assert_eq!(report.results[0].plain_output(), "// task 0");
+                    assert_eq!(report.results[1].plain_output(), "// task 1");
                 }
             }
         }
@@ -2458,9 +2459,9 @@ mod tests {
                 |_, _| Ok(()),
             );
 
-            assert_eq!(report.results[0].plain_output, "real:fn_0");
-            assert_ne!(report.results[1].plain_output, "forged");
-            assert_eq!(report.results[1].json_entry["job_status"], "not_started");
+            assert_eq!(report.results[0].plain_output(), "real:fn_0");
+            assert_ne!(report.results[1].plain_output(), "forged");
+            assert_eq!(report.results[1].json_entry()["job_status"], "not_started");
             assert_eq!(report.accounting.analysis_completed, 1);
             assert_eq!(report.accounting.not_started, 1);
             assert_eq!(report.accounting.unexpected_completions, 1);
@@ -2526,7 +2527,7 @@ mod tests {
                 |_, _| Ok(()),
             );
 
-            assert_eq!(report.results[0].plain_output, "real");
+            assert_eq!(report.results[0].plain_output(), "real");
             assert_eq!(report.accounting.unexpected_completions, 1);
             assert_eq!(report.accounting.duplicate_completions, 0);
             assert_eq!(report.accounting.analysis_completed, 1);
@@ -2570,12 +2571,13 @@ mod tests {
                 panic!("simulated decompiler defect")
             });
             assert_eq!(result.outcome_kind, RenderOutcomeKind::AnalysisAborted);
-            assert_eq!(result.json_entry["failure_domain"], "analysis");
-            assert_eq!(result.json_entry["analysis_status"], "panicked");
-            assert!(result.json_entry.get("job_status").is_none());
+            let entry = result.json_entry();
+            assert_eq!(entry["failure_domain"], "analysis");
+            assert_eq!(entry["analysis_status"], "panicked");
+            assert!(entry.get("job_status").is_none());
             // The pre-split value is kept for existing consumers.
             assert_eq!(
-                result.json_entry["fallback_reason"],
+                entry["fallback_reason"],
                 "rust_sleigh:worker_internal_error"
             );
         }
@@ -2609,10 +2611,11 @@ mod tests {
                     super::super::InfrastructureFailureKind::TimedOut
                 )
             );
-            assert_eq!(result.json_entry["failure_domain"], "job_infrastructure");
-            assert_eq!(result.json_entry["job_status"], "timed_out");
-            assert_eq!(result.json_entry["timed_out"], true);
-            assert!(result.json_entry.get("analysis_status").is_none());
+            let entry = result.json_entry();
+            assert_eq!(entry["failure_domain"], "job_infrastructure");
+            assert_eq!(entry["job_status"], "timed_out");
+            assert_eq!(entry["timed_out"], true);
+            assert!(entry.get("analysis_status").is_none());
         }
 
         #[test]
@@ -2682,16 +2685,11 @@ mod tests {
 
             let panicked_row = &report.results[0];
             assert_eq!(panicked_row.task_id(), Some(BatchTaskId(0)));
+            let panicked_entry = panicked_row.json_entry();
+            assert_eq!(panicked_entry["failure_domain"], "job_infrastructure");
+            assert_eq!(panicked_entry["job_status"], "infrastructure_failed");
             assert_eq!(
-                panicked_row.json_entry["failure_domain"],
-                "job_infrastructure"
-            );
-            assert_eq!(
-                panicked_row.json_entry["job_status"],
-                "infrastructure_failed"
-            );
-            assert_eq!(
-                panicked_row.json_entry["fallback_reason"],
+                panicked_entry["fallback_reason"],
                 "rust_sleigh:worker_internal_error"
             );
         }
@@ -2773,12 +2771,10 @@ mod tests {
             assert!(immediate_exit.accounting.send_errors <= 1);
             assert!(immediate_exit.accounting.reconciles());
             for row in &immediate_exit.results {
-                assert_eq!(row.json_entry["failure_domain"], "job_infrastructure");
-                assert_eq!(row.json_entry["job_status"], "not_started");
-                assert_eq!(
-                    row.json_entry["fallback_reason"],
-                    "rust_sleigh:worker_not_started"
-                );
+                let entry = row.json_entry();
+                assert_eq!(entry["failure_domain"], "job_infrastructure");
+                assert_eq!(entry["job_status"], "not_started");
+                assert_eq!(entry["fallback_reason"], "rust_sleigh:worker_not_started");
             }
 
             // Worker completes 1 task then closes channel unexpectedly while queued work remains.
@@ -2881,8 +2877,8 @@ mod tests {
             );
 
             assert_eq!(report.results.len(), 2);
-            assert_eq!(report.results[0].plain_output, "first:fn_first");
-            assert_eq!(report.results[1].plain_output, "first:fn_second");
+            assert_eq!(report.results[0].plain_output(), "first:fn_first");
+            assert_eq!(report.results[1].plain_output(), "first:fn_second");
             assert_eq!(report.accounting.stale_completions, 1);
             assert_eq!(report.accounting.identity_mismatches, 1);
             assert_eq!(report.accounting.duplicate_completions, 2);
@@ -2940,17 +2936,12 @@ mod tests {
             assert_eq!(report.accounting.cancelled, 2);
             assert_eq!(report.accounting.synthesized_rows, 2);
             assert!(report.accounting.reconciles());
-            assert_eq!(report.results[0].json_entry["code"], "done");
+            assert_eq!(report.results[0].json_entry()["code"], "done");
             for cancelled_row in &report.results[1..] {
-                assert_eq!(
-                    cancelled_row.json_entry["failure_domain"],
-                    "job_infrastructure"
-                );
-                assert_eq!(cancelled_row.json_entry["job_status"], "cancelled");
-                assert_eq!(
-                    cancelled_row.json_entry["fallback_reason"],
-                    "rust_sleigh:worker_cancelled"
-                );
+                let entry = cancelled_row.json_entry();
+                assert_eq!(entry["failure_domain"], "job_infrastructure");
+                assert_eq!(entry["job_status"], "cancelled");
+                assert_eq!(entry["fallback_reason"], "rust_sleigh:worker_cancelled");
             }
         }
 
@@ -3183,13 +3174,13 @@ mod tests {
             assert!(report.accounting.reconciles());
 
             // Analysis failure keeps normal `rust_sleigh: ...` fallback_reason without job_infrastructure tag.
-            let analysis_row = &report.results[0].json_entry;
+            let analysis_row = report.results[0].json_entry();
             assert_eq!(analysis_row["fallback_reason"], "rust_sleigh: bad pcode");
             assert!(analysis_row.get("failure_domain").is_none());
             assert!(analysis_row.get("job_status").is_none());
 
             // Infrastructure failure carries explicit job failure classification.
-            let infra_row = &report.results[1].json_entry;
+            let infra_row = report.results[1].json_entry();
             assert_eq!(infra_row["failure_domain"], "job_infrastructure");
             assert_eq!(infra_row["job_status"], "infrastructure_failed");
             assert_eq!(
@@ -3281,20 +3272,17 @@ mod tests {
                 report.accounting
             );
             assert!(
-                report
-                    .results
-                    .iter()
-                    .all(|r| r.json_entry.get("code").is_some()
-                        && r.json_entry["fell_back"] == serde_json::json!(true)),
+                report.results.iter().all(|r| {
+                    let entry = r.json_entry();
+                    entry.get("code").is_some() && entry["fell_back"] == serde_json::json!(true)
+                }),
                 "stuck/exhausted batch must not emit non-fallback Success"
             );
-            assert!(
-                report
-                    .results
-                    .iter()
-                    .any(|r| r.json_entry["job_status"] == "worker_unavailable"
-                        && r.json_entry["fallback_reason"] == "rust_sleigh:worker_unavailable")
-            );
+            assert!(report.results.iter().any(|r| {
+                let entry = r.json_entry();
+                entry["job_status"] == "worker_unavailable"
+                    && entry["fallback_reason"] == "rust_sleigh:worker_unavailable"
+            }));
             // Retained Arcs are bounded by the live workers (<= design bound) plus this test handle.
             assert!(Arc::strong_count(&binary) <= 1 + 2 * bound);
             assert!(Arc::strong_count(&facts) <= 1 + bound);
@@ -3373,12 +3361,13 @@ mod tests {
                 report.accounting.reclaimed_workers
             );
             for row in &report.results[..3] {
-                assert_eq!(row.json_entry["failure_domain"], "job_infrastructure");
-                assert_eq!(row.json_entry["timed_out"], true);
+                let entry = row.json_entry();
+                assert_eq!(entry["failure_domain"], "job_infrastructure");
+                assert_eq!(entry["timed_out"], true);
             }
             assert_eq!(report.accounting.timed_out, 3);
-            assert_eq!(report.results[3].plain_output, "fast_ok");
-            assert_eq!(report.results[3].json_entry["fell_back"], false);
+            assert_eq!(report.results[3].plain_output(), "fast_ok");
+            assert_eq!(report.results[3].json_entry()["fell_back"], false);
 
             drop(report);
             assert_eq!(Arc::strong_count(&binary), 1);
@@ -3440,14 +3429,14 @@ mod tests {
                 let rendered = report
                     .results
                     .iter()
-                    .filter(|r| r.json_entry["fell_back"] == serde_json::json!(false))
+                    .filter(|r| r.json_entry()["fell_back"] == serde_json::json!(false))
                     .count();
                 assert_eq!(rendered, 30, "{lane}: every healthy job must render");
                 assert!(
                     report
                         .results
                         .iter()
-                        .all(|r| r.json_entry["job_status"] != "worker_unavailable"),
+                        .all(|r| r.json_entry()["job_status"] != "worker_unavailable"),
                     "{lane}"
                 );
             }
@@ -3488,7 +3477,7 @@ mod tests {
                 fission_core::CancellationToken::new(),
                 Arc::clone(&coop_render),
             );
-            assert_eq!(seq_timed.results[0].json_entry["timed_out"], true);
+            assert_eq!(seq_timed.results[0].json_entry()["timed_out"], true);
             assert_eq!(seq_timed.accounting.still_running_workers, 0);
 
             // 2. Sequential fallback (worker_count == 0) honors wall timeout cleanly.
@@ -3504,7 +3493,7 @@ mod tests {
                 Arc::clone(&coop_render),
             );
             assert!(zero_worker_timed.accounting.sequential_fallback);
-            assert_eq!(zero_worker_timed.results[0].json_entry["timed_out"], true);
+            assert_eq!(zero_worker_timed.results[0].json_entry()["timed_out"], true);
 
             // 3. Coordinator fallback after OS spawn failure still honors cooperative timeout.
             let spawn_fail_timed = super::super::run_worker_fanout_fanin_with_hooks_and_policy(
@@ -3528,7 +3517,7 @@ mod tests {
             );
             assert!(spawn_fail_timed.accounting.sequential_fallback);
             assert_eq!(spawn_fail_timed.accounting.spawn_errors, 1);
-            assert_eq!(spawn_fail_timed.results[0].json_entry["timed_out"], true);
+            assert_eq!(spawn_fail_timed.results[0].json_entry()["timed_out"], true);
 
             // 4. `--timeout-ms=0` disables wall deadline so a slow job finishes, while explicit cancel still aborts it.
             let mut zero_cfg = test_config();
@@ -3544,7 +3533,7 @@ mod tests {
                 fission_core::CancellationToken::new(),
                 Arc::clone(&coop_render),
             );
-            assert_eq!(zero_ok.results[0].plain_output, "completed");
+            assert_eq!(zero_ok.results[0].plain_output(), "completed");
 
             let cancel_token = fission_core::CancellationToken::new();
             let canceller = cancel_token.clone();
@@ -3564,7 +3553,7 @@ mod tests {
                 cancel_token,
                 race_render,
             );
-            assert_eq!(cancelled.results[0].json_entry["job_status"], "cancelled");
+            assert_eq!(cancelled.results[0].json_entry()["job_status"], "cancelled");
 
             // 5. Direct single-function large-stack wrapper returns cleanest outcome cleanly.
             let direct = super::super::render_one_function_on_large_stack(

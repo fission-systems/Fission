@@ -6,7 +6,7 @@
 use crate::guarded_tail::{
     guarded_tail_call_target_is_known_pure_helper, suffix_expr_contains_call,
 };
-use crate::guarded_tail_pure::{count_var_reads_expr, count_var_reads_stmt};
+use crate::guarded_tail_pure::{count_var_reads_expr, stmt_reads_var};
 use crate::helpers::{
     block_label, detect_and_patch_case_fallthrough, extract_eq_const_for_case,
     extract_range_guard_for_chain, merge_equivalent_switch_cases, recovered_switch_case_values,
@@ -390,10 +390,7 @@ fn something_reads_before_writing(
             return Ok(true);
         };
         for stmt in &stmts {
-            if unwritten
-                .iter()
-                .any(|name| count_var_reads_stmt(stmt, name) > 0)
-            {
+            if unwritten.iter().any(|name| stmt_reads_var(stmt, name)) {
                 return Ok(true);
             }
             if let PreHirStmt::Assign {

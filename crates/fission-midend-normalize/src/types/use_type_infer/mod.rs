@@ -239,6 +239,19 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
                     {
                         continue;
                     }
+                    // A bare logical-shift use is what keeps C `>>` logical,
+                    // so a signed type copied in from another binding at that
+                    // width yields to it. Merging is order-dependent (signed
+                    // promotes unsigned, the shift fact demotes signed), and a
+                    // copy-derived `Exact(int)` merged after the shift fact
+                    // would undo it and print `x >>= 1` on an `int`.
+                    if let UseConstraint::Exact(NirType::Int { bits, signed: true }) = constraint
+                        && constraints_for.iter().any(|other| {
+                            matches!(other, UseConstraint::LogicalShiftUnsigned { bits: shift } if shift == bits)
+                        })
+                    {
+                        continue;
+                    }
                     if should_skip_pointer_constraint_for_scalar_local(
                         binding,
                         constraint,
