@@ -551,6 +551,51 @@ pub struct NirBuildStats {
     /// Materialization/rewrite candidates considered by the replacement planner.
     #[serde(default)]
     pub replacement_plan_candidate_count: usize,
+    /// Join webs (#2060) whose reader took the hardware-name fallback while a reaching last write was emitted under another name or not at all.
+    #[serde(default)]
+    pub join_web_inconsistent_count: usize,
+    /// Functions with at least one inconsistent join web.
+    #[serde(default)]
+    pub join_web_inconsistent_function_count: usize,
+    /// Inconsistent join webs left alone: cfg mismatch.
+    #[serde(default)]
+    pub join_web_declined_cfg_mismatch_count: usize,
+    /// Inconsistent join webs left alone: entry value.
+    #[serde(default)]
+    pub join_web_declined_entry_value_count: usize,
+    /// Inconsistent join webs left alone: partial width.
+    #[serde(default)]
+    pub join_web_declined_partial_width_count: usize,
+    /// Inconsistent join webs left alone: guarded write.
+    #[serde(default)]
+    pub join_web_declined_guarded_write_count: usize,
+    /// Inconsistent join webs left alone: loop head.
+    #[serde(default)]
+    pub join_web_declined_loop_head_count: usize,
+    /// Inconsistent join webs left alone: excluded register.
+    #[serde(default)]
+    pub join_web_declined_excluded_register_count: usize,
+    /// Inconsistent join webs left alone: edge copy.
+    #[serde(default)]
+    pub join_web_declined_edge_copy_count: usize,
+    /// Join webs (#2060) whose rebuild was kept: the web's phis and last writes are named with one fresh name in the output.
+    #[serde(default)]
+    pub join_web_repaired_count: usize,
+    /// Functions whose output is a kept join-web rebuild.
+    #[serde(default)]
+    pub join_web_repaired_function_count: usize,
+    /// Join webs whose rebuild was discarded by a validation (V1-V3, V6-V8: a web name read before a write, a write not under the web's name, a web value read under another name, an unassigned temporary read, an operand read under the wrong name) or could not be applied. The first lowering is kept.
+    #[serde(default)]
+    pub join_web_declined_validation_count: usize,
+    /// Join webs whose rebuild was discarded because a definition reading the web is re-evaluated across a later write of it (V5).
+    #[serde(default)]
+    pub join_web_declined_reevaluation_count: usize,
+    /// Join webs whose rebuild was discarded because a name outside the webs differs from the first lowering (V4).
+    #[serde(default)]
+    pub join_web_offsite_change_count: usize,
+    /// Join webs whose rebuild was not started or was cut off because the first lowering left too little NirBuild work budget; the function's budget is left as the first lowering had it.
+    #[serde(default)]
+    pub join_web_declined_budget_count: usize,
     /// Candidates whose replacement plan completed without needing a preserved representative.
     #[serde(default)]
     pub replacement_plan_completed_count: usize,

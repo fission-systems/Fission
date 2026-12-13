@@ -107,6 +107,36 @@ fn ttd_seek_reports_registers_and_memory_at_the_step() {
     assert!(plain.get("ttd_state").is_none());
 }
 
+/// A seek restores the machine to an earlier step -- exit and halt state and
+/// the guest's output included -- but the report's top-level `exit_code`,
+/// `halt_requested` and `guest_output` still describe the run that happened.
+/// The machine at the sought step is `ttd_state`, not these.
+#[test]
+fn a_ttd_seek_leaves_the_runs_exit_halt_and_output_in_the_report() {
+    let plain = report(&["sandbox", CONCOLIC, "--stdin-mock", "A", "--json"]);
+    assert_eq!(plain["exit_code"], 0, "fixture should exit 0: {plain}");
+    assert_eq!(plain["halt_requested"], true, "{plain}");
+
+    let sought = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-seek",
+        "8",
+        "--json",
+    ]);
+    assert_eq!(sought["ttd_state"]["step"], 8, "{sought}");
+    assert_eq!(sought["exit_code"], plain["exit_code"], "{sought}");
+    assert_eq!(
+        sought["halt_requested"], plain["halt_requested"],
+        "{sought}"
+    );
+    assert_eq!(sought["guest_output"], plain["guest_output"], "{sought}");
+}
+
 /// A snapshot taken right after the program read `A` carries that byte: a
 /// run restored from it with `B` on stdin takes the `A` branch (exit 0),
 /// where a run from the start with `B` exits 1. A restore that did nothing

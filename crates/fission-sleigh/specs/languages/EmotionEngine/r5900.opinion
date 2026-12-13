@@ -1,0 +1,7 @@
+<opinions>
+  <!-- PS2 EmotionEngine R5900: scoped to EF_MIPS_MACH = 0x92 so generic MIPS/MIPS-III ELFs stay on MIPS.opinion -->
+  <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+    <constraint primary="8,10" processor="MIPS-R5900" size="32" variant="PS2"
+                secondary="0b .... .... 1001 0010 .... .... .... ...."/>
+  </constraint>
+</opinions>

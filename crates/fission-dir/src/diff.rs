@@ -16,7 +16,10 @@ use std::collections::BTreeMap;
 use fission_midend_core::ir::{HirFunction, NirType};
 use fission_midend_prehir::PreHirFunction;
 
-use crate::eval::{UndefinedRead, interpret_hir, interpret_prehir, normalize};
+use crate::eval::{
+    UndefinedRead, interpret_hir, interpret_hir_discarding_return, interpret_prehir,
+    interpret_prehir_discarding_return, normalize,
+};
 use crate::report::{Divergence, UnsupportedReason, VerifyOutcome};
 
 /// Bounded, deterministic category for why a concrete evaluation sample failed.
@@ -193,6 +196,20 @@ fn classify_eval_error(err: &anyhow::Error) -> SampleErrorKind {
     }
 }
 
+/// Whether the function's return register is outside what it promises: the
+/// binary's own debug info declares it `void` (`debug_info_declares_void`)
+/// and the printed code agrees. A `void` from any other source -- the
+/// decompiler's bare-return inference, a runtime signature, a user signature
+/// -- does not count: it is the decompiler's own claim, so a bug that drops a
+/// real return value would switch off the very comparison that finds it.
+pub(crate) fn declared_void(hir: &HirFunction, debug_info_declares_void: bool) -> bool {
+    debug_info_declares_void
+        && hir
+            .surface_return_type_name
+            .as_deref()
+            .is_some_and(|name| name.trim() == "void")
+}
+
 fn normalize_return_value(value: Option<i64>, return_type: &NirType) -> Option<i64> {
     match (value, return_type) {
         (Some(v), NirType::Int { .. }) => Some(normalize(v, return_type)),
@@ -210,6 +227,19 @@ pub fn diff_prehir_hir_detailed(
     hir: &HirFunction,
     samples: &[Vec<i64>],
 ) -> ConcreteDiffReport {
+    diff_prehir_hir_declared(prehir, hir, samples, false)
+}
+
+/// [`diff_prehir_hir_detailed`] for a function whose binary's debug info may
+/// declare it `void` (`debug_info_declares_void`, from
+/// `PreHirHirPair::debug_info_declares_void`): then the return register is
+/// not compared.
+pub fn diff_prehir_hir_declared(
+    prehir: &PreHirFunction,
+    hir: &HirFunction,
+    samples: &[Vec<i64>],
+    debug_info_declares_void: bool,
+) -> ConcreteDiffReport {
     let mut divergences = Vec::new();
     let mut counts = ConcreteSampleCounts {
         requested: samples.len(),
@@ -217,10 +247,28 @@ pub fn diff_prehir_hir_detailed(
     };
 
     for args in samples {
-        let prehir_r = interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
-            .map(|v| normalize_return_value(v, &prehir.return_type));
-        let hir_r = interpret_hir(&hir.body, &hir.params, &hir.locals, args)
-            .map(|v| normalize_return_value(v, &hir.return_type));
+        // A function the binary's debug info declares `void` has no result
+        // to compare: the machine's return register is whatever the last
+        // instruction left in it, and PreHIR, built before that declaration
+        // applied, still returns it.
+        let (prehir_r, hir_r) = if declared_void(hir, debug_info_declares_void) {
+            (
+                interpret_prehir_discarding_return(
+                    &prehir.body,
+                    &prehir.params,
+                    &prehir.locals,
+                    args,
+                ),
+                interpret_hir_discarding_return(&hir.body, &hir.params, &hir.locals, args),
+            )
+        } else {
+            (
+                interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
+                    .map(|v| normalize_return_value(v, &prehir.return_type)),
+                interpret_hir(&hir.body, &hir.params, &hir.locals, args)
+                    .map(|v| normalize_return_value(v, &hir.return_type)),
+            )
+        };
 
         match (prehir_r, hir_r) {
             (Ok(prehir_result), Ok(hir_result)) => {
@@ -306,8 +354,11 @@ pub fn diff_prehir_hir_detailed(
     } else if counts.symmetric_errors > 0 {
         (
             ConcreteDiffStatus::PartialSampledAgreement,
-            VerifyOutcome::Equivalent {
-                checked: counts.agreed,
+            VerifyOutcome::Inconclusive {
+                reason: format!(
+                    "partial sampled agreement: {} of {} samples agreed; {} failed symmetrically",
+                    counts.agreed, counts.requested, counts.symmetric_errors
+                ),
             },
         )
     } else {
@@ -799,7 +850,7 @@ mod tests {
                 .get(&SampleErrorKind::DivisionOrModuloByZero),
             Some(&2)
         );
-        assert_eq!(partial.outcome, VerifyOutcome::Equivalent { checked: 3 });
+        assert_eq!(partial.outcome.category(), "inconclusive");
 
         // 3. Empty sample list -> NoComparableEvidence and Unsupported.
         let empty = diff_prehir_hir_detailed(&pre_div, &hir_div, &[]);
@@ -937,6 +988,53 @@ mod tests {
             "{:?}",
             report.outcome
         );
+    }
+
+    /// PreHIR returns `a`; HIR is declared `void` and returns nothing. This is
+    /// what a decompiler that wrongly drops a return value looks like, so the
+    /// `void` only excuses the register when the binary's debug info made it.
+    #[test]
+    fn a_void_the_decompiler_chose_does_not_excuse_a_dropped_return_value() {
+        let pre = prehir_func(vec![PreHirStmt::Return(
+            Some(prehir_var("a")),
+            Default::default(),
+        )]);
+        let hir = HirFunction {
+            params: vec![hir_param("a", 0), hir_param("b", 1)],
+            surface_return_type_name: Some("void".to_string()),
+            body: vec![HirStmt::Return(None, Default::default())],
+            ..Default::default()
+        };
+        let samples = default_samples(2);
+
+        let inferred = diff_prehir_hir_declared(&pre, &hir, &samples, false);
+        assert!(
+            matches!(inferred.outcome, VerifyOutcome::Diverged(_)),
+            "a `void` nothing in the binary declares must still be checked: {:?}",
+            inferred.outcome
+        );
+        assert_eq!(inferred.counts.agreed, 0);
+        assert_eq!(
+            diff_prehir_hir_detailed(&pre, &hir, &samples).outcome,
+            inferred.outcome
+        );
+
+        let declared = diff_prehir_hir_declared(&pre, &hir, &samples, true);
+        assert!(
+            matches!(declared.outcome, VerifyOutcome::Equivalent { .. }),
+            "debug info declares it void: {:?}",
+            declared.outcome
+        );
+
+        // Debug info that says `void` is not enough alone: the printed code
+        // has to carry the same declaration.
+        assert!(!declared_void(
+            &HirFunction {
+                surface_return_type_name: Some("int".into()),
+                ..hir.clone()
+            },
+            true
+        ));
     }
 
     #[test]

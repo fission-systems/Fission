@@ -164,10 +164,6 @@ def main() -> int:
         f"{'true' if 'fission-emulator' in selected else 'false'}"
     )
     print(
-        "run_plugin_interactive_check="
-        f"{'true' if 'fission-plugin' in selected else 'false'}"
-    )
-    print(
         "run_cli_alt_feature_checks="
         f"{'true' if 'fission-cli' in selected else 'false'}"
     )

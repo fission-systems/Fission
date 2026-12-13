@@ -663,7 +663,17 @@ define pcodeop vcvtps2pd_avx ;
 # CVTSD2SI 3-253 PAGE 823 LINE 44315
 :VCVTSD2SI Reg32, XmmReg2_m64 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x2D; (Reg32 & check_Reg32_dest) ... & XmmReg2_m64
 {
-	Reg32 = trunc(round(XmmReg2_m64[0,64]));
+  # Fission: MXCSR rounding and the integer indefinite
+	local cx0:8 = XmmReg2_m64[0,64];
+	local cf0:8 = floor(cx0);
+	local cd0:8 = cx0 f- cf0;
+	local ch0:8 = cf0 f* 0x3fe0000000000000:8;
+	local cu0:1 = (cd0 f> 0x3fe0000000000000:8) || ((cd0 f== 0x3fe0000000000000:8) && ((ch0 f- floor(ch0)) f!= 0:8));
+	local cr0:8 = cf0 f+ (zext(cu0) * 0x3ff0000000000000:8);
+	local cv0:1 = (cr0 f>= 0xc1e0000000000000:8) && (cr0 f< 0x41e0000000000000:8);
+	local ci0:4 = trunc(cr0);
+	local cm0:4 = 0 - zext(cv0);
+	Reg32 = (ci0 & cm0) | (0x80000000:4 & ~cm0);
 	build check_Reg32_dest;
 }
 
@@ -671,7 +681,17 @@ define pcodeop vcvtps2pd_avx ;
 @ifdef IA64
 :VCVTSD2SI Reg64, XmmReg2_m64 is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x2D; Reg64 ... & XmmReg2_m64
 {
-	Reg64 = round(XmmReg2_m64[0,64]);
+  # Fission: MXCSR rounding and the integer indefinite
+	local cx0:8 = XmmReg2_m64[0,64];
+	local cf0:8 = floor(cx0);
+	local cd0:8 = cx0 f- cf0;
+	local ch0:8 = cf0 f* 0x3fe0000000000000:8;
+	local cu0:1 = (cd0 f> 0x3fe0000000000000:8) || ((cd0 f== 0x3fe0000000000000:8) && ((ch0 f- floor(ch0)) f!= 0:8));
+	local cr0:8 = cf0 f+ (zext(cu0) * 0x3ff0000000000000:8);
+	local cv0:1 = (cr0 f>= 0xc3e0000000000000:8) && (cr0 f< 0x43e0000000000000:8);
+	local ci0:8 = trunc(cr0);
+	local cm0:8 = 0 - zext(cv0);
+	Reg64 = (ci0 & cm0) | (0x8000000000000000:8 & ~cm0);
 }
 @endif
 
@@ -734,16 +754,37 @@ define pcodeop vcvtps2pd_avx ;
 }
 
 # CVTSS2SI 3-263 PAGE 833 LINE 44835
-:VCVTSS2SI Reg32, XmmReg2_m32         is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x2D; Reg32 ... & XmmReg2_m32
+:VCVTSS2SI Reg32, XmmReg2_m32         is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x2D; (Reg32 & check_Reg32_dest) ... & XmmReg2_m32
 {
-	Reg32 = trunc(round(XmmReg2_m32[0,32]));
+  # Fission: MXCSR rounding and the integer indefinite
+	local cx0:4 = XmmReg2_m32[0,32];
+	local cf0:4 = floor(cx0);
+	local cd0:4 = cx0 f- cf0;
+	local ch0:4 = cf0 f* 0x3f000000:4;
+	local cu0:1 = (cd0 f> 0x3f000000:4) || ((cd0 f== 0x3f000000:4) && ((ch0 f- floor(ch0)) f!= 0:4));
+	local cr0:4 = cf0 f+ (zext(cu0) * 0x3f800000:4);
+	local cv0:1 = (cr0 f>= 0xcf000000:4) && (cr0 f< 0x4f000000:4);
+	local ci0:4 = trunc(cr0);
+	local cm0:4 = 0 - zext(cv0);
+	Reg32 = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+	build check_Reg32_dest;
 }
 
 # CVTSS2SI 3-263 PAGE 833 LINE 44837
 @ifdef IA64
 :VCVTSS2SI Reg64, XmmReg2_m32         is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x2D; Reg64 ... & XmmReg2_m32
 {
-	Reg64 = trunc(round(XmmReg2_m32[0,32]));
+  # Fission: MXCSR rounding and the integer indefinite
+	local cx0:4 = XmmReg2_m32[0,32];
+	local cf0:4 = floor(cx0);
+	local cd0:4 = cx0 f- cf0;
+	local ch0:4 = cf0 f* 0x3f000000:4;
+	local cu0:1 = (cd0 f> 0x3f000000:4) || ((cd0 f== 0x3f000000:4) && ((ch0 f- floor(ch0)) f!= 0:4));
+	local cr0:4 = cf0 f+ (zext(cu0) * 0x3f800000:4);
+	local cv0:1 = (cr0 f>= 0xdf000000:4) && (cr0 f< 0x5f000000:4);
+	local ci0:8 = trunc(cr0);
+	local cm0:8 = 0 - zext(cv0);
+	Reg64 = (ci0 & cm0) | (0x8000000000000000:8 & ~cm0);
 }
 
 @endif
@@ -751,9 +792,18 @@ define pcodeop vcvtps2pd_avx ;
 # CVTTPD2DQ 3-265 PAGE 835 LINE 44930
 :VCVTTPD2DQ XmmReg1, XmmReg2_m128     is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_WIG); byte=0xE6; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
+  # Fission: MXCSR rounding and the integer indefinite
 	local tmp:16 = XmmReg2_m128;
-	XmmReg1[0,32] = trunc(tmp[0,64]);
-	XmmReg1[32,32] = trunc(tmp[64,64]);
+	local cx0:8 = tmp[0,64];
+	local cv0:1 = (cx0 f> 0xc1e0000000200000:8) && (cx0 f< 0x41e0000000000000:8);
+	local ci0:4 = trunc(cx0);
+	local cm0:4 = 0 - zext(cv0);
+	XmmReg1[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+	local cx1:8 = tmp[64,64];
+	local cv1:1 = (cx1 f> 0xc1e0000000200000:8) && (cx1 f< 0x41e0000000000000:8);
+	local ci1:4 = trunc(cx1);
+	local cm1:4 = 0 - zext(cv1);
+	XmmReg1[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
 	XmmReg1[64,32] = 0;
 	XmmReg1[96,32] = 0;
 	ZmmReg1 = zext(XmmReg1);
@@ -762,66 +812,155 @@ define pcodeop vcvtps2pd_avx ;
 # CVTTPD2DQ 3-265 PAGE 835 LINE 44933
 :VCVTTPD2DQ XmmReg1, YmmReg2_m256     is $(VEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F) & $(VEX_WIG); byte=0xE6; (XmmReg1 & ZmmReg1) ... & YmmReg2_m256
 {
+  # Fission: MXCSR rounding and the integer indefinite
 	local tmp:32 = YmmReg2_m256;
-	XmmReg1[0,32] = trunc(tmp[0,64]);
-	XmmReg1[32,32] = trunc(tmp[64,64]);
-	XmmReg1[64,32] = trunc(tmp[128,64]);
-	XmmReg1[96,32] = trunc(tmp[192,64]);
+	local cx0:8 = tmp[0,64];
+	local cv0:1 = (cx0 f> 0xc1e0000000200000:8) && (cx0 f< 0x41e0000000000000:8);
+	local ci0:4 = trunc(cx0);
+	local cm0:4 = 0 - zext(cv0);
+	XmmReg1[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+	local cx1:8 = tmp[64,64];
+	local cv1:1 = (cx1 f> 0xc1e0000000200000:8) && (cx1 f< 0x41e0000000000000:8);
+	local ci1:4 = trunc(cx1);
+	local cm1:4 = 0 - zext(cv1);
+	XmmReg1[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
+	local cx2:8 = tmp[128,64];
+	local cv2:1 = (cx2 f> 0xc1e0000000200000:8) && (cx2 f< 0x41e0000000000000:8);
+	local ci2:4 = trunc(cx2);
+	local cm2:4 = 0 - zext(cv2);
+	XmmReg1[64,32] = (ci2 & cm2) | (0x80000000:4 & ~cm2);
+	local cx3:8 = tmp[192,64];
+	local cv3:1 = (cx3 f> 0xc1e0000000200000:8) && (cx3 f< 0x41e0000000000000:8);
+	local ci3:4 = trunc(cx3);
+	local cm3:4 = 0 - zext(cv3);
+	XmmReg1[96,32] = (ci3 & cm3) | (0x80000000:4 & ~cm3);
 	ZmmReg1 = zext(XmmReg1);
 }
 
 # CVTTPS2DQ 3-270 PAGE 840 LINE 45163
 :VCVTTPS2DQ XmmReg1, XmmReg2_m128     is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_WIG); byte=0x5B; (XmmReg1 & ZmmReg1) ... & XmmReg2_m128
 {
+  # Fission: MXCSR rounding and the integer indefinite
 	local tmp:16 = XmmReg2_m128;
-	XmmReg1[0,32] = trunc(tmp[0,32]);
-	XmmReg1[32,32] = trunc(tmp[32,32]);
-	XmmReg1[64,32] = trunc(tmp[64,32]);
-	XmmReg1[96,32] = trunc(tmp[96,32]);
+	local cx0:4 = tmp[0,32];
+	local cv0:1 = (cx0 f>= 0xcf000000:4) && (cx0 f< 0x4f000000:4);
+	local ci0:4 = trunc(cx0);
+	local cm0:4 = 0 - zext(cv0);
+	XmmReg1[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+	local cx1:4 = tmp[32,32];
+	local cv1:1 = (cx1 f>= 0xcf000000:4) && (cx1 f< 0x4f000000:4);
+	local ci1:4 = trunc(cx1);
+	local cm1:4 = 0 - zext(cv1);
+	XmmReg1[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
+	local cx2:4 = tmp[64,32];
+	local cv2:1 = (cx2 f>= 0xcf000000:4) && (cx2 f< 0x4f000000:4);
+	local ci2:4 = trunc(cx2);
+	local cm2:4 = 0 - zext(cv2);
+	XmmReg1[64,32] = (ci2 & cm2) | (0x80000000:4 & ~cm2);
+	local cx3:4 = tmp[96,32];
+	local cv3:1 = (cx3 f>= 0xcf000000:4) && (cx3 f< 0x4f000000:4);
+	local ci3:4 = trunc(cx3);
+	local cm3:4 = 0 - zext(cv3);
+	XmmReg1[96,32] = (ci3 & cm3) | (0x80000000:4 & ~cm3);
 	ZmmReg1 = zext(XmmReg1);
 }
 
 # CVTTPS2DQ 3-270 PAGE 840 LINE 45166
 :VCVTTPS2DQ YmmReg1, YmmReg2_m256     is $(VEX_NONE) & $(VEX_L256) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_WIG); byte=0x5B; (YmmReg1 & ZmmReg1) ... & YmmReg2_m256
 {
+  # Fission: MXCSR rounding and the integer indefinite
 	local tmp:32 = YmmReg2_m256;
-	YmmReg1[0,32] = trunc(tmp[0,32]);
-	YmmReg1[32,32] = trunc(tmp[32,32]);
-	YmmReg1[64,32] = trunc(tmp[64,32]);
-	YmmReg1[96,32] = trunc(tmp[96,32]);
-	YmmReg1[128,32] = trunc(tmp[128,32]);
-	YmmReg1[160,32] = trunc(tmp[160,32]);
-	YmmReg1[192,32] = trunc(tmp[192,32]);
-	YmmReg1[224,32] = trunc(tmp[224,32]);
+	local cx0:4 = tmp[0,32];
+	local cv0:1 = (cx0 f>= 0xcf000000:4) && (cx0 f< 0x4f000000:4);
+	local ci0:4 = trunc(cx0);
+	local cm0:4 = 0 - zext(cv0);
+	YmmReg1[0,32] = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+	local cx1:4 = tmp[32,32];
+	local cv1:1 = (cx1 f>= 0xcf000000:4) && (cx1 f< 0x4f000000:4);
+	local ci1:4 = trunc(cx1);
+	local cm1:4 = 0 - zext(cv1);
+	YmmReg1[32,32] = (ci1 & cm1) | (0x80000000:4 & ~cm1);
+	local cx2:4 = tmp[64,32];
+	local cv2:1 = (cx2 f>= 0xcf000000:4) && (cx2 f< 0x4f000000:4);
+	local ci2:4 = trunc(cx2);
+	local cm2:4 = 0 - zext(cv2);
+	YmmReg1[64,32] = (ci2 & cm2) | (0x80000000:4 & ~cm2);
+	local cx3:4 = tmp[96,32];
+	local cv3:1 = (cx3 f>= 0xcf000000:4) && (cx3 f< 0x4f000000:4);
+	local ci3:4 = trunc(cx3);
+	local cm3:4 = 0 - zext(cv3);
+	YmmReg1[96,32] = (ci3 & cm3) | (0x80000000:4 & ~cm3);
+	local cx4:4 = tmp[128,32];
+	local cv4:1 = (cx4 f>= 0xcf000000:4) && (cx4 f< 0x4f000000:4);
+	local ci4:4 = trunc(cx4);
+	local cm4:4 = 0 - zext(cv4);
+	YmmReg1[128,32] = (ci4 & cm4) | (0x80000000:4 & ~cm4);
+	local cx5:4 = tmp[160,32];
+	local cv5:1 = (cx5 f>= 0xcf000000:4) && (cx5 f< 0x4f000000:4);
+	local ci5:4 = trunc(cx5);
+	local cm5:4 = 0 - zext(cv5);
+	YmmReg1[160,32] = (ci5 & cm5) | (0x80000000:4 & ~cm5);
+	local cx6:4 = tmp[192,32];
+	local cv6:1 = (cx6 f>= 0xcf000000:4) && (cx6 f< 0x4f000000:4);
+	local ci6:4 = trunc(cx6);
+	local cm6:4 = 0 - zext(cv6);
+	YmmReg1[192,32] = (ci6 & cm6) | (0x80000000:4 & ~cm6);
+	local cx7:4 = tmp[224,32];
+	local cv7:1 = (cx7 f>= 0xcf000000:4) && (cx7 f< 0x4f000000:4);
+	local ci7:4 = trunc(cx7);
+	local cm7:4 = 0 - zext(cv7);
+	YmmReg1[224,32] = (ci7 & cm7) | (0x80000000:4 & ~cm7);
 	ZmmReg1 = zext(YmmReg1);
 }
 
 # CVTTSD2SI 3-274 PAGE 844 LINE 45379
-:VCVTTSD2SI Reg32, XmmReg2_m64        is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x2C; Reg32 ... & XmmReg2_m64
+:VCVTTSD2SI Reg32, XmmReg2_m64        is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W0); byte=0x2C; (Reg32 & check_Reg32_dest) ... & XmmReg2_m64
 {
-	Reg32 = trunc(XmmReg2_m64[0,64]);
+  # Fission: MXCSR rounding and the integer indefinite
+	local cx0:8 = XmmReg2_m64[0,64];
+	local cv0:1 = (cx0 f> 0xc1e0000000200000:8) && (cx0 f< 0x41e0000000000000:8);
+	local ci0:4 = trunc(cx0);
+	local cm0:4 = 0 - zext(cv0);
+	Reg32 = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+	build check_Reg32_dest;
 }
 
 # CVTTSD2SI 3-274 PAGE 844 LINE 45382
 @ifdef IA64
 :VCVTTSD2SI Reg64, XmmReg2_m64        is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F2) & $(VEX_0F) & $(VEX_W1); byte=0x2C; Reg64 ... & XmmReg2_m64
 {
-	Reg64 = trunc(XmmReg2_m64[0,64]);
+  # Fission: MXCSR rounding and the integer indefinite
+	local cx0:8 = XmmReg2_m64[0,64];
+	local cv0:1 = (cx0 f>= 0xc3e0000000000000:8) && (cx0 f< 0x43e0000000000000:8);
+	local ci0:8 = trunc(cx0);
+	local cm0:8 = 0 - zext(cv0);
+	Reg64 = (ci0 & cm0) | (0x8000000000000000:8 & ~cm0);
 }
 
 @endif
 
 # CVTTSS2SI 3-276 PAGE 846 LINE 45473
-:VCVTTSS2SI Reg32, XmmReg2_m32        is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x2C; Reg32 ... & XmmReg2_m32
+:VCVTTSS2SI Reg32, XmmReg2_m32        is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W0); byte=0x2C; (Reg32 & check_Reg32_dest) ... & XmmReg2_m32
 {
-	Reg32 = trunc(XmmReg2_m32[0,32]);
+  # Fission: MXCSR rounding and the integer indefinite
+	local cx0:4 = XmmReg2_m32[0,32];
+	local cv0:1 = (cx0 f>= 0xcf000000:4) && (cx0 f< 0x4f000000:4);
+	local ci0:4 = trunc(cx0);
+	local cm0:4 = 0 - zext(cv0);
+	Reg32 = (ci0 & cm0) | (0x80000000:4 & ~cm0);
+	build check_Reg32_dest;
 }
 
 # CVTTSS2SI 3-276 PAGE 846 LINE 45476
 @ifdef IA64
 :VCVTTSS2SI Reg64, XmmReg2_m32        is $(VEX_NONE) & $(VEX_L128) & $(VEX_PRE_F3) & $(VEX_0F) & $(VEX_W1); byte=0x2C; Reg64 ... & XmmReg2_m32
 {
-	Reg64 = trunc(XmmReg2_m32[0,32]);
+  # Fission: MXCSR rounding and the integer indefinite
+	local cx0:4 = XmmReg2_m32[0,32];
+	local cv0:1 = (cx0 f>= 0xdf000000:4) && (cx0 f< 0x5f000000:4);
+	local ci0:8 = trunc(cx0);
+	local cm0:8 = 0 - zext(cv0);
+	Reg64 = (ci0 & cm0) | (0x8000000000000000:8 & ~cm0);
 }
 @endif
 

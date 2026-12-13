@@ -23,6 +23,7 @@ type Stored = (
     u64,
     Option<crate::compiler::CompiledTemplateSource>,
     Vec<(u64, u32, u32, u32)>,
+    u32,
 );
 
 /// Opaque successful raw results tied to their complete input window and frontend.
@@ -100,6 +101,7 @@ impl RawDecodeSeed {
                 template_source,
                 pending_context_commits,
                 userops,
+                delay_slot_bytes,
             },
         ) = raw;
         let Some(compiled) = &self.frontend.compiled else {
@@ -114,6 +116,7 @@ impl RawDecodeSeed {
             len,
             template_source,
             pending_context_commits,
+            delay_slot_bytes,
         )) {
             self.records
                 .insert(key(address, context), bytes.into_boxed_slice());
@@ -125,7 +128,7 @@ impl RawDecodeSeed {
         context: Option<PackedContextOverride>,
     ) -> Option<Raw> {
         let bytes = self.records.remove(&key(address, context))?;
-        let (instruction, ops, len, template_source, pending_context_commits): Stored = codec()
+        let (instruction, ops, len, template_source, pending_context_commits, delay_slot_bytes): Stored = codec()
             .deserialize(&bytes)
             .expect("internally captured raw decode must round-trip");
         Some((
@@ -143,6 +146,7 @@ impl RawDecodeSeed {
                         .expect("captured compiled frontend")
                         .userops,
                 ),
+                delay_slot_bytes,
             },
         ))
     }

@@ -552,3 +552,36 @@ fn oversized_length_returns_enomem_and_never_wraps_address_space() {
     );
     assert_eq!(emu.state.page_map.mappings(), before.as_slice());
 }
+
+/// The guest's `openat` of a host file it was never given: readable under
+/// `HostFiles::Allow` (the CLI default), a plain `-ENOENT` under `Deny` (what
+/// the MCP server always sets), while a file the user seeded stays readable.
+#[test]
+fn deny_host_files_hides_an_existing_host_file_from_guest_openat() {
+    use fission_emulator::os::vfs::HostFiles;
+
+    let dir = std::env::temp_dir().join(format!("fission_openat_policy_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let host = dir.join("host_secret.txt");
+    std::fs::write(&host, b"HOST-SECRET").expect("write host file");
+    let host_name = host.to_str().expect("utf-8 temp path").to_string();
+    assert!(host.is_absolute());
+
+    let (env, mut emu) = build_x64_linux_emu();
+    let fd = call_sys_openat(&env, &mut emu, &host_name, 0);
+    assert!(fd >= 3, "Allow opens an existing host file: {fd}");
+    assert_eq!(emu.vfs.read(fd as u64, 64).unwrap(), b"HOST-SECRET");
+
+    let (env, mut emu) = build_x64_linux_emu();
+    emu.vfs.host_files = HostFiles::Deny;
+    assert_eq!(
+        call_sys_openat(&env, &mut emu, &host_name, 0),
+        -2,
+        "Deny reports ENOENT for an unseeded host file"
+    );
+    emu.vfs.seed_path("given.bin", b"GIVEN".to_vec());
+    let fd = call_sys_openat(&env, &mut emu, "given.bin", 0);
+    assert!(fd >= 3, "a seeded file is still there: {fd}");
+    assert_eq!(emu.vfs.read(fd as u64, 64).unwrap(), b"GIVEN");
+    std::fs::remove_dir_all(&dir).ok();
+}

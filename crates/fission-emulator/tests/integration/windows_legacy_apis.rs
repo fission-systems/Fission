@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::Emulator;
+use fission_emulator::os::vfs::HostFiles;
 use fission_emulator::os::windows::UnmodelledStdcall;
 use fission_emulator::os::{BareMetalEnv, WindowsEnv};
 use fission_emulator::pcode::page_map::prot;
@@ -20,7 +21,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 const SCRATCH: u64 = 0x3000_0000;
 
-fn emulator_for(fixture: &str, env: WindowsEnv) -> Emulator {
+fn emulator_for(fixture: &str) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
@@ -35,24 +36,24 @@ fn emulator_for(fixture: &str, env: WindowsEnv) -> Emulator {
         .expect("sleigh");
     let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
         .expect("arch");
-    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env))
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(WindowsEnv::new()))
         .expect("emulator")
         .with_max_inst(Some(2_000_000));
     emu.apply_windows_image(info).expect("image");
     emu.state
         .page_map
         .map_region(SCRATCH, 0x4000, prot::RW, true);
+    seed_files(&mut emu);
     emu
 }
 
-/// The files the 32-bit fixture opens.
-fn fixture_files() -> WindowsEnv {
-    WindowsEnv::new()
-        .with_file("input.bin", b"FIRSTD\0\0".to_vec())
-        .with_file(
-            "cfg.ini",
-            b"; settings\n[net]\nhost=example\nport = 8080\n".to_vec(),
-        )
+/// The files the 32-bit fixture opens, seeded as any guest file is.
+fn seed_files(emu: &mut Emulator) {
+    emu.vfs.seed_path("input.bin", b"FIRSTD\0\0".to_vec());
+    emu.vfs.seed_path(
+        "cfg.ini",
+        b"; settings\n[net]\nhost=example\nport = 8080\n".to_vec(),
+    );
 }
 
 /// What the fixture's exit code means.
@@ -74,7 +75,7 @@ fn describe(code: u32) -> String {
 /// exited with code 101 and `run()` reported success.
 #[test]
 fn a_32_bit_program_keeps_its_stack_balanced_across_the_legacy_apis() {
-    let mut emu = emulator_for("win_x86_legacy_apis.exe", fixture_files());
+    let mut emu = emulator_for("win_x86_legacy_apis.exe");
     assert!(!emu.arch.cc.arg_regs().is_empty() || emu.arch.pointer_size == 4);
 
     emu.run().expect("run");
@@ -94,7 +95,7 @@ fn a_32_bit_program_keeps_its_stack_balanced_across_the_legacy_apis() {
 /// stop the run: guessing "pops nothing" is wrong for any API with arguments.
 #[test]
 fn an_unmodelled_stdcall_api_of_unknown_arity_stops_the_run() {
-    let mut emu = emulator_for("win_x86_unknown_stdcall.exe", WindowsEnv::new());
+    let mut emu = emulator_for("win_x86_unknown_stdcall.exe");
 
     let error = emu
         .run()
@@ -118,7 +119,7 @@ fn an_unmodelled_stdcall_api_of_unknown_arity_stops_the_run() {
 // ── Direct calls (64-bit environment) ───────────────────────────────────────
 
 fn windows_emulator() -> Emulator {
-    emulator_for("win_x64_exit.exe", fixture_files())
+    emulator_for("win_x64_exit.exe")
 }
 
 /// Call one API as the dispatcher does and return the return register.
@@ -303,7 +304,7 @@ fn wsprintf_formats_what_it_documents_and_stops_on_what_it_does_not() {
 }
 
 #[test]
-fn legacy_file_calls_read_registered_files_and_nothing_else() {
+fn legacy_file_calls_use_the_guest_file_system() {
     let mut emu = windows_emulator();
     let name = plant(&mut emu, SCRATCH + 0x100, "C:\\Some\\Dir\\INPUT.bin");
     let handle = call(&mut emu, "_lopen", &[name, 0]);
@@ -349,12 +350,21 @@ fn legacy_file_calls_read_registered_files_and_nothing_else() {
         "read after close"
     );
 
-    // Missing file, and a request to write to a read-only one.
+    // A missing file, and a write-only handle that cannot be read.
     let missing = plant(&mut emu, SCRATCH + 0x300, "nope.bin");
     assert_eq!(call(&mut emu, "_lopen", &[missing, 0]), NEG1);
     assert_eq!(emu.win_last_error, 2);
-    assert_eq!(call(&mut emu, "_lopen", &[name, 1]), NEG1);
+    let write_only = call(&mut emu, "_lopen", &[name, 1]);
+    assert_ne!(write_only, NEG1);
+    assert_eq!(call(&mut emu, "_lread", &[write_only, out, 1]), NEG1);
     assert_eq!(emu.win_last_error, 5);
+
+    // A host file is out of reach when the policy denies it, as for CreateFile.
+    emu.vfs.host_files = HostFiles::Deny;
+    let manifest = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    let host = plant(&mut emu, SCRATCH + 0x500, manifest);
+    assert_eq!(call(&mut emu, "_lopen", &[host, 0]), NEG1);
+    assert_eq!(emu.win_last_error, 2);
 
     // OpenFile fills the OFSTRUCT and OF_EXIST leaves nothing open.
     let ofstruct = SCRATCH + 0x400;
@@ -465,4 +475,42 @@ fn profile_calls_read_ini_files_including_the_listing_forms() {
         0,
         "present but not a number"
     );
+}
+
+/// `CreateFileA` and `_lopen` name the same files: one seeded name is found by
+/// both, whatever directory and case the program spells.
+#[test]
+fn createfile_and_lopen_see_the_same_files() {
+    let mut emu = windows_emulator();
+    let name = plant(&mut emu, SCRATCH + 0x100, "C:\\Some\\Dir\\INPUT.bin");
+    // GENERIC_READ, OPEN_EXISTING.
+    let handle = call(&mut emu, "CreateFileA", &[name, 0x8000_0000, 0, 0, 3, 0, 0]);
+    assert_ne!(handle & 0xFFFF_FFFF, 0xFFFF_FFFF, "CreateFileA found it");
+    // A handle from one family works with the other, as on Windows.
+    let out = SCRATCH + 0x200;
+    assert_eq!(call(&mut emu, "_lread", &[handle, out, 5]), 5);
+    assert_eq!(read_c_string(&mut emu, out).get(..5), Some("FIRST"));
+    assert_eq!(call(&mut emu, "_lclose", &[handle]), 0);
+}
+
+/// A checkpoint restore puts the lock counts back with the rest of the
+/// environment.
+#[test]
+fn a_restore_puts_the_lock_counts_back() {
+    let mut emu = windows_emulator();
+    let block = call(&mut emu, "GlobalAlloc", &[0, 16]);
+    assert_eq!(call(&mut emu, "GlobalLock", &[block]), block);
+    let saved = emu.os.capture_concolic_state().expect("capture");
+    assert_eq!(call(&mut emu, "GlobalLock", &[block]), block);
+    emu.os
+        .restore_concolic_state(saved.as_deref())
+        .expect("restore");
+    assert_eq!(
+        call(&mut emu, "GlobalUnlock", &[block]),
+        0,
+        "one lock was held"
+    );
+    assert_eq!(emu.win_last_error, 0);
+    assert_eq!(call(&mut emu, "GlobalUnlock", &[block]), 0);
+    assert_eq!(emu.win_last_error, 158, "ERROR_NOT_LOCKED");
 }

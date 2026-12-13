@@ -1,0 +1,121 @@
+//! Shared contracts for backend TTD guarantees and retained-history coverage.
+
+/// How much of a TTD operation a backend guarantees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapabilitySupport {
+    /// The backend provides this operation for the described trace.
+    Available,
+    /// The backend provides only a narrower or conditional form.
+    Partial,
+    /// The backend does not provide this operation.
+    Unsupported,
+    /// The backend cannot determine or report this operation's guarantee.
+    Unknown,
+}
+
+/// Meaning of the integer positions used by the current timeline API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelinePositionKind {
+    /// Retired guest instruction count.
+    InstructionCount,
+    /// Ordinal of debugger stop or snapshot events.
+    TimelineEvent,
+    /// Position interpreted by a native record/replay backend.
+    NativeTrace,
+    /// The backend defines the position domain.
+    BackendDefined,
+    /// The position domain is not known.
+    Unknown,
+}
+
+/// Capabilities and guarantees reported by a TTD backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TtdCapabilities {
+    /// Position domain used by seek and navigation operations.
+    pub position_kind: TimelinePositionKind,
+    /// The backend can create a trace or snapshot history.
+    pub recording: CapabilitySupport,
+    /// The backend can move to a recorded position.
+    pub seek: CapabilitySupport,
+    /// The backend can step backward through execution, rather than only move
+    /// a snapshot cursor.
+    pub reverse_step: CapabilitySupport,
+    /// The backend can continue backward to a stop condition.
+    pub reverse_continue: CapabilitySupport,
+    /// The backend can restore execution state at a recorded position.
+    pub state_restore: CapabilitySupport,
+    /// The backend can deterministically reproduce execution from a trace.
+    pub deterministic_replay: CapabilitySupport,
+    /// The backend records memory write deltas or equivalent reconstructible
+    /// memory history.
+    pub memory_history: CapabilitySupport,
+    /// The backend records shadow/taint history.
+    pub shadow_history: CapabilitySupport,
+    /// The backend records nondeterministic external inputs needed for replay.
+    pub external_inputs: CapabilitySupport,
+}
+
+impl TtdCapabilities {
+    /// Conservative report for a backend that has not implemented this
+    /// contract yet.
+    pub const fn unknown() -> Self {
+        Self {
+            position_kind: TimelinePositionKind::Unknown,
+            recording: CapabilitySupport::Unknown,
+            seek: CapabilitySupport::Unknown,
+            reverse_step: CapabilitySupport::Unknown,
+            reverse_continue: CapabilitySupport::Unknown,
+            state_restore: CapabilitySupport::Unknown,
+            deterministic_replay: CapabilitySupport::Unknown,
+            memory_history: CapabilitySupport::Unknown,
+            shadow_history: CapabilitySupport::Unknown,
+            external_inputs: CapabilitySupport::Unknown,
+        }
+    }
+}
+
+/// Known retention facts about a backend's current recorded history.
+///
+/// This describes whether emitted snapshots remain available. It does not
+/// claim that the backend captured every instruction, event, or external
+/// input; see [`TtdCapabilities`] for those guarantees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TraceCompleteness {
+    /// First and last retained position, when any snapshots are available.
+    pub retained_range: Option<(u64, u64)>,
+    /// Number of currently retained snapshots, when known.
+    pub retained_snapshots: Option<u64>,
+    /// Number of snapshots evicted from the front of a bounded history.
+    /// `None` means the backend does not report this value.
+    pub evicted_snapshots: Option<u64>,
+}
+
+impl TraceCompleteness {
+    /// A report for a backend that cannot expose retention details.
+    pub const fn unknown() -> Self {
+        Self {
+            retained_range: None,
+            retained_snapshots: None,
+            evicted_snapshots: None,
+        }
+    }
+
+    /// Whether all snapshots emitted to the current in-memory history are
+    /// still retained. This says nothing about execution events that were
+    /// never captured.
+    pub const fn emitted_snapshot_history_retained(&self) -> Option<bool> {
+        match self.evicted_snapshots {
+            Some(count) => Some(count == 0),
+            None => None,
+        }
+    }
+}
+
+/// Common metadata interface implemented by concrete TTD backends.
+pub trait TtdBackend {
+    /// Report operations and evidence the backend can provide.
+    fn ttd_capabilities(&self) -> TtdCapabilities;
+
+    /// Report retention for the currently available history.
+    fn ttd_completeness(&self) -> TraceCompleteness;
+}

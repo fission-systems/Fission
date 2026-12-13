@@ -773,6 +773,23 @@ pub fn collect_assigned_names<'a>(stmts: &'a [PreHirStmt], assigned: &mut HashSe
     }
 }
 
+/// Every name read by a binding initializer (params and locals).
+///
+/// `DefUseMap` walks `func.body` only. A binding's `initializer` is the one
+/// other expression-bearing field of a function, so a pass that deletes a
+/// declaration on a body-only count must also consult this set, or the
+/// initializer that still names the variable is left reading an undeclared
+/// one (subvariable flow's `x_sub32 = (uint)x` is the shape that does it).
+pub fn names_read_by_initializers(func: &PreHirFunction) -> HashSet<String> {
+    let mut out = HashSet::default();
+    for binding in func.params.iter().chain(func.locals.iter()) {
+        if let Some(init) = &binding.initializer {
+            collect_expr_vars(init, &mut out);
+        }
+    }
+    out
+}
+
 pub fn collect_expr_vars(expr: &PreHirExpr, out: &mut HashSet<String>) {
     match expr {
         PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
@@ -1406,17 +1423,35 @@ fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option
 
 /// Fold `(dst_ty)Const(a, src_ty)`.
 ///
-/// A widening `Cast` does not say whether it extends by sign or by zero: the
-/// builder lowers `INT_SEXT` to a cast to the *signed* wider type and leaves
-/// the operand's own type alone, so an `imul r64, r/m64, imm32` immediate
-/// arrives as `(long long)Const(-0x6db6db6d, u32)`. Extending by the source's
-/// signedness turned that into `0x92492493`. The constant's stored `i64`
-/// already carries the extension the lowering meant, so it is kept and only
-/// truncated to the destination width. A float source is a conversion, not a
-/// bit copy, and is not folded.
+/// In this IR a widening `Cast`'s *destination* names the extension, the way
+/// `SLt` and `Sar` name theirs: the builder lowers `INT_SEXT` to a cast to the
+/// signed wider type and `INT_ZEXT` to one to the unsigned wider type (see
+/// `cleanup/casts.rs`). So a widening cast to a signed type sign-extends the
+/// constant from the source width (`(long long)(int)0x92492493` is
+/// `-1840700269`), and a widening cast to an unsigned type zero-extends it:
+/// mask to the source width first, even when the stored `i64` is negative.
+/// A signed wider cast of an already sign-stored unsigned immediate (such as
+/// `(long long)Const(-0x6db6db6d, u32)`) keeps its existing representation.
+/// A narrowing or
+/// same-width cast truncates. A float source is a conversion, not a bit copy,
+/// and is not folded.
 fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
     let dst_bits = int_or_bool_bits(dst_ty)?;
     match src_ty {
+        NirType::Int { bits, .. }
+            if *bits > 0
+                && *bits < dst_bits
+                && matches!(dst_ty, NirType::Int { signed: false, .. }) =>
+        {
+            Some(mask_to_bits(zero_extend_bits(a, *bits) as i64, dst_bits))
+        }
+        NirType::Int { bits, signed: true }
+            if *bits > 0
+                && *bits < dst_bits
+                && matches!(dst_ty, NirType::Int { signed: true, .. }) =>
+        {
+            Some(mask_to_bits(sign_extend_bits(a, *bits), dst_bits))
+        }
         NirType::Int { .. } | NirType::Bool | NirType::Ptr(_) | NirType::Unknown => {
             Some(mask_to_bits(a, dst_bits))
         }
@@ -1887,6 +1922,37 @@ mod tests {
                 std::env::remove_var("FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION");
             }
         }
+    }
+
+    #[test]
+    fn unsigned_widening_masks_sign_stored_constant_to_source_width() {
+        let ity = |bits, signed| NirType::Int { bits, signed };
+        for (bits, raw, expected) in [
+            (8, -1, 0xff),
+            (16, -2, 0xfffe),
+            (32, -1, 0xffff_ffff),
+            (32, -1_840_700_269, 0x9249_2493),
+        ] {
+            for signed in [false, true] {
+                let mut expr = PreHirExpr::Cast {
+                    ty: ity(64, false),
+                    expr: Box::new(PreHirExpr::Const(raw, ity(bits, signed))),
+                };
+                let before = eval_hir_expr_with_const_env(&expr, &HashMap::default()).unwrap();
+                assert_eq!(before.0, expected);
+                assert!(fold_expr_hir(&mut expr));
+                assert_eq!(expr, PreHirExpr::Const(expected, ity(64, false)));
+            }
+        }
+        // Retain the existing sign-stored signed extension semantics.
+        assert_eq!(
+            eval_cast_const(-1, &ity(32, true), &ity(64, true)),
+            Some(-1)
+        );
+        assert_eq!(
+            eval_cast_const(-1_840_700_269, &ity(32, false), &ity(64, true)),
+            Some(-1_840_700_269)
+        );
     }
 
     fn temp_binding(name: &str) -> PreHirBinding {
@@ -2506,6 +2572,63 @@ mod tests {
         assert!(
             matches!(sext_imm, PreHirExpr::Const(-1_840_700_269, _)),
             "{sext_imm:?}"
+        );
+
+        // The lowering states `INT_SEXT` of a narrow value as a cast to the
+        // operand's own signed width first: `(long long)(int)Const(0x92492493)`
+        // sign-extends. Folding it zero-extended it into 2454267027.
+        let mut sext_stated = PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+            expr: Box::new(PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+                expr: Box::new(PreHirExpr::Const(
+                    0x9249_2493,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+            }),
+        };
+        assert!(fold_expr_hir(&mut sext_stated));
+        assert!(
+            matches!(sext_stated, PreHirExpr::Const(-1_840_700_269, _)),
+            "{sext_stated:?}"
+        );
+
+        // Zero-extension negative controls: the destination is unsigned, so the
+        // source's signedness must not turn it into a sign extension.
+        let ity = |bits: u32, signed: bool| NirType::Int { bits, signed };
+        let mut zext_signed_typed = PreHirExpr::Cast {
+            ty: ity(64, false),
+            expr: Box::new(PreHirExpr::Const(0x8000_0000, ity(32, true))),
+        };
+        assert!(fold_expr_hir(&mut zext_signed_typed));
+        assert!(
+            matches!(zext_signed_typed, PreHirExpr::Const(0x8000_0000, _)),
+            "{zext_signed_typed:?}"
+        );
+        // INT_SEXT 0xffff:2 -> 4, then INT_ZEXT -> 8 is 0xFFFF_FFFF.
+        let mut sext_then_zext = PreHirExpr::Cast {
+            ty: ity(64, false),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: ity(32, true),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: ity(16, true),
+                    expr: Box::new(PreHirExpr::Const(0xffff, ity(16, false))),
+                }),
+            }),
+        };
+        assert!(fold_expr_hir(&mut sext_then_zext));
+        assert!(
+            matches!(sext_then_zext, PreHirExpr::Const(0xFFFF_FFFF, _)),
+            "{sext_then_zext:?}"
         );
 
         // Signed 32-bit MIN / -1 must not fold.

@@ -98,8 +98,11 @@ pub struct SignalFrame {
 /// Per-process signal bookkeeping.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SignalState {
-    /// Bit i set ⇒ signal (i+1) is pending.
+    /// Thread-private pending signals. Bit i set ⇒ signal (i+1).
     pub pending: u64,
+    /// Process-directed pending signals, shared across task switches.
+    #[serde(default)]
+    pub shared_pending: u64,
     /// Bit i set ⇒ signal (i+1) is blocked.
     pub blocked: u64,
     /// Actions for signals 1..=NSIG (index 0 unused). Vec length = NSIG+1.
@@ -120,6 +123,7 @@ impl Default for SignalState {
     fn default() -> Self {
         Self {
             pending: 0,
+            shared_pending: 0,
             blocked: 0,
             actions: vec![SigAction::Default; NSIG + 1],
             flags: vec![0; NSIG + 1],
@@ -149,8 +153,20 @@ impl SignalState {
         true
     }
 
+    pub fn queue_shared(&mut self, sig: i32) -> bool {
+        let Some(b) = Self::bit(sig) else {
+            return false;
+        };
+        self.shared_pending |= b;
+        true
+    }
+
+    pub fn pending_mask(&self) -> u64 {
+        self.pending | self.shared_pending
+    }
+
     pub fn is_pending(&self, sig: i32) -> bool {
-        Self::bit(sig).is_some_and(|b| self.pending & b != 0)
+        Self::bit(sig).is_some_and(|b| self.pending_mask() & b != 0)
     }
 
     #[inline]
@@ -220,21 +236,39 @@ impl SignalState {
         }
     }
 
-    /// Pick one pending unblocked signal and compute delivery (does not clear yet).
+    /// Linux dequeues thread-private signals before process-shared signals.
+    /// Within each set, synchronous signals come first, then lowest number.
     pub fn peek_deliverable(&self) -> Option<i32> {
-        let ready = self.pending & !self.blocked;
+        self.next_in_set(self.pending)
+            .or_else(|| self.next_in_set(self.shared_pending))
+    }
+
+    fn next_in_set(&self, pending: u64) -> Option<i32> {
+        let mut ready = pending & !self.blocked;
         if ready == 0 {
             return None;
         }
-        // Prefer lower signal numbers (kernel-ish).
-        for sig in 1..=NSIG as i32 {
-            let b = Self::bit(sig).unwrap();
-            if ready & b != 0 {
-                // KILL/STOP always deliverable even if "blocked" (we force unblock).
-                return Some(sig);
-            }
+        if ready & Self::synchronous_mask() != 0 {
+            ready &= Self::synchronous_mask();
         }
-        None
+        // The lowest set bit is the lowest signal number.
+        Some(ready.trailing_zeros() as i32 + 1)
+    }
+
+    /// Linux `SYNCHRONOUS_MASK` (kernel/signal.c) on x86/ARM: the signals a
+    /// faulting instruction raises.
+    fn synchronous_mask() -> u64 {
+        [
+            sig::SIGSEGV,
+            sig::SIGBUS,
+            sig::SIGILL,
+            sig::SIGTRAP,
+            sig::SIGFPE,
+            sig::SIGSYS,
+        ]
+        .into_iter()
+        .filter_map(Self::bit)
+        .fold(0, |mask, bit| mask | bit)
     }
 
     /// Deliver one pending signal. `current_pc` is rewritten by the caller on Handler.
@@ -243,7 +277,11 @@ impl SignalState {
             return DeliverResult::None;
         };
         let b = Self::bit(sig).unwrap();
-        self.pending &= !b;
+        if self.pending & b != 0 {
+            self.pending &= !b;
+        } else {
+            self.shared_pending &= !b;
+        }
 
         // SIGKILL always terminates.
         if sig == sig::SIGKILL {
@@ -359,6 +397,55 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(s.sigreturn(), Some(0x2000));
+    }
+
+    /// Linux `next_signal`: synchronous signals first, then the lowest
+    /// number.
+    #[test]
+    fn a_synchronous_signal_is_picked_before_a_lower_numbered_one() {
+        let mut s = SignalState::default();
+        s.queue(sig::SIGUSR1); // 10
+        s.queue(sig::SIGSEGV); // 11, synchronous
+        s.queue(sig::SIGHUP); // 1
+        assert_eq!(s.peek_deliverable(), Some(sig::SIGSEGV));
+        // Several synchronous signals: the lowest of them (SIGILL 4 < SIGSEGV 11).
+        s.queue(sig::SIGILL);
+        assert_eq!(s.peek_deliverable(), Some(sig::SIGILL));
+        // A blocked synchronous signal does not shadow the others.
+        s.set_blocked_mask(
+            SignalState::bit(sig::SIGSEGV).unwrap() | SignalState::bit(sig::SIGILL).unwrap(),
+        );
+        assert_eq!(s.peek_deliverable(), Some(sig::SIGHUP));
+        s.pending = 0;
+        assert_eq!(s.peek_deliverable(), None);
+    }
+
+    #[test]
+    fn private_pending_precedes_shared_and_same_signal_is_dequeued_twice() {
+        let mut s = SignalState::default();
+        for signo in [sig::SIGUSR1, sig::SIGTERM, sig::SIGSEGV] {
+            s.set_action(signo, SigAction::Ignore, 0);
+        }
+        s.queue_shared(sig::SIGUSR1);
+        s.queue_shared(sig::SIGSEGV);
+        s.queue(sig::SIGTERM);
+        s.queue_shared(sig::SIGTERM);
+        for signo in [sig::SIGTERM, sig::SIGSEGV, sig::SIGUSR1, sig::SIGTERM] {
+            assert_eq!(s.peek_deliverable(), Some(signo));
+            assert_eq!(s.take_delivery(0), DeliverResult::Ignored { signo });
+        }
+        assert_eq!(s.pending_mask(), 0);
+        s.queue(sig::SIGTERM);
+        s.queue_shared(sig::SIGUSR1);
+        s.set_blocked_mask(SignalState::bit(sig::SIGTERM).unwrap());
+        assert_eq!(
+            s.take_delivery(0),
+            DeliverResult::Ignored {
+                signo: sig::SIGUSR1
+            }
+        );
+        assert_eq!(s.peek_deliverable(), None);
+        assert!(s.is_pending(sig::SIGTERM));
     }
 
     #[test]

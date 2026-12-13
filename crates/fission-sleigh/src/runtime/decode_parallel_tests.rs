@@ -391,3 +391,54 @@ fn chunked_resyncing_sweep_equals_sequential_on_arbitrary_bytes() {
         }
     }
 }
+
+/// 65816 `SEP #$30` sets `ctx_MF`/`ctx_XF`, which the `.sla` marks `flow`:
+/// every later instruction on the linear stream decodes with 8-bit
+/// immediates. The flowing context is state the stream carries across a
+/// seam, like a queued commit, so a chunked sweep must hand it to the next
+/// piece rather than restart that piece with the default context.
+#[test]
+fn chunked_decode_carries_flowing_context_across_a_seam() {
+    let entry = crate::compiler::discover_all_entry_specs()
+        .expect("discover entry specs")
+        .into_iter()
+        .find(|e| e.language_ids.iter().any(|id| id == "65816:LE:16:default"))
+        .expect("65816 entry spec");
+    let compiled =
+        crate::compiler::compile_frontend_for_entry_spec(&entry.path).expect("compile 65816");
+    let frontend = RuntimeSleighFrontend {
+        language: "65816:LE:16:default".to_string(),
+        entry,
+        status: RuntimeFrontendStatus::ExecutableCandidate,
+        engine: Some(ExecutionEngineKey::CompiledTable),
+        compiled: Some(std::sync::Arc::new(compiled)),
+    };
+    let lda8 = [0xa9, 0x20]; // LDA #$20 with an 8-bit accumulator
+                             // Control: without SEP the same bytes are 3-byte LDAs, so a piece that
+                             // lost the flowing context decodes differently.
+    let plain = frontend
+        .decode_window(&[0xa9, 0x20, 0xa9, 0x20], 0x1000, 1)
+        .unwrap();
+    assert_eq!(plain[0].length, 3, "default ctx_MF is a 16-bit immediate");
+
+    for nops in [0usize, 700] {
+        // `nops` NOPs (no commits) put SEP in a later piece; 0 puts it in
+        // the first. Either way the LDAs run on past several seams.
+        let mut bytes = vec![0xea; nops];
+        bytes.extend_from_slice(&[0xe2, 0x30]);
+        for _ in 0..1500 {
+            bytes.extend_from_slice(&lda8);
+        }
+        let sequential = frontend.decode_window(&bytes, 0x1000, usize::MAX).unwrap();
+        assert!(
+            sequential[nops + 1..].iter().all(|i| i.length == 2),
+            "sequential: every LDA after SEP #$30 is 2 bytes"
+        );
+        for chunk_len in [257, 1000] {
+            for threads in [2, 4] {
+                assert_same(&frontend, &bytes, 0x1000, chunk_len, threads);
+                assert_same_resyncing(&frontend, &bytes, 0x1000, chunk_len, threads);
+            }
+        }
+    }
+}

@@ -3,7 +3,7 @@
 //! Always parsed, so `--help`, `schema` and the docs describe one surface;
 //! a build without the `fuzz` feature answers with an error saying so.
 
-use super::{parse_call_argument, parse_hex_address};
+use super::{HostFilesArg, parse_call_argument, parse_hex_address};
 use clap::{Args, ValueEnum};
 use std::path::PathBuf;
 
@@ -22,7 +22,7 @@ pub enum FuzzFeedbackArg {
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 #[command(group(clap::ArgGroup::new("function").args(["addr", "name"])))]
 #[command(
-    long_about = "Fuzz a function or a whole program inside Fission's emulator, guided by block-edge coverage.\n\nWith --addr or --name one function is called per execution: the input is placed in guest memory with an unmapped page right after its last byte, and the function's integer arguments come from --arg (`ptr` the input's address, `len` its length, or a number; default `--arg ptr --arg len`). Without them the whole program runs from its entry point and reads the input from stdin, or from the guest file --file names.\n\nEach execution restores one checkpoint of the loaded (or --snapshot-at) state, so executions do not see each other. Inputs that reach new edges join the corpus; the operands of the comparisons an admitted input made are tried in its bytes (cmp-log). A crash is a guest fault -- an access to unmapped or protected memory, an abort, a fatal signal or an undecodable instruction -- and is minimized and replayed. A timeout is an instruction budget (--max-inst), never wall-clock time; with one --seed every result is the same on every run.\n\nThis runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute. Builds include it only with the `fuzz` cargo feature.",
+    long_about = "Fuzz a function or a whole program inside Fission's emulator, guided by block-edge coverage.\n\nWith --addr or --name one function is called per execution: the input is placed in guest memory with an unmapped page right after its last byte, and the function's integer arguments come from --arg (`ptr` the input's address, `len` its length, or a number; default `--arg ptr --arg len`). Without them the whole program runs from its entry point and reads the input from stdin, or from the guest file --file names.\n\nEach execution restores one checkpoint of the loaded (or --snapshot-at) state, so executions do not see each other. Inputs that reach new edges join the corpus; the operands of the comparisons an admitted input made are tried in its bytes (cmp-log). A crash is a guest fault -- an access to unmapped or protected memory, an abort, a fatal signal or an undecodable instruction -- and is minimized and replayed. A timeout is an instruction budget (--max-inst), never wall-clock time; with one --seed every result is the same on every run.\n\nThe emulated program may open any existing host file unless `--host-files deny` is given (then only the binary and the `--file` input exist for it). This runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute. Builds include it only with the `fuzz` cargo feature.",
     after_help = "Examples:\n  fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json\n  fission_cli fuzz app.elf --addr 0x401000 --arg ptr --arg len --seed 7 --stop-on-crash --json\n  fission_cli fuzz app.elf --stdin --execs 20000 --json\n  fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json"
 )]
 pub struct FuzzArgs {
@@ -111,6 +111,12 @@ pub struct FuzzArgs {
     /// Executions each crash's minimization may spend
     #[arg(long, default_value_t = 4096)]
     pub minimize_execs: u64,
+
+    /// Host filesystem the emulated program may open: `allow` (default: any
+    /// existing host path, as dynamic-loader library search needs) or `deny`
+    /// (only the binary and files this command was explicitly given)
+    #[arg(long, value_enum, default_value_t = HostFilesArg::Allow)]
+    pub host_files: HostFilesArg,
 
     /// Print the report as JSON
     #[arg(long)]

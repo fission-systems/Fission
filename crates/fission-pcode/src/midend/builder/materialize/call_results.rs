@@ -533,6 +533,7 @@ impl<'a> PreviewBuilder<'a> {
             type_from_size(observed_size, false)
         };
         self.call_result_types.insert(site, result_ty.clone());
+        self.call_result_carriers.insert(site, ret_reg.clone());
         // Prefer the ABI return surface (rax / r3 / …) so epilogue recovery and
         // CallInd result share one name. Temps (`xVarN`) break `return` join and
         // force undeclared-symbol noise when the call is a function pointer.

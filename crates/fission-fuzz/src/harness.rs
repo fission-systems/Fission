@@ -194,6 +194,8 @@ pub struct HarnessOptions {
     /// Keep the comparison observer registered on every run, instead of
     /// only for [`Harness::exec_cmplog`]. Off except to measure its cost.
     pub cmplog: bool,
+    /// Host-filesystem policy for the guest.
+    pub host_files: fission_emulator::os::vfs::HostFiles,
 }
 
 impl Default for HarnessOptions {
@@ -205,6 +207,7 @@ impl Default for HarnessOptions {
             map_size_log2: 16,
             edge_coverage: true,
             cmplog: false,
+            host_files: fission_emulator::os::vfs::HostFiles::Allow,
         }
     }
 }
@@ -326,6 +329,7 @@ impl Harness {
         let os = image.os();
         let mut emu = Emulator::new(state, binary, sleigh, arch, os)?.with_host_stdin(false);
         emu.set_host_stdout_echo(false);
+        emu.vfs.host_files = opts.host_files;
         image.apply(&mut emu)?;
         // Registered before the run to the snapshot point, so the blocks
         // decoded on the way are decoded with the hooks the search needs.
@@ -457,7 +461,10 @@ impl Harness {
                 match source {
                     ProgramInput::Stdin => self.emu.seed_stdin(input),
                     ProgramInput::File(path) => {
-                        self.emu.vfs.path_seeds.insert(path, input.to_vec());
+                        self.emu
+                            .vfs
+                            .path_seeds
+                            .insert(path, std::sync::Arc::new(input.to_vec()));
                     }
                 }
                 self.emu.resume()

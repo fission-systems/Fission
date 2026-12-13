@@ -1264,7 +1264,12 @@
 	fp_vxsnan = fp_vxsnan | nan(fB);
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 #	fp_xx = fp_xx | fp_fi;
-	fD = trunc(fB);
+	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
+	local fi_l:1 = fB f< 0xc3e0000000000000:8;
+	local fi_g:1 = fB f>= 0x43e0000000000000:8;
+	local fi_n:1 = nan(fB);
+	local fi_i:1 = !(fi_n || fi_l || fi_g);
+	fD = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
 }
 #fctid. fr0,fr0	0xfc 00 06 5d
 :fctid. fD,fB	is $(NOTVLE) & OP=63 & fD & BITS_16_20=0 & fB & XOP_1_10=814 & Rc=1
@@ -1276,7 +1281,12 @@
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 	setSummaryFPSCR();
 	cr1flags();
-	fD = trunc(fB);
+	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
+	local fi_l:1 = fB f< 0xc3e0000000000000:8;
+	local fi_g:1 = fB f>= 0x43e0000000000000:8;
+	local fi_n:1 = nan(fB);
+	local fi_i:1 = !(fi_n || fi_l || fi_g);
+	fD = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
 }
 #fctidz fr0,fr0	0xfc 00 06 5e
 :fctidz fD,fB	is $(NOTVLE) & OP=63 & fD & BITS_16_20=0 & fB & XOP_1_10=815 & Rc=0
@@ -1286,7 +1296,12 @@
 	fp_vxsnan = fp_vxsnan | nan(fB);
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 	fp_xx = fp_xx | fp_fi;
-	fD = trunc(fB);
+	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
+	local fi_l:1 = fB f< 0xc3e0000000000000:8;
+	local fi_g:1 = fB f>= 0x43e0000000000000:8;
+	local fi_n:1 = nan(fB);
+	local fi_i:1 = !(fi_n || fi_l || fi_g);
+	fD = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
 }
 #fctidz. fr0,fr0	0xfc 00 06 5f
 :fctidz. fD,fB	is $(NOTVLE) & OP=63 & fD & BITS_16_20=0 & fB & XOP_1_10=815 & Rc=1
@@ -1298,7 +1313,12 @@
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 	setSummaryFPSCR();
 	cr1flags();
-	fD = trunc(fB);
+	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
+	local fi_l:1 = fB f< 0xc3e0000000000000:8;
+	local fi_g:1 = fB f>= 0x43e0000000000000:8;
+	local fi_n:1 = nan(fB);
+	local fi_i:1 = !(fi_n || fi_l || fi_g);
+	fD = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffffffffffff:8) | (zext(fi_l || fi_n) * 0x8000000000000000:8);
 }
 
 #fctiw fr0,fr0	0xfc 00 00 1c
@@ -1309,8 +1329,12 @@
 	fp_vxsnan = fp_vxsnan | nan(fB);
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 	fp_xx = fp_xx | fp_fi;
-	local intres:4;
-	intres = trunc(fB);
+	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
+	local fi_l:1 = fB f< 0xc1e0000000000000:8;
+	local fi_g:1 = fB f>= 0x41e0000000000000:8;
+	local fi_n:1 = nan(fB);
+	local fi_i:1 = !(fi_n || fi_l || fi_g);
+	local intres:4 = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
 	fD = sext(intres);
 }
 #fctiw. fr0,fr0	0xfc 00 00 1d
@@ -1323,8 +1347,12 @@
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 	setSummaryFPSCR();
 	cr1flags();
-	local intres:4;
-	intres = trunc(fB);
+	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
+	local fi_l:1 = fB f< 0xc1e0000000000000:8;
+	local fi_g:1 = fB f>= 0x41e0000000000000:8;
+	local fi_n:1 = nan(fB);
+	local fi_i:1 = !(fi_n || fi_l || fi_g);
+	local intres:4 = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
 	fD = sext(intres);
 }
 #fctiwz fr0,fr0	0xfc 00 00 1e
@@ -1335,8 +1363,12 @@
 	fp_vxsnan = fp_vxsnan | nan(fB);
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 	fp_xx = fp_xx | fp_fi;
-	local intres:4;
-	intres = trunc(fB);
+	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
+	local fi_l:1 = fB f< 0xc1e0000000000000:8;
+	local fi_g:1 = fB f>= 0x41e0000000000000:8;
+	local fi_n:1 = nan(fB);
+	local fi_i:1 = !(fi_n || fi_l || fi_g);
+	local intres:4 = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
 	fD = sext(intres);
 }
 #fctiwz. fr0,fr0	0xfc 00 00 1f
@@ -1349,8 +1381,12 @@
 #	fp_vxcvi = fp_vxcvi | invalidFloatToInt(fB);
 	setSummaryFPSCR();
 	cr1flags();
-	local intres:4;
-	intres = trunc(fB);
+	# Fission: FPToFixed (Power ISA: saturate; a NaN is the most negative value)
+	local fi_l:1 = fB f< 0xc1e0000000000000:8;
+	local fi_g:1 = fB f>= 0x41e0000000000000:8;
+	local fi_n:1 = nan(fB);
+	local fi_i:1 = !(fi_n || fi_l || fi_g);
+	local intres:4 = (trunc(fB) * zext(fi_i)) | (zext(fi_g) * 0x7fffffff:4) | (zext(fi_l || fi_n) * 0x80000000:4);
 	fD = sext(intres);
 }
 

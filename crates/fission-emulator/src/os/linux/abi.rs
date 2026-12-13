@@ -114,11 +114,13 @@ impl StatLayout {
 
 impl TargetStat {
     /// The bytes to write into guest memory for a guest that expects
-    /// `layout`: exactly `layout.size()` of them, little-endian.
-    pub fn to_bytes(&self, layout: StatLayout) -> Vec<u8> {
+    /// `layout`: exactly `layout.size()` of them, each field in the guest's
+    /// byte order.
+    pub fn to_bytes(&self, layout: StatLayout, big_endian: bool) -> Vec<u8> {
         let mut buf = vec![0u8; layout.size()];
         let mut put = |offset: usize, width: usize, value: u64| {
-            buf[offset..offset + width].copy_from_slice(&value.to_le_bytes()[..width]);
+            let bytes = crate::pcode::state::encode_u64(value, width, big_endian);
+            buf[offset..offset + width].copy_from_slice(&bytes[..width]);
         };
         let size = self.st_size as u64;
         let blksize = self.st_blksize as u64;
@@ -302,7 +304,7 @@ mod tests {
         ];
         let stat = sample();
         for (layout, size, mode, nlink, st_size, blocks, mtime) in table {
-            let bytes = stat.to_bytes(layout);
+            let bytes = stat.to_bytes(layout, false);
             assert_eq!(bytes.len(), size, "{layout:?}");
             assert_eq!(layout.size(), size, "{layout:?}");
             assert_eq!(field(&bytes, mode.0, mode.1), 0x81B4, "{layout:?} st_mode");
@@ -325,10 +327,23 @@ mod tests {
             );
         }
         // The large-file layouts carry the whole inode number at their end.
-        let i386 = stat.to_bytes(StatLayout::I386Stat64);
+        let i386 = stat.to_bytes(StatLayout::I386Stat64, false);
         assert_eq!(field(&i386, 88, 8), 0x2222_3333_4444);
-        let arm = stat.to_bytes(StatLayout::ArmStat64);
+        let arm = stat.to_bytes(StatLayout::ArmStat64, false);
         assert_eq!(field(&arm, 96, 8), 0x2222_3333_4444);
+    }
+
+    /// A big-endian guest reads every field most significant byte first;
+    /// the bytes were little-endian whatever the guest.
+    #[test]
+    fn a_big_endian_guest_gets_big_endian_fields() {
+        let stat = sample();
+        let le = stat.to_bytes(StatLayout::Glibc32, false);
+        let be = stat.to_bytes(StatLayout::Glibc32, true);
+        assert_eq!(&be[16..20], &0x81B4u32.to_be_bytes(), "st_mode");
+        assert_eq!(&be[44..48], &7u32.to_be_bytes(), "st_size (low word)");
+        assert_eq!(&le[16..20], &0x81B4u32.to_le_bytes(), "st_mode");
+        assert_eq!(le.len(), be.len());
     }
 
     /// Which layout a call gets: by architecture, and on 32-bit ones by

@@ -4,6 +4,18 @@ use crate::pcode::state::MachineState;
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
 
+/// Whether `format` is a flat image: sections at given addresses, no header
+/// naming an operating system, the language chosen by the caller at load time
+/// (`--language`). Such an image is mapped as it is and runs under
+/// [`BareMetalEnv`]; nothing about it is architecture-specific, so the
+/// processor comes from the language id, the cspec and `ArchInfo` alone.
+pub fn is_flat_image_format(format: &str) -> bool {
+    matches!(
+        format,
+        "Raw Binary" | "Intel HEX" | "Motorola S-record" | "UF2"
+    )
+}
+
 /// Bare-metal / firmware execution environment.
 ///
 /// No OS is assumed. Import patching uses MMIO magic addresses.
@@ -51,7 +63,11 @@ impl OsEnvironment for BareMetalEnv {
 
     fn dispatch_hle(&self, emu: &mut Emulator, func_name: &str) -> Result<HleResult> {
         tracing::info!("MMIO access: {}", func_name);
-        // By default, return 0 for all MMIO reads.
+        // By default, return 0 for all MMIO reads. That is a value this
+        // environment made up, not one a device answered (and a supervisor
+        // call lands here too, with no kernel behind it), so the run says so:
+        // a report that counts the unanswered cannot call it evidence.
+        emu.metrics.note_hle_miss(func_name);
         emu.write_return_val(0)?;
         Ok(HleResult::Continue)
     }

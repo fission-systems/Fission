@@ -359,3 +359,99 @@ fn canonicalize_orphaned_stack_slot_name_preserves_ambiguous_claimants() {
         vec!["local_8_1", "local_8_2"]
     );
 }
+
+fn initializer_test_binding(
+    name: &str,
+    bits: u32,
+    initializer: Option<PreHirExpr>,
+) -> PreHirBinding {
+    PreHirBinding {
+        name: name.to_string(),
+        ty: NirType::Int {
+            bits,
+            signed: false,
+        },
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer,
+    }
+}
+
+fn cast_of(name: &str, bits: u32) -> PreHirExpr {
+    PreHirExpr::Cast {
+        ty: NirType::Int {
+            bits,
+            signed: false,
+        },
+        expr: Box::new(PreHirExpr::Var(name.to_string())),
+    }
+}
+
+fn returning(name: &str, locals: Vec<PreHirBinding>) -> PreHirFunction {
+    PreHirFunction {
+        name: "f".to_string(),
+        locals,
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var(name.to_string())),
+            Default::default(),
+        )],
+        ..PreHirFunction::default()
+    }
+}
+
+fn local_names(func: &PreHirFunction) -> Vec<&str> {
+    func.locals.iter().map(|b| b.name.as_str()).collect()
+}
+
+/// A binding whose only reader is another binding's initializer is live: the
+/// subvariable-flow narrowing declares `x_sub32 = (uint)x` and rewrites every
+/// body read of `x` onto `x_sub32`, leaving `x` read only by that initializer.
+#[test]
+fn prune_unused_temp_bindings_keeps_a_binding_read_by_an_initializer() {
+    let mut func = returning(
+        "xVar1_sub32",
+        vec![
+            initializer_test_binding("xVar1", 64, None),
+            initializer_test_binding("xVar1_sub32", 32, Some(cast_of("xVar1", 32))),
+        ],
+    );
+
+    prune_unused_temp_bindings(&mut func);
+
+    assert_eq!(local_names(&func), vec!["xVar1", "xVar1_sub32"]);
+}
+
+/// A chain: `xVar2` is read only by `xVar1`'s initializer, and `xVar1` is
+/// itself read by nothing, so it goes, and `xVar2` goes with it. A single pass
+/// that counted initializer reads from every binding would keep `xVar2`.
+#[test]
+fn prune_unused_temp_bindings_drops_a_chain_read_only_by_pruned_initializers() {
+    let mut func = returning(
+        "xVar9",
+        vec![
+            initializer_test_binding("xVar2", 64, None),
+            initializer_test_binding("xVar1", 32, Some(cast_of("xVar2", 32))),
+            initializer_test_binding("xVar9", 32, None),
+        ],
+    );
+
+    assert!(prune_unused_temp_bindings(&mut func));
+
+    assert_eq!(local_names(&func), vec!["xVar9"]);
+}
+
+/// The dead-local sweep has the same body-only count and the same blind spot.
+#[test]
+fn prune_unused_dead_local_bindings_keeps_a_binding_read_by_an_initializer() {
+    let mut func = returning(
+        "xVar1_sub32",
+        vec![
+            initializer_test_binding("local_20", 64, None),
+            initializer_test_binding("xVar1_sub32", 32, Some(cast_of("local_20", 32))),
+        ],
+    );
+
+    prune_unused_dead_local_bindings(&mut func);
+
+    assert_eq!(local_names(&func), vec!["local_20", "xVar1_sub32"]);
+}

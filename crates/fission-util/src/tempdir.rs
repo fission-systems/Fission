@@ -25,6 +25,17 @@ impl TempDir {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Stop deleting the directory and return its path. The directory is the
+    /// caller's from here on.
+    ///
+    /// Use this, never `std::mem::forget`, to keep a directory: forgetting
+    /// the value also leaks its path buffer, which LeakSanitizer reports as
+    /// a leak in every fuzz target that unpacks the embedded SLEIGH specs.
+    pub fn keep(mut self) -> PathBuf {
+        // `Drop` runs on the emptied value and finds nothing to remove.
+        std::mem::take(&mut self.path)
+    }
 }
 
 impl AsRef<Path> for TempDir {
@@ -35,6 +46,9 @@ impl AsRef<Path> for TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
+        if self.path.as_os_str().is_empty() {
+            return; // kept
+        }
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
@@ -161,6 +175,23 @@ fn private_dir_in(parent: &Path, name: &str) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_leaves_the_directory_in_place_and_drop_still_removes_the_rest() {
+        let parent = tempdir().unwrap();
+        let kept = tempdir_in(parent.path()).unwrap();
+        let removed = tempdir_in(parent.path()).unwrap();
+        let removed_path = removed.path().to_path_buf();
+        std::fs::write(kept.path().join("inside"), b"x").unwrap();
+
+        let kept_path = kept.keep();
+
+        assert!(kept_path.join("inside").is_file(), "a kept directory stays");
+        drop(removed);
+        assert!(!removed_path.exists(), "an unkept one is still removed");
+        drop(parent);
+        assert!(!kept_path.exists(), "the parent's drop removes its tree");
+    }
 
     #[cfg(unix)]
     #[test]

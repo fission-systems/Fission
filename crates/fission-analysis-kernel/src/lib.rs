@@ -12,6 +12,8 @@
 //! Everything here is opt-in. Ordinary decompilation reads no evidence, and
 //! nothing here changes or prunes what the decompiler recovers.
 
+#![forbid(unsafe_code)]
+
 pub mod image;
 pub mod import;
 #[cfg(feature = "emulator")]

@@ -158,6 +158,8 @@ pub fn build_ldefs_index(languages_root: &Path) -> LdefsIndex {
     index
 }
 
+/// Scan processor subdirectories under `languages_root` and index each `.ldefs` language ID
+/// to its `.slaspec` file path.
 pub fn build_language_slaspec_index(languages_root: &Path) -> LanguageSlaspecIndex {
     let mut index = HashMap::default();
     if let Ok(entries) = rfs::read_dir(languages_root) {

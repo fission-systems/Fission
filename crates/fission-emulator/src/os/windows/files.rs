@@ -56,7 +56,35 @@ const FILE_CURRENT: u32 = 1;
 const FILE_END: u32 = 2;
 
 /// Largest single `ReadFile`/`WriteFile` transfer copied at once.
-const MAX_TRANSFER: usize = 0x10_0000;
+pub(super) const MAX_TRANSFER: usize = 0x10_0000;
+
+/// The VFS name a Win32 path refers to, or `None` if it names no file.
+///
+/// The path as written comes first. Failing that, Windows compares names
+/// without regard to case and a program may spell a directory the embedder
+/// never saw, so a seeded or aliased file is also found by its last path
+/// component. The smallest matching key wins, so the answer does not depend on
+/// the map's order.
+#[must_use]
+pub fn guest_file_name(emu: &Emulator, path: &str) -> Option<String> {
+    if emu.vfs.path_known(path) {
+        return Some(path.to_string());
+    }
+    let last = |name: &str| {
+        name.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(name)
+            .to_ascii_lowercase()
+    };
+    let wanted = last(path);
+    emu.vfs
+        .path_seeds
+        .keys()
+        .chain(emu.vfs.host_aliases.keys())
+        .filter(|key| last(key) == wanted)
+        .min()
+        .cloned()
+}
 
 /// The handle that names VFS descriptor `fd`.
 #[must_use]
@@ -123,7 +151,9 @@ pub fn create_file(
         return emu.write_return_val(console_output);
     }
 
-    let exists = emu.vfs.path_known(name);
+    let known = guest_file_name(emu, name);
+    let exists = known.is_some();
+    let name = known.as_deref().unwrap_or(name);
     let (truncate, last_error) = match disposition {
         CREATE_NEW if exists => return fail(emu, ERROR_FILE_EXISTS, INVALID_HANDLE_VALUE),
         CREATE_NEW => (true, 0),
@@ -142,7 +172,7 @@ pub fn create_file(
         .open_with_access(name, Vec::new(), access_from_mask(access));
     if truncate {
         if let Some(file) = emu.vfs.files.get_mut(&fd) {
-            file.content.clear();
+            std::sync::Arc::make_mut(&mut file.content).clear();
         }
     }
     tracing::debug!("CreateFile({name}, access {access:#x}, disposition {disposition}) -> fd {fd}");
@@ -248,7 +278,12 @@ pub fn get_file_size_ex(emu: &mut Emulator, fd: u64) -> Result<()> {
 
 /// Move `fd`'s cursor `distance` bytes from `method`'s origin. `Err` holds
 /// the Win32 error.
-fn move_pointer(emu: &mut Emulator, fd: u64, distance: i64, method: u32) -> Result<u64, u32> {
+pub(super) fn move_pointer(
+    emu: &mut Emulator,
+    fd: u64,
+    distance: i64,
+    method: u32,
+) -> Result<u64, u32> {
     let file = emu.vfs.files.get(&fd).ok_or(ERROR_INVALID_HANDLE)?;
     let origin = match method {
         FILE_BEGIN => 0,

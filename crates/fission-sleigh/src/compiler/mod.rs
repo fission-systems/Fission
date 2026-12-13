@@ -383,7 +383,7 @@ pub fn build_ghidra_language_manifest() -> Result<GhidraLanguageManifest> {
                 processor_spec,
                 variant_class,
                 imported_aux_files: aux_files.clone(),
-                runtime_status: if is_executable_candidate_entry(&spec.entry_id)? {
+                runtime_status: if is_executable_candidate_entry(&spec.arch, &spec.entry_id)? {
                     "executable_candidate".to_string()
                 } else {
                     "registered_compile_only".to_string()
@@ -441,7 +441,7 @@ fn discover_all_entry_specs_from_manifest() -> Result<Option<Vec<EntrySpec>>> {
     )
     .with_context(|| format!("parse manifest {}", manifest_path.display()))?;
     // `spec_root_for_arch` would re-read and re-parse the manifest once per
-    // entry (150 times) just to canonicalise a processor name this loop already
+    // entry (394 times) just to canonicalise a processor name this loop already
     // holds; resolve each distinct processor once against the parsed manifest.
     let languages_root = sleigh_languages_root();
     let mut processor_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -544,7 +544,7 @@ fn discover_all_entry_specs_uncached() -> Result<Vec<EntrySpec>> {
 ///
 /// The runtime's frontend artifact (`runtime::frontend_artifact`) holds the
 /// same bincode data and keys itself by this constant too.
-pub const FRONTEND_CACHE_LAYOUT: u32 = 6;
+pub const FRONTEND_CACHE_LAYOUT: u32 = 9;
 
 pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFrontend> {
     let sla = discovery::require_packaged_sla_image_for_entry_spec(entry_spec)?;
@@ -1215,68 +1215,126 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Every compiled entry: the frontend built from its `.sla` image (as
+    /// Shards of [`frontend_parity_shard`]: the whole check is about 230
+    /// CPU-seconds over 381 entries, past nextest's 120 s limit for one test on
+    /// a loaded runner, so it runs as this many tests of about 30 CPU-seconds.
+    const FRONTEND_PARITY_SHARDS: usize = 8;
+
+    /// Every compiled entry, in the `shard`-th of [`FRONTEND_PARITY_SHARDS`]
+    /// interleaved slices: the frontend built from its `.sla` image (as
     /// production resolves it, compiled from source and checked against
-    /// `compiled.sha256`) equals the one built from Fission's in-memory
-    /// compile of the `.slaspec`. Both sides skip the per-user frontend cache.
-    #[test]
-    fn source_compiled_frontend_equals_sla_image_frontend_for_every_entry() {
+    /// `compiled.sha256`) is discovered under its own arch and entry name, has
+    /// an executable constructor inventory, and equals the one built from
+    /// Fission's in-memory compile of the `.slaspec`. Both sides skip the
+    /// per-user frontend cache.
+    fn frontend_parity_shard(shard: usize) {
         let entries = compiled_language_entries().expect("compiled entries");
         assert!(
             entries.len() > 100,
             "only {} compiled entries",
             entries.len()
         );
+        let discovered: BTreeMap<(String, String), EntrySpec> = discover_all_entry_specs()
+            .expect("discover entry specs")
+            .into_iter()
+            .filter_map(|spec| {
+                let stem = spec.path.file_stem()?.to_str()?.to_owned();
+                Some(((spec.arch.clone(), stem), spec))
+            })
+            .collect();
+        let entries: Vec<_> = entries
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| i % FRONTEND_PARITY_SHARDS == shard)
+            .map(|(_, entry)| entry)
+            .collect();
 
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let failures = std::sync::Mutex::new(Vec::new());
-        // Capped: nextest already runs tests in parallel on a shared machine.
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((arch, id)) = entries.get(i) else {
-                        break;
-                    };
-                    let entry = format!("{arch}/{id}");
-                    let slaspec = sleigh_languages_root()
-                        .join(arch)
-                        .join(format!("{id}.slaspec"));
-                    let outcome = (|| -> Result<Option<String>> {
-                        let sla = sla_image_for_language(arch, id)?;
-                        let from_sla = compile_frontend_uncached(&slaspec, |compiled| {
-                            apply_sla_overlay(compiled, &sla.path, &sla.image)
-                        })?;
-                        let from_source = compile_frontend_for_entry_spec_from_source(&slaspec)?;
-                        Ok((from_sla != from_source).then(|| {
-                            format!(
-                                "frontends differ ({} vs {} subtables)",
-                                from_sla.subtables.len(),
-                                from_source.subtables.len()
-                            )
-                        }))
-                    })();
-                    let failure = match outcome {
-                        Ok(None) => None,
-                        Ok(Some(diff)) => Some(format!("{entry}: {diff}")),
-                        Err(e) => Some(format!("{entry}: {e:#}")),
-                    };
-                    if let Some(failure) = failure {
-                        failures.lock().expect("failures").push(failure);
-                    }
-                });
+        // One thread: nextest already runs as many tests as the runner has
+        // cores, and a shard that spawned more starved the others.
+        let mut failures = Vec::new();
+        for (arch, id) in &entries {
+            let entry = format!("{arch}/{id}");
+            let outcome = (|| -> Result<Option<String>> {
+                let spec = discovered
+                    .get(&(arch.clone(), id.clone()))
+                    .ok_or_else(|| anyhow!("compiled but not discovered"))?;
+                let slaspec = &spec.path;
+                let sla = sla_image_for_language(arch, id)?;
+                let from_sla = compile_frontend_uncached(slaspec, |compiled| {
+                    apply_sla_overlay(compiled, &sla.path, &sla.image)
+                })?;
+                if from_sla.arch != spec.arch || from_sla.entry_spec != spec.entry_spec {
+                    return Ok(Some(format!(
+                        "compiled as {}/{}, discovered as {}/{}",
+                        from_sla.arch, from_sla.entry_spec, spec.arch, spec.entry_spec
+                    )));
+                }
+                if !from_sla
+                    .subtables
+                    .values()
+                    .any(|subtable| !subtable.constructors.is_empty())
+                {
+                    return Ok(Some("no executable constructor inventory".to_owned()));
+                }
+                let from_source = compile_frontend_for_entry_spec_from_source(slaspec)?;
+                Ok((from_sla != from_source).then(|| {
+                    format!(
+                        "frontends differ ({} vs {} subtables)",
+                        from_sla.subtables.len(),
+                        from_source.subtables.len()
+                    )
+                }))
+            })();
+            let failure = match outcome {
+                Ok(None) => None,
+                Ok(Some(diff)) => Some(format!("{entry}: {diff}")),
+                Err(e) => Some(format!("{entry}: {e:#}")),
+            };
+            if let Some(failure) = failure {
+                failures.push(failure);
             }
-        });
-        let mut failures = failures.into_inner().expect("failures");
+        }
         failures.sort();
         assert!(
             failures.is_empty(),
-            "{} of {} entries differ:\n{}",
+            "{} of {} entries in shard {shard} differ:\n{}",
             failures.len(),
             entries.len(),
             failures.join("\n")
         );
+    }
+
+    #[test]
+    fn frontend_parity_shard_0() {
+        frontend_parity_shard(0);
+    }
+    #[test]
+    fn frontend_parity_shard_1() {
+        frontend_parity_shard(1);
+    }
+    #[test]
+    fn frontend_parity_shard_2() {
+        frontend_parity_shard(2);
+    }
+    #[test]
+    fn frontend_parity_shard_3() {
+        frontend_parity_shard(3);
+    }
+    #[test]
+    fn frontend_parity_shard_4() {
+        frontend_parity_shard(4);
+    }
+    #[test]
+    fn frontend_parity_shard_5() {
+        frontend_parity_shard(5);
+    }
+    #[test]
+    fn frontend_parity_shard_6() {
+        frontend_parity_shard(6);
+    }
+    #[test]
+    fn frontend_parity_shard_7() {
+        frontend_parity_shard(7);
     }
 
     #[test]
@@ -1421,14 +1479,14 @@ mod tests {
     #[test]
     fn discovers_all_checked_in_entry_specs_in_stable_order() {
         let entries = discover_all_entry_specs().expect("discover all entry specs");
-        assert_eq!(entries.len(), 150);
+        assert_eq!(entries.len(), 394);
         assert_eq!(
             entries.first().map(|entry| entry.entry_spec.as_str()),
-            Some("6502.slaspec")
+            Some("2650.slaspec")
         );
         assert_eq!(
             entries.get(1).map(|entry| entry.entry_spec.as_str()),
-            Some("65c02.slaspec")
+            Some("4004.slaspec")
         );
         assert_eq!(
             entries
@@ -1460,8 +1518,8 @@ mod tests {
     #[test]
     fn ghidra_language_manifest_covers_all_checked_in_variants() {
         let manifest = build_ghidra_language_manifest().expect("build ghidra language manifest");
-        assert_eq!(manifest.processor_count, 39);
-        assert_eq!(manifest.variant_count, 150);
+        assert_eq!(manifest.processor_count, 177);
+        assert_eq!(manifest.variant_count, 394);
         let x86_64 = manifest
             .entries
             .iter()
@@ -1490,6 +1548,12 @@ mod tests {
             .find(|entry| entry.entry_id == "riscv.lp64d")
             .expect("riscv.lp64d manifest entry");
         assert_eq!(riscv.runtime_status, "executable_candidate");
+        let imported = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.processor == "4004" && entry.entry_id == "4004")
+            .expect("imported 4004 manifest entry");
+        assert_eq!(imported.runtime_status, "registered_compile_only");
     }
 
     #[test]
@@ -1499,7 +1563,8 @@ mod tests {
                 .expect("parse checked-in manifest");
         for entry in manifest.entries {
             assert_eq!(
-                policy::runtime_status_for_entry(&entry.entry_id).expect("runtime status"),
+                policy::runtime_status_for_entry(&entry.processor, &entry.entry_id)
+                    .expect("runtime status"),
                 entry.runtime_status,
                 "{} runtime_status must match policy allowlist",
                 entry.entry_id
@@ -1633,30 +1698,5 @@ mod tests {
         println!("Writing artifacts to: {}", entry_output_root.display());
         codegen::write_generated_artifacts(&entry_output_root, &artifacts)
             .expect("write artifacts");
-    }
-
-    #[test]
-    fn compiles_all_checked_in_entry_specs() {
-        for entry in discover_all_entry_specs().expect("discover entry specs") {
-            if discovery::packaged_sla_for_entry_spec(&entry.path)
-                .expect("resolve packaged sla")
-                .is_none()
-            {
-                continue;
-            }
-            let compiled = compile_frontend_for_entry_spec(&entry.path).unwrap_or_else(|error| {
-                panic!("compile {} failed: {error:#}", entry.path.display())
-            });
-            assert_eq!(compiled.arch, entry.arch);
-            assert_eq!(compiled.entry_spec, entry.entry_spec);
-            assert!(
-                compiled
-                    .subtables
-                    .values()
-                    .any(|subtable| !subtable.constructors.is_empty()),
-                "{} produced no executable constructor inventory",
-                entry.path.display()
-            );
-        }
     }
 }

@@ -24,6 +24,7 @@ mod contract_v1_cli;
 mod debug_capabilities_cli;
 mod debug_oneshot_cli;
 mod decomp_layout_cli;
+mod decomp_non_executable_address_cli;
 mod decomp_timeout_cli;
 mod dense_switch_cli;
 mod disasm_window_cli;
@@ -31,7 +32,9 @@ mod docs_command_drift_cli;
 mod elf_local_labels_cli;
 mod evidence_cli;
 mod firmware_record_formats_cli;
+mod fuzz_cli;
 mod host_file_and_output_safety;
+mod identify_no_fid_databases_cli;
 mod ignored_flags_cli;
 mod json_contract_cli;
 mod landing_pad_registers_cli;
@@ -40,6 +43,7 @@ mod mcp_cli;
 mod pcode_topology_cli;
 mod plugin_api_contract_cli;
 mod quotient_cli;
+mod raw_image_dynamic_cli;
 mod raw_image_languages_cli;
 mod repeat_prefix_loop_cli;
 mod resource_manifest_cli;
@@ -50,10 +54,32 @@ mod signature_path_cli;
 mod skill_cli;
 mod string_navigation_cli;
 mod switch_selector_cli;
+mod unlace_processor_smoke_cli;
 mod upx_unpack_cli;
 mod verify_assurance_cli;
 mod verify_embed_parity_cli;
 mod work_budget_cli;
+
+/// Compare diagnostic wording without depending on miette's terminal wrapping.
+fn diagnostic_words(stderr: &[u8]) -> String {
+    String::from_utf8_lossy(stderr)
+        .split_whitespace()
+        .filter(|word| *word != "│")
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn diagnostic_words_ignore_miette_line_wraps() {
+    let wrapped = "  × the trace was recorded for another\n  │ image: /var/folders/long/path";
+    assert!(!wrapped.contains("another image"));
+    assert!(diagnostic_words(wrapped.as_bytes()).contains("another image"));
+    let wrapped = "  × unsupported machine\n  │ for ELF: 0xffff";
+    assert!(diagnostic_words(wrapped.as_bytes()).contains("unsupported machine for ELF"));
+    assert!(
+        !diagnostic_words(b"unsupported machine for PE").contains("unsupported machine for ELF")
+    );
+}
 
 #[test]
 fn every_file_is_a_module() {

@@ -340,7 +340,10 @@ A crash id is `crash-<n>-<kind>-<pc>`.
 ## 10. Plugin points (later)
 
 Plugins come through `fission-plugin`, are data-shaped, and stay off the
-per-execution hot path:
+per-execution hot path. (Update 2026-12-08: the in-tree `fission-plugin` crate
+was removed after `v1.0.0`; a plugin point would now go through
+[fission-plugin-api](https://github.com/fission-systems/fission-plugin-api),
+the out-of-process extension protocol over the CLI contract.)
 
 - **Custom mutators.** A plugin returns a batch of candidate inputs for a
   given corpus entry. The engine calls it once per scheduling round, not per
@@ -631,5 +634,7 @@ with and without `--features fuzz`, same tree):
       `stdout`, `optind`). Until the emulator stopped there, these were false
       `memory_fault` crashes.
     - 1 stopped on unmodelled calls; it was a timeout before this rule.
-- **Default feature.** Whether `fuzz` becomes default is the owner's call,
-  once the size numbers are in.
+- **Default feature.** Decided: `fuzz` is a default feature of
+  `fission-cli`. The owner accepted the measured +0.60% binary size (§12).
+  `--no-default-features` still builds without it, and CI checks that
+  build.

@@ -1,76 +1,25 @@
 use super::*;
 
-/// Explicit stems (`*.slaspec` basename without extension) supported as packaged-`.sla` runtime lifts.
-///
-/// This must **not** be derived by re-reading `ghidra_language_manifest.json`'s `runtime_status`:
-/// manifest regeneration (`build_ghidra_language_manifest`) used that path historically and could
-/// permanently promote every variant if the checked-in manifest was corrupted once.
-const EXECUTABLE_CANDIDATE_ENTRY_IDS: &[&str] = &[
-    // x86
-    "x86-64",
-    "x86",
-    // AARCH64
-    "AARCH64",
-    "AARCH64BE",
-    "AARCH64_AppleSilicon",
-    // ARM (16)
-    "ARM4_be",
-    "ARM4_le",
-    "ARM4t_be",
-    "ARM4t_le",
-    "ARM5_be",
-    "ARM5_le",
-    "ARM5t_be",
-    "ARM5t_le",
-    "ARM6_be",
-    "ARM6_le",
-    "ARM7_be",
-    "ARM7_le",
-    "ARM8_be",
-    "ARM8_le",
-    "ARM8m_be",
-    "ARM8m_le",
-    // MIPS (6)
-    "mips32be",
-    "mips32le",
-    "mips32R6be",
-    "mips32R6le",
-    "mips64be",
-    "mips64le",
-    // RISCV (`andestar_v5` stays compile-only)
-    "riscv.ilp32d",
-    "riscv.lp64d",
-    // LoongArch
-    "loongarch32_f32",
-    "loongarch32_f64",
-    "loongarch64_f32",
-    "loongarch64_f64",
-    // PowerPC
-    "ppc_32_be",
-    "ppc_32_le",
-    "ppc_64_be",
-    "ppc_64_le",
-    "ppc_64_isa_be",
-    "ppc_64_isa_le",
-    "ppc_64_isa_altivec_be",
-    "ppc_64_isa_altivec_le",
-    // SPARC
-    "SparcV9_64",
-    // eBPF
-    "eBPF_be",
-    "eBPF_le",
-];
-
-pub(super) fn runtime_status_for_entry(entry_id: &str) -> Result<String> {
-    Ok(if is_executable_candidate_entry(entry_id)? {
+pub(super) fn runtime_status_for_entry(processor: &str, entry_id: &str) -> Result<String> {
+    Ok(if is_executable_candidate_entry(processor, entry_id)? {
         "executable_candidate".to_string()
     } else {
         "registered_compile_only".to_string()
     })
 }
 
-pub(super) fn is_executable_candidate_entry(_entry_id: &str) -> Result<bool> {
-    Ok(true)
+/// Whether the entry `processor`/`entry_id` is lifted at runtime
+/// ([`fission_sleigh_specs::is_executable_entry`]): not for a processor in
+/// `specs/compile-only-processors.txt`, and for an imported processor only
+/// for the entries `specs/executable-imported-entries.txt` lists. These are
+/// explicit lists on purpose; they must not be derived from
+/// `ghidra_language_manifest.json`'s `runtime_status`, which regeneration
+/// writes from this function, or one corrupted manifest would promote every
+/// variant permanently.
+pub(super) fn is_executable_candidate_entry(processor: &str, entry_id: &str) -> Result<bool> {
+    Ok(fission_sleigh_specs::is_executable_entry(
+        processor, entry_id,
+    ))
 }
 
 pub(super) fn language_aliases_for(processor: &str) -> Vec<String> {

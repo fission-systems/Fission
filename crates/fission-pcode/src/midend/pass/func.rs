@@ -215,6 +215,53 @@ mod tests {
         );
     }
 
+    /// Four return blocks: two at 0x1000 and two at an address that differs only above bit 47.
+    fn duplicate_start_function() -> PcodeFunction {
+        let starts = [
+            0x0000_0000_0000_1000u64,
+            0x0000_0000_0000_1000,
+            0x0001_0000_0000_1000,
+            0x0001_0000_0000_1000,
+        ];
+        PcodeFunction {
+            blocks: starts
+                .iter()
+                .enumerate()
+                .map(|(index, start)| PcodeBasicBlock {
+                    index: index as u32,
+                    start_address: *start,
+                    successors: Vec::new(),
+                    ops: vec![PcodeOp {
+                        seq_num: index as u32,
+                        opcode: PcodeOpcode::Return,
+                        address: *start,
+                        output: None,
+                        inputs: Vec::new(),
+                        asm_mnemonic: None,
+                    }],
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn duplicate_start_blocks_resolve_to_their_own_node_by_target_key() {
+        let pcode = duplicate_start_function();
+        let options = MlilPreviewOptions::default();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+
+        let keys: Vec<u64> = (0..4).map(|idx| builder.block_target_key(idx)).collect();
+        let distinct: std::collections::HashSet<u64> = keys.iter().copied().collect();
+        assert_eq!(distinct.len(), 4, "target keys alias: {keys:x?}");
+        for (idx, key) in keys.iter().enumerate() {
+            assert_eq!(
+                builder.find_block_index_by_address(*key),
+                Some(idx),
+                "key {key:#x} must resolve to block {idx}"
+            );
+        }
+    }
+
     #[test]
     fn branch_lowering_follows_a_redirected_node_split_edge() {
         let pcode = branch_function();

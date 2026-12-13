@@ -2,6 +2,7 @@
 //!
 //! Foundational utilities shared across crates.
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
 #![allow(clippy::collapsible_if)]
 #![allow(clippy::manual_pattern_char_comparison)]
 #![allow(clippy::ptr_arg)]

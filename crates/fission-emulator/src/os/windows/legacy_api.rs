@@ -3,10 +3,9 @@
 //! installers still make.
 //!
 //! * `LocalAlloc` / `GlobalAlloc` families (the same heap `HeapAlloc` uses).
-//! * `OpenFile`, `_lopen`, `_lread`, `_llseek`, `_lclose`, over files the
-//!   embedder registered with [`WindowsEnv::add_file`]. The emulator has no
-//!   host file system behind it, by design: a guest sees exactly the files it
-//!   was given, read-only.
+//! * `OpenFile`, `_lopen`, `_lread`, `_llseek`, `_lclose`, over the VFS, so a
+//!   guest sees the same files here as through `CreateFile`
+//!   (`os::windows::files`), under the same host-file policy.
 //! * `GetPrivateProfileStringA` / `GetPrivateProfileIntA`, over the same files.
 //! * `LoadStringA`, read from the `RT_STRING` resources of the guest's own
 //!   mapped image.
@@ -23,6 +22,11 @@ use std::collections::BTreeMap;
 use anyhow::{Result, bail};
 
 use crate::core::Emulator;
+use crate::os::vfs::VfsOpenAccess;
+use crate::os::windows::files::{
+    MAX_TRANSFER, descriptor_for_handle, file_argument, guest_file_name, handle_for_descriptor,
+    move_pointer,
+};
 use crate::os::windows::hle::{WindowsEnv, heap_alloc_mapped, read_string, read_wide_string};
 
 const ERROR_FILE_NOT_FOUND: u32 = 2;
@@ -45,51 +49,17 @@ const OF_DELETE: u64 = 0x200;
 const OF_EXIST: u64 = 0x4000;
 /// `HFILE_ERROR`, as the 32-bit value a guest compares against.
 const HFILE_ERROR: u32 = u32::MAX;
-/// The first handle `_lopen` hands out. Nothing else in this environment uses
-/// this range, so a handle that is not in the table is not ours.
-const FIRST_FILE_HANDLE: u64 = 0x0000_4000;
-
 /// `wsprintf` never writes more than this many bytes, terminator included.
 const WSPRINTF_LIMIT: usize = 1024;
 /// RT_STRING, the resource type of a string table.
 const RT_STRING: u32 = 6;
 
-/// What the legacy calls remember between calls.
-#[derive(Default)]
+/// What the legacy calls remember between calls. Open files live in the VFS,
+/// as `CreateFile`'s do.
+#[derive(Clone, Debug, Default)]
 pub(super) struct LegacyState {
-    /// Files the embedder registered, by lower-cased final path component.
-    files: BTreeMap<String, Vec<u8>>,
-    /// Open `_lopen`/`OpenFile` handles: file key and read position.
-    open: BTreeMap<u64, (String, u64)>,
-    next_handle: u64,
     /// `GlobalLock`/`LocalLock` counts, by block address.
-    locks: BTreeMap<u64, u32>,
-}
-
-impl LegacyState {
-    /// The key a guest path maps to: `C:\Data\Input.BIN` and `input.bin` are
-    /// the same file, as they are on Windows.
-    fn key(path: &str) -> String {
-        path.rsplit(['\\', '/'])
-            .next()
-            .unwrap_or(path)
-            .to_ascii_lowercase()
-    }
-
-    pub(super) fn add_file(&mut self, name: &str, bytes: Vec<u8>) {
-        self.files.insert(Self::key(name), bytes);
-    }
-
-    fn open(&mut self, path: &str) -> Option<u64> {
-        let key = Self::key(path);
-        if !self.files.contains_key(&key) {
-            return None;
-        }
-        let handle = FIRST_FILE_HANDLE + self.next_handle * 4;
-        self.next_handle += 1;
-        self.open.insert(handle, (key, 0));
-        Some(handle)
-    }
+    pub(super) locks: BTreeMap<u64, u32>,
 }
 
 /// Answer `name` if it is one of these APIs. `Ok(false)` means it is not.
@@ -102,13 +72,13 @@ pub(super) fn dispatch(emu: &mut Emulator, env: &WindowsEnv, name: &str) -> Resu
         "LocalSize" | "GlobalSize" => size(emu, env)?,
         "LocalHandle" | "GlobalHandle" => handle(emu, env)?,
         "LocalReAlloc" | "GlobalReAlloc" => realloc(emu, env)?,
-        "OpenFile" => open_file(emu, env)?,
-        "_lopen" => lopen(emu, env)?,
-        "_lread" => lread(emu, env)?,
-        "_llseek" => llseek(emu, env)?,
-        "_lclose" => lclose(emu, env)?,
-        "GetPrivateProfileStringA" => profile_string(emu, env)?,
-        "GetPrivateProfileIntA" => profile_int(emu, env)?,
+        "OpenFile" => open_file(emu)?,
+        "_lopen" => lopen(emu)?,
+        "_lread" => lread(emu)?,
+        "_llseek" => llseek(emu)?,
+        "_lclose" => lclose(emu)?,
+        "GetPrivateProfileStringA" => profile_string(emu)?,
+        "GetPrivateProfileIntA" => profile_int(emu)?,
         "LoadStringA" => load_string_a(emu)?,
         "wsprintfA" => wsprintf_a(emu)?,
         "MulDiv" => mul_div(emu)?,
@@ -305,37 +275,44 @@ fn write_hfile(emu: &mut Emulator, handle: Option<u64>) -> Result<()> {
     }
 }
 
-/// `_lopen(lpPathName, iReadWrite)`. The files are read-only, so a request to
-/// write is refused the way a read-only file refuses it.
-fn lopen(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
-    let path = string_arg(emu, 0)?;
-    let access = emu.read_arg(1)?;
-    if access & (OF_WRITE | OF_READWRITE) != 0 {
-        return fail(emu, ERROR_ACCESS_DENIED, u64::from(HFILE_ERROR));
+/// Open `path` for `access` over the VFS, as `CreateFile` with
+/// `OPEN_EXISTING` does: `None` when it names no file.
+fn open_existing(emu: &mut Emulator, path: &str, access: VfsOpenAccess) -> Option<u64> {
+    let name = guest_file_name(emu, path)?;
+    let fd = emu.vfs.open_with_access(&name, Vec::new(), access);
+    Some(handle_for_descriptor(fd))
+}
+
+fn access_from_of(mode: u64) -> VfsOpenAccess {
+    if mode & OF_READWRITE != 0 {
+        VfsOpenAccess::ReadWrite
+    } else if mode & OF_WRITE != 0 {
+        VfsOpenAccess::WriteOnly
+    } else {
+        VfsOpenAccess::ReadOnly
     }
-    let handle = env
-        .legacy
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .open(&path);
+}
+
+/// `_lopen(lpPathName, iReadWrite)`.
+fn lopen(emu: &mut Emulator) -> Result<()> {
+    let path = string_arg(emu, 0)?;
+    let access = access_from_of(emu.read_arg(1)?);
+    let handle = open_existing(emu, &path, access);
     write_hfile(emu, handle)
 }
 
-/// `OpenFile(lpFileName, lpReOpenBuff, uStyle)`: `OF_READ` opens,
+/// `OpenFile(lpFileName, lpReOpenBuff, uStyle)`: opens an existing file,
 /// `OF_EXIST` opens and closes (and answers 1), and the `OFSTRUCT`'s
-/// `nErrCode` and `szPathName` are filled in as Windows does.
-fn open_file(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
+/// `nErrCode` and `szPathName` are filled in as Windows does. Creating and
+/// deleting are not modelled and are refused.
+fn open_file(emu: &mut Emulator) -> Result<()> {
     let path = string_arg(emu, 0)?;
     let ofstruct = emu.read_arg(1)?;
     let style = emu.read_arg(2)?;
-    if style & (OF_WRITE | OF_READWRITE | OF_CREATE | OF_DELETE) != 0 {
+    if style & (OF_CREATE | OF_DELETE) != 0 {
         return fail(emu, ERROR_ACCESS_DENIED, u64::from(HFILE_ERROR));
     }
-    let handle = env
-        .legacy
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .open(&path);
+    let handle = open_existing(emu, &path, access_from_of(style));
     if ofstruct != 0 {
         // OFSTRUCT: cBytes u8, fFixedDisk u8, nErrCode u16, 4 reserved, then
         // szPathName[128].
@@ -355,11 +332,9 @@ fn open_file(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     }
     match handle {
         Some(handle) if style & OF_EXIST != 0 => {
-            env.legacy
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .open
-                .remove(&handle);
+            if let Some(fd) = descriptor_for_handle(emu, handle) {
+                let _ = emu.vfs.close(fd);
+            }
             emu.win_last_error = 0;
             emu.write_return_val(1)
         }
@@ -368,67 +343,40 @@ fn open_file(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
 }
 
 /// `_lread(hFile, lpBuffer, uBytes)`: bytes read, 0 at end of file.
-fn lread(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
-    let handle = emu.read_arg(0)?;
+fn lread(emu: &mut Emulator) -> Result<()> {
+    let Some(fd) = file_argument(emu)? else {
+        return fail(emu, ERROR_INVALID_HANDLE, u64::from(HFILE_ERROR));
+    };
     let buffer = emu.read_arg(1)?;
     let want = emu.read_arg(2)? as u32 as usize;
-    let chunk = {
-        let mut legacy = env.legacy.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((key, pos)) = legacy.open.get(&handle).cloned() else {
-            drop(legacy);
-            return fail(emu, ERROR_INVALID_HANDLE, u64::from(HFILE_ERROR));
-        };
-        let data = legacy.files.get(&key).map(Vec::as_slice).unwrap_or(&[]);
-        let start = (pos as usize).min(data.len());
-        let end = start.saturating_add(want).min(data.len());
-        let chunk = data[start..end].to_vec();
-        if let Some(entry) = legacy.open.get_mut(&handle) {
-            entry.1 = end as u64;
-        }
-        chunk
-    };
+    if !emu
+        .vfs
+        .file_access(fd)
+        .is_ok_and(VfsOpenAccess::allows_read)
+    {
+        return fail(emu, ERROR_ACCESS_DENIED, u64::from(HFILE_ERROR));
+    }
+    let chunk = emu.vfs.read(fd, want.min(MAX_TRANSFER)).unwrap_or_default();
     if !chunk.is_empty() {
         let ram = emu.state.ram_space();
         emu.state.write_space(ram, buffer, &chunk)?;
+        if matches!(emu.shadow_mode(), crate::observe::ShadowMode::Taint) {
+            emu.taint_range(buffer, chunk.len() as u64, "_lread");
+        }
     }
     emu.win_last_error = 0;
     emu.write_return_val(chunk.len() as u64)
 }
 
-/// `_llseek(hFile, lOffset, iOrigin)`: the new position. A position before
-/// the start of the file is an error, as it is on Windows.
-fn llseek(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
-    let handle = emu.read_arg(0)?;
+/// `_llseek(hFile, lOffset, iOrigin)`: the new position. `iOrigin` 0/1/2 is
+/// `FILE_BEGIN`/`CURRENT`/`END`.
+fn llseek(emu: &mut Emulator) -> Result<()> {
+    let Some(fd) = file_argument(emu)? else {
+        return fail(emu, ERROR_INVALID_HANDLE, u64::from(HFILE_ERROR));
+    };
     let offset = i64::from(emu.read_arg(1)? as u32 as i32);
     let origin = emu.read_arg(2)? as u32;
-    let outcome = {
-        let mut legacy = env.legacy.lock().unwrap_or_else(|e| e.into_inner());
-        match legacy.open.get(&handle).cloned() {
-            None => Err(ERROR_INVALID_HANDLE),
-            Some((key, pos)) => {
-                let len = legacy.files.get(&key).map_or(0, Vec::len) as i64;
-                let base = match origin {
-                    0 => Some(0),
-                    1 => Some(pos as i64),
-                    2 => Some(len),
-                    _ => None,
-                };
-                match base
-                    .and_then(|base| base.checked_add(offset))
-                    .filter(|p| (0..=i64::from(u32::MAX)).contains(p))
-                {
-                    Some(target) => {
-                        if let Some(entry) = legacy.open.get_mut(&handle) {
-                            entry.1 = target as u64;
-                        }
-                        Ok(target as u64)
-                    }
-                    None => Err(ERROR_INVALID_PARAMETER),
-                }
-            }
-        }
-    };
-    match outcome {
+    match move_pointer(emu, fd, offset, origin) {
         Ok(position) => {
             emu.win_last_error = 0;
             emu.write_return_val(position)
@@ -438,21 +386,13 @@ fn llseek(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
 }
 
 /// `_lclose(hFile)`: 0, or `HFILE_ERROR` for a handle that is not open.
-fn lclose(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
-    let handle = emu.read_arg(0)?;
-    let closed = env
-        .legacy
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .open
-        .remove(&handle)
-        .is_some();
-    if closed {
-        emu.win_last_error = 0;
-        emu.write_return_val(0)
-    } else {
-        fail(emu, ERROR_INVALID_HANDLE, u64::from(HFILE_ERROR))
-    }
+fn lclose(emu: &mut Emulator) -> Result<()> {
+    let Some(fd) = file_argument(emu)? else {
+        return fail(emu, ERROR_INVALID_HANDLE, u64::from(HFILE_ERROR));
+    };
+    let _ = emu.vfs.close(fd);
+    emu.win_last_error = 0;
+    emu.write_return_val(0)
 }
 
 // ── INI files ────────────────────────────────────────────────────────────────
@@ -505,14 +445,15 @@ impl Ini {
     }
 }
 
-/// The parsed file a profile call names, or `None` when the embedder gave the
-/// guest no such file (the call then answers with its default).
-fn read_ini(env: &WindowsEnv, file: &str) -> Option<Ini> {
-    let legacy = env.legacy.lock().unwrap_or_else(|e| e.into_inner());
-    legacy
-        .files
-        .get(&LegacyState::key(file))
-        .map(|bytes| Ini::parse(bytes))
+/// The parsed file a profile call names, or `None` when the guest has no such
+/// file (the call then answers with its default).
+fn read_ini(emu: &mut Emulator, file: &str) -> Option<Ini> {
+    let handle = open_existing(emu, file, VfsOpenAccess::ReadOnly)?;
+    let fd = descriptor_for_handle(emu, handle)?;
+    let size = emu.vfs.file_size(fd).unwrap_or(0).min(MAX_TRANSFER);
+    let bytes = emu.vfs.peek(fd, 0, size).ok();
+    let _ = emu.vfs.close(fd);
+    bytes.map(|bytes| Ini::parse(&bytes))
 }
 
 /// The string argument `index` points at.
@@ -550,14 +491,14 @@ fn write_truncated(emu: &mut Emulator, buffer: u64, capacity: usize, text: &[u8]
 /// A NULL section lists the section names and a NULL key lists the section's
 /// keys, each followed by a NUL and the list by a second one, which is why
 /// those two answer `size - 2` characters at most.
-fn profile_string(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
+fn profile_string(emu: &mut Emulator) -> Result<()> {
     let section = optional_string_arg(emu, 0)?;
     let key = optional_string_arg(emu, 1)?;
     let default = optional_string_arg(emu, 2)?.unwrap_or_default();
     let buffer = emu.read_arg(3)?;
     let capacity = emu.read_arg(4)? as u32 as usize;
     let file = optional_string_arg(emu, 5)?.unwrap_or_default();
-    let ini = read_ini(env, &file);
+    let ini = read_ini(emu, &file);
 
     let listing: Option<Vec<String>> = match (&section, &key, &ini) {
         (None, _, Some(ini)) => Some(ini.sections.iter().map(|(n, _)| n.clone()).collect()),
@@ -599,12 +540,12 @@ fn profile_string(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
 /// `GetPrivateProfileIntA(section, key, default, file)`: the value's leading
 /// integer (0 if it has none), or `default` when the key is absent. A negative
 /// number comes back as its `UINT` two's complement, as on Windows.
-fn profile_int(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
+fn profile_int(emu: &mut Emulator) -> Result<()> {
     let section = string_arg(emu, 0)?;
     let key = string_arg(emu, 1)?;
     let default = emu.read_arg(2)? as u32;
     let file = string_arg(emu, 3)?;
-    let value = read_ini(env, &file)
+    let value = read_ini(emu, &file)
         .and_then(|ini| ini.value(&section, &key).map(parse_leading_int))
         .map_or(default, |v| v as u32);
     emu.win_last_error = 0;
@@ -953,13 +894,6 @@ fn mul_div(emu: &mut Emulator) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn paths_map_to_one_key_whatever_the_directory_or_case() {
-        assert_eq!(LegacyState::key("C:\\Data\\Input.BIN"), "input.bin");
-        assert_eq!(LegacyState::key("a/b/input.bin"), "input.bin");
-        assert_eq!(LegacyState::key("input.bin"), "input.bin");
-    }
 
     #[test]
     fn ini_lookup_ignores_case_comments_and_quotes() {

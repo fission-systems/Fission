@@ -28,12 +28,12 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | `GuestInsn` | `src/block.rs` | One lifted instruction; relative-branch remapping, fault checkpoints |
 | `BlockCache` | `src/block_cache.rs` | Guest PC → `PreparedBlock`; page-level SMC invalidation |
 | Shadow ops | `src/shadow_ops.rs` | Taint/symbolic propagation for COPY/LOAD/STORE/binop/unop |
-| Float helpers | `src/float_ops.rs`, `src/softfloat.rs` | Guest NaN policy; `softfloat` feature |
+| Float semantics | `src/float_ops.rs`, `src/softfloat.rs` | Size dispatch over a pure-integer IEEE 754 implementation (binary16/32/64; x87 compare/convert exact, arithmetic via binary64); guest NaN rules from `NanPolicy` + `DefaultNan`. The `softfloat` feature is a no-op alias |
 | `SymbolicExecutor` | `src/sym/mod.rs` | TTD-backed concolic exploration driver |
 | `TraceLog` | `src/trace.rs` | Per-instruction audit trail |
 | Linux HLE | `src/os/linux/mod.rs` | Linux syscall HLE + `image_info` + `signal` delivery |
 | Windows HLE | `src/os/windows/hle.rs` | Win32 HLE; PE `image_info` (stack/PEB/TEB/heap) |
-| Windows legacy API | `src/os/windows/legacy_api.rs` | `Local*`/`Global*`, `_lopen`/`OpenFile`, `GetPrivateProfile*`, `LoadStringA`, `wsprintfA`, `MulDiv`; files come from `WindowsEnv::add_file` |
+| Windows legacy API | `src/os/windows/legacy_api.rs` | `Local*`/`Global*`, `_lopen`/`OpenFile`, `GetPrivateProfile*`, `LoadStringA`, `wsprintfA`, `MulDiv`; files are the VFS's, as for `CreateFile` |
 | Windows threads | `src/os/windows/threads.rs` | Cooperative guest threads, events, waits, per-thread TEB/TLS |
 | Bare Metal HLE | `src/os/bare_metal/mod.rs` | Minimal semihosting-style HLE |
 | Arch descriptors | `src/arch/` | Architecture metadata, calling convention traits, register maps |
@@ -47,7 +47,8 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 5. **TTD snapshots are complete** — Each `ExecutionSnapshot` must include `MemoryDelta` and `ShadowDelta` so that `ttd_seek()` can fully reconstruct both concrete and symbolic state.
 6. **Taint sources are explicit** — Only designated OS HLE handlers (e.g., `sys_read`) may tag new `SymExpr::Var` nodes as taint sources.
 7. **SMC invalidation** — Writes that touch EXEC-mapped guest pages (a STORE, or any op whose output varnode is in RAM) must invalidate `BlockCache` entries for those pages.
-8. **Emulator is not a semantic repair layer** — If decompiler output is wrong, fix it in `fission-pcode`, not here.
+8. **No host FPU for guest values** — Every float p-code op (`FLOAT_*`) is computed on raw bits by `softfloat.rs`; never `f32`/`f64` arithmetic, `as` float casts, `.sqrt()` or `.round()` on a guest value (#1930). The sign and payload of a produced NaN is a `DefaultNan` fact of the guest arch, not of the host. `softfloat::tests` diff non-NaN results against the host's IEEE arithmetic as an oracle; do not weaken that. (SSE/NEON userops in `arch/vector/` are a separate surface not yet moved over.)
+9. **Emulator is not a semantic repair layer** — If decompiler output is wrong, fix it in `fission-pcode`, not here.
 
 ## Where To Look
 
@@ -102,6 +103,7 @@ SymbolicExecutor.explore()
 ## Anti-Patterns
 
 - Do not add a second execution engine (a JIT, or a "fast path" with its own semantics) beside the interpreter.
+  - Accepted exception (2026-12-07, #1783): threaded runs (`interp::Threaded`) are a dispatch technique, not an engine. They are closures over the shared `int_value_op` / `compact_load` / `compact_store`, and `Emulator::compact_path` is the only thing that decides whether an op may skip the general path. Route every new per-op hook through `compact_path`; never restate its conditions.
 - Do not add QEMU, Unicorn, or Capstone as dependencies (vendor QEMU is reference-only).
 - Do not hardcode register offsets or syscall numbers for specific binaries.
 - Do not invent new calling convention or type rules in HLE handlers — consume ABI facts from `arch/`.
