@@ -18,16 +18,24 @@ pub fn is_child() -> bool {
     std::env::var_os(CHILD_ENV).is_some()
 }
 
-fn new_record_nonce() -> Result<String, getrandom::Error> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes)?;
-    let mut nonce = String::with_capacity(bytes.len() * 2);
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in bytes {
-        nonce.push(HEX[(byte >> 4) as usize] as char);
-        nonce.push(HEX[(byte & 0x0f) as usize] as char);
+/// A fresh per-child secret for the stderr record prefix.
+///
+/// std's `RandomState` keys SipHash from the operating system's random source
+/// (once per thread, then varied per instance), and SipHash is a keyed PRF: its
+/// outputs cannot be predicted without the 128-bit key. The text a child prints
+/// comes from an input fixed before the key exists, so it cannot contain the
+/// nonce except by chance. This avoids a direct dependency on a CSPRNG crate
+/// (AGENTS.md: zero new production dependencies) and cannot fail.
+fn new_record_nonce() -> String {
+    use std::fmt::Write as _;
+    use std::hash::BuildHasher as _;
+
+    let keyed = std::collections::hash_map::RandomState::new();
+    let mut nonce = String::with_capacity(64);
+    for word in 0u8..4 {
+        let _ = write!(nonce, "{:016x}", keyed.hash_one(word));
     }
-    Ok(nonce)
+    nonce
 }
 
 fn record_prefix(prefix: &str) -> Option<String> {
@@ -210,19 +218,7 @@ fn supervise(request: Request, start: Instant) -> i32 {
             );
         }
     };
-    let record_nonce = match new_record_nonce() {
-        Ok(nonce) => nonce,
-        Err(error) => {
-            return fail(
-                &command,
-                "internal_panic",
-                &format!("cannot generate contract child record nonce: {error}"),
-                Value::Null,
-                None,
-                start,
-            );
-        }
-    };
+    let record_nonce = new_record_nonce();
     let output = match Command::new(exe)
         .args(&request.child_args)
         .env(CHILD_ENV, "1")
@@ -578,6 +574,18 @@ fn excerpt_tail(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each child gets its own 256-bit hex nonce; two in one process differ.
+    #[test]
+    fn record_nonces_are_long_hex_and_fresh() {
+        let a = new_record_nonce();
+        let b = new_record_nonce();
+        for nonce in [&a, &b] {
+            assert_eq!(nonce.len(), 64, "{nonce}");
+            assert!(nonce.bytes().all(|c| c.is_ascii_hexdigit()), "{nonce}");
+        }
+        assert_ne!(a, b);
+    }
 
     /// A release build's commit reaches `tool.commit`, so a caller can tell
     /// which build answered from the JSON alone (#1208).

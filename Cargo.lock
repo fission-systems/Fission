@@ -565,7 +565,6 @@ dependencies = [
  "fission-sleigh",
  "fission-static",
  "fission-util",
- "getrandom 0.3.4",
  "jemallocator",
  "libc",
  "miette",
