@@ -642,6 +642,15 @@ impl<'a> PreviewBuilder<'a> {
                 .materialized_vns
                 .get(&MaterializedVarnodeKey::new(prior_out, prior_op))
                 .cloned()?;
+            let binding_width = match self.temps.get(&name).map(|binding| &binding.ty) {
+                Some(NirType::Int { bits, .. }) => Some(bits / 8),
+                _ => None,
+            };
+            if binding_width.is_some_and(|width| width < output.size)
+                || prior_out.size < output.size
+            {
+                return None;
+            }
             let mut widen_to_bytes = None;
             if require_same_width {
                 // The width that matters is the one the variable is declared
@@ -649,15 +658,6 @@ impl<'a> PreviewBuilder<'a> {
                 // 32-bit variable truncates it, and a 32-bit write into a
                 // 64-bit one extends it (sign-extends where the machine
                 // zero-extends).
-                let binding_width = match self.temps.get(&name).map(|binding| &binding.ty) {
-                    Some(NirType::Int { bits, .. }) => Some(bits / 8),
-                    _ => None,
-                };
-                if binding_width.is_some_and(|width| width < output.size)
-                    || prior_out.size < output.size
-                {
-                    return None;
-                }
                 let prior_width = binding_width.unwrap_or(0).max(prior_out.size);
                 if prior_width > output.size {
                     // A wider default is the select's other half only when it
@@ -885,7 +885,14 @@ impl<'a> PreviewBuilder<'a> {
                     | DisallowedSingleConsumerConsumerKind::Predicate
                     | DisallowedSingleConsumerConsumerKind::StoreValue
             );
-        if !live_register_join && !live_register_loop_carried {
+        let entry_param_split_update = !live_register_join
+            && !live_register_loop_carried
+            && !proof.has_existing_binding
+            && self
+                .abi_state()
+                .param_slot_for_varnode(output)
+                .is_some_and(|slot| slot < self.named_entry_param_arity());
+        if !live_register_join && !live_register_loop_carried && !entry_param_split_update {
             return None;
         }
         let definition_block_idx = self.lowering_block_index(block);
@@ -902,8 +909,34 @@ impl<'a> PreviewBuilder<'a> {
         );
         debug_assert_eq!(reach_proof.target_block(), merge_block_idx);
         let output_key = VarnodeKey::from(output);
-        if !live_register_loop_carried {
+        if !live_register_loop_carried && !entry_param_split_update {
             self.gpr_family_index_for_key(&output_key)?;
+        }
+        if entry_param_split_update {
+            if self
+                .dom_tree
+                .dominates(definition_block_idx, merge_block_idx)
+                || self.cover_proves_block_entry_reuse_unsafe(
+                    definition_block_idx,
+                    op_idx,
+                    output,
+                    merge_block_idx,
+                )
+                || self.cover_proves_entry_input_interferes(definition_block_idx, op_idx, output)
+            {
+                return None;
+            }
+            let param_index = self.abi_state().param_slot_for_varnode(output)?;
+            let name = self.abi_state().param_name(param_index);
+            self.trace_path_sensitive_register_merge(
+                block.start_address,
+                op.seq_num,
+                output,
+                proof.relation,
+                proof.consumer_kind,
+                name.as_str(),
+            );
+            return Some((name, output.size));
         }
         if self.options.calling_convention == CallingConvention::AArch64
             && output.size == 8
