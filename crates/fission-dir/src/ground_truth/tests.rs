@@ -326,7 +326,15 @@ fn a_dropped_parameter_leaves_the_rest_in_their_slots() {
 /// difference is a difference.
 fn declared_compare(calls: &[CallEvent], machine: &[ObservedCall]) -> Option<String> {
     let declared = calls.iter().map(|c| c.target.clone()).collect();
-    compare_calls("hir", calls, machine, &declared, &mut None)
+    compare_calls(
+        "hir",
+        calls,
+        machine,
+        &declared,
+        &BTreeSet::new(),
+        &mut None,
+        &mut None,
+    )
 }
 
 /// At a call whose prototype was recovered, a differing argument is a
@@ -343,6 +351,8 @@ fn an_argument_at_a_recovered_prototype_is_a_suspect() {
             &tree,
             &[observed(0x10, &[9]), observed(0x20, &[2])],
             &none,
+            &BTreeSet::new(),
+            &mut None,
             &mut suspect
         ),
         None
@@ -355,10 +365,37 @@ fn an_argument_at_a_recovered_prototype_is_a_suspect() {
             &tree[..1],
             &[observed(0x10, &[9]), observed(0x20, &[2])],
             &none,
+            &BTreeSet::new(),
+            &mut None,
             &mut suspect
         )
         .is_some_and(|d| d.contains("missing from the tree"))
     );
+}
+
+#[test]
+fn an_unmatched_repeat_of_a_tail_jump_is_unknown() {
+    let call = event(0x20, &[2]);
+    let calls = [call];
+    let machine = [observed(0x20, &[2]), observed(0x20, &[2])];
+    let tail_jumps = BTreeSet::from([0x20]);
+    let mut unresolved = None;
+
+    assert_eq!(
+        compare_calls(
+            "hir",
+            &calls,
+            &machine,
+            &BTreeSet::new(),
+            &tail_jumps,
+            &mut unresolved,
+            &mut None,
+        ),
+        None
+    );
+    assert!(unresolved.is_some_and(|reason| {
+        reason.contains("repeated tail jump") && reason.contains("call sequence is unknown")
+    }));
 }
 
 fn event(site: u64, args: &[i64]) -> CallEvent {
