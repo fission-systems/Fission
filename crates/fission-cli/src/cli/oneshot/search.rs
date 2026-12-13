@@ -29,6 +29,8 @@ pub struct SearchQuery {
     pub limit: usize,
     /// Report the function that references each hit (runs disassembly).
     pub with_xrefs: bool,
+    /// Look for the constants of well-known ciphers, hashes and checksums.
+    pub crypto: bool,
 }
 
 /// One byte of a pattern: a value, or any byte.
@@ -42,7 +44,18 @@ struct Hit {
     section: String,
     /// Which of the query's patterns matched, when more than one was tried.
     label: Option<String>,
+    /// Set for a hit on a known cryptographic constant.
+    crypto: Option<CryptoHit>,
+    /// Whether the hit lies in an executable section, where a constant is an
+    /// instruction operand rather than data some instruction reads.
+    in_code: bool,
     referrers: Vec<u64>,
+}
+
+struct CryptoHit {
+    algorithm: &'static str,
+    constant: &'static str,
+    encoding: &'static str,
 }
 
 pub(super) fn run_search(binary: &LoadedBinary, query: &SearchQuery, json: bool) -> io::Result<()> {
@@ -51,14 +64,19 @@ pub(super) fn run_search(binary: &LoadedBinary, query: &SearchQuery, json: bool)
         .sleigh_language_id()
         .is_some_and(|language| language.contains(":BE:"));
     let patterns = build_patterns(query, big_endian)?;
-    if patterns.is_empty() {
+    let crypto: &[fission_crypto::Pattern] = if query.crypto {
+        fission_crypto::all_patterns(big_endian)
+    } else {
+        &[]
+    };
+    if patterns.is_empty() && crypto.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "nothing to search for: pass --bytes, --text or --value",
+            "nothing to search for: pass --bytes, --text, --value or --crypto",
         ));
     }
 
-    let mut hits = collect_hits(binary, query, &patterns);
+    let mut hits = collect_hits(binary, query, &patterns, crypto);
 
     if query.with_xrefs {
         attach_referrers(binary, &mut hits);
@@ -75,6 +93,12 @@ pub(super) fn run_search(binary: &LoadedBinary, query: &SearchQuery, json: bool)
                 });
                 if let Some(label) = &hit.label {
                     row["matched"] = serde_json::json!(label);
+                }
+                if let Some(crypto) = &hit.crypto {
+                    row["algorithm"] = serde_json::json!(crypto.algorithm);
+                    row["constant"] = serde_json::json!(crypto.constant);
+                    row["encoding"] = serde_json::json!(crypto.encoding);
+                    row["size"] = serde_json::json!(hit.width);
                 }
                 if query.with_xrefs {
                     row["referrers"] = serde_json::json!(
@@ -151,6 +175,7 @@ fn collect_hits(
     binary: &LoadedBinary,
     query: &SearchQuery,
     patterns: &[(String, Vec<PatternByte>)],
+    crypto: &[fission_crypto::Pattern],
 ) -> Vec<Hit> {
     let mut hits = Vec::new();
     let data = binary.data.as_slice();
@@ -168,9 +193,26 @@ fn collect_hits(
                     width: pattern.len(),
                     section: section.name.clone(),
                     label: (patterns.len() > 1).then(|| label.clone()),
+                    crypto: None,
+                    in_code: section.is_executable,
                     referrers: Vec::new(),
                 });
             }
+        }
+        for finding in fission_crypto::scan(window, crypto) {
+            found.push(Hit {
+                address: section.virtual_address + finding.offset as u64,
+                width: finding.len(),
+                section: section.name.clone(),
+                label: Some(finding.pattern.label()),
+                crypto: Some(CryptoHit {
+                    algorithm: finding.pattern.algorithm,
+                    constant: finding.pattern.constant,
+                    encoding: finding.pattern.encoding.as_str(),
+                }),
+                in_code: section.is_executable,
+                referrers: Vec::new(),
+            });
         }
         // A four-byte value and its eight-byte form hit the same address when
         // the upper half is zero, which is the common case for an address.
@@ -347,6 +389,17 @@ fn attach_referrers(binary: &LoadedBinary, hits: &mut [Hit]) {
     use fission_static::analysis::build_xref_index;
     use fission_static::analysis::xref_index::{XrefKind, XrefSourceCategory};
 
+    // A known constant inside code is an operand of the instruction that holds
+    // it, so the function that contains it is the reader; no xref points there.
+    for hit in hits
+        .iter_mut()
+        .filter(|hit| hit.crypto.is_some() && hit.in_code)
+    {
+        if let Some(function) = enclosing_function(binary, hit.address) {
+            hit.referrers.push(function);
+        }
+    }
+
     let mut by_address: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
     for (index, hit) in hits.iter().enumerate() {
         by_address.entry(hit.address).or_insert(index);
@@ -377,6 +430,27 @@ fn attach_referrers(binary: &LoadedBinary, hits: &mut [Hit]) {
     for hit in hits.iter_mut() {
         hit.referrers.sort_unstable();
     }
+}
+
+/// The function whose code holds `address`.
+///
+/// A function discovered from a symbol or an entry point may record no size;
+/// it then runs up to the next function that starts, so the nearest one at or
+/// before the address stands for it -- if it is in the same section.
+fn enclosing_function(binary: &LoadedBinary, address: u64) -> Option<u64> {
+    if let Some(function) = binary.function_at(address) {
+        return Some(function.address);
+    }
+    let previous = binary
+        .functions
+        .iter()
+        .filter(|function| function.address <= address)
+        .max_by_key(|function| function.address)?;
+    let section = binary.sections.iter().find(|section| {
+        address >= section.virtual_address
+            && address - section.virtual_address < section.virtual_size
+    })?;
+    (previous.size == 0 && previous.address >= section.virtual_address).then_some(previous.address)
 }
 
 /// A function's name, or its address when discovery never named it.
@@ -446,6 +520,7 @@ mod tests {
             sections: Vec::new(),
             limit: 100,
             with_xrefs: false,
+            crypto: false,
         }
     }
 
@@ -503,7 +578,7 @@ mod tests {
         let mut query = value_query(0x1000, 0);
         query.limit = 2;
         let patterns = build_patterns(&query, false).unwrap();
-        let hits = super::collect_hits(&binary, &query, &patterns);
+        let hits = super::collect_hits(&binary, &query, &patterns, &[]);
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|hit| hit.width == 8), "wider hit wins");
         assert!(hits[0].address < hits[1].address);
@@ -523,6 +598,6 @@ mod tests {
             ..query
         };
         let patterns = build_patterns(&query, false).unwrap();
-        assert!(super::collect_hits(&binary, &query, &patterns).is_empty());
+        assert!(super::collect_hits(&binary, &query, &patterns, &[]).is_empty());
     }
 }

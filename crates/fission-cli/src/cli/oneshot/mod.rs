@@ -2236,6 +2236,7 @@ mod verify_fields_tests {
                     sections: Vec::new(),
                     limit: 10,
                     with_xrefs: false,
+                    crypto: false,
                 }),
                 ..base.clone()
             },
@@ -2308,6 +2309,7 @@ mod verify_fields_tests {
                     sections: Vec::new(),
                     limit: 10,
                     with_xrefs: true,
+                    crypto: false,
                 }),
                 ..base.clone()
             },

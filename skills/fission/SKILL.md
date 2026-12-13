@@ -92,6 +92,7 @@ fission_cli --contract v1 xrefs ./target.bin --to 0x401230 --json
 fission_cli --contract v1 callgraph ./target.bin --function 0x40067a --json
 fission_cli search ./target.bin --text 'license'               # addresses, feed them to hex/disasm
 fission_cli search ./target.bin --bytes '48 8b ?? 24' --section .text --limit 20
+fission_cli search ./target.bin --crypto --xrefs                   # names AES/SHA/CRC/ChaCha constants and who uses them
 fission_cli --contract v1 hex ./target.bin --addr 0x401230 --count 64 --json
 fission_cli --contract v1 disasm ./target.bin --addr 0x401230 --function --json
 fission_cli --contract v1 whatis ./target.bin --addr 0x401230 --json
@@ -104,7 +105,9 @@ fission_cli --contract v1 types ./target.bin --json
 - `--function` on `disasm` uses the function's boundaries; without it you get a fixed
   window (`--count`).
 - Use `hex` for lookup tables and encoded data (immediate bytes, XOR keys), and
-  `search --value` for a constant in the binary's endianness.
+  `search --value` for a constant in the binary's endianness. `search --crypto` names
+  the cipher or hash behind a table (a hit means the constants are present, not that
+  the code is that algorithm).
 - `whatis` names the function (and offset), section, symbols and relocations at an
   address, and the source line when the binary has DWARF; `disasm --json` rows
   carry the same `source`.
