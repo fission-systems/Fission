@@ -1,0 +1,10 @@
+# Tool versions `cargo xtask semantic-fuzz` was validated with (ADR 0026).
+# A run records the versions it found; one that differs from a line here is a
+# warning, or an error with --strict-tools. Ubuntu 24.04 packages:
+#   apt-get install csmith libcsmith-dev creduce bubblewrap gcc clang binutils
+csmith 2.3.0
+gcc 13.3.0
+clang 18.1.3
+binutils 2.42
+creduce 2.11.0
+bwrap 0.9.0

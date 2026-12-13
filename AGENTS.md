@@ -31,6 +31,7 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 | Static facts | `crates/fission-static/src/analysis/` (`decomp/` has `FactStore`) |
 | ABI / register model | `crates/fission-cspec/` |
 | Semantic verification | `fission_cli verify` (`crates/fission-dir/`); CI gate `scripts/ci/verify_gate.py` with `.github/verify-gate/{manifest,baseline}.txt` |
+| End-to-end semantic fuzzing (Csmith) | `cargo xtask semantic-fuzz` (`xtask/src/semantic_fuzz/`, `docs/SEMANTIC_FUZZ.md`); a bug finder, external to `verify` and not correctness evidence. Its sandboxed host execution is ADR 0026, still Proposed: until it is accepted, the native-execution rule below stands |
 | Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); `benchmark/patch_validation_pool/` is go/stop evidence only |
 
 ## Commands
@@ -81,7 +82,7 @@ NIR is internal, must be semantically identical to source, owns the structuring 
 ## Correctness first, then measurement (hard rule)
 
 - **Semantic equivalence is the primary target** (ADR 0018, ADR 0021): `fission_cli verify` Equivalent/Diverged decides. A goto is not a failure; do not call a goto increase a regression unless `verify` moves. Report checked runs next to every verdict (an "equivalent" on 2 of 64 runs is thin).
-- **Neither a benchmark nor Ghidra is a correctness oracle** (ADR 0019, ADR 0017). Correctness evidence is native execution (Fission's emulator, never the host), `verify --tier ground-truth`, architecture manuals, DWARF/PDB, call sites counted by instruction address, or the raw before/after hunks. Upstream SLEIGH specs can be wrong; fix them as `crates/fission-sleigh/specs/README.md` records.
+- **Neither a benchmark nor Ghidra is a correctness oracle** (ADR 0019, ADR 0017). Correctness evidence is execution by Fission's emulator, not arbitrary host-native code; ADR 0026 allows only separately sandboxed Csmith E2E checks, `verify --tier ground-truth`, architecture manuals, DWARF/PDB, call sites counted by instruction address, or the raw before/after hunks. Upstream SLEIGH specs can be wrong; fix them as `crates/fission-sleigh/specs/README.md` records.
 - Unit tests, hand-built IR fixtures and "common O0 shape" intuition are **mechanical** evidence only. Do not say "quality/readability improved" without a before/after measurement; no measured baseline -> no quality implementation; ship as labeled mechanical/test-only work.
 - A test must fail without its fix: break the fix, watch the test fail for the stated reason, restore.
 

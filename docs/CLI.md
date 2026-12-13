@@ -56,7 +56,7 @@ These are the commands most users should start with:
 ```bash
 fission_cli info <binary>
 fission_cli list <binary>
-fission_cli disasm <binary> --addr <ADDR>
+fission_cli disasm <binary> --addr <ADDR>   # or --name <NAME>
 fission_cli decomp <binary> --addr <ADDR>
 fission_cli strings <binary>
 fission_cli hex <binary> --addr <ADDR>
@@ -246,6 +246,20 @@ Full-function form:
 fission_cli disasm app.exe --addr 0x140001000 --function
 fission_cli disasm app.exe --addr 0x140001000 --function --json
 ```
+
+A function the binary names can be selected by exact name instead of address,
+the same way as `decomp --name`:
+
+```bash
+fission_cli disasm app.exe --name main
+fission_cli disasm app.exe --name main --function
+```
+
+`--name` cannot be combined with `--addr`, and one of them is required. A name
+that no discovered function has fails with `function_not_found`; a name that
+stands for several addresses fails with `function_ambiguous` and lists them,
+and you pass one with `--addr`. Stripped binaries have no names to select by;
+use `list` and `--addr`.
 
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
 With `--json`, `function.size_bytes` is the recorded extent as an integer, or
@@ -709,6 +723,15 @@ makes a database from the library the binary was actually linked with:
 fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41
 fission_cli --signature-path sigs identify ./static_app --json
 ```
+
+`identify` with no usable FID database for the binary (`resources status` shows
+`fid_dir: None`, or the databases there are for other languages or cannot be
+read) has nothing to search, so `functions_matched: 0` says nothing about the
+binary. It says so: one `warning: no usable FID database was found ...` line
+on stderr and, under `--contract v1`, a `{"code": "fid_no_databases", ...}` entry
+in the envelope's `warnings`. The result and the exit code are unchanged. A
+database that is loaded for this binary's language but holds nothing for it (as
+the shipped ones usually do for newer glibc, above) is not warned about.
 
 Inputs are static libraries (`ar` archives: each object member is read),
 relocatable objects, and unstripped executables or shared objects. Every
@@ -1446,13 +1469,20 @@ Typical workflow:
 
 ## Disasm Command
 
-`disasm` is the address-targeted disassembly surface.
+`disasm` is the address-targeted disassembly surface; a function can also be named instead of addressed.
 
 ### Required option
 
+Exactly one of:
+
 ```bash
 --addr <ADDR>
+--name <NAME>
 ```
+
+`--name` selects the function with that exact name, as `list` prints it, the
+same way `decomp --name` does (see "Disassemble by address" above for the
+errors).
 
 ### Windowed instruction output
 
@@ -2085,7 +2115,13 @@ a `skill_differs` warning reaches the envelope's `warnings`. With
 `--dry-run`, each status is what a real run would do and nothing is written.
 The `--json` payload is `{dry_run, force, skill, bytes, targets: [{agent,
 path, previous, status}], warnings}`; `agent` is `claude-code`, `codex`,
-`opencode`, or null for `--dir`. Schema: `fission_cli schema skill`
+`opencode`, or null for `--dir`. Failed targets have `status: "failed"`
+and an `error` string, with `previous: "unknown"` if the original content
+could not be read. The installer continues through every target and reports
+all outcomes. It exits 1 outside contract mode; contract mode returns
+`partial_failure` (exit 4) for mixed success/failure or `all_items_failed`
+(exit 1) when every target fails, with the complete report in `data`.
+Schema: `fission_cli schema skill`
 ([`cli-skill-data.v1.schema.json`](schemas/cli-skill-data.v1.schema.json)).
 
 ## MCP server (`mcp`)
