@@ -114,9 +114,13 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_of(&image())
+}
+
+fn fixture_of(image: &[u8]) -> Fixture {
     let dir = fission_util::tempdir::tempdir().expect("temp dir");
     let path = dir.path().join("crypto_image.elf");
-    std::fs::write(&path, image()).expect("write image");
+    std::fs::write(&path, image).expect("write image");
     Fixture { path, _dir: dir }
 }
 
@@ -225,6 +229,34 @@ fn a_constant_in_code_is_attributed_to_the_function_that_holds_it() {
     let referrers = tea["referrers"].as_array().expect("referrers");
     assert_eq!(referrers.len(), 1, "{tea}");
     assert_eq!(referrers[0]["address"], address(TEXT).as_str());
+}
+
+#[test]
+fn a_table_in_code_is_not_attributed_to_the_function_before_it() {
+    // A table that lies in `.text` after a function of unrecorded size is data
+    // nothing here reads: its position does not make that function its reader.
+    const TABLE_AT: usize = TEXT + 0x20;
+    let mut image = image();
+    let patterns = fission_crypto::patterns(false);
+    let table = patterns
+        .iter()
+        .find(|p| p.constant.starts_with("initial state H[0..8]"))
+        .expect("a SHA-256 initial state pattern");
+    put(&mut image, TABLE_AT, &table.bytes);
+    let size = TABLE_AT - TEXT + table.bytes.len();
+    section_header(&mut image, 1, 1, 6, TEXT, size); // ALLOC | EXECINSTR
+    let binary = fixture_of(&image);
+
+    let output = run(&["--json", "--crypto", "--xrefs"], &binary);
+    assert!(output.status.success(), "{output:?}");
+    let body: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let row = body
+        .as_array()
+        .expect("an array of rows")
+        .iter()
+        .find(|row| row["address"] == address(TABLE_AT).as_str())
+        .unwrap_or_else(|| panic!("no row for the table: {body}"));
+    assert_eq!(row["referrers"], serde_json::json!([]), "{row}");
 }
 
 #[test]

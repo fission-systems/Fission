@@ -61,6 +61,13 @@ pub struct Pattern {
 }
 
 impl Pattern {
+    /// Whether this is a single 32-bit word, short enough to be an instruction
+    /// operand. Everything else is a table, a state or a string.
+    #[must_use]
+    pub fn is_single_word(&self) -> bool {
+        matches!(self.encoding, Encoding::Le32 | Encoding::Be32) && self.bytes.len() == 4
+    }
+
     /// `AES: forward S-box`, with the word order when it is not the whole story.
     #[must_use]
     pub fn label(&self) -> String {
@@ -319,40 +326,45 @@ pub fn all_patterns(big_endian: bool) -> &'static [Pattern] {
     }
 }
 
-/// Every place in `window` where one of `patterns` occurs, in offset order.
+/// The first `limit` places in `window` where one of `patterns` occurs, in
+/// offset order.
 ///
 /// A constant that lies wholly inside a longer finding is dropped: the first
 /// word of the SHA-1 initial state is part of that state, not a second find.
+///
+/// One pass, holding only what it returns: a window made of nothing but one
+/// constant must cost no more than any other window of the same size.
 #[must_use]
-pub fn scan<'a>(window: &[u8], patterns: &'a [Pattern]) -> Vec<Finding<'a>> {
-    let mut by_first_byte: Vec<Vec<&Pattern>> = vec![Vec::new(); 256];
+pub fn scan<'a>(window: &[u8], patterns: &'a [Pattern], limit: usize) -> Vec<Finding<'a>> {
+    let mut by_first_byte: Vec<Vec<&'a Pattern>> = vec![Vec::new(); 256];
     for pattern in patterns.iter().filter(|p| !p.bytes.is_empty()) {
         by_first_byte[usize::from(pattern.bytes[0])].push(pattern);
     }
-    let mut found: Vec<Finding<'a>> = Vec::new();
+    let mut kept: Vec<Finding<'a>> = Vec::new();
+    // The furthest end of any finding that starts before `offset`. A finding
+    // can only be covered by one that starts no later than it does.
+    let mut reach = 0;
     for (offset, byte) in window.iter().enumerate() {
-        for pattern in &by_first_byte[usize::from(*byte)] {
-            if window[offset..].starts_with(&pattern.bytes) {
-                found.push(Finding { offset, pattern });
-            }
+        if kept.len() >= limit {
+            break;
+        }
+        let here = by_first_byte[usize::from(*byte)]
+            .iter()
+            .copied()
+            .filter(|pattern| window[offset..].starts_with(&pattern.bytes));
+        // Only the longest match at an offset can be uncovered.
+        let Some(longest) = here.clone().map(|pattern| pattern.bytes.len()).max() else {
+            continue;
+        };
+        if offset + longest > reach {
+            kept.extend(
+                here.filter(|pattern| pattern.bytes.len() == longest)
+                    .map(|pattern| Finding { offset, pattern }),
+            );
+            reach = offset + longest;
         }
     }
-    let covered: Vec<bool> = found
-        .iter()
-        .map(|inner| {
-            found.iter().any(|outer| {
-                outer.len() > inner.len()
-                    && outer.offset <= inner.offset
-                    && inner.offset + inner.len() <= outer.offset + outer.len()
-            })
-        })
-        .collect();
-    let mut kept: Vec<Finding<'a>> = found
-        .into_iter()
-        .zip(covered)
-        .filter_map(|(finding, covered)| (!covered).then_some(finding))
-        .collect();
-    kept.sort_by_key(|finding| finding.offset);
+    kept.truncate(limit);
     kept
 }
 
@@ -616,13 +628,64 @@ mod tests {
         assert_eq!(t[63], 0xeb86_d391);
     }
 
+    /// Every word of every computed table, not only the few spot-checked above.
+    /// The digests are FNV-1a over the little-endian bytes, computed by an
+    /// independent implementation (Python, decimal arithmetic for the roots
+    /// and the sine series). The MD5 table depends on the platform's `sin`.
+    #[test]
+    fn every_computed_table_is_pinned_in_full() {
+        fn fnv(bytes: impl IntoIterator<Item = u8>) -> u64 {
+            bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            })
+        }
+        fn words(table: &[u32]) -> u64 {
+            fnv(table.iter().flat_map(|word| word.to_le_bytes()))
+        }
+        let (te0, td0) = aes_t_tables();
+        assert_eq!(fnv(aes_sbox()), 0xe6e1_048e_f0bc_324d, "S-box");
+        assert_eq!(fnv(aes_inverse_sbox()), 0x88d1_6589_b07d_3b39, "inverse");
+        assert_eq!(words(&te0), 0x9ca3_a536_8014_62b5, "Te0");
+        assert_eq!(words(&td0), 0x1de7_fbec_4868_5cf9, "Td0");
+        assert_eq!(
+            words(&crc32_reflected(0xEDB8_8320)),
+            0x3060_3b4e_fa40_d505,
+            "CRC-32 reflected"
+        );
+        assert_eq!(
+            words(&crc32_msb_first(0x04C1_1DB7)),
+            0xa136_b0a9_79c2_b9a5,
+            "CRC-32 MSB first"
+        );
+        assert_eq!(
+            words(&crc32_reflected(0x82F6_3B78)),
+            0xc714_604d_6225_2085,
+            "CRC-32C"
+        );
+        assert_eq!(words(&sha256_k()), 0x5e2b_dd62_6424_f8c3, "SHA-256 K");
+        assert_eq!(words(&sha256_h()), 0xc9d1_f44c_aea8_59af, "SHA-256 H");
+        assert_eq!(words(&md5_t()), 0x08a8_e8aa_a0b0_ec79, "MD5 T");
+    }
+
+    #[test]
+    fn a_window_of_nothing_but_one_constant_is_scanned_in_one_pass() {
+        // 400,000 findings. Comparing each with all the others does not end.
+        const WORDS: usize = 400_000;
+        let image = 0x9E37_79B9u32.to_le_bytes().repeat(WORDS);
+        let patterns = patterns(false);
+        assert_eq!(scan(&image, &patterns, usize::MAX).len(), WORDS);
+        let first = scan(&image, &patterns, 3);
+        let offsets: Vec<usize> = first.iter().map(|finding| finding.offset).collect();
+        assert_eq!(offsets, [0, 4, 8]);
+    }
+
     #[test]
     fn a_table_is_found_where_it_was_placed_and_only_there() {
         let patterns = patterns(false);
         let sbox = aes_sbox();
         let mut image = vec![0xAAu8; 700];
         image[300..556].copy_from_slice(&sbox);
-        let found = scan(&image, &patterns);
+        let found = scan(&image, &patterns, usize::MAX);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].offset, 300);
         assert_eq!(found[0].pattern.label(), "AES: forward S-box");
@@ -644,7 +707,7 @@ mod tests {
                 .collect();
             let mut image = vec![0u8; 16];
             image.extend_from_slice(&k);
-            let found = scan(&image, &patterns);
+            let found = scan(&image, &patterns, usize::MAX);
             assert_eq!(found.len(), 1, "big_endian={big_endian}: {found:?}");
             assert_eq!(found[0].offset, 16);
             let expected = if big_endian { "(be32)" } else { "(le32)" };
@@ -664,7 +727,7 @@ mod tests {
         let state = find(&patterns, "SHA-1", "initial state H0", Encoding::Le32)
             .bytes
             .clone();
-        let found = scan(&state, &patterns);
+        let found = scan(&state, &patterns, usize::MAX);
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].pattern.algorithm, "SHA-1");
         assert_eq!(found[0].len(), 20);
@@ -674,17 +737,17 @@ mod tests {
     fn a_single_word_is_matched_in_the_binary_byte_order_only() {
         let delta = 0x9E37_79B9u32;
         let little = patterns(false);
-        assert_eq!(scan(&delta.to_le_bytes(), &little).len(), 1);
-        assert!(scan(&delta.to_be_bytes(), &little).is_empty());
+        assert_eq!(scan(&delta.to_le_bytes(), &little, usize::MAX).len(), 1);
+        assert!(scan(&delta.to_be_bytes(), &little, usize::MAX).is_empty());
         let big = patterns(true);
-        assert_eq!(scan(&delta.to_be_bytes(), &big).len(), 1);
-        assert!(scan(&delta.to_le_bytes(), &big).is_empty());
+        assert_eq!(scan(&delta.to_be_bytes(), &big, usize::MAX).len(), 1);
+        assert!(scan(&delta.to_le_bytes(), &big, usize::MAX).is_empty());
     }
 
     #[test]
     fn text_constants_are_found_as_ascii() {
         let patterns = patterns(false);
-        let found = scan(b"xx expand 32-byte k yy", &patterns);
+        let found = scan(b"xx expand 32-byte k yy", &patterns, usize::MAX);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].offset, 3);
         assert_eq!(found[0].pattern.algorithm, "ChaCha / Salsa20");
@@ -703,7 +766,7 @@ mod tests {
                 (state >> 32) as u8
             })
             .collect();
-        assert!(scan(&image, &patterns(false)).is_empty());
+        assert!(scan(&image, &patterns(false), usize::MAX).is_empty());
     }
 
     #[test]
