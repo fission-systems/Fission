@@ -16,7 +16,7 @@
             target_os = "linux",
             target_os = "android",
             target_os = "macos",
-            target_os = "windows"
+            all(target_os = "windows", feature = "windows_native_debugger")
         )
     )),
     allow(dead_code)

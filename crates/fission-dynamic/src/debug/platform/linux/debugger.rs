@@ -79,6 +79,7 @@ pub struct LinuxDebugger {
 /// below rely on.
 const ISA: &isa::DebugIsa = &isa::X86_64;
 const BREAKPOINT_BYTE: u8 = ISA.breakpoint[0];
+const _: () = assert!(ISA.breakpoint.len() == 1);
 
 impl LinuxDebugger {
     /// Create a new Linux debugger instance

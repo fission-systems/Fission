@@ -52,6 +52,8 @@ use windows::core::PWSTR;
 /// Both targets this backend controls, x86-64 and WOW64 x86, take these from
 /// the x86 rows of the CPU table.
 const BREAKPOINT_BYTE: u8 = isa::X86_64.breakpoint[0];
+// This backend reads, patches and restores a single byte.
+const _: () = assert!(isa::X86_64.breakpoint.len() == 1);
 const TRAP_FLAG: u64 = isa::X86_64.single_step.mask();
 
 const DBG_CONTINUE: NTSTATUS = NTSTATUS(0x00010002i32);
