@@ -6,6 +6,7 @@
 //! canonical frame address. A string literal is the bytes the decompiler
 //! read it from.
 
+use fission_dir::product::UnresolvedEffectKind;
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
     EmulatorHarness, GroundTruthReport, Grounding, RunPlan, check_ground_truth_report,
@@ -283,15 +284,28 @@ fn a_frame_with_two_bases_places_each_slot_by_its_own() {
 fn assert_frame_agreement(report: GroundTruthReport) {
     let counts = report.denominators;
     assert_eq!(counts.planned_runs, RUNS, "{counts:?}");
-    assert!(counts.unknown_runs > 0, "{counts:?}");
     assert!(
         counts.unjustified_frame_runs <= counts.unknown_runs,
         "{counts:?}"
     );
     assert_eq!(counts.agreed_runs + counts.unknown_runs, RUNS, "{counts:?}");
     match report.outcome {
-        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
-        VerifyOutcome::Inconclusive { .. } => assert!(counts.unknown_runs > 0),
+        VerifyOutcome::Equivalent { checked } => {
+            assert_eq!(checked, RUNS);
+            assert_eq!(counts.unknown_runs, 0, "{counts:?}");
+        }
+        VerifyOutcome::Inconclusive { .. } => {
+            assert!(counts.unknown_runs > 0, "{counts:?}");
+            assert!(report.unresolved_effects.iter().any(|effect| {
+                effect.kind == UnresolvedEffectKind::MemoryAlias
+                    && (effect
+                        .description
+                        .contains("escaped-frame memory is unknown")
+                        || effect
+                            .description
+                            .contains("unjustified private-frame exclusion"))
+            }));
+        }
         other => panic!("expected sampled frame agreement, got {other:?}"),
     }
 }

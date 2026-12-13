@@ -2188,6 +2188,14 @@ fn inferred_extent_too_small_with_callee_escape_is_never_equivalent() {
         ),
     }
     assert_eq!(report.denominators.agreed_runs, 0);
+    assert!(report.denominators.unknown_runs > 0);
+    assert_eq!(report.denominators.unjustified_frame_runs, 0);
+    assert!(report.unresolved_effects.iter().any(|effect| {
+        effect.kind == UnresolvedEffectKind::MemoryAlias
+            && effect
+                .description
+                .contains("escaped-frame memory is unknown")
+    }));
     assert_denominators_consistent(&report);
 }
 
