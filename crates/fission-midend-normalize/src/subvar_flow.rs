@@ -619,9 +619,8 @@ struct SubvarFlowSolver<'a> {
     /// builder may declare such a global among the locals, so a binding is
     /// no proof the function owns it.
     global_names: &'a std::collections::HashSet<String>,
-    /// Pull-point destinations that own private storage and have exactly
-    /// one definition, including any declaration initializer.
-    aliasable_pull_dests: &'a HashSet<String>,
+    /// Names whose storage a pull point may not alias (`blocked_pull_dests`).
+    blocked_pull_dests: &'a HashSet<String>,
     varmap: HashMap<String, ReplaceVar>,
     pull_points: HashSet<String>,
     worklist: Vec<(String, u64)>,
@@ -629,6 +628,12 @@ struct SubvarFlowSolver<'a> {
 }
 
 impl<'a> SubvarFlowSolver<'a> {
+    /// A pull destination takes over the source's narrow binding, so it must
+    /// have this one definition and no other way to be read or written.
+    fn may_alias_pull_dest(&self, name: &str) -> bool {
+        !self.multi_defined.contains(name) && !self.blocked_pull_dests.contains(name)
+    }
+
     /// Narrowing renames a variable to a narrow local copy. A global is
     /// storage outside the function: `g = (uint)x` renamed onto the copy
     /// stops writing `g` (#1979).
@@ -871,7 +876,7 @@ impl<'a> SubvarFlowSolver<'a> {
             match use_info.context {
                 UseContext::AndMask { mask: m, dest } => {
                     if m == mask {
-                        if !self.aliasable_pull_dests.contains(&dest) {
+                        if !self.may_alias_pull_dest(&dest) {
                             return false;
                         }
                         self.pull_points.insert(dest.clone());
@@ -897,7 +902,7 @@ impl<'a> SubvarFlowSolver<'a> {
                         None => return false,
                     };
                     if bits == bitsize {
-                        if !self.aliasable_pull_dests.contains(&dest) {
+                        if !self.may_alias_pull_dest(&dest) {
                             return false;
                         }
                         self.pull_points.insert(dest.clone());
@@ -1181,6 +1186,31 @@ fn rewrite_stmts(stmts: &mut [PreHirStmt], varmap: &HashMap<String, ReplaceVar>)
     }
 }
 
+/// Names a pull point may not rename onto the narrow copy of its source,
+/// whatever their definition count: the storage is read or written by something
+/// other than the one assignment that defines it. A formal and an initialized
+/// local already hold a value, an address-taken name is read indirectly, and a
+/// global outlives the function.
+///
+/// An undeclared name is not blocked: registers and stack slots the builder
+/// never declares are function-owned (#1979).
+fn blocked_pull_dests(
+    func: &PreHirFunction,
+    global_names: &std::collections::HashSet<String>,
+) -> HashSet<String> {
+    let mut blocked = HashSet::default();
+    crate::global_opt::collect_address_taken_in_func(func, &mut blocked);
+    blocked.extend(func.params.iter().map(|binding| binding.name.clone()));
+    blocked.extend(
+        func.locals
+            .iter()
+            .filter(|binding| binding.initializer.is_some())
+            .map(|binding| binding.name.clone()),
+    );
+    blocked.extend(global_names.iter().cloned());
+    blocked
+}
+
 /// Pipeline entry point returning both change status and indexing/rewrite metrics.
 pub(crate) fn apply_subvar_flow_pass_with_stats(
     func: &mut PreHirFunction,
@@ -1197,19 +1227,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
 
     let nz_masks = crate::global_opt::compute_nz_masks(func);
     let global_names = crate::pipeline::global_storage_names();
-    let mut address_taken = HashSet::default();
-    crate::global_opt::collect_address_taken_in_func(func, &mut address_taken);
-    let aliasable_pull_dests: HashSet<String> = func
-        .locals
-        .iter()
-        .filter(|binding| {
-            binding.initializer.is_none()
-                && index.def_counts.get(&binding.name) == Some(&1)
-                && !address_taken.contains(&binding.name)
-                && !global_names.contains(&binding.name)
-        })
-        .map(|binding| binding.name.clone())
-        .collect();
+    let blocked_pull_dests = blocked_pull_dests(func, &global_names);
     let mut candidate_set = HashSet::default();
 
     for assign in &index.assigns {
@@ -1286,7 +1304,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
             multi_defined: &multi_defined,
             nz_masks: &nz_masks,
             global_names: &global_names,
-            aliasable_pull_dests: &aliasable_pull_dests,
+            blocked_pull_dests: &blocked_pull_dests,
             varmap: HashMap::default(),
             pull_points: HashSet::default(),
             worklist: vec![(var_name, mask)],
@@ -1513,10 +1531,33 @@ mod tests {
         let PreHirStmt::Assign {
             rhs: PreHirExpr::Binary { lhs, rhs, .. },
             ..
-        } = &func.body[3] else {
+        } = &func.body[3]
+        else {
             panic!("expected add: {:?}", func.body);
         };
         assert_ne!(lhs, rhs, "the two add operands must remain distinct");
+    }
+
+    /// A register or stack slot the builder never declares is still owned by
+    /// the function: narrowing through it must keep working (#1979).
+    #[test]
+    fn undeclared_single_definition_pull_point_is_still_narrowed() {
+        let mut func = PreHirFunction {
+            params: vec![tbinding("x", u64_ty(), NirBindingOrigin::ParamIndex(0))],
+            body: vec![
+                assign_var(
+                    "eax",
+                    PreHirExpr::Cast {
+                        ty: u32_ty(),
+                        expr: var("x"),
+                    },
+                ),
+                PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_owned())), Default::default()),
+            ],
+            ..Default::default()
+        };
+        assert!(apply_subvar_flow_pass(&mut func));
+        assert!(!writes_var(&func, "eax"), "{:?}", func.body);
     }
 
     /// `g = (uint)x` writes file-scope storage (an `adrp`+offset global on
@@ -2012,7 +2053,7 @@ mod tests {
         let multi_defined = HashSet::default();
         let nz_masks = HashMap::default();
         let global_names = std::collections::HashSet::new();
-        let aliasable_pull_dests = HashSet::default();
+        let blocked_pull_dests = HashSet::default();
         let check_back = |def_map: &HashMap<String, PreHirExpr>, mask: u64| {
             SubvarFlowSolver {
                 def_map,
@@ -2020,7 +2061,7 @@ mod tests {
                 multi_defined: &multi_defined,
                 nz_masks: &nz_masks,
                 global_names: &global_names,
-                aliasable_pull_dests: &aliasable_pull_dests,
+                blocked_pull_dests: &blocked_pull_dests,
                 varmap: HashMap::default(),
                 pull_points: HashSet::default(),
                 worklist: Vec::new(),
