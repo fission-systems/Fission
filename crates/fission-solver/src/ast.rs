@@ -807,9 +807,12 @@ impl SymExpr {
             let mask = if (65..=MAX_BITVECTOR_WIDTH).contains(&width_bits) {
                 let mut bytes = vec![255; width_bits.div_ceil(8) as usize];
                 if width_bits % 8 != 0 {
-                    *bytes.last_mut().unwrap() = (1u8 << (width_bits % 8)) - 1;
+                    if let Some(last) = bytes.last_mut() {
+                        *last = (1u8 << (width_bits % 8)) - 1;
+                    }
                 }
-                Self::new_bv_from_le_bytes(&bytes, width_bits).unwrap()
+                Self::new_bv_from_le_bytes(&bytes, width_bits)
+                    .expect("wide bitvector mask fits within MAX_BITVECTOR_WIDTH")
             } else {
                 Self::new_const(u64::MAX, width_bits)
             };

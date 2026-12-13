@@ -1,6 +1,6 @@
 //! ELF64 dynamic tables, AArch64 relocation application and symbol helpers.
 
-use super::elf_read::Elf;
+use super::elf_read::{Elf, le_i64, le_u16, le_u32, le_u64};
 use super::options::{EM_AARCH64, PT_DYNAMIC, PT_LOAD};
 use super::prepare::{DT_NULL, DT_STRSZ, DT_STRTAB, elf64_machine};
 use super::reloc::{
@@ -55,9 +55,9 @@ pub fn apply_rela_aarch64(
             .get(range_offset..end)
             .context("AArch64 RELA range is outside the ELF file")?;
         for relocation in bytes.chunks_exact(24) {
-            let r_offset = u64::from_le_bytes(relocation[0..8].try_into().unwrap());
-            let r_info = u64::from_le_bytes(relocation[8..16].try_into().unwrap());
-            let r_addend = i64::from_le_bytes(relocation[16..24].try_into().unwrap());
+            let r_offset = le_u64(relocation, 0).context("truncated AArch64 relocation")?;
+            let r_info = le_u64(relocation, 8).context("truncated AArch64 relocation")?;
+            let r_addend = le_i64(relocation, 16).context("truncated AArch64 relocation")?;
             let r_type = (r_info & 0xffff_ffff) as u32;
             let r_sym = (r_info >> 32) as usize;
 
@@ -131,10 +131,10 @@ pub fn apply_rela_aarch64(
 }
 
 pub(super) fn elf64_dynamic_tables(data: &[u8]) -> Result<Elf64DynamicTables> {
-    let phoff = usize::try_from(u64::from_le_bytes(data[32..40].try_into().unwrap()))
-        .context("program-header offset too large")?;
-    let phentsize = usize::from(u16::from_le_bytes(data[54..56].try_into().unwrap()));
-    let phnum = usize::from(u16::from_le_bytes(data[56..58].try_into().unwrap()));
+    let elf = Elf(data);
+    let phoff = elf.size(32).context("program-header offset too large")?;
+    let phentsize = usize::from(elf.u16(54).context("truncated ELF program-header size")?);
+    let phnum = usize::from(elf.u16(56).context("truncated ELF program-header count")?);
     if phentsize < 56 {
         anyhow::bail!("invalid ELF program-header size {phentsize}");
     }
@@ -148,14 +148,13 @@ pub(super) fn elf64_dynamic_tables(data: &[u8]) -> Result<Elf64DynamicTables> {
                     .context("program-header overflow")?,
             )
             .context("program-header overflow")?;
-        let end = off
-            .checked_add(56)
-            .context("program-header bounds overflow")?;
-        let ph = data.get(off..end).context("truncated ELF program header")?;
-        if u32::from_le_bytes(ph[0..4].try_into().unwrap()) == PT_DYNAMIC {
-            let file_offset = usize::try_from(u64::from_le_bytes(ph[8..16].try_into().unwrap()))
+        let ph = elf.bytes(off, 56).context("truncated ELF program header")?;
+        if le_u32(ph, 0) == Some(PT_DYNAMIC) {
+            let file_offset = le_u64(ph, 8)
+                .and_then(|v| usize::try_from(v).ok())
                 .context("PT_DYNAMIC file offset too large")?;
-            let file_size = usize::try_from(u64::from_le_bytes(ph[32..40].try_into().unwrap()))
+            let file_size = le_u64(ph, 32)
+                .and_then(|v| usize::try_from(v).ok())
                 .context("PT_DYNAMIC file size too large")?;
             if dynamic_range.replace((file_offset, file_size)).is_some() {
                 anyhow::bail!("ELF contains multiple PT_DYNAMIC segments");
@@ -178,8 +177,8 @@ pub(super) fn elf64_dynamic_tables(data: &[u8]) -> Result<Elf64DynamicTables> {
     let mut tags = std::collections::HashMap::new();
     let mut terminated = false;
     for entry in dynamic_bytes.chunks_exact(16) {
-        let tag = i64::from_le_bytes(entry[0..8].try_into().unwrap());
-        let value = u64::from_le_bytes(entry[8..16].try_into().unwrap());
+        let tag = le_i64(entry, 0).context("truncated ELF64_Dyn tag")?;
+        let value = le_u64(entry, 8).context("truncated ELF64_Dyn value")?;
         if tag == DT_NULL {
             terminated = true;
             break;
@@ -286,29 +285,19 @@ pub(super) fn elf64_dynamic_tables(data: &[u8]) -> Result<Elf64DynamicTables> {
     let mut symbol_count = None;
     if let Some(&hash_addr) = tags.get(&DT_HASH) {
         if let Ok(hash_off) = elf64_vaddr_to_offset(data, hash_addr, 8) {
-            if hash_off + 8 <= data.len() {
-                let nchain =
-                    u32::from_le_bytes(data[hash_off + 4..hash_off + 8].try_into().unwrap())
-                        as usize;
-                symbol_count = Some(nchain);
+            if let Some(nchain) = le_u32(data, hash_off + 4) {
+                symbol_count = Some(nchain as usize);
             }
         }
     }
     if symbol_count.is_none() {
         if let Some(&gnu_hash_addr) = tags.get(&DT_GNU_HASH) {
             if let Ok(gnu_hash_off) = elf64_vaddr_to_offset(data, gnu_hash_addr, 16) {
-                if gnu_hash_off + 16 <= data.len() {
-                    let nbuckets = u32::from_le_bytes(
-                        data[gnu_hash_off..gnu_hash_off + 4].try_into().unwrap(),
-                    ) as usize;
-                    let symoffset = u32::from_le_bytes(
-                        data[gnu_hash_off + 4..gnu_hash_off + 8].try_into().unwrap(),
-                    ) as usize;
-                    let bloom_size = u32::from_le_bytes(
-                        data[gnu_hash_off + 8..gnu_hash_off + 12]
-                            .try_into()
-                            .unwrap(),
-                    ) as usize;
+                if let Some((nbuckets, symoffset, bloom_size)) = le_u32(data, gnu_hash_off)
+                    .zip(le_u32(data, gnu_hash_off + 4))
+                    .zip(le_u32(data, gnu_hash_off + 8))
+                    .map(|((n, s), b)| (n as usize, s as usize, b as usize))
+                {
                     if let Some(buckets_off) = bloom_size
                         .checked_mul(8)
                         .and_then(|bs| gnu_hash_off.checked_add(16)?.checked_add(bs))
@@ -325,27 +314,21 @@ pub(super) fn elf64_dynamic_tables(data: &[u8]) -> Result<Elf64DynamicTables> {
                             {
                                 let mut max_bucket = 0usize;
                                 for b in 0..nbuckets {
-                                    let b_val = u32::from_le_bytes(
-                                        data[buckets_off + b * 4..buckets_off + b * 4 + 4]
-                                            .try_into()
-                                            .unwrap(),
-                                    ) as usize;
+                                    let Some(b_val) =
+                                        le_u32(data, buckets_off + b * 4).map(|v| v as usize)
+                                    else {
+                                        break;
+                                    };
                                     if b_val > max_bucket {
                                         max_bucket = b_val;
                                     }
                                 }
                                 if max_bucket >= symoffset {
                                     let mut chain_idx = max_bucket - symoffset;
-                                    while chain_idx
-                                        .checked_add(1)
-                                        .and_then(|n| n.checked_mul(4))
-                                        .and_then(|n| chains_off.checked_add(n))
-                                        .is_some_and(|end| end <= data.len())
+                                    while let Some(hash_val) = chains_off
+                                        .checked_add(chain_idx * 4)
+                                        .and_then(|off| le_u32(data, off))
                                     {
-                                        let entry_off = chains_off + chain_idx * 4;
-                                        let hash_val = u32::from_le_bytes(
-                                            data[entry_off..entry_off + 4].try_into().unwrap(),
-                                        );
                                         chain_idx += 1;
                                         if (hash_val & 1) != 0 {
                                             break;
@@ -380,10 +363,10 @@ pub(super) fn elf64_dynamic_tables(data: &[u8]) -> Result<Elf64DynamicTables> {
 }
 
 fn elf64_vaddr_to_offset(data: &[u8], address: u64, size: u64) -> Result<usize> {
-    let phoff = usize::try_from(u64::from_le_bytes(data[32..40].try_into().unwrap()))
-        .context("program-header offset too large")?;
-    let phentsize = usize::from(u16::from_le_bytes(data[54..56].try_into().unwrap()));
-    let phnum = usize::from(u16::from_le_bytes(data[56..58].try_into().unwrap()));
+    let elf = Elf(data);
+    let phoff = elf.size(32).context("program-header offset too large")?;
+    let phentsize = usize::from(elf.u16(54).context("truncated ELF program-header size")?);
+    let phnum = usize::from(elf.u16(56).context("truncated ELF program-header count")?);
     if phentsize < 56 {
         anyhow::bail!("invalid ELF program-header size {phentsize}");
     }
@@ -398,16 +381,13 @@ fn elf64_vaddr_to_offset(data: &[u8], address: u64, size: u64) -> Result<usize> 
                     .context("program-header overflow")?,
             )
             .context("program-header overflow")?;
-        let end = off
-            .checked_add(56)
-            .context("program-header bounds overflow")?;
-        let ph = data.get(off..end).context("truncated ELF program header")?;
-        if u32::from_le_bytes(ph[0..4].try_into().unwrap()) != PT_LOAD {
+        let ph = elf.bytes(off, 56).context("truncated ELF program header")?;
+        if le_u32(ph, 0) != Some(PT_LOAD) {
             continue;
         }
-        let file_offset = u64::from_le_bytes(ph[8..16].try_into().unwrap());
-        let vaddr = u64::from_le_bytes(ph[16..24].try_into().unwrap());
-        let filesz = u64::from_le_bytes(ph[32..40].try_into().unwrap());
+        let file_offset = le_u64(ph, 8).context("truncated PT_LOAD offset")?;
+        let vaddr = le_u64(ph, 16).context("truncated PT_LOAD vaddr")?;
+        let filesz = le_u64(ph, 32).context("truncated PT_LOAD filesz")?;
         let segment_end = vaddr
             .checked_add(filesz)
             .context("PT_LOAD virtual range overflow")?;
@@ -459,9 +439,9 @@ pub(super) fn elf64_dynamic_symbol(
     let entry = data
         .get(entry_offset..entry_end)
         .context("dynamic symbol entry is outside the ELF file")?;
-    let name_offset = u32::from_le_bytes(entry[0..4].try_into().unwrap()) as usize;
-    let section_index = u16::from_le_bytes(entry[6..8].try_into().unwrap());
-    let value = u64::from_le_bytes(entry[8..16].try_into().unwrap());
+    let name_offset = le_u32(entry, 0).context("truncated dynamic symbol name")? as usize;
+    let section_index = le_u16(entry, 6).context("truncated dynamic symbol shndx")?;
+    let value = le_u64(entry, 8).context("truncated dynamic symbol value")?;
     let strtab = tables
         .strtab
         .context("dynamic relocation references a symbol but DT_STRTAB is absent")?;
@@ -507,9 +487,7 @@ pub(super) fn symtab_strtab(
     let elf = Elf(data);
     let section =
         |index: usize| Elf::entry(shoff, index, shentsize).and_then(|at| elf.bytes(at, 64));
-    let field = |header: &[u8], at: usize| {
-        usize::try_from(u64::from_le_bytes(header[at..at + 8].try_into().unwrap())).ok()
-    };
+    let field = |header: &[u8], at: usize| le_u64(header, at).and_then(|v| usize::try_from(v).ok());
     let Some(header) = section(sh_link) else {
         return (None, None);
     };
@@ -523,7 +501,9 @@ pub(super) fn symtab_strtab(
         sym_size,
         if sym_entsize > 0 { sym_entsize } else { 24 },
     ));
-    let str_link = u32::from_le_bytes(header[40..44].try_into().unwrap()) as usize;
+    let Some(str_link) = le_u32(header, 40).map(|v| v as usize) else {
+        return (symtab, None);
+    };
     if str_link >= shnum {
         return (symtab, None);
     }

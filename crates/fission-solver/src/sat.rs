@@ -735,7 +735,7 @@ impl VarOrder {
         let max_var = self.heap[1];
         self.indices[max_var] = 0;
 
-        let last = self.heap.pop().unwrap();
+        let last = self.heap.pop()?;
         if self.heap.len() > 1 {
             self.heap[1] = last;
             self.indices[last] = 1;
@@ -1296,7 +1296,10 @@ impl SatSolver {
             if path_c == 0 {
                 break;
             }
-            confl = self.vardata[p.var() as usize].reason.unwrap();
+            let Some(next) = self.vardata[p.var() as usize].reason else {
+                break;
+            };
+            confl = next;
         }
 
         learned[0] = p.not();
@@ -1402,7 +1405,9 @@ impl SatSolver {
         for ws in &mut self.watches {
             ws.retain(|w| index_map[w.clause_idx].is_some());
             for w in ws.iter_mut() {
-                w.clause_idx = index_map[w.clause_idx].unwrap();
+                if let Some(new_idx) = index_map[w.clause_idx] {
+                    w.clause_idx = new_idx;
+                }
             }
         }
 
