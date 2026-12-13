@@ -390,7 +390,7 @@ struct TypeFlowState {
 // One edge relaxation can clone nested types, update the worklist, and revisit
 // neighboring edges; account for that graph work at a higher weight than a
 // single statement visit in the existing normalization budget.
-const TYPE_FLOW_EDGE_WORK_UNITS: u64 = 1_024;
+const TYPE_FLOW_EDGE_WORK_UNITS: u64 = 64;
 
 impl TypeFlowState {
     fn safe_for_backward_refine(graph: &TypeFlowGraph, name: &str) -> bool {
