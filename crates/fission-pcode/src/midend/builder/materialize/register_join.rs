@@ -572,8 +572,13 @@ impl<'a> PreviewBuilder<'a> {
             // never names ends the search: a call destroys the registers the
             // ABI does not preserve, and a user-defined op (a syscall,
             // `int 0x80`) leaves its result in the return register. Nothing
-            // before it is the default the guarded write selects against.
-            if prior_op.output.is_none()
+            // before it is the default the guarded write selects against. A
+            // write that reads the register is not such a select: its p-code
+            // names the value it updates, and ending the search at an ISA-mode
+            // switch left ARM's `pc = load; setISAMode; pc &= ~1` with two
+            // names and `pc` undeclared.
+            if !current_definition_reads_prior_value
+                && prior_op.output.is_none()
                 && (prior_op.opcode == PcodeOpcode::CallOther
                     || self.call_clobbers_register_varnode(output, prior_op))
             {
@@ -617,9 +622,20 @@ impl<'a> PreviewBuilder<'a> {
             // Cover positively proves the two definitions' live ranges
             // interfere, and keep searching further back for one that
             // doesn't.
-            if self.cover_proves_distinct_and_interfering(
-                block_idx, op_idx, output, prior_idx, prior_out,
-            ) {
+            //
+            // None of that applies to a guarded write. When the guard is
+            // false the register still holds its reaching definition,
+            // whatever that value was computed for, so the two meet at the
+            // join by construction. The cover reads the instruction-local
+            // branch as straight-line code and can call them interfering
+            // (`lea rdi,[r9-16]; cmovb rdi,r9`); skipping the reaching
+            // definition then lost the default, or picked an older one that
+            // does not reach.
+            if !guarded_write
+                && self.cover_proves_distinct_and_interfering(
+                    block_idx, op_idx, output, prior_idx, prior_out,
+                )
+            {
                 continue;
             }
             let name = self

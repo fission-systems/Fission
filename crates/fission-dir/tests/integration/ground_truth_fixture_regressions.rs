@@ -156,6 +156,19 @@ fn cmov_default_value_reaches_the_join() {
     }
 }
 
+/// The value a register holds when a `cmovCC` is not taken is its reaching
+/// definition, however it was computed: `lea_of_source` derives it from the
+/// register the guarded move copies, and the default was lost (#1968).
+#[test]
+fn cmov_reaching_default_is_kept() {
+    let (outcome, checked, planned) =
+        ground_truth_at("cmov_reaching_default_fixture.elf", 0x201120);
+    assert!(
+        matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
+        "lea_of_source: expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
+    );
+}
+
 /// `widen_mul` / `widen_add` (`mov eax, 3; cmovl eax, edi; imul rax, rdx`): the
 /// machine zero-extends the guarded 32-bit value, and the default is the 32-bit
 /// constant `mov eax, 3`, whose p-code is a 32-bit copy that the register's

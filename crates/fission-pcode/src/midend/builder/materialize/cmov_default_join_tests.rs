@@ -168,6 +168,127 @@ fn a_syscall_between_the_default_and_the_guarded_write_ends_the_join() {
     assert_ne!(default, guarded, "{stmts:?}");
 }
 
+/// `mov rax, 3; callother; and rax, ~1`: a write that reads the register
+/// updates the variable that holds it, whatever user op sits between. (ARM's
+/// `pop {pc}` lowers to `pc = load; setISAMode; pc &= ~1`.)
+#[test]
+fn a_self_update_after_a_user_op_keeps_the_register_variable() {
+    let rax = reg(0x0, 8);
+    let mode = uniq(0x108, 1);
+    let ops = vec![
+        mk(
+            0,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![Varnode::constant(3, 8)],
+        ),
+        mk(
+            1,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(0x3e, 4), mode],
+        ),
+        mk(
+            2,
+            PcodeOpcode::IntAnd,
+            Some(rax.clone()),
+            vec![rax.clone(), Varnode::constant(!1i64, 8)],
+        ),
+        mk(
+            3,
+            PcodeOpcode::Return,
+            None,
+            vec![Varnode::constant(0, 8), rax],
+        ),
+    ];
+    let stmts = lower(ops);
+    let written: Vec<&String> = stmts
+        .iter()
+        .filter_map(|stmt| match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                ..
+            } => Some(name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(written.len(), 2, "{stmts:?}");
+    assert_eq!(written[0], written[1], "{stmts:?}");
+}
+
+/// `mov r9, rsi; lea rdi, [r9-16]; cmovb rdi, r9; mov rax, rdi`: the default
+/// is computed from the same register the guarded write copies. It is still the
+/// value `rdi` holds when the guard is false, so both write one variable.
+#[test]
+fn a_default_computed_from_the_guarded_source_reaches_the_join() {
+    let (rax, rdx, rsi) = (reg(0x0, 8), reg(0x10, 8), reg(0x30, 8));
+    let (rdi, r9, cf) = (reg(0x38, 8), reg(0x88, 8), reg(0x200, 1));
+    let (lea, source, skip) = (uniq(0x8e00, 8), uniq(0x79700, 8), uniq(0x79800, 1));
+    let ops = vec![
+        mk(0, PcodeOpcode::Copy, Some(r9.clone()), vec![rsi]),
+        mk(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(lea.clone()),
+            vec![r9.clone(), Varnode::constant(-16, 8)],
+        ),
+        mk(2, PcodeOpcode::Copy, Some(rdi.clone()), vec![lea]),
+        mk(
+            3,
+            PcodeOpcode::IntLess,
+            Some(cf.clone()),
+            vec![rdx, Varnode::constant(0x10000, 8)],
+        ),
+        mk(4, PcodeOpcode::Copy, Some(source.clone()), vec![r9]),
+        mk(5, PcodeOpcode::BoolNegate, Some(skip.clone()), vec![cf]),
+        mk(
+            6,
+            PcodeOpcode::CBranch,
+            None,
+            vec![
+                Varnode {
+                    space_id: 3,
+                    offset: 0x1008,
+                    size: 8,
+                    is_constant: false,
+                    constant_val: 0,
+                },
+                skip,
+            ],
+        ),
+        mk(7, PcodeOpcode::Copy, Some(rdi.clone()), vec![source]),
+        mk(8, PcodeOpcode::Copy, Some(rax.clone()), vec![rdi]),
+        mk(
+            9,
+            PcodeOpcode::Return,
+            None,
+            vec![Varnode::constant(0, 8), rax],
+        ),
+    ];
+    let stmts = lower(ops);
+    let guard = stmts
+        .iter()
+        .position(|stmt| matches!(stmt, PreHirStmt::If { .. }))
+        .expect("the guarded write lowers to an if");
+    let PreHirStmt::If { then_body, .. } = &stmts[guard] else {
+        unreachable!()
+    };
+    let Some(PreHirStmt::Assign {
+        lhs: PreHirLValue::Var(guarded),
+        ..
+    }) = then_body.first()
+    else {
+        panic!("an assignment inside the guard: {stmts:?}");
+    };
+    assert!(
+        stmts[..guard].iter().any(|stmt| matches!(
+            stmt,
+            PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if name == guarded
+        )),
+        "`{guarded}` has no value when the guard is false: {stmts:?}"
+    );
+}
+
 /// `mov rax, 3; cmovl eax, ecx; add eax, 1; mov rax, zext(eax)`: the guarded
 /// 32-bit write shares the 64-bit variable of the constant default, so the
 /// value stored is the zero-extended low half, as the machine's 32-bit write is.
