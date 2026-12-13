@@ -3,6 +3,7 @@
 //! This module provides debugging capabilities on Linux using the ptrace system call.
 
 use crate::debug::capabilities::DebugOperation;
+use crate::debug::isa;
 use crate::debug::platform::linux_host::{check_native_control, linux_ptrace_capabilities};
 use crate::debug::platform::proc_identity::{
     LifetimeEvidence, lifetime_evidence, read_proc_start_time,
@@ -73,9 +74,11 @@ pub struct LinuxDebugger {
     pending_signal: Option<nix::sys::signal::Signal>,
 }
 
-/// How far past an `INT3` the instruction pointer is when the trap is
-/// reported.
-const PC_ADVANCE_AFTER_BREAKPOINT: u64 = 1;
+/// The one instruction set this backend controls (`linux_host`). Its
+/// breakpoint is one byte, which the word-sized `PTRACE_POKEDATA` patches
+/// below rely on.
+const ISA: &isa::DebugIsa = &isa::X86_64;
+const BREAKPOINT_BYTE: u8 = ISA.breakpoint[0];
 
 impl LinuxDebugger {
     /// Create a new Linux debugger instance
@@ -185,7 +188,7 @@ impl LinuxDebugger {
         // Put the breakpoint back whether or not the step worked, unless the
         // process is gone and there is no memory left to write.
         if matches!(stepped, Ok(nix::sys::wait::WaitStatus::Stopped(..))) || stepped.is_err() {
-            let _ = Self::poke_byte(pid, pc, 0xCC);
+            let _ = Self::poke_byte(pid, pc, BREAKPOINT_BYTE);
         }
         stepped.map(Some)
     }
@@ -980,12 +983,10 @@ impl ExecutionBackend for LinuxDebugger {
                     let mut registers = self.fetch_registers(pid)?;
 
                     if signal == Signal::SIGTRAP {
-                        let cause = classify_trap(
-                            registers.pc,
-                            PC_ADVANCE_AFTER_BREAKPOINT,
-                            stepped,
-                            |address| self.state.breakpoints.contains_key(&address),
-                        );
+                        let cause =
+                            classify_trap(registers.pc, ISA.pc_advance, stepped, |address| {
+                                self.state.breakpoints.contains_key(&address)
+                            });
                         if let TrapCause::Breakpoint { address } = cause {
                             if let Some(breakpoint) = self.state.breakpoints.get_mut(&address) {
                                 breakpoint.hits = breakpoint.hits.saturating_add(1);
@@ -1046,14 +1047,14 @@ impl ExecutionBackend for LinuxDebugger {
                 "A breakpoint already exists at 0x{address:x}"
             )));
         }
-        if original_byte == 0xCC {
+        if original_byte == BREAKPOINT_BYTE {
             return Err(FissionError::debug(format!(
                 "0x{address:x} already holds a breakpoint instruction"
             )));
         }
 
         // Write INT3 (0xCC) using ptrace POKEDATA
-        let new_word = (original_word & !0xFF) | 0xCC;
+        let new_word = (original_word & !0xFF) | i64::from(BREAKPOINT_BYTE);
         unsafe {
             ptrace::write(
                 Pid::from_raw(pid as i32),

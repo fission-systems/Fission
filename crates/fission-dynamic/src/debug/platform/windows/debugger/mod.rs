@@ -15,6 +15,7 @@ mod tests;
 
 pub use process::enumerate_processes;
 
+use crate::debug::isa;
 use crate::debug::timeline::Timeline;
 use crate::debug::traits::ExecutionBackend;
 use crate::debug::types::{Breakpoint, DebugState, DebugStatus, ProcessInfo, RegisterState};
@@ -47,6 +48,11 @@ use windows::Win32::System::Threading::{
     SuspendThread, THREAD_ALL_ACCESS, TerminateProcess,
 };
 use windows::core::PWSTR;
+
+/// Both targets this backend controls, x86-64 and WOW64 x86, take these from
+/// the x86 rows of the CPU table.
+const BREAKPOINT_BYTE: u8 = isa::X86_64.breakpoint[0];
+const TRAP_FLAG: u64 = isa::X86_64.single_step.mask();
 
 const DBG_CONTINUE: NTSTATUS = NTSTATUS(0x00010002i32);
 /// Continue an exception event as not handled by the debugger: the target's
