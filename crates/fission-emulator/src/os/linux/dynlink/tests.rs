@@ -2,7 +2,7 @@
 
 use super::closure::{install_lazy_got, load_shared_libraries_with_paths};
 use super::elf_read::{collect_global_symbols, parse_dt_needed};
-use super::elf_tables::{aarch64_dynamic_tables, apply_rela_aarch64};
+use super::elf_tables::{aarch64_dynamic_tables, apply_rela_aarch64, elf64_dynamic_tables};
 use super::mapping::map_interpreter;
 use super::options::{
     DEFAULT_INTERP_BASE, DynlinkMode, EM_AARCH64, EM_X86_64, PLT_RESOLVER_STUB,
@@ -146,6 +146,22 @@ fn corrupt_dynamic_headers_and_tables_are_read_without_panicking() {
             }
         }
         assert!(tried > 1000, "{name}: the sweep covered {tried} mutations");
+    }
+}
+
+/// A file cut short anywhere inside its ELF header is an error, not a
+/// panic: the table reader indexed the header fields directly before #2375.
+#[test]
+fn a_truncated_elf_header_is_an_error_not_a_panic() {
+    let full = std::fs::read(dyn_puts_fixture()).expect("fixture");
+    assert!(
+        elf64_dynamic_tables(&full).is_ok(),
+        "positive control: the whole file parses"
+    );
+    for len in 0..64.min(full.len()) {
+        let cut = &full[..len];
+        let outcome = std::panic::catch_unwind(|| elf64_dynamic_tables(cut).is_err());
+        assert_eq!(outcome.ok(), Some(true), "{len}-byte prefix");
     }
 }
 

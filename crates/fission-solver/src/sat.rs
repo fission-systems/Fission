@@ -1296,10 +1296,14 @@ impl SatSolver {
             if path_c == 0 {
                 break;
             }
-            let Some(next) = self.vardata[p.var() as usize].reason else {
-                break;
-            };
-            confl = next;
+            // 1UIP invariant: while current-level literals remain on the
+            // path, the literal just resolved was implied, so it has a
+            // reason. Stopping here instead would learn a clause whose
+            // asserting literal is not a UIP -- an unsound clause and a
+            // possible false UNSAT -- so a violation must stay loud.
+            confl = self.vardata[p.var() as usize]
+                .reason
+                .expect("1UIP: an implied literal on the conflict path has a reason");
         }
 
         learned[0] = p.not();
@@ -1405,9 +1409,10 @@ impl SatSolver {
         for ws in &mut self.watches {
             ws.retain(|w| index_map[w.clause_idx].is_some());
             for w in ws.iter_mut() {
-                if let Some(new_idx) = index_map[w.clause_idx] {
-                    w.clause_idx = new_idx;
-                }
+                // `retain` above kept only watches of surviving clauses; a
+                // stale index here would point a watch at another clause.
+                w.clause_idx = index_map[w.clause_idx]
+                    .expect("gc_learned: retained watch names a surviving clause");
             }
         }
 

@@ -325,8 +325,9 @@ pub(super) fn elf64_dynamic_tables(data: &[u8]) -> Result<Elf64DynamicTables> {
                                 }
                                 if max_bucket >= symoffset {
                                     let mut chain_idx = max_bucket - symoffset;
-                                    while let Some(hash_val) = chains_off
-                                        .checked_add(chain_idx * 4)
+                                    while let Some(hash_val) = chain_idx
+                                        .checked_mul(4)
+                                        .and_then(|n| chains_off.checked_add(n))
                                         .and_then(|off| le_u32(data, off))
                                     {
                                         chain_idx += 1;
