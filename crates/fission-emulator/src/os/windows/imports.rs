@@ -45,6 +45,37 @@ pub fn bare_api_name(raw: &str) -> String {
     raw.to_string()
 }
 
+/// The DLL a raw import name came from: `KERNEL32.dll` in
+/// `KERNEL32.dll!LoadStringA`, or in the loader's `kernel32.dll:Ordinal_12`.
+pub fn import_dll(raw: &str) -> Option<&str> {
+    if let Some(idx) = raw.find('!') {
+        return Some(&raw[..idx]);
+    }
+    let (dll, rest) = raw.rsplit_once(':')?;
+    (rest.starts_with("Ordinal_") || rest.starts_with("ordinal_")).then_some(dll)
+}
+
+/// Whether `dll` is a C runtime (or compiler support library): the DLLs
+/// whose exports are `cdecl`, so that an API of theirs the emulator does not
+/// model still leaves a 32-bit guest's stack correct when it pops nothing.
+/// Every other DLL's convention is unknown unless the name says otherwise.
+pub fn is_c_runtime_dll(dll: &str) -> bool {
+    let dll = dll.to_ascii_lowercase();
+    [
+        "msvcr",
+        "msvcp",
+        "ucrtbase",
+        "api-ms-win-crt-",
+        "vcruntime",
+        "crtdll",
+        "libgcc",
+        "libstdc++",
+        "libwinpthread",
+    ]
+    .iter()
+    .any(|prefix| dll.starts_with(prefix))
+}
+
 #[derive(Default, Clone)]
 pub struct ImportTable {
     /// Magic trampoline address → bare API name.
@@ -187,6 +218,24 @@ impl ImportTable {
 /// Shared import table for WindowsEnv (interior mutability for GetProcAddress).
 pub type SharedImportTable = Mutex<ImportTable>;
 
+impl std::fmt::Debug for ImportTable {
+    /// Sorted by trampoline address: the map's own order is not stable, and
+    /// this text is compared between machines.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut by_magic: Vec<_> = self.by_magic.iter().collect();
+        by_magic.sort();
+        let mut win32_imports: Vec<_> = self.win32_imports.iter().collect();
+        win32_imports.sort();
+        f.debug_struct("ImportTable")
+            .field("by_magic", &by_magic)
+            .field("next_index", &self.next_index)
+            .field("base", &self.base)
+            .field("ptr_size", &self.ptr_size)
+            .field("win32_imports", &win32_imports)
+            .finish()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,23 +286,5 @@ mod tests {
         );
         table.clear();
         assert!(!table.is_win32_import("LoadStringA"));
-    }
-}
-
-impl std::fmt::Debug for ImportTable {
-    /// Sorted by trampoline address: the map's own order is not stable, and
-    /// this text is compared between machines.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut by_magic: Vec<_> = self.by_magic.iter().collect();
-        by_magic.sort();
-        let mut win32_imports: Vec<_> = self.win32_imports.iter().collect();
-        win32_imports.sort();
-        f.debug_struct("ImportTable")
-            .field("by_magic", &by_magic)
-            .field("next_index", &self.next_index)
-            .field("base", &self.base)
-            .field("ptr_size", &self.ptr_size)
-            .field("win32_imports", &win32_imports)
-            .finish()
     }
 }
