@@ -58,6 +58,14 @@ impl PreHirHirPair {
         if surface != debug_ret {
             return false;
         }
+        // The overlay rewrites the NIR return type only for the integer
+        // spellings it recognises. For any other debug type name the HIR
+        // signedness still comes from inference, so a flip there is not
+        // grounded in the debug info and must stay a difference. Require the
+        // HIR type to be exactly what the debug spelling implies.
+        let Some((debug_bits, debug_signed)) = overlaid_integer_return_type(debug_ret) else {
+            return false;
+        };
         matches!(
             (&self.prehir.return_type, &hir.return_type),
             (
@@ -69,9 +77,39 @@ impl PreHirHirPair {
                     bits: hir_bits,
                     signed: hir_signed,
                 },
-            ) if pre_bits == hir_bits && pre_signed != hir_signed
+            ) if pre_bits == hir_bits
+                && pre_signed != hir_signed
+                && *hir_bits == debug_bits
+                && *hir_signed == debug_signed
         )
     }
+}
+
+/// The integer return types the builder's debug-info overlay writes into the
+/// NIR return type, keyed by the debug spelling. This mirrors
+/// `surface_integer_return_type` in fission-pcode's builder (`type_hints.rs`),
+/// which this crate does not depend on; a spelling missing here only makes the
+/// exemption above narrower (the difference is reported), never wider.
+fn overlaid_integer_return_type(type_name: &str) -> Option<(u32, bool)> {
+    let normalized = type_name
+        .trim()
+        .trim_start_matches("const ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if normalized.contains('*') {
+        return None;
+    }
+    Some(match normalized.as_str() {
+        "int" | "signed int" => (32, true),
+        "unsigned int" | "uint" | "dword" | "undefined4" => (32, false),
+        "short" | "signed short" => (16, true),
+        "unsigned short" | "word" | "undefined2" => (16, false),
+        "char" | "signed char" => (8, true),
+        "unsigned char" | "byte" | "undefined1" => (8, false),
+        _ => return None,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -133,4 +171,103 @@ pub fn decompile_one(
         debug_info_declares_void,
         debug_info_return_type,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PreHirHirPair;
+    use fission_decompiler::{HirFunction, PreHirFunction};
+    use fission_midend_core::ir::NirType;
+
+    fn int(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
+    /// PreHIR returns `pre`, HIR returns `hir` with surface name `surface`,
+    /// and debug info declares `debug`.
+    fn pair(
+        debug: Option<&str>,
+        surface: Option<&str>,
+        pre: NirType,
+        hir: NirType,
+    ) -> PreHirHirPair {
+        PreHirHirPair {
+            prehir: PreHirFunction {
+                return_type: pre,
+                ..Default::default()
+            },
+            hir: HirFunction {
+                return_type: hir,
+                surface_return_type_name: surface.map(str::to_string),
+                ..Default::default()
+            },
+            globals: Vec::new(),
+            frame_offsets: Default::default(),
+            declared_callees: Default::default(),
+            debug_info_declares_void: false,
+            debug_info_return_type: debug.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_debug_int_overlay_licenses_the_signedness_difference() {
+        let p = pair(Some("int"), Some("int"), int(32, false), int(32, true));
+        assert!(p.debug_info_overrides_return_signedness());
+    }
+
+    /// The overlay does not rewrite `unsigned long`, so HIR's signedness came
+    /// from inference: a flip there is a decompiler difference to report.
+    #[test]
+    fn a_spelling_the_overlay_does_not_write_licenses_nothing() {
+        let p = pair(
+            Some("unsigned long"),
+            Some("unsigned long"),
+            int(64, false),
+            int(64, true),
+        );
+        assert!(!p.debug_info_overrides_return_signedness());
+    }
+
+    /// HIR disagrees with what the debug spelling implies.
+    #[test]
+    fn hir_signedness_must_be_the_debug_types() {
+        let p = pair(
+            Some("unsigned int"),
+            Some("unsigned int"),
+            int(32, true),
+            int(32, false),
+        );
+        assert!(p.debug_info_overrides_return_signedness());
+        let flipped = pair(
+            Some("unsigned int"),
+            Some("unsigned int"),
+            int(32, false),
+            int(32, true),
+        );
+        assert!(!flipped.debug_info_overrides_return_signedness());
+    }
+
+    #[test]
+    fn void_missing_or_mismatched_debug_info_licenses_nothing() {
+        for (debug, surface) in [
+            (None, Some("int")),
+            (Some("void"), Some("void")),
+            (Some("int"), None),
+            (Some("int"), Some("short")),
+        ] {
+            let p = pair(debug, surface, int(32, false), int(32, true));
+            assert!(
+                !p.debug_info_overrides_return_signedness(),
+                "{debug:?}/{surface:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn width_or_equal_signedness_differences_are_not_signedness_overlays() {
+        let wider = pair(Some("int"), Some("int"), int(64, false), int(32, true));
+        assert!(!wider.debug_info_overrides_return_signedness());
+        let same = pair(Some("int"), Some("int"), int(32, true), int(32, true));
+        assert!(!same.debug_info_overrides_return_signedness());
+    }
 }
