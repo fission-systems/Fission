@@ -1264,8 +1264,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
 
     let mut logging_options =
         fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
-    logging_options.level = "debug".to_string(); // Force debug for sandbox
-    logging_options.include_span_events = true;
+    // Keep sandbox stderr quiet by default so `--json` / `--contract` and
+    // plain runs are not buried in loader/emulator DEBUG/INFO trace lines;
+    // `RUST_LOG=debug` still overrides this default.
+    logging_options.level = "warn".to_string();
+    logging_options.include_span_events = false;
     fission_core::logging::init_with_options(logging_options);
 
     tracing::info!("Starting sandbox for {}", binary_path.display());
