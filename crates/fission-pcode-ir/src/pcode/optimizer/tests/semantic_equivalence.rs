@@ -178,6 +178,13 @@ fn branch_target(address: u64) -> Varnode {
 struct Slots {
     regs: Vec<Varnode>,
     uniques: Vec<Varnode>,
+    /// Space-3 varnodes written with `Copy`, the "global" shape the optimizer
+    /// has to resolve as RAM rather than as a temporary. Their addresses are
+    /// disjoint from [`RAM_SLOTS`] on purpose: this harness models a `Copy` to
+    /// a RAM varnode as a cell and a `Load`/`Store` pair as the memory map, and
+    /// mixing the two at one address would report the optimizer's (correct)
+    /// forwarding of a store into a load as a bug.
+    ram: Vec<Varnode>,
 }
 
 impl Slots {
@@ -185,6 +192,7 @@ impl Slots {
         let mut slots = Self {
             regs: Vec::new(),
             uniques: Vec::new(),
+            ram: Vec::new(),
         };
         // Eight register bytes are carved into fixed-size slots, and four
         // unique bytes into temporaries of their own size.
@@ -194,6 +202,8 @@ impl Slots {
             offset += u64::from(size);
         }
         slots.regs.push(vn(REG, 0x20, 8));
+        slots.ram.push(vn(RAM, 0x404100, 1));
+        slots.ram.push(vn(RAM, 0x404104, 4));
         for _ in 0..3 {
             let size = *rng.pick(&[1u32, 2, 4, 8]);
             slots.uniques.push(vn(UNIQ, 0x100 + 8 * rng.below(4), size));
@@ -202,7 +212,10 @@ impl Slots {
     }
 
     fn all(&self) -> impl Iterator<Item = &Varnode> {
-        self.regs.iter().chain(self.uniques.iter())
+        self.regs
+            .iter()
+            .chain(self.uniques.iter())
+            .chain(self.ram.iter())
     }
 
     /// A slot of exactly `size` bytes, if the program can use one.
@@ -540,7 +553,8 @@ fn initial_machine(rng: &mut Rng, slots: &Slots) -> Machine {
     machine
 }
 
-/// What a caller can observe: registers and memory. A unique (temporary)
+/// What a caller can observe: registers and both memory shapes (space-3 cells
+/// and the `Load`/`Store` map). A unique (temporary)
 /// varnode holds nothing after the program ends, so an optimizer is free to
 /// drop a write to one, and comparing it would report that correct drop as a
 /// bug.
@@ -548,7 +562,7 @@ fn observable(machine: &Machine) -> (BTreeMap<(u64, u64, u32), u64>, BTreeMap<(u
     let cells = machine
         .cells
         .iter()
-        .filter(|((space, _, _), _)| crate::space::is_register_space_id(*space))
+        .filter(|((space, _, _), _)| crate::space::is_register_space_id(*space) || *space == RAM)
         .map(|(key, value)| (*key, *value))
         .collect();
     (cells, machine.ram.clone())
