@@ -29,6 +29,7 @@ mod fp_symbolic_arithmetic;
 mod fp_symbolic_predicates;
 mod issue_regressions;
 mod oracle_scope_identity;
+mod preprocess_equivalence;
 mod sat_against_brute_force;
 mod sat_core_bruteforce;
 mod sat_refutation_proof;
