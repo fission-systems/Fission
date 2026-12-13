@@ -1,0 +1,17 @@
+#!/bin/sh
+# shellcheck disable=SC3067 # dash and bash both support test -O
+# core.sshCommand inside a workspace environment. Orca's SSH relay outlives the
+# connection it started on, so its SSH_AUTH_SOCK can point at a closed socket.
+# Use whichever forwarded agent socket of this user still answers.
+alive() { SSH_AUTH_SOCK=$1 ssh-add -l >/dev/null 2>&1; }
+
+if [ -z "${SSH_AUTH_SOCK:-}" ] || ! alive "$SSH_AUTH_SOCK"; then
+  for sock in /tmp/ssh-*/agent.* "$HOME"/.ssh/agent/*; do
+    if [ -S "$sock" ] && [ -O "$sock" ] && alive "$sock"; then
+      SSH_AUTH_SOCK=$sock
+      export SSH_AUTH_SOCK
+      break
+    fi
+  done
+fi
+exec ssh "$@"

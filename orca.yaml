@@ -1,0 +1,31 @@
+# Orca workspace setup and per-workspace environments (scripts/orca-vm/README.md).
+scripts:
+  setup: bash scripts/orca/setup.sh
+
+environmentRecipes:
+  - id: docker-ssh
+    name: Local Docker (SSH)
+    description: Disposable Ubuntu 24.04 container on this machine, reached over SSH.
+    create: ./scripts/orca-vm/docker-create.sh
+    suspend: ./scripts/orca-vm/docker-suspend.sh
+    resume: ./scripts/orca-vm/docker-resume.sh
+    destroy: ./scripts/orca-vm/docker-destroy.sh
+    passEnv: ['FISSION_ENV_*', 'DOCKER_*']
+    timeoutSeconds:
+      create: 900
+      suspend: 120
+      resume: 300
+      destroy: 120
+  - id: azure-vm-ssh
+    name: Azure VM (SSH, paid)
+    description: Disposable x86-64 Azure VM, billed while it exists.
+    create: ./scripts/orca-vm/azure-create.sh
+    suspend: ./scripts/orca-vm/azure-suspend.sh
+    resume: ./scripts/orca-vm/azure-resume.sh
+    destroy: ./scripts/orca-vm/azure-destroy.sh
+    passEnv: ['FISSION_ENV_*', 'AZURE_*']
+    timeoutSeconds:
+      create: 1800
+      suspend: 600
+      resume: 900
+      destroy: 900
