@@ -90,7 +90,7 @@ fn oversized_constants_do_not_escape_the_supported_model_width() {
 }
 
 #[test]
-fn invalid_extracts_and_wide_variables_are_unknown_without_panics() {
+fn invalid_extracts_and_oversized_variables_are_unknown_without_panics() {
     for (lsb, size) in [(9, 1), (8, 1), (u32::MAX, 2), (0, 0)] {
         let mut solver = Solver::new();
         let value = SymExpr::Extract {
@@ -104,7 +104,7 @@ fn invalid_extracts_and_wide_variables_are_unknown_without_panics() {
         ));
         assert_eq!(solver.check_sat().unwrap(), SatResult::Unknown);
     }
-    for width in [65, 80, 128, 256, u32::MAX] {
+    for width in [513, 1024, u32::MAX] {
         let mut solver = Solver::new();
         let id = solver.register_var("wide".into(), width);
         let value = solver.nodes()[&id].clone();
@@ -122,7 +122,7 @@ fn constant_queries_require_a_satisfiable_supported_context() {
             solver.assert(SymExpr::new_const(0, 1));
         }
         if mode == 2 {
-            let wide = SymExpr::new_var("unsupported", 128);
+            let wide = SymExpr::new_var("unsupported", 513);
             solver.assert(SymExpr::Eq(Box::new(wide.clone()), Box::new(wide)));
         }
         let value = SymExpr::new_const(7, 8);

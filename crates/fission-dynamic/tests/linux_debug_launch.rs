@@ -80,6 +80,7 @@ const SIGNAL_TARGET: &str = r#"
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 static volatile sig_atomic_t handled;
 __attribute__((noinline)) static void on_usr1(int signal) { (void)signal; handled++; }
 static void report(const char *path, const char *format, unsigned long value) {
@@ -90,6 +91,13 @@ static void report(const char *path, const char *format, unsigned long value) {
 int main(int argc, char **argv) {
     (void)argc;
     const char *mode = argv[1];
+    // Give the tracee its own process group, with the test parent remaining
+    // in the same session but a different group. Even if the runner's group
+    // is orphaned (e.g. setsid), this group is not, so SIGTSTP is not ignored.
+    if (strcmp(mode, "tstp") == 0 && setpgid(0, 0) != 0) {
+        perror("setpgid");
+        return 99;
+    }
     if (strcmp(mode, "handler") == 0) signal(SIGUSR1, on_usr1);
     report(argv[2], "%lx\n", (unsigned long)&on_usr1);
     raise(SIGSTOP);
