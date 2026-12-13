@@ -1,70 +1,95 @@
 //! What `smtlib::parse_script` does with a script outside its fragment.
 //!
 //! `smtlib/read.rs` states the contract in one sentence: "Unsupported operators
-//! and sorts are explicit errors." Nothing tested it. The round-trip test
+//! and sorts are explicit errors." No test pinned it through `parse_script`. The round-trip test
 //! (`tests/integration/smtlib_round_trip.rs`) only feeds the reader text the
-//! printer wrote, and the compatibility fixtures are scripts it accepts, so
-//! every rejection branch -- 42 `ReadError` sites -- was unexercised.
+//! printer wrote, and the compatibility fixtures are scripts it accepts. The
+//! in-module tests in `read.rs` cover some rejections; this table pins the
+//! message and offset of each one through the public `parse_script`.
 //!
 //! A reader that rejected everything would pass a table of malformed scripts,
 //! so the table is paired with scripts that must parse *and* solve: the reader
 //! has to separate the two.
 //!
 //! Each rejection also has to say what it rejected and where: the error carries
-//! a byte offset, and these tests require it to be inside the input and the
-//! message to name the offending construct.
+//! a byte offset, and these tests pin both the exact message and the offset of
+//! the construct it rejected.
 
 use fission_solver::smtlib::parse_script;
 use fission_solver::{SatResult, Solver};
 
-/// Scripts the reader must reject, with a fragment of the offending construct
-/// its diagnostic has to name.
-const REJECTED: &[(&str, &str, &str)] = &[
-    ("unclosed (", "(assert (= x #x01)", "unclosed"),
-    ("unbalanced )", "(assert (= x #x01)))", "unbalanced"),
-    ("unknown command", "(frobnicate a b)\n", "frobnicate"),
-    ("bare atom", "x\n", "expected a command"),
+/// Scripts the reader must reject, with the exact diagnostic and the byte
+/// offset it must point at. Exact messages, not fragments: a one-letter
+/// fragment such as `y` would match `undeclared symbol` for any name.
+const REJECTED: &[(&str, &str, &str, usize)] = &[
+    ("unclosed (", "(assert (= x #x01)", "unclosed '('", 0),
+    ("unbalanced )", "(assert (= x #x01)))", "unbalanced ')'", 19),
+    (
+        "unknown command",
+        "(frobnicate a b)\n",
+        "unsupported command frobnicate",
+        0,
+    ),
+    ("bare atom", "x\n", "expected a command", 0),
     (
         "garbage bytes",
         "\u{0}\u{1}not s-expression \u{fffd}\n",
         "expected a command",
+        0,
     ),
     (
         "unknown operator",
         "(declare-fun x () (_ BitVec 8))\n(assert (= (bvfoo x) x))\n",
-        "bvfoo",
+        "unsupported operation bvfoo",
+        43,
     ),
-    ("undeclared symbol", "(assert (= x #x01))\n", "undeclared"),
+    (
+        "undeclared symbol",
+        "(assert (= x #x01))\n",
+        "undeclared symbol x",
+        11,
+    ),
     (
         "declared twice",
         "(declare-fun x () (_ BitVec 8))\n(declare-fun x () (_ BitVec 8))\n(assert (= x #x01))\n",
-        "declared twice",
+        "x is declared twice",
+        50,
     ),
     (
         "assertion is not one bit",
         "(declare-fun x () (_ BitVec 2))\n(assert x)\n",
-        "Bool",
+        "an assertion must be Bool",
+        40,
     ),
-    ("width zero", "(declare-fun x () (_ BitVec 0))\n", "width"),
+    (
+        "width zero",
+        "(declare-fun x () (_ BitVec 0))\n",
+        "a BitVec width must be between 1 and 2^32-1",
+        28,
+    ),
     (
         "literal out of range",
         "(declare-fun x () (_ BitVec 8))\n(assert (= x (_ bv256 8)))\n",
-        "does not fit",
+        "bitvector literal does not fit in 8 bits",
+        45,
     ),
     (
         "define-fun body names an undeclared symbol",
         "(define-fun f ((x (_ BitVec 8))) (_ BitVec 8) (bvadd x y))\n",
-        "y",
+        "undeclared symbol y",
+        55,
     ),
     (
         "recursive define-fun",
         "(define-fun f ((x (_ BitVec 8))) (_ BitVec 8) (f x))\n",
-        "f",
+        "unsupported operation f",
+        46,
     ),
     (
         "unsupported command",
         "(declare-fun x () (_ BitVec 8))\n(assert (= x #x01))\n(check-sat-assuming ())\n",
-        "check-sat-assuming",
+        "unsupported command check-sat-assuming",
+        52,
     ),
 ];
 
@@ -91,7 +116,7 @@ const ACCEPTED: &[(&str, &str, usize, usize, usize)] = &[
 
 #[test]
 fn scripts_outside_the_fragment_are_rejected_by_name_and_offset() {
-    for (name, text, expected) in REJECTED {
+    for (name, text, expected, offset) in REJECTED {
         let error = match parse_script(text) {
             Ok(script) => panic!(
                 "{name}: a script outside the fragment must be rejected, got {} assertions",
@@ -99,20 +124,15 @@ fn scripts_outside_the_fragment_are_rejected_by_name_and_offset() {
             ),
             Err(error) => error,
         };
-        assert!(
-            !error.message.trim().is_empty(),
-            "{name}: the error carries no message"
-        );
-        assert!(
-            error.message.contains(expected),
-            "{name}: the message does not name `{expected}`: {}",
-            error.message
-        );
-        assert!(
-            error.offset <= text.len(),
-            "{name}: offset {} is past the {} bytes of input",
+        assert_eq!(error.message, *expected, "{name}: diagnostic");
+        // The offset is where the rejected construct starts; an error that
+        // lost its position (offset 0 for everything) fails the rows above 0.
+        assert_eq!(
             error.offset,
-            text.len()
+            *offset,
+            "{name}: offset points at {:?}",
+            text.get(error.offset..)
+                .map(|rest| rest.chars().take(16).collect::<String>())
         );
     }
 }
