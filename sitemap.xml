@@ -85,6 +85,10 @@
          <lastmod>2026-12-13</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/SEMANTIC_FUZZ/</loc>
+         <lastmod>2026-12-13</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/TELEMETRY/</loc>
          <lastmod>2026-12-13</lastmod>
     </url>
@@ -210,6 +214,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/adr/0025-debugger-transport-isa-session-layers/</loc>
+         <lastmod>2026-12-13</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/adr/0026-csmith-semantic-fuzzing-is-an-external-harness/</loc>
          <lastmod>2026-12-13</lastmod>
     </url>
     <url>
