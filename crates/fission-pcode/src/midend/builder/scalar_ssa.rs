@@ -2941,11 +2941,14 @@ pub(super) fn validate_scalar_ssa_with_context(
     // The rest rebuilds the derived facts -- dynamic guards, memory SSA,
     // out-of-SSA copies and high variables -- and compares them with the
     // ones stored. The builder built `ssa` from exactly these inputs and
-    // nothing outside tests mutates it, so in a release build the rebuild can
-    // only reproduce what is stored; it cost 8.7% of decompile time on the
-    // full benchmark dataset and never disagreed. Debug and test builds still
-    // run it, which is where a non-deterministic or mutated SSA would show.
-    if cfg!(debug_assertions) {
+    // nothing outside tests mutates it, so the rebuild can only reproduce
+    // what is stored. Keep this expensive consistency check in ordinary
+    // debug and test builds, but skip it in fuzz builds: the fuzz target runs
+    // the real construction on adversarial graphs, and doing the same
+    // multi-pass analysis a second time can turn a bounded input into a
+    // timeout or an out-of-memory failure.
+    #[cfg(all(debug_assertions, not(fuzzing)))]
+    {
         if ssa.dynamic_guards
             != dynamic_guards::build_dynamic_guards(
                 pcode,
