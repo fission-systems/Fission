@@ -6700,11 +6700,17 @@ fn a_definition_named_in_pieces_joins_its_block_as_statements() {
     let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xa0, 8);
     // The merge reads the whole register, so both halves are read there; a
     // half nothing reads is not emitted at all.
-    let pcode = ssa_widened_register_triangle(Some(wide.clone()));
+    let mut pcode = ssa_widened_register_triangle(Some(wide.clone()));
+    // The arm writes only the low half (`r12d = 7`), so the halves can hold
+    // values of different writes and keep names of their own.
+    pcode.blocks[1]
+        .ops
+        .retain(|op| op.opcode != PcodeOpcode::IntZExt);
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
     assert!(builder.ssa_emission_owns(&wide));
+    assert!(builder.ssa_emission.lane_webs.is_empty());
     // `r12 = zext(r12d)` is one op and two emitted halves.
     let halves = builder.ssa_definition_piece_stmts(0, 1, "whole");
     assert_eq!(halves.len(), 2, "{halves:?}");
@@ -6726,6 +6732,29 @@ fn a_definition_named_in_pieces_joins_its_block_as_statements() {
             "{lhs:?} {entry:?}"
         );
     }
+}
+
+#[test]
+fn halves_every_write_covers_whole_share_one_name_and_no_piece_statements() {
+    let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xa0, 8);
+    // Both arms write `r12 = zext(r12d)`: every write covers both halves.
+    let pcode = ssa_widened_register_triangle(Some(wide.clone()));
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(builder.ssa_emission_owns(&wide));
+    let [web] = builder.ssa_emission.lane_webs.as_slice() else {
+        panic!("one lane web: {:?}", builder.ssa_emission.lane_webs);
+    };
+    let web = web.clone();
+    assert!(builder.ssa_definition_piece_stmts(0, 1, "whole").is_empty());
+    let entry = builder.lower_block_stmts(&pcode.blocks[0]).unwrap();
+    assert!(
+        entry.iter().any(
+            |stmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if *name == web)
+        ),
+        "{web} {entry:?}"
+    );
 }
 
 #[test]
@@ -7351,27 +7380,27 @@ fn a_write_before_a_call_is_not_the_exit_value_of_a_join() {
 
 #[test]
 fn aarch64_guarded_loop_exit_recovers_common_low_lane_carrier() {
-    let (pcode, query_x0, w0) = guarded_low_lane_loop_pcode(0x0, 0x1234, false);
+    let (pcode, query_x0, _w0) = guarded_low_lane_loop_pcode(0x0, 0x1234, false);
     let mut options = crate::midend::builder::materialize::test_support::test_options();
     options.calling_convention = CallingConvention::AArch64;
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
 
-    let expected_name = builder
-        .sla_hw_name(w0.offset, w0.size)
-        .expect("w0 hardware name");
+    // The entry seeds x0 whole and the loop writes it whole (`x0 =
+    // zext(w0 + 1)`), so the plan names x0 once, as a lane web: the carrier
+    // is that binding, as wide as the query.
+    let [expected_name] = builder.ssa_emission.lane_webs.as_slice() else {
+        panic!("one lane web: {:?}", builder.ssa_emission.lane_webs);
+    };
+    let expected_name = expected_name.clone();
     builder.current_lowering_site = Some(LoweringSite {
         block_idx: 2,
         op_idx: 0,
     });
     let recovered = builder.loop_exit_materialized_register_binding(&query_x0);
     assert!(
-        matches!(
-            recovered,
-            Some(PreHirExpr::Cast { ref expr, .. })
-                if matches!(expr.as_ref(), PreHirExpr::Var(name) if name == &expected_name)
-        ),
-        "expected AArch64 low-lane carrier `{expected_name}`, got {recovered:?}"
+        matches!(recovered, Some(PreHirExpr::Var(ref name)) if name == &expected_name),
+        "expected AArch64 carrier `{expected_name}`, got {recovered:?}"
     );
 }
 

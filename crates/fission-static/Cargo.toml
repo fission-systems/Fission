@@ -1,6 +1,6 @@
 [package]
 name = "fission-static"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Static analysis services and decompilation-facing facts for Fission"

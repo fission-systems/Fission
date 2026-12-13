@@ -56,7 +56,7 @@ These are the commands most users should start with:
 ```bash
 fission_cli info <binary>
 fission_cli list <binary>
-fission_cli disasm <binary> --addr <ADDR>
+fission_cli disasm <binary> --addr <ADDR>   # or --name <NAME>
 fission_cli decomp <binary> --addr <ADDR>
 fission_cli strings <binary>
 fission_cli hex <binary> --addr <ADDR>
@@ -246,6 +246,20 @@ Full-function form:
 fission_cli disasm app.exe --addr 0x140001000 --function
 fission_cli disasm app.exe --addr 0x140001000 --function --json
 ```
+
+A function the binary names can be selected by exact name instead of address,
+the same way as `decomp --name`:
+
+```bash
+fission_cli disasm app.exe --name main
+fission_cli disasm app.exe --name main --function
+```
+
+`--name` cannot be combined with `--addr`, and one of them is required. A name
+that no discovered function has fails with `function_not_found`; a name that
+stands for several addresses fails with `function_ambiguous` and lists them,
+and you pass one with `--addr`. Stripped binaries have no names to select by;
+use `list` and `--addr`.
 
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
 With `--json`, `function.size_bytes` is the recorded extent as an integer, or
@@ -710,6 +724,15 @@ fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41
 fission_cli --signature-path sigs identify ./static_app --json
 ```
 
+`identify` with no usable FID database for the binary (`resources status` shows
+`fid_dir: None`, or the databases there are for other languages or cannot be
+read) has nothing to search, so `functions_matched: 0` says nothing about the
+binary. It says so: one `warning: no usable FID database was found ...` line
+on stderr and, under `--contract v1`, a `{"code": "fid_no_databases", ...}` entry
+in the envelope's `warnings`. The result and the exit code are unchanged. A
+database that is loaded for this binary's language but holds nothing for it (as
+the shipped ones usually do for newer glibc, above) is not warned about.
+
 Inputs are static libraries (`ar` archives: each object member is read),
 relocatable objects, and unstripped executables or shared objects. Every
 function a symbol table names is hashed by the same code `identify` uses and
@@ -798,7 +821,16 @@ call and is stubbed the same way, then returns. A call statically proven not
 to return ends both runs there; stores made before it are still compared. A
 callee's own effects -- an out-parameter it would have written -- are absent
 on both sides. Globals are the ones the pseudocode declares, read and written
-at their declared width in the program image.
+at their declared width in the program image. Writable zero-initialized image
+memory (`.bss`, up to 256 KiB) starts as zeros in even-numbered runs and as
+the run's synthetic bytes in odd-numbered ones: a program has usually written
+its globals by the time a function is called, and over zeros a store wider
+than the machine's changes nothing a comparison could see. A run that reads or
+writes those bytes is counted as a synthetic-model run, not native-admissible.
+Not seeded, so a store wider than the machine's there still goes unseen:
+images without section headers, bytes past the 256 KiB cap (taken in section
+order), TLS and heap zeros, and zero bytes inside file-backed data such as an
+initialized `.data` array. A single run (`--runs 1`) never seeds.
 
 Refused rather than guessed: a function whose decode is incomplete (cut off at
 its instruction limit, or a call whose continuation was not decoded and is not
@@ -916,9 +948,11 @@ fission_cli verify ./a.out --all --mutate --mutate-sites 2 --runs 64
 `--mutate` measures the verifier rather than the decompiler (ADR 0021,
 #1684). For every tier that calls a function `equivalent`, it re-runs that
 tier on deliberately broken copies of the printed tree and counts how many it
-catches. There are six operators: `flip_comparison` (`<` and `<=`, `==` and
+catches. There are seven operators: `flip_comparison` (`<` and `<=`, `==` and
 `!=`), `const_off_by_one`, `drop_store`, `swap_call_args`, `swap_extension`
-(zero- and sign-extension) and `remove_mask`. `--mutate-sites` (default 2)
+(zero- and sign-extension), `remove_mask` and `widen_store` (a store,
+through a pointer or to a named global, writes twice its width: the value
+converted to the wider unsigned type, so zero or sign-copy bytes follow it). `--mutate-sites` (default 2)
 caps the mutants per operator per function; they are spread evenly over the
 body. Each function's JSON gains `mutation.tiers.<tier>.<operator>`, with
 `sites`, `mutants`, `killed`, `survived` and `inconclusive`, and
@@ -1127,6 +1161,20 @@ Examples:
 fission_cli decomp app.exe --addr 0x140001000
 fission_cli decomp app.exe --all --limit 25
 ```
+
+An address that no discovered function starts at is decompiled as
+`sub_<addr>`. When that address (from `--addr` or `--addresses-file`) lies
+outside every executable section -- `.rodata`, `.data`, `.init_array`, or
+a non-allocated ELF section such as `.comment`, which the loader maps at 0
+-- it is still decompiled, because code in a writable section
+(unpacked or self-modifying) is real code, but the bytes are not known to be
+code. `decomp` says so: one `warning: 0x... is in .rodata (readable, not
+executable), outside every executable section; ...` line on stderr, and under
+`--contract v1` a `{"code": "address_not_executable", "message": ...}` entry
+in the envelope's `warnings`. The JSON rows and the exit code are unchanged.
+A binary that marks no section executable (a raw image or format without
+section permissions) is not checked, and an address in no section at all is
+still a failed row.
 
 ### Main options
 
@@ -1421,13 +1469,20 @@ Typical workflow:
 
 ## Disasm Command
 
-`disasm` is the address-targeted disassembly surface.
+`disasm` is the address-targeted disassembly surface; a function can also be named instead of addressed.
 
 ### Required option
 
+Exactly one of:
+
 ```bash
 --addr <ADDR>
+--name <NAME>
 ```
+
+`--name` selects the function with that exact name, as `list` prints it, the
+same way `decomp --name` does (see "Disassemble by address" above for the
+errors).
 
 ### Windowed instruction output
 
@@ -2060,7 +2115,13 @@ a `skill_differs` warning reaches the envelope's `warnings`. With
 `--dry-run`, each status is what a real run would do and nothing is written.
 The `--json` payload is `{dry_run, force, skill, bytes, targets: [{agent,
 path, previous, status}], warnings}`; `agent` is `claude-code`, `codex`,
-`opencode`, or null for `--dir`. Schema: `fission_cli schema skill`
+`opencode`, or null for `--dir`. Failed targets have `status: "failed"`
+and an `error` string, with `previous: "unknown"` if the original content
+could not be read. The installer continues through every target and reports
+all outcomes. It exits 1 outside contract mode; contract mode returns
+`partial_failure` (exit 4) for mixed success/failure or `all_items_failed`
+(exit 1) when every target fails, with the complete report in `data`.
+Schema: `fission_cli schema skill`
 ([`cli-skill-data.v1.schema.json`](schemas/cli-skill-data.v1.schema.json)).
 
 ## MCP server (`mcp`)

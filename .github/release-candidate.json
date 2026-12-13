@@ -1,8 +1,8 @@
 {
-  "candidate_sha": "90e731d158886658407e5fdf3e37314587c4798e",
-  "notes": "docs/changelog/v1.0.0.md",
-  "previous_tag": "v0.8.0",
+  "candidate_sha": "da69be3f7f36e672025bc02f37c25e3dd67db1ed",
+  "notes": "docs/changelog/v1.1.0.md",
+  "previous_tag": "v1.0.0",
   "schema": 1,
-  "tag": "v1.0.0",
-  "version": "1.0.0"
+  "tag": "v1.1.0",
+  "version": "1.1.0"
 }

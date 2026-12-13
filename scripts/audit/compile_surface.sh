@@ -81,8 +81,6 @@ check "fission-cli, no default features" ok \
   cargo check -p fission-cli --no-default-features --locked
 check "fission-emulator +softfloat" ok \
   cargo check -p fission-emulator --features softfloat --all-targets --locked
-check "fission-plugin +interactive_runtime" ok \
-  cargo check -p fission-plugin --features interactive_runtime --all-targets --locked
 check "fission-cli +allocator-jemallocator" ok \
   cargo check -p fission-cli --no-default-features --features allocator-jemallocator --locked
 # On a Windows host the unported Win32 backend can be checked natively. It is

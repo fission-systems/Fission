@@ -126,6 +126,49 @@ class SpeedCompareTests(unittest.TestCase):
         self.assertEqual(command[command.index("--timeout-ms") + 1], "0")
 
 
+    def test_both_clis_measure_the_baseline_address_sample(self):
+        import json
+        seen = []
+
+        def fake_run(command, **kwargs):
+            # Each CLI's natural discovery order differs. Only the base may
+            # select the sample; both measured commands must use its addresses.
+            cli = "base" if "base-cli" in command else "head"
+            own = [0x10, 0x20] if cli == "base" else [0x20, 0x30]
+            if "--all" in command:
+                seen.append((cli, "discover"))
+                return subprocess.CompletedProcess(command, 0, json.dumps(
+                    [{"address": hex(address)} for address in own]).encode(), b"")
+            addresses = Path(command[command.index("--addresses-file") + 1]).read_text().splitlines()
+            seen.append((cli, addresses))
+            kwargs["stdout"].write(json.dumps([{"address": addr} for addr in addresses]).encode())
+            out = next(a for a in command if a.startswith("--cachegrind-out-file=")).split("=", 1)[1]
+            Path(out).write_text("summary: 42\n")
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(speed_compare.subprocess, "run", side_effect=fake_run):
+            addresses, tasks = speed_compare.paired_tasks(
+                (Path("base-cli"), Path("bin"), Path("res"), None),
+                (Path("head-cli"), Path("bin"), Path("res"), None),
+            )
+            self.assertEqual(addresses, (0x10, 0x20))
+            for task in tasks:
+                self.assertEqual(speed_compare.instructions(*task), 42)
+        self.assertEqual(seen, [
+            ("base", "discover"), ("base", ["0x10", "0x20"]), ("head", ["0x10", "0x20"]),
+        ])
+
+    def test_fixed_sample_refuses_missing_rows(self):
+        def fake_run(command, **kwargs):
+            kwargs["stdout"].write(b'[{"address": "0x10"}]')
+            out = next(a for a in command if a.startswith("--cachegrind-out-file=")).split("=", 1)[1]
+            Path(out).write_text("summary: 42\n")
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(speed_compare.subprocess, "run", side_effect=fake_run):
+            with self.assertRaisesRegex(RuntimeError, "does not match"):
+                speed_compare.instructions(Path("cli"), Path("bin"), Path("res"), addresses=(0x10, 0x20))
+
     def test_a_failed_run_reports_the_cli_error(self):
         # A baseline CLI that cannot load its resources exits 1 at start-up;
         # the error has to say why, not only that it did.

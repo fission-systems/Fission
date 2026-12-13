@@ -102,6 +102,7 @@ SymbolicExecutor.explore()
 ## Anti-Patterns
 
 - Do not add a second execution engine (a JIT, or a "fast path" with its own semantics) beside the interpreter.
+  - Accepted exception (2026-12-07, #1783): threaded runs (`interp::Threaded`) are a dispatch technique, not an engine. They are closures over the shared `int_value_op` / `compact_load` / `compact_store`, and `Emulator::compact_path` is the only thing that decides whether an op may skip the general path. Route every new per-op hook through `compact_path`; never restate its conditions.
 - Do not add QEMU, Unicorn, or Capstone as dependencies (vendor QEMU is reference-only).
 - Do not hardcode register offsets or syscall numbers for specific binaries.
 - Do not invent new calling convention or type rules in HLE handlers — consume ABI facts from `arch/`.

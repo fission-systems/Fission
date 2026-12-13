@@ -2,9 +2,16 @@
 
 use super::budget::hir_shape;
 use super::concept::{GhidraActionConcept, record_ghidra_action_stage};
-use crate::ir::{DecompFacts, NirBuildStats, PreHirFunction};
-use fission_midend_core::ir::{PassContract, StructuralValidationReport};
+use crate::ir::{
+    DecompFacts, NirBuildStats, PreHirBinding, PreHirExpr, PreHirFunction, PreHirLValue,
+    PreHirStmt, PreHirSwitchCase,
+};
+use fission_midend_core::ir::{
+    NirBindingOrigin, NirType, PassContract, StructField, StructuralValidationReport,
+};
+use rustc_hash::FxHasher;
 use std::cell::{Cell, RefCell};
+use std::hash::{Hash, Hasher};
 use std::time::Instant;
 use tracing::{debug, debug_span};
 
@@ -76,21 +83,386 @@ pub fn norm_trace_enabled() -> bool {
 }
 
 pub fn norm_trace_hash(func: &PreHirFunction) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // Deliberately excludes callee_observed_max_arity/callee_summaries and
-    // other bookkeeping fields -- hashing the *whole* PreHirFunction produced
-    // a different hash on every run even when the final rendered output
-    // was byte-identical, so something outside body/locals/params/
-    // return_type has non-deterministic Debug output (a real bug on its
-    // own, but a distraction from this one). Only hash what actually
-    // determines the rendered text.
-    format!(
-        "{:?}",
-        (&func.body, &func.locals, &func.params, &func.return_type)
-    )
-    .hash(&mut hasher);
-    hasher.finish()
+    // Deliberately hashes only what determines the rendered text (`body`,
+    // `locals`, `params`, `return_type`) and excludes provenance (`origin`)
+    // and bookkeeping fields, matching PreHirExpr's PartialEq/Debug contract
+    // without allocating a formatted debug string.
+    let mut h = FxHasher::default();
+    hash_stmts(&func.body, &mut h);
+    hash_bindings(&func.locals, &mut h);
+    hash_bindings(&func.params, &mut h);
+    hash_nir_type(&func.return_type, &mut h);
+    h.finish()
+}
+
+fn hash_opt_str(s: Option<&String>, h: &mut FxHasher) {
+    match s {
+        None => 0u8.hash(h),
+        Some(v) => {
+            1u8.hash(h);
+            v.hash(h);
+        }
+    }
+}
+
+fn hash_nir_type(ty: &NirType, h: &mut FxHasher) {
+    match ty {
+        NirType::Unknown => 0u8.hash(h),
+        NirType::Bool => 1u8.hash(h),
+        NirType::Int { bits, signed } => {
+            2u8.hash(h);
+            bits.hash(h);
+            signed.hash(h);
+        }
+        NirType::Ptr(pointee) => {
+            3u8.hash(h);
+            hash_nir_type(pointee, h);
+        }
+        NirType::Aggregate { size, fields } => {
+            4u8.hash(h);
+            size.hash(h);
+            fields.len().hash(h);
+            for StructField { offset, ty, name } in fields {
+                offset.hash(h);
+                hash_nir_type(ty, h);
+                name.hash(h);
+            }
+        }
+        NirType::Float { bits } => {
+            5u8.hash(h);
+            bits.hash(h);
+        }
+    }
+}
+
+fn hash_binding_origin(origin: Option<NirBindingOrigin>, h: &mut FxHasher) {
+    match origin {
+        None => 0u8.hash(h),
+        Some(kind) => {
+            1u8.hash(h);
+            match kind {
+                NirBindingOrigin::ParamIndex(idx) => {
+                    0u8.hash(h);
+                    idx.hash(h);
+                }
+                NirBindingOrigin::StackOffset(off) => {
+                    1u8.hash(h);
+                    off.hash(h);
+                }
+                NirBindingOrigin::HomeSlot(off) => {
+                    2u8.hash(h);
+                    off.hash(h);
+                }
+                NirBindingOrigin::OutgoingArgSlot(off) => {
+                    3u8.hash(h);
+                    off.hash(h);
+                }
+                NirBindingOrigin::VaRegion => 4u8.hash(h),
+                NirBindingOrigin::ReturnScaffold => 5u8.hash(h),
+                NirBindingOrigin::DerivedFromStackOffset(off) => {
+                    6u8.hash(h);
+                    off.hash(h);
+                }
+                NirBindingOrigin::Temp => 7u8.hash(h),
+                NirBindingOrigin::TempPreserved => 8u8.hash(h),
+            }
+        }
+    }
+}
+
+fn hash_bindings(bindings: &[PreHirBinding], h: &mut FxHasher) {
+    bindings.len().hash(h);
+    for PreHirBinding {
+        name,
+        ty,
+        surface_type_name,
+        origin,
+        initializer,
+    } in bindings
+    {
+        name.hash(h);
+        hash_nir_type(ty, h);
+        hash_opt_str(surface_type_name.as_ref(), h);
+        hash_binding_origin(*origin, h);
+        match initializer {
+            None => 0u8.hash(h),
+            Some(expr) => {
+                1u8.hash(h);
+                hash_prehir_expr(expr, h);
+            }
+        }
+    }
+}
+
+fn hash_stmts(stmts: &[PreHirStmt], h: &mut FxHasher) {
+    stmts.len().hash(h);
+    for stmt in stmts {
+        hash_prehir_stmt(stmt, h);
+    }
+}
+
+fn hash_prehir_stmt(stmt: &PreHirStmt, h: &mut FxHasher) {
+    match stmt {
+        PreHirStmt::Assign {
+            lhs,
+            rhs,
+            origin: _,
+        } => {
+            0u8.hash(h);
+            hash_prehir_lvalue(lhs, h);
+            hash_prehir_expr(rhs, h);
+        }
+        PreHirStmt::Expr(expr, _) => {
+            1u8.hash(h);
+            hash_prehir_expr(expr, h);
+        }
+        PreHirStmt::VaStart {
+            va_list,
+            last_named_param,
+        } => {
+            2u8.hash(h);
+            hash_prehir_expr(va_list, h);
+            last_named_param.hash(h);
+        }
+        PreHirStmt::Block(stmts) => {
+            3u8.hash(h);
+            hash_stmts(stmts, h);
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            origin: _,
+        } => {
+            4u8.hash(h);
+            hash_prehir_expr(expr, h);
+            cases.len().hash(h);
+            for PreHirSwitchCase { values, body } in cases {
+                values.hash(h);
+                hash_stmts(body, h);
+            }
+            hash_stmts(default, h);
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            origin: _,
+        } => {
+            5u8.hash(h);
+            hash_prehir_expr(cond, h);
+            hash_stmts(then_body, h);
+            hash_stmts(else_body, h);
+        }
+        PreHirStmt::While {
+            cond,
+            body,
+            origin: _,
+        } => {
+            6u8.hash(h);
+            hash_prehir_expr(cond, h);
+            hash_stmts(body, h);
+        }
+        PreHirStmt::DoWhile {
+            body,
+            cond,
+            origin: _,
+        } => {
+            7u8.hash(h);
+            hash_stmts(body, h);
+            hash_prehir_expr(cond, h);
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            origin: _,
+        } => {
+            8u8.hash(h);
+            match init {
+                None => 0u8.hash(h),
+                Some(s) => {
+                    1u8.hash(h);
+                    hash_prehir_stmt(s, h);
+                }
+            }
+            match cond {
+                None => 0u8.hash(h),
+                Some(e) => {
+                    1u8.hash(h);
+                    hash_prehir_expr(e, h);
+                }
+            }
+            match update {
+                None => 0u8.hash(h),
+                Some(s) => {
+                    1u8.hash(h);
+                    hash_prehir_stmt(s, h);
+                }
+            }
+            hash_stmts(body, h);
+        }
+        PreHirStmt::Label(name) => {
+            9u8.hash(h);
+            name.hash(h);
+        }
+        PreHirStmt::Goto(label) => {
+            10u8.hash(h);
+            label.hash(h);
+        }
+        PreHirStmt::Return(expr, _) => {
+            11u8.hash(h);
+            match expr {
+                None => 0u8.hash(h),
+                Some(e) => {
+                    1u8.hash(h);
+                    hash_prehir_expr(e, h);
+                }
+            }
+        }
+        PreHirStmt::Break => 12u8.hash(h),
+        PreHirStmt::Continue => 13u8.hash(h),
+    }
+}
+
+fn hash_prehir_lvalue(lhs: &PreHirLValue, h: &mut FxHasher) {
+    match lhs {
+        PreHirLValue::Var(name) => {
+            0u8.hash(h);
+            name.hash(h);
+        }
+        PreHirLValue::Deref { ptr, ty } => {
+            1u8.hash(h);
+            hash_prehir_expr(ptr, h);
+            hash_nir_type(ty, h);
+        }
+        PreHirLValue::Index {
+            base,
+            index,
+            elem_ty,
+        } => {
+            2u8.hash(h);
+            hash_prehir_expr(base, h);
+            hash_prehir_expr(index, h);
+            hash_nir_type(elem_ty, h);
+        }
+        PreHirLValue::FieldAccess {
+            base,
+            field_name,
+            offset,
+            ty,
+        } => {
+            3u8.hash(h);
+            hash_prehir_expr(base, h);
+            field_name.hash(h);
+            offset.hash(h);
+            hash_nir_type(ty, h);
+        }
+    }
+}
+
+fn hash_prehir_expr(expr: &PreHirExpr, h: &mut FxHasher) {
+    match expr {
+        PreHirExpr::Var(name) => {
+            0u8.hash(h);
+            name.hash(h);
+        }
+        PreHirExpr::AddressOfGlobal(name) => {
+            1u8.hash(h);
+            name.hash(h);
+        }
+        PreHirExpr::AddressOfLocal(name) => {
+            2u8.hash(h);
+            name.hash(h);
+        }
+        PreHirExpr::Const(val, ty) => {
+            3u8.hash(h);
+            val.hash(h);
+            hash_nir_type(ty, h);
+        }
+        PreHirExpr::Cast { ty, expr } => {
+            4u8.hash(h);
+            hash_nir_type(ty, h);
+            hash_prehir_expr(expr, h);
+        }
+        PreHirExpr::Unary { op, expr, ty } => {
+            5u8.hash(h);
+            std::mem::discriminant(op).hash(h);
+            hash_prehir_expr(expr, h);
+            hash_nir_type(ty, h);
+        }
+        PreHirExpr::Binary { op, lhs, rhs, ty } => {
+            6u8.hash(h);
+            std::mem::discriminant(op).hash(h);
+            hash_prehir_expr(lhs, h);
+            hash_prehir_expr(rhs, h);
+            hash_nir_type(ty, h);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ty,
+        } => {
+            7u8.hash(h);
+            hash_prehir_expr(cond, h);
+            hash_prehir_expr(then_expr, h);
+            hash_prehir_expr(else_expr, h);
+            hash_nir_type(ty, h);
+        }
+        PreHirExpr::Call {
+            origin: _,
+            target,
+            args,
+            ty,
+        } => {
+            8u8.hash(h);
+            target.hash(h);
+            args.len().hash(h);
+            for arg in args {
+                hash_prehir_expr(arg, h);
+            }
+            hash_nir_type(ty, h);
+        }
+        PreHirExpr::Load { ptr, ty } => {
+            9u8.hash(h);
+            hash_prehir_expr(ptr, h);
+            hash_nir_type(ty, h);
+        }
+        PreHirExpr::PtrOffset { base, offset } => {
+            10u8.hash(h);
+            hash_prehir_expr(base, h);
+            offset.hash(h);
+        }
+        PreHirExpr::Index {
+            base,
+            index,
+            elem_ty,
+        } => {
+            11u8.hash(h);
+            hash_prehir_expr(base, h);
+            hash_prehir_expr(index, h);
+            hash_nir_type(elem_ty, h);
+        }
+        PreHirExpr::FieldAccess {
+            base,
+            field_name,
+            offset,
+            ty,
+        } => {
+            12u8.hash(h);
+            hash_prehir_expr(base, h);
+            field_name.hash(h);
+            offset.hash(h);
+            hash_nir_type(ty, h);
+        }
+        PreHirExpr::AggregateCopy { src, size } => {
+            13u8.hash(h);
+            hash_prehir_expr(src, h);
+            size.hash(h);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,4 +637,96 @@ pub fn run_pass_logged<P: Pass + ?Sized>(ctx: &mut PassCtx<'_, '_>, pass: &P) ->
     }
 
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::PreHirUnaryOp;
+    use fission_midend_core::ir::{CallOrigin, StmtOrigin};
+
+    fn sample_func() -> PreHirFunction {
+        PreHirFunction {
+            name: "alpha".to_string(),
+            params: vec![PreHirBinding {
+                name: "p0".to_string(),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            }],
+            locals: vec![PreHirBinding {
+                name: "x".to_string(),
+                ty: NirType::Bool,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: Some(PreHirExpr::Const(0, NirType::Bool)),
+            }],
+            return_type: NirType::Int {
+                bits: 32,
+                signed: true,
+            },
+            body: vec![PreHirStmt::Assign {
+                origin: StmtOrigin::at(0x1000),
+                lhs: PreHirLValue::Var("x".to_string()),
+                rhs: PreHirExpr::Call {
+                    origin: Some(CallOrigin {
+                        instruction_address: 0x1004,
+                        pcode_sequence: 1,
+                    }),
+                    target: "callee".to_string(),
+                    args: vec![PreHirExpr::Unary {
+                        op: PreHirUnaryOp::Not,
+                        expr: Box::new(PreHirExpr::Var("p0".to_string())),
+                        ty: NirType::Bool,
+                    }],
+                    ty: NirType::Bool,
+                },
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn norm_trace_hash_is_deterministic_and_ignores_provenance_and_bookkeeping() {
+        let base = sample_func();
+        let mut other = sample_func();
+        other.name = "beta".to_string();
+        if let PreHirStmt::Assign { origin, rhs, .. } = &mut other.body[0] {
+            *origin = StmtOrigin::NONE;
+            if let PreHirExpr::Call { origin, .. } = rhs {
+                *origin = None;
+            }
+        }
+        assert_eq!(norm_trace_hash(&base), norm_trace_hash(&sample_func()));
+        assert_eq!(norm_trace_hash(&base), norm_trace_hash(&other));
+    }
+
+    #[test]
+    fn norm_trace_hash_detects_mutations_in_body_locals_params_and_return_type() {
+        let base_hash = norm_trace_hash(&sample_func());
+
+        let mut mod_body = sample_func();
+        if let PreHirStmt::Assign { rhs, .. } = &mut mod_body.body[0]
+            && let PreHirExpr::Call { args, .. } = rhs
+        {
+            args[0] = PreHirExpr::Const(1, NirType::Bool);
+        }
+        assert_ne!(base_hash, norm_trace_hash(&mod_body));
+
+        let mut mod_local = sample_func();
+        mod_local.locals[0].ty = NirType::Unknown;
+        assert_ne!(base_hash, norm_trace_hash(&mod_local));
+
+        let mut mod_param = sample_func();
+        mod_param.params[0].name = "p1".to_string();
+        assert_ne!(base_hash, norm_trace_hash(&mod_param));
+
+        let mut mod_ret = sample_func();
+        mod_ret.return_type = NirType::Unknown;
+        assert_ne!(base_hash, norm_trace_hash(&mod_ret));
+    }
 }

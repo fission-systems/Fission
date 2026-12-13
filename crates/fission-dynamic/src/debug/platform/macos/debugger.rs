@@ -830,36 +830,68 @@ impl Drop for MacOSDebugger {
     }
 }
 
-/// Enumerate running processes on macOS
+/// Enumerate running processes through libproc, without launching a shell tool.
 ///
-/// Uses sysctl to get process list (doesn't require special permissions)
+/// Processes can exit between the PID enumeration and the name/path lookup;
+/// an inaccessible executable path is represented as None.
 pub fn enumerate_processes() -> Vec<ProcessInfo> {
-    let mut processes = Vec::new();
-
-    // Use ps command as a simple approach
-    // A more robust implementation would use sysctl with KERN_PROC
-    if let Ok(output) = std::process::Command::new("ps")
-        .args(["-axo", "pid,comm"])
-        .output()
-    {
-        if let Ok(stdout) = String::from_utf8(output.stdout) {
-            for line in stdout.lines().skip(1) {
-                let parts: Vec<&str> = line.trim().splitn(2, ' ').collect();
-                if parts.len() >= 2 {
-                    if let Ok(pid) = parts[0].trim().parse::<u32>() {
-                        processes.push(ProcessInfo {
-                            pid,
-                            name: parts[1].trim().to_string(),
-                            exe_path: None, // Would need to use proc_pidpath
-                        });
-                    }
-                }
-            }
-        }
+    const MAX_PIDS: usize = 1_000_000;
+    // SAFETY: a null buffer and zero size query the number of process IDs.
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
+        return Vec::new();
     }
+    let mut capacity = (count as usize).saturating_add(128).min(MAX_PIDS);
+    let mut pids = Vec::new();
+    for _ in 0..3 {
+        pids.resize(capacity, 0i32);
+        let size = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+        // SAFETY: pids is initialized and the supplied byte count is its size.
+        let written = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+        if written <= 0 {
+            return Vec::new();
+        }
+        pids.truncate((written as usize).min(capacity));
+        if (written as usize) < capacity || capacity == MAX_PIDS {
+            break;
+        }
+        capacity = capacity.saturating_mul(2).min(MAX_PIDS);
+    }
+    pids.retain(|&pid| pid > 0);
+    pids.sort_unstable();
+    pids.dedup();
 
-    processes.sort_by_key(|p| p.pid);
-    processes
+    pids.into_iter()
+        .filter_map(|pid| {
+            let mut name = [0u8; 1024];
+            let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+            // SAFETY: each pointer refers to a writable buffer of the supplied size.
+            let name_len =
+                unsafe { libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32) };
+            let path_len =
+                unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+            let name = libproc_string(&name, name_len);
+            let exe_path = libproc_string(&path, path_len);
+            let name = name.or_else(|| {
+                exe_path.as_deref().and_then(|p| {
+                    std::path::Path::new(p)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+            })?;
+            Some(ProcessInfo {
+                pid: pid as u32,
+                name,
+                exe_path,
+            })
+        })
+        .collect()
+}
+
+fn libproc_string(buffer: &[u8], written: i32) -> Option<String> {
+    let bytes = buffer.get(..usize::try_from(written).ok()?)?;
+    let bytes = bytes.split(|&byte| byte == 0).next()?;
+    (!bytes.is_empty()).then(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// A Mach-O image the target's dyld reports.
@@ -1450,6 +1482,25 @@ impl ExecutionBackend for MacOSDebugger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn libproc_enumerates_the_current_process() {
+        let processes = enumerate_processes();
+        let own = processes
+            .iter()
+            .find(|p| p.pid == std::process::id())
+            .expect("current process is visible");
+        assert!(!own.name.is_empty());
+        assert!(processes.windows(2).all(|pair| pair[0].pid < pair[1].pid));
+    }
+
+    #[test]
+    fn libproc_strings_are_bounded_by_the_reported_length() {
+        assert_eq!(libproc_string(b"name\0suffix", 11).as_deref(), Some("name"));
+        assert_eq!(libproc_string(b"abc", 2).as_deref(), Some("ab"));
+        assert!(libproc_string(b"abc", -1).is_none());
+        assert!(libproc_string(b"abc", 4).is_none());
+    }
 
     fn segment_command(
         name: &str,

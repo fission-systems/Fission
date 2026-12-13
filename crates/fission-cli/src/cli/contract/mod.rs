@@ -16,6 +16,7 @@ pub(crate) use errors::{
 };
 pub use errors::{ERROR_CODES, ErrorKind, classify_error};
 pub use schema::run_schema;
+pub(crate) use supervisor::emit_child_warning;
 pub use supervisor::{emit_child_error, is_child, maybe_supervise};
 
 /// Identifies the envelope version. Changes only on an incompatible envelope change.
@@ -26,3 +27,7 @@ pub(crate) const CHILD_ENV: &str = "FISSION_CONTRACT_CHILD";
 
 /// Prefix of the single machine-readable error line a child writes to stderr.
 pub(crate) const ERROR_RECORD_PREFIX: &str = "@fission-error ";
+
+/// Prefix of a machine-readable warning line a child writes to stderr; the
+/// supervisor moves each one into the envelope's `warnings`.
+pub(crate) const WARNING_RECORD_PREFIX: &str = "@fission-warning ";
