@@ -52,14 +52,12 @@ struct Hit {
     referrers: Vec<u64>,
 }
 
-/// The width of the single constants (`fission_crypto` words) that can be an
-/// instruction operand; every table is longer.
-const CODE_OPERAND_WIDTH: usize = 4;
-
 struct CryptoHit {
     algorithm: &'static str,
     constant: &'static str,
     encoding: &'static str,
+    /// A single word, which in code is an operand of the instruction there.
+    single_word: bool,
 }
 
 pub(super) fn run_search(binary: &LoadedBinary, query: &SearchQuery, json: bool) -> io::Result<()> {
@@ -203,7 +201,9 @@ fn collect_hits(
                 });
             }
         }
-        for finding in fission_crypto::scan_up_to(window, crypto, query.limit) {
+        // The first `limit` hits of this section can hold no more than the
+        // first `limit` crypto findings, so the scan stops there.
+        for finding in fission_crypto::scan(window, crypto, query.limit) {
             found.push(Hit {
                 address: section.virtual_address + finding.offset as u64,
                 width: finding.len(),
@@ -213,6 +213,7 @@ fn collect_hits(
                     algorithm: finding.pattern.algorithm,
                     constant: finding.pattern.constant,
                     encoding: finding.pattern.encoding.as_str(),
+                    single_word: finding.pattern.is_single_word(),
                 }),
                 in_code: section.is_executable,
                 referrers: Vec::new(),
@@ -393,14 +394,13 @@ fn attach_referrers(binary: &LoadedBinary, hits: &mut [Hit]) {
     use fission_static::analysis::build_xref_index;
     use fission_static::analysis::xref_index::{XrefKind, XrefSourceCategory};
 
-    // A single constant word inside code is an operand of the instruction that
-    // holds it, so the function that contains it is the reader; no xref points
-    // there. A table in an executable section is not attributed this way: the
-    // function before it need not have anything to do with it, and the data
-    // references below name the real readers.
+    // A single word inside code is an operand of the instruction that holds it,
+    // so the function that contains it is the reader; no xref points there. A
+    // table that merely lies in an executable section is data: who reads it is
+    // for the xrefs to say, not its position.
     for hit in hits
         .iter_mut()
-        .filter(|hit| hit.crypto.is_some() && hit.in_code && hit.width == CODE_OPERAND_WIDTH)
+        .filter(|hit| hit.in_code && hit.crypto.as_ref().is_some_and(|crypto| crypto.single_word))
     {
         if let Some(function) = enclosing_function(binary, hit.address) {
             hit.referrers.push(function);

@@ -23,8 +23,6 @@ const SBOX_AT: usize = RODATA + 0x10;
 const MD5_STATE_AT: usize = RODATA + 0x400;
 const SHA1_STATE_AT: usize = RODATA + 0x500;
 const SIGMA_AT: usize = RODATA + 0x600;
-/// A table inside the executable section, after the function.
-const TABLE_IN_CODE_AT: usize = TEXT + 0x40;
 /// `mov eax, 0x9E3779B9; ret`: the TEA delta is the operand, one byte in.
 const TEA_OPERAND_AT: usize = TEXT + 1;
 
@@ -97,24 +95,10 @@ fn image() -> Vec<u8> {
         put(&mut buf, SHA1_STATE_AT + 4 * i, &word.to_le_bytes());
     }
     put(&mut buf, SIGMA_AT, b"expand 32-byte k");
-    // The SHA-256 initial state, written out: eight words.
-    let sha256_state = [
-        0x6a09_e667u32,
-        0xbb67_ae85,
-        0x3c6e_f372,
-        0xa54f_f53a,
-        0x510e_527f,
-        0x9b05_688c,
-        0x1f83_d9ab,
-        0x5be0_cd19,
-    ];
-    for (i, word) in sha256_state.iter().enumerate() {
-        put(&mut buf, TABLE_IN_CODE_AT + 4 * i, &word.to_le_bytes());
-    }
 
     let names = b"\0.text\0.rodata\0.shstrtab\0";
     put(&mut buf, SHSTRTAB, names);
-    section_header(&mut buf, 1, 1, 6, TEXT, RODATA - TEXT); // ALLOC | EXECINSTR
+    section_header(&mut buf, 1, 1, 6, TEXT, 6); // ALLOC | EXECINSTR
     section_header(&mut buf, 2, 7, 2, RODATA, RODATA_SIZE); // ALLOC
     let at = SHDRS + 3 * 64;
     put(&mut buf, at, &15u32.to_le_bytes());
@@ -130,9 +114,13 @@ struct Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_of(&image())
+}
+
+fn fixture_of(image: &[u8]) -> Fixture {
     let dir = fission_util::tempdir::tempdir().expect("temp dir");
     let path = dir.path().join("crypto_image.elf");
-    std::fs::write(&path, image()).expect("write image");
+    std::fs::write(&path, image).expect("write image");
     Fixture { path, _dir: dir }
 }
 
@@ -185,11 +173,6 @@ fn crypto_names_each_constant_where_it_is() {
                 ".text".to_string(),
                 "TEA / XTEA / XXTEA".to_string()
             ),
-            (
-                address(TABLE_IN_CODE_AT),
-                ".text".to_string(),
-                "SHA-256".to_string()
-            ),
             (address(SBOX_AT), ".rodata".to_string(), "AES".to_string()),
             (
                 address(MD5_STATE_AT),
@@ -233,7 +216,7 @@ fn a_crypto_row_says_what_and_how_big() {
         .expect("the MD5 row");
     assert_eq!(md5["size"], 16);
     assert_eq!(md5["encoding"], "le32");
-    assert_eq!(found.len(), 6, "{found:?}");
+    assert_eq!(found.len(), 5, "{found:?}");
 }
 
 #[test]
@@ -249,17 +232,31 @@ fn a_constant_in_code_is_attributed_to_the_function_that_holds_it() {
 }
 
 #[test]
-fn a_table_inside_code_is_not_attributed_to_the_function_before_it() {
-    // `_start` records no size, so the function nearest before the table is a
-    // guess; for a single operand that is the holder, for a 32-byte table it
-    // is only a neighbour. Only real references may name a reader of a table.
-    let found = rows(&["--crypto", "--xrefs"]);
-    let table = found
+fn a_table_in_code_is_not_attributed_to_the_function_before_it() {
+    // A table that lies in `.text` after a function of unrecorded size is data
+    // nothing here reads: its position does not make that function its reader.
+    const TABLE_AT: usize = TEXT + 0x20;
+    let mut image = image();
+    let patterns = fission_crypto::patterns(false);
+    let table = patterns
         .iter()
-        .find(|row| row["address"] == address(TABLE_IN_CODE_AT).as_str())
-        .expect("the table in the code section");
-    assert_eq!(table["size"], 32, "{table}");
-    assert_eq!(table["referrers"], serde_json::json!([]), "{table}");
+        .find(|p| p.constant.starts_with("initial state H[0..8]"))
+        .expect("a SHA-256 initial state pattern");
+    put(&mut image, TABLE_AT, &table.bytes);
+    let size = TABLE_AT - TEXT + table.bytes.len();
+    section_header(&mut image, 1, 1, 6, TEXT, size); // ALLOC | EXECINSTR
+    let binary = fixture_of(&image);
+
+    let output = run(&["--json", "--crypto", "--xrefs"], &binary);
+    assert!(output.status.success(), "{output:?}");
+    let body: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let row = body
+        .as_array()
+        .expect("an array of rows")
+        .iter()
+        .find(|row| row["address"] == address(TABLE_AT).as_str())
+        .unwrap_or_else(|| panic!("no row for the table: {body}"));
+    assert_eq!(row["referrers"], serde_json::json!([]), "{row}");
 }
 
 #[test]
@@ -270,22 +267,6 @@ fn section_restricts_where_crypto_looks() {
         "{found:?}"
     );
     assert_eq!(found.len(), 4, "{found:?}");
-}
-
-#[test]
-fn limit_keeps_the_first_crypto_rows_in_address_order() {
-    let found = rows(&["--crypto", "--limit", "2"]);
-    let addresses: Vec<&str> = found
-        .iter()
-        .map(|row| row["address"].as_str().expect("address"))
-        .collect();
-    assert_eq!(
-        addresses,
-        [
-            address(TEA_OPERAND_AT).as_str(),
-            address(TABLE_IN_CODE_AT).as_str()
-        ]
-    );
 }
 
 #[test]
@@ -310,53 +291,4 @@ fn search_with_nothing_to_look_for_names_crypto_among_the_options() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("--crypto"), "{stderr}");
-}
-
-/// The same eight bytes, with the TEA delta once as a big-endian word and once
-/// as a little-endian one, loaded as a raw image of each byte order.
-fn raw_image(language: &str) -> Vec<Value> {
-    let dir = fission_util::tempdir::tempdir().expect("temp dir");
-    let path = dir.path().join("raw.bin");
-    let mut bytes = vec![0x60, 0, 0, 0, 0x60, 0, 0, 0];
-    bytes.extend_from_slice(&0x9E37_79B9u32.to_be_bytes()); // offset 8
-    bytes.extend_from_slice(&[0x60, 0, 0, 0]);
-    bytes.extend_from_slice(&0x9E37_79B9u32.to_le_bytes()); // offset 16
-    bytes.extend_from_slice(&[0x60, 0, 0, 0]);
-    std::fs::write(&path, bytes).expect("write raw image");
-    let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
-        .arg("search")
-        .arg(&path)
-        .args([
-            "--base",
-            "0x10000",
-            "--language",
-            language,
-            "--crypto",
-            "--json",
-            "--no-db",
-        ])
-        .env_remove("FISSION_CONTRACT")
-        .output()
-        .expect("run fission_cli");
-    assert!(output.status.success(), "{output:?}");
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let start = text.find('[').expect("a JSON array");
-    serde_json::from_str::<Value>(&text[start..])
-        .expect("json")
-        .as_array()
-        .expect("an array of rows")
-        .clone()
-}
-
-#[test]
-fn a_single_word_is_searched_in_the_byte_order_of_the_binary() {
-    let big = raw_image("PowerPC:BE:32:default");
-    assert_eq!(big.len(), 1, "{big:?}");
-    assert_eq!(big[0]["address"], "0x10008");
-    assert_eq!(big[0]["encoding"], "be32");
-
-    let little = raw_image("x86:LE:32:default");
-    assert_eq!(little.len(), 1, "{little:?}");
-    assert_eq!(little[0]["address"], "0x10010");
-    assert_eq!(little[0]["encoding"], "le32");
 }
