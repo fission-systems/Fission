@@ -11,6 +11,9 @@ ENV_USER=orca
 PROJECT_ROOT=/home/orca/Fission
 
 log() { echo "orca-vm: $*" >&2; }
+# set -e exits silently; say where.
+set -E
+trap 'log "failed at ${BASH_SOURCE[0]##*/}:$LINENO"' ERR
 die() { log "$*"; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "$1 is not on PATH"; }
 
@@ -42,6 +45,9 @@ resource_name() {
     *) die "resource name $name is not one of ours" ;;
   esac
 }
+
+# A short tag for the SSH target's label.
+short_id() { local id=${1#orca-fission-}; id=${id#orca-}; printf %s "${id:0:8}"; }
 
 lifecycle_payload() { if [ -t 0 ]; then :; else cat; fi; }
 

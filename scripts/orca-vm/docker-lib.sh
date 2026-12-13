@@ -15,7 +15,7 @@ publish_container() {  # NAME
   port=$(docker port "$name" 22/tcp | head -1 | sed 's/.*://')
   [ -n "$port" ] || die "$name publishes no SSH port"
   for _ in $(seq 1 30); do
-    hostkey=$(docker exec "$name" cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | cut -d' ' -f1,2)
+    hostkey=$(docker exec "$name" cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null | cut -d' ' -f1,2 || true)
     [ -n "$hostkey" ] && break
     sleep 1
   done

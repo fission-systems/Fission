@@ -7,4 +7,4 @@ ensure_key
 ours "$name"
 az vm start -g "$name" -n "$name" -o none
 connect_vm "$name"  # also re-opens SSH if this machine's IP changed
-emit_result "Fission Azure ${name#orca-fission-}" orca-fission-azure "$VM_IP" 22 "$name"
+emit_result "Fission Azure $(short_id "$name")" orca-fission-azure "$VM_IP" 22 "$name"

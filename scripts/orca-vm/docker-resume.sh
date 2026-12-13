@@ -7,5 +7,5 @@ name=$(resource_name "$(lifecycle_payload)")
 ensure_key
 docker start "$name" >/dev/null
 publish_container "$name"
-emit_result "Fission Docker ${name#orca-fission-}" orca-fission-docker \
+emit_result "Fission Docker $(short_id "$name")" orca-fission-docker \
   127.0.0.1 "$PUBLISHED_PORT" "$name"

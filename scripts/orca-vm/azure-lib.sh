@@ -58,7 +58,7 @@ connect_vm() {  # NAME; sets VM_IP
   [ -n "$VM_IP" ] || die "$1 has no public IP"
   hostkey=$(az vm run-command invoke -g "$1" -n "$1" --command-id RunShellScript \
     --scripts 'cat /etc/ssh/ssh_host_ed25519_key.pub' --query 'value[0].message' -o tsv |
-    grep -o '^ssh-ed25519 [A-Za-z0-9+/=]*' | head -1)
+    grep -o '^ssh-ed25519 [A-Za-z0-9+/=]*' | head -1 || true)
   [ -n "$hostkey" ] || die "could not read the host key of $1"
   trust_host "$VM_IP" 22 "$hostkey"
   wait_for_ssh "$VM_IP" 22

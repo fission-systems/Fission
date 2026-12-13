@@ -23,4 +23,4 @@ fi
 connect_vm "$name"
 sync_repo "$VM_IP" 22
 created=""
-emit_result "Fission Azure ${name#orca-fission-}" orca-fission-azure "$VM_IP" 22 "$name"
+emit_result "Fission Azure $(short_id "$name")" orca-fission-azure "$VM_IP" 22 "$name"

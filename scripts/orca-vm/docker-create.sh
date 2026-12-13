@@ -24,5 +24,5 @@ fi
 publish_container "$name"
 sync_repo 127.0.0.1 "$PUBLISHED_PORT"
 created=""
-emit_result "Fission Docker ${name#orca-fission-}" orca-fission-docker \
+emit_result "Fission Docker $(short_id "$name")" orca-fission-docker \
   127.0.0.1 "$PUBLISHED_PORT" "$name"
