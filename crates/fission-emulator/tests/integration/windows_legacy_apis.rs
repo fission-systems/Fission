@@ -527,3 +527,15 @@ fn wsprintf_bounds_a_guest_chosen_width_and_precision() {
     assert_eq!(text.len(), 1023);
     assert!(text.bytes().all(|b| b == b'0'), "{text:?}");
 }
+
+/// The case-and-directory fallback finds files that are there. It must not make
+/// a creation request see one: `CREATE_NEW` elsewhere is a new file.
+#[test]
+fn creating_a_file_does_not_match_a_seeded_name_in_another_directory() {
+    let mut emu = windows_emulator();
+    let name = plant(&mut emu, SCRATCH + 0x100, "C:\\tmp\\input.bin");
+    // GENERIC_WRITE, CREATE_NEW.
+    let handle = call(&mut emu, "CreateFileA", &[name, 0x4000_0000, 0, 0, 1, 0, 0]);
+    assert_ne!(handle & 0xFFFF_FFFF, 0xFFFF_FFFF, "CreateFileA created it");
+    assert_eq!(emu.win_last_error, 0);
+}

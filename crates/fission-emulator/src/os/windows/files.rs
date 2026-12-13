@@ -151,7 +151,13 @@ pub fn create_file(
         return emu.write_return_val(console_output);
     }
 
-    let known = guest_file_name(emu, name);
+    // Only a request to open may match loosely (`guest_file_name`): a file
+    // about to be created is the one at the path as written.
+    let known = if matches!(disposition, CREATE_NEW | CREATE_ALWAYS) {
+        emu.vfs.path_known(name).then(|| name.to_string())
+    } else {
+        guest_file_name(emu, name)
+    };
     let exists = known.is_some();
     let name = known.as_deref().unwrap_or(name);
     let (truncate, last_error) = match disposition {
