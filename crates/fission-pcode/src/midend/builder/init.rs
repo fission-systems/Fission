@@ -352,7 +352,9 @@ impl<'a> PreviewBuilder<'a> {
             type_context,
             stack_pointer_walk_gated,
         );
-        let frame_pointer_holds_frame = entry_analysis::frame_pointer_holds_frame(pcode, options);
+        let frame_pointer_holds_frame = (entry_frame_pointer_established
+            || !entry_analysis::writes_frame_pointer(pcode, options))
+            && entry_analysis::frame_pointer_holds_frame(pcode, options);
         // `mov rsp, rbp` returns to the frame only while `rbp` holds it: the
         // same fact the block walk and the `[rbp+k]` slots read.
         let rsp_frame_coordinate_table = entry_analysis::infer_frame_relative_rsp_offsets(
@@ -360,7 +362,7 @@ impl<'a> PreviewBuilder<'a> {
             options,
             &heritage_successors,
             stack_frame_size,
-            entry_frame_pointer_established && frame_pointer_holds_frame,
+            frame_pointer_holds_frame,
             rbp_frame_bias,
         );
         let block_stack_pointer_table = entry_analysis::infer_block_stack_pointer_table(

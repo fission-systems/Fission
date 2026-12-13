@@ -941,7 +941,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         block.ops.iter().take(term_idx).any(|op| {
             matches!(op.opcode, PcodeOpcode::Store)
-                && op.inputs.iter().skip(1).any(|input| {
+                && op.inputs.get(2).into_iter().any(|input| {
                     ret_regs.iter().any(|ret_reg| {
                         self.varnode_aliases_value(ret_reg, input)
                             || self.varnode_aliases_value(input, ret_reg)
@@ -963,8 +963,8 @@ impl<'a> PreviewBuilder<'a> {
             matches!(op.opcode, PcodeOpcode::Store)
                 && op
                     .inputs
-                    .iter()
-                    .skip(1)
+                    .get(2)
+                    .into_iter()
                     .any(|input| ret_regs.iter().any(|ret_reg| input == ret_reg))
         })
     }
@@ -984,7 +984,7 @@ impl<'a> PreviewBuilder<'a> {
             .skip(ret_op_idx + 1)
             .any(|(op_idx, op)| {
                 matches!(op.opcode, PcodeOpcode::Store)
-                    && op.inputs.iter().skip(1).any(|input| {
+                    && op.inputs.get(2).into_iter().any(|input| {
                         self.varnode_derives_from_varnode_before(block, op_idx, input, ret_vn, 0)
                     })
             })

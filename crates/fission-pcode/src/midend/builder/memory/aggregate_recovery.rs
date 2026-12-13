@@ -427,27 +427,68 @@ fn recover_common_subpiece_source_for_register(
         if !within_reg {
             continue;
         }
-        if !matches!(op.opcode, PcodeOpcode::SubPiece | PcodeOpcode::IntSub) || op.inputs.len() < 2
-        {
-            continue;
-        }
-        let Some(source) = op.inputs.first() else {
-            continue;
-        };
-        if source.size < reg_vn.size {
-            continue;
-        }
-        let Some(disp) = const_offset(&op.inputs[1]) else {
-            continue;
-        };
-        if disp < 0 {
-            continue;
-        }
-        let start = disp as usize;
-        let end = start + output.size as usize;
-        if end > reg_size {
-            continue;
-        }
+        let disp;
+        let (start, end, source) =
+            if matches!(op.opcode, PcodeOpcode::SubPiece | PcodeOpcode::IntSub)
+                && op.inputs.len() >= 2
+            {
+                let Some(source) = op.inputs.first() else {
+                    continue;
+                };
+                if source.size < reg_vn.size {
+                    continue;
+                }
+                let Some(parsed_disp) = const_offset(&op.inputs[1]) else {
+                    continue;
+                };
+                if parsed_disp < 0 {
+                    continue;
+                }
+                disp = parsed_disp;
+                let start = disp as usize;
+                let end = start + output.size as usize;
+                if end > reg_size {
+                    continue;
+                }
+                (start, end, source.clone())
+            } else if op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && output.size < reg_vn.size
+            {
+                let input = &op.inputs[0];
+                if input.is_constant || input.size != output.size {
+                    continue;
+                }
+                let start = (output.offset - reg_vn.offset) as usize;
+                let end = start + output.size as usize;
+                if end > reg_size {
+                    continue;
+                }
+                disp = start as i64;
+                let Some(base_offset) = input.offset.checked_sub(start as u64) else {
+                    continue;
+                };
+                let candidate = Varnode {
+                    space_id: input.space_id,
+                    offset: base_offset,
+                    size: reg_vn.size,
+                    is_constant: false,
+                    constant_val: 0,
+                };
+                if !block.ops[..idx].iter().any(|prior| {
+                    prior.output.as_ref().is_some_and(|prior_out| {
+                        prior_out.space_id == candidate.space_id
+                            && prior_out.offset == candidate.offset
+                            && prior_out.size >= candidate.size
+                    })
+                }) {
+                    continue;
+                }
+                (start, end, candidate)
+            } else {
+                continue;
+            };
+        let source = &source;
         if covered[start..end].iter().all(|covered_byte| *covered_byte) {
             continue;
         }

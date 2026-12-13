@@ -2809,3 +2809,78 @@ fn lower_block_terminator_and_stmts_short_circuit_when_join_web_aborted() {
         ))
     );
 }
+
+#[test]
+fn side_effect_store_through_rax_pointer_does_not_mark_rax_consumed() {
+    let rax = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x00,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rsi = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x30,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(rax.clone()),
+                    inputs: vec![rsi.clone()],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x1003,
+                    output: None,
+                    inputs: vec![Varnode::constant(3, 8), rax.clone(), rsi],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1006,
+                    output: Some(rax.clone()),
+                    inputs: vec![Varnode::constant(7, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1009,
+                    output: None,
+                    inputs: vec![Varnode::constant(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let block = &pcode.blocks[0];
+    assert!(
+        !builder.side_effect_consumes_primary_return_register_before(block, 2),
+        "storing *through* rax as the destination address does not consume rax as a value"
+    );
+    assert!(
+        !builder.primary_return_value_flows_to_later_store(block, 0, 2, &rax),
+        "address operand of Store does not flow rax into stored value"
+    );
+}
