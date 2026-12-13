@@ -300,6 +300,24 @@ impl PreviewBuilder<'_> {
             .is_none_or(|sight| sight.may_reach_below(entry_depth, area))
     }
 
+    /// [`Self::x86_32_call_may_be_handed_slots`] where the call's sight is
+    /// known, and `false` where it is not: unknown counts as no.
+    pub(super) fn x86_32_call_seen_handed_slots(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        call_idx: usize,
+        entry_depth: i64,
+        area: i64,
+    ) -> bool {
+        let sights = self.x86_32_call_sights();
+        let Some(sights) = sights.as_ref() else {
+            return false;
+        };
+        sights
+            .get(&(block.index as usize, call_idx))
+            .is_some_and(|sight| sight.may_reach_below(entry_depth, area))
+    }
+
     fn compute_x86_32_call_sights(&self) -> CallSights {
         const MAX_VISITS_PER_BLOCK: usize = 32;
         const WIDEN_AFTER_VISITS: usize = 4;
@@ -569,10 +587,7 @@ impl SightPass<'_, '_> {
             }
         }
         env.stored = env.stored.join(left);
-        let purge = self
-            .builder
-            .x86_32_callee_stack_frame(op)
-            .and_then(|frame| frame.return_stack_delta);
+        let purge = super::callee_return_stack_delta(self.builder.type_context, op);
         match purge {
             Some(delta) => self.set_stack_pointer(env, StackRef::At(stack_pointer).shift(delta)),
             None => self.set_stack_pointer(env, StackRef::Unplaced),
