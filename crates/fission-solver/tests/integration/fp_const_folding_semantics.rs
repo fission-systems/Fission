@@ -122,8 +122,19 @@ fn nan_inputs_and_nan_results_preserve_uncertainty_and_cannot_forge_bv_proofs() 
         "NaN-derived expression must not fold into a BV equality constant"
     );
     let mut solver = Solver::new();
-    solver.assert(eq_expr);
-    assert_eq!(solver.check_sat().unwrap(), SatResult::Unknown);
+    // The canonical quiet result is possible, but not required.
+    assert_eq!(
+        solver
+            .check_sat_with_oracle(None, std::slice::from_ref(&eq_expr))
+            .unwrap(),
+        SatResult::Sat
+    );
+    assert_eq!(
+        solver
+            .check_sat_with_oracle(None, &[SymExpr::new_not(eq_expr)])
+            .unwrap(),
+        SatResult::Sat
+    );
 
     // Explicit opt-in CanonicalQuiet profile folds to documented canonical qNaN bits.
     let qnan_profile = FpFoldProfile {

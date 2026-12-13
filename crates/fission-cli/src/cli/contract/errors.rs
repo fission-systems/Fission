@@ -96,7 +96,7 @@ pub const ERROR_CODES: &[CodeInfo] = &[
         code: "partial_failure",
         kind: ErrorKind::Partial,
         retryable: false,
-        summary: "Some batch items failed and --fail-on-partial was given; data has all.",
+        summary: "Some batch items failed and --fail-on-partial was given (or skill installation failed in part); data has all.",
     },
     CodeInfo {
         code: "output_not_json",
@@ -237,7 +237,10 @@ pub fn classify_error(error: &anyhow::Error) -> &'static str {
                     return "function_not_found";
                 }
             }
-            if io.kind() == std::io::ErrorKind::NotFound {
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::IsADirectory
+            ) {
                 return "input_not_found";
             }
         }

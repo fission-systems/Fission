@@ -147,3 +147,58 @@ fn a_relative_table_indexed_from_a_stack_reload_switches_on_the_index() {
     );
     assert!(!code.contains("rsp"), "{code}");
 }
+
+/// A dispatch block that reloads the index from its frame slot (`mov rax,
+/// [rsp]`) and then writes that slot (`mov qword [rsp], 0x1234`) before the
+/// jump. The slot no longer holds the index at the end of the block, so the
+/// dispatch must not be spelled with the slot's local (it would switch on
+/// `0x1234`, which collapses the whole dispatch), and a load through `rsp`,
+/// which nothing assigns, is no selector either. The index is the value the
+/// reload produced: the builder emits it into its own binding at the reload,
+/// before the store, and the switch is on that binding, with the table's slot
+/// numbers as labels (slot i is `case i`, checked against the table; slot 0 is
+/// the `default:` arm, as in the other switches here).
+#[test]
+fn a_dispatch_block_that_rewrites_the_index_slot_is_not_switched_on_the_slot() {
+    // See `x64_pe_stack_reload_store_switch.c`.
+    let code = decompile_fixture("x64_pe_stack_reload_store_switch.pe", "0x140001000");
+    assert!(
+        !code.contains("rsp"),
+        "no read through an unassigned rsp:\n{code}"
+    );
+    assert!(
+        !code.contains("switch (local_"),
+        "the slot was rewritten after the reload:\n{code}"
+    );
+    let (selector, cases) = switch_selector_and_cases(&code);
+    // The selector is the value the reload read, captured before the store
+    // (`xVarN = local_N; local_N = 4660;`), not the computed jump target.
+    let capture = code
+        .find(&format!("{selector} = local_"))
+        .unwrap_or_else(|| panic!("the selector must be the reloaded index:\n{code}"));
+    let store = code
+        .find("= 4660;")
+        .unwrap_or_else(|| panic!("the slot store is kept:\n{code}"));
+    assert!(
+        capture < store,
+        "the index is captured before the store:\n{code}"
+    );
+    let cases: Vec<_> = cases
+        .iter()
+        .map(|(label, body)| (label.as_str(), body.as_str()))
+        .collect();
+    assert_eq!(
+        cases,
+        [
+            ("1", "22"),
+            ("2", "33"),
+            ("3", "44"),
+            ("4", "55"),
+            ("5", "66"),
+        ],
+        "{code}"
+    );
+    // Slot 0 is the `default:` arm (11); the out-of-range guard returns -7.
+    assert!(code.contains("default:\n            return 11;"), "{code}");
+    assert!(code.contains("return -7;"), "{code}");
+}

@@ -262,7 +262,7 @@ thread_local! {
 /// [`is_current_cancelled`] for inner loops that run millions of times per
 /// function. An explicit cancel (or a timeout another check already latched)
 /// is seen on every call; the wall-clock deadline is only read every
-/// [`HOT_CHECK_CLOCK_INTERVAL`] calls, because a clock read per call dominated
+/// `HOT_CHECK_CLOCK_INTERVAL` calls, because a clock read per call dominated
 /// the cost of the loops it guarded. With no deadline and no cancel the result
 /// is `false` on every call, so output is unaffected.
 pub fn is_current_cancelled_hot() -> bool {
