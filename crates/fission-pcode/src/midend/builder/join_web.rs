@@ -2054,7 +2054,8 @@ impl<'a> PreviewBuilder<'a> {
         // lowering overwrites; a discarded rebuild must give the first
         // lowering's back, or normalization types its output from the
         // rebuild's names.
-        let first_metatype_names = fission_midend_normalize::snapshot_operand_metatype_names();
+        let first_metatype_names =
+            fission_midend_core::operand_metatypes::snapshot_operand_metatype_names();
         // The structuring wave counters are a per-thread channel too: the
         // rebuild starts from what the first lowering started from, and a
         // discarded rebuild gives the first lowering's back, so one function
@@ -2245,7 +2246,9 @@ impl<'a> PreviewBuilder<'a> {
             }
             (verdict, _) => {
                 restore(&parent, first_origins);
-                fission_midend_normalize::set_operand_metatype_names(first_metatype_names);
+                fission_midend_core::operand_metatypes::set_operand_metatype_names(
+                    first_metatype_names,
+                );
                 fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
                 let join = &mut self.telemetry.materialization;
                 let reason = verdict.err().unwrap_or(JoinWebRepairFailure::Validation);
