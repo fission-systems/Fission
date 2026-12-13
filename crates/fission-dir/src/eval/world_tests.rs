@@ -10,6 +10,16 @@ fn u32_ty() -> NirType {
     }
 }
 
+fn u32_const(v: i64) -> HirExpr {
+    HirExpr::Const(
+        v,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+    )
+}
+
 fn local(name: &str) -> NirBinding {
     NirBinding {
         name: name.to_string(),
