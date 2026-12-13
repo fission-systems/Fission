@@ -32,6 +32,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`crates/fission-solver`](https://github.com/fission-systems/Fission/tree/main/crates/fission-solver) | Native SMT/SAT stack (AST, AIG, CNF, SAT, theory) used by symbolic and concolic paths |
 | [`crates/fission-ttd`](https://github.com/fission-systems/Fission/tree/main/crates/fission-ttd) | Time-travel / trace-adjacent support |
 | `crates/fission-fuzz` | Coverage-guided fuzzing of guest code inside the emulator (`docs/proposals/2026-12-04-fission-fuzz.md`); dynamic side only, reached through `fission_cli fuzz` behind the `fuzz` cargo feature |
+| `crates/fission-crypto` | Known cryptographic constants (AES S-boxes, CRC tables, SHA/MD5 constants, ChaCha sigma, ...) computed from their definitions, and a byte scanner that finds them (leaf; no workspace dependencies); reached through `fission_cli search --crypto` |
 | `crates/fission-causal` | Experimental CSIC (RFC #1101 Track B): one-variable counterfactual interventions on emulator replays; no production dependents |
 | [`crates/fission-cli`](https://github.com/fission-systems/Fission/tree/main/crates/fission-cli) | CLI product (`fission_cli`) |
 | `crates/fission-mcp` | MCP server core for `fission_cli mcp`: JSON-RPC on stdio, protocol negotiation, call queue, child-process supervisor; a library linked into `fission_cli`, not a binary, and no Fission crate dependency (the tool table and flags stay in `fission-cli`) |

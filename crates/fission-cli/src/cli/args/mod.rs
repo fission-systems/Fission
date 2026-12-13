@@ -1412,8 +1412,8 @@ struct PatchArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Find where a byte pattern, a string, or a value occurs.\n\nEvery other command starts from an address; this is the one that finds it. A magic constant, a crypto table, a signature's bytes, or a pointer to an address you already know.",
-    after_help = "Examples:\n  fission_cli search app.exe --bytes \"48 8b ?? 24\"\n  fission_cli search app.exe --text \"password\"\n  fission_cli search app.exe --value 0x140004000 --xrefs\n  fission_cli search app.exe --bytes 4889e5 --section .text --limit 20"
+    long_about = "Find where a byte pattern, a string, or a value occurs.\n\nEvery other command starts from an address; this is the one that finds it. A magic constant, a crypto table, a signature's bytes, or a pointer to an address you already know. `--crypto` looks for the constants of well-known ciphers, hashes and checksums for you.",
+    after_help = "Examples:\n  fission_cli search app.exe --crypto --xrefs\n  fission_cli search app.exe --bytes \"48 8b ?? 24\"\n  fission_cli search app.exe --text \"password\"\n  fission_cli search app.exe --value 0x140004000 --xrefs\n  fission_cli search app.exe --bytes 4889e5 --section .text --limit 20"
 )]
 struct SearchArgs {
     /// Path to the binary file to analyze
@@ -1446,6 +1446,11 @@ struct SearchArgs {
     /// Also report which functions reference each match (runs disassembly)
     #[arg(long)]
     xrefs: bool,
+
+    /// Find the constants of well-known ciphers, hashes and checksums
+    /// (AES, SHA-1/256, MD5, CRC-32, ChaCha, TEA, MT19937, Base64)
+    #[arg(long)]
+    crypto: bool,
 
     #[command(flatten)]
     common: CommonBinaryOutputArgs,
@@ -2215,6 +2220,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         sections: search.sections,
                         limit: search.limit,
                         with_xrefs: search.xrefs,
+                        crypto: search.crypto,
                     });
                     args.json = search.common.json;
                     args.verbose = search.common.verbose;

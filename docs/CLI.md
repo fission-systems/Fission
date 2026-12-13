@@ -60,7 +60,7 @@ fission_cli disasm <binary> --addr <ADDR>   # or --name <NAME>
 fission_cli decomp <binary> --addr <ADDR>
 fission_cli strings <binary>
 fission_cli hex <binary> --addr <ADDR>
-fission_cli search <binary> --bytes <HEX>
+fission_cli search <binary> --bytes <HEX>   # or --text, --value, --crypto
 fission_cli patch <binary> --addr <ADDR> --bytes <HEX>
 ```
 
@@ -335,7 +335,25 @@ fission_cli search app.exe --bytes "48 8b ?? 24"     # ?? matches any byte
 fission_cli search app.exe --text "license"
 fission_cli search app.exe --value 0x140001000        # the binary's endianness
 fission_cli search app.exe --bytes 5548 --section .text --limit 20
+fission_cli search app.exe --crypto --xrefs           # known cipher/hash constants, by name
 ```
+
+`--crypto` looks for the constants that ciphers, hashes and checksums cannot be
+written without, and names the algorithm: the AES S-boxes and the `Te0`/`Td0`
+T-tables, the CRC-32 / CRC-32C tables, SHA-256 and MD5 round constants, the
+SHA-1 and MD5 initial states, ChaCha/Salsa20's `expand 32-byte k`, the Base64
+alphabets, and a few distinctive words (the TEA delta, MT19937's constants,
+RC5's `P32`). Each row adds `algorithm`, `constant`, `encoding` and `size` to
+the usual `address` and `section`. With `--xrefs`, a constant lists the
+functions that read it. A single 32-bit word that sits inside code (an
+instruction operand) also lists the function that holds it.
+
+It finds constants that are *present*. An implementation that computes its table
+at run time, or splits a constant across instructions, has nothing to find, and a
+hit says the bytes occur, not that the code is that algorithm: `0x6A09E667` is
+also the high half of SHA-512's first state word. Tables are matched in either
+byte order; a single word only in the binary's own. It combines with `--bytes`,
+`--text` and `--value`.
 
 ### Change bytes
 
