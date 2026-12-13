@@ -63,6 +63,25 @@ fn fid_build_missing_input_is_an_input_error_with_exit_3() {
     assert_eq!(body["error"]["kind"], "input");
 }
 
+#[cfg(feature = "fuzz")]
+#[test]
+fn fuzz_missing_binary_is_an_input_error_with_exit_3() {
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "fuzz",
+        "no-such-fuzz-binary.exe",
+        "--stdin",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(3));
+    let body = envelope(&output);
+    assert_eq!(body["command"], "fuzz");
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"]["code"], "input_not_found");
+    assert_eq!(body["error"]["kind"], "input");
+}
+
 #[test]
 fn directory_inputs_are_input_errors_with_exit_3() {
     let path = std::env::temp_dir().join(format!(
