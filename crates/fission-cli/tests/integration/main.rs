@@ -34,6 +34,7 @@ mod evidence_cli;
 mod firmware_record_formats_cli;
 mod fuzz_cli;
 mod host_file_and_output_safety;
+mod identify_no_fid_databases_cli;
 mod ignored_flags_cli;
 mod json_contract_cli;
 mod landing_pad_registers_cli;
