@@ -27,8 +27,7 @@ pub(crate) fn collect_target_functions(
             // Swallowing the error here decompiled nothing, said nothing, and
             // exited zero: a file holding one bad line among good addresses
             // looked exactly like a binary with no functions.
-            let requested = select_requested_functions_from_addresses_file(binary, address_file)
-                .map_err(crate::cli::contract::mark_input_read_io_error)?;
+            let requested = select_requested_functions_from_addresses_file(binary, address_file)?;
             // The address each line asked for, as `--addr` checks it.
             let non_executable = requested
                 .iter()

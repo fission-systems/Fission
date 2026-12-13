@@ -453,3 +453,29 @@ fn missing_addresses_file_is_input_not_found_under_contract_v1() {
     assert_eq!(body["error"]["code"], "input_not_found");
     assert_eq!(body["error"]["kind"], "input");
 }
+
+/// `similar --index` reads a file the caller names, so a missing index is an
+/// input that was not found, not an unclassified failure.
+#[test]
+fn missing_similarity_index_is_input_not_found_under_contract_v1() {
+    let fixture = switch_fixture();
+    let missing = std::env::temp_dir().join(format!(
+        "fission-contract-missing-index-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "similar",
+        &fixture,
+        "--index",
+        missing.to_str().expect("utf-8 path"),
+        "--json",
+    ]);
+    let body = envelope(&output);
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["error"]["code"], "input_not_found", "{body}");
+    assert_eq!(body["error"]["kind"], "input", "{body}");
+    assert_eq!(output.status.code(), Some(3));
+}
