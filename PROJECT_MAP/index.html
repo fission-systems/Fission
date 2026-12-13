@@ -1911,6 +1911,10 @@
 <td>Coverage-guided fuzzing of guest code inside the emulator (<code>docs/proposals/2026-12-04-fission-fuzz.md</code>); dynamic side only, reached through <code>fission_cli fuzz</code> behind the <code>fuzz</code> cargo feature</td>
 </tr>
 <tr>
+<td><code>crates/fission-crypto</code></td>
+<td>Known cryptographic constants (AES S-boxes, CRC tables, SHA/MD5 constants, ChaCha sigma, ...) computed from their definitions, and a byte scanner that finds them (leaf; no workspace dependencies); reached through <code>fission_cli search --crypto</code></td>
+</tr>
+<tr>
 <td><code>crates/fission-causal</code></td>
 <td>Experimental CSIC (RFC #1101 Track B): one-variable counterfactual interventions on emulator replays; no production dependents</td>
 </tr>

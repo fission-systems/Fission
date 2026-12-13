@@ -2596,7 +2596,7 @@
 </span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>&lt;binary&gt;<span class="w"> </span>--addr<span class="w"> </span>&lt;ADDR&gt;
 </span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>fission_cli<span class="w"> </span>strings<span class="w"> </span>&lt;binary&gt;
 </span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>fission_cli<span class="w"> </span>hex<span class="w"> </span>&lt;binary&gt;<span class="w"> </span>--addr<span class="w"> </span>&lt;ADDR&gt;
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>fission_cli<span class="w"> </span>search<span class="w"> </span>&lt;binary&gt;<span class="w"> </span>--bytes<span class="w"> </span>&lt;HEX&gt;
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>fission_cli<span class="w"> </span>search<span class="w"> </span>&lt;binary&gt;<span class="w"> </span>--bytes<span class="w"> </span>&lt;HEX&gt;<span class="w">   </span><span class="c1"># or --text, --value, --crypto</span>
 </span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>fission_cli<span class="w"> </span>patch<span class="w"> </span>&lt;binary&gt;<span class="w"> </span>--addr<span class="w"> </span>&lt;ADDR&gt;<span class="w"> </span>--bytes<span class="w"> </span>&lt;HEX&gt;
 </span></code></pre></div>
 <h3 id="operator-oriented-command">Operator-oriented command<a class="headerlink" href="#operator-oriented-command" title="Permanent link">&para;</a></h3>
@@ -2825,7 +2825,23 @@ addresses, so they feed straight into <code>hex</code>, <code>disasm</code>, and
 </span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a>fission_cli<span class="w"> </span>search<span class="w"> </span>app.exe<span class="w"> </span>--text<span class="w"> </span><span class="s2">"license"</span>
 </span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a>fission_cli<span class="w"> </span>search<span class="w"> </span>app.exe<span class="w"> </span>--value<span class="w"> </span>0x140001000<span class="w">        </span><span class="c1"># the binary's endianness</span>
 </span><span id="__span-22-4"><a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a>fission_cli<span class="w"> </span>search<span class="w"> </span>app.exe<span class="w"> </span>--bytes<span class="w"> </span><span class="m">5548</span><span class="w"> </span>--section<span class="w"> </span>.text<span class="w"> </span>--limit<span class="w"> </span><span class="m">20</span>
+</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a>fission_cli<span class="w"> </span>search<span class="w"> </span>app.exe<span class="w"> </span>--crypto<span class="w"> </span>--xrefs<span class="w">           </span><span class="c1"># known cipher/hash constants, by name</span>
 </span></code></pre></div>
+<p><code>--crypto</code> looks for the constants that ciphers, hashes and checksums cannot be
+written without, and names the algorithm: the AES S-boxes and the <code>Te0</code>/<code>Td0</code>
+T-tables, the CRC-32 / CRC-32C tables, SHA-256 and MD5 round constants, the
+SHA-1 and MD5 initial states, ChaCha/Salsa20's <code>expand 32-byte k</code>, the Base64
+alphabets, and a few distinctive words (the TEA delta, MT19937's constants,
+RC5's <code>P32</code>). Each row adds <code>algorithm</code>, <code>constant</code>, <code>encoding</code> and <code>size</code> to
+the usual <code>address</code> and <code>section</code>. With <code>--xrefs</code>, a constant lists the
+functions that read it. A single 32-bit word that sits inside code (an
+instruction operand) also lists the function that holds it.</p>
+<p>It finds constants that are <em>present</em>. An implementation that computes its table
+at run time, or splits a constant across instructions, has nothing to find, and a
+hit says the bytes occur, not that the code is that algorithm: <code>0x6A09E667</code> is
+also the high half of SHA-512's first state word. Tables are matched in either
+byte order; a single word only in the binary's own. It combines with <code>--bytes</code>,
+<code>--text</code> and <code>--value</code>.</p>
 <h3 id="change-bytes">Change bytes<a class="headerlink" href="#change-bytes" title="Permanent link">&para;</a></h3>
 <p><code>patch</code> writes a modified <strong>copy</strong>; the input is never touched.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="c1"># Report the change and write nothing -- check it first</span>
