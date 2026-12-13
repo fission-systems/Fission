@@ -1466,6 +1466,66 @@ mod tests {
             })
     }
 
+    /// The base class array is untrusted input: a hierarchy that does not
+    /// read cleanly is reported as unknown (no bases), never as a partial
+    /// list that would pass for the full one.
+    #[test]
+    fn msvc_rtti_rejects_a_hierarchy_that_does_not_read_cleanly() {
+        // C's class hierarchy descriptor in the fixture, and its array.
+        const CHD: usize = 0x600;
+        const ARRAY: usize = CHD + 0x20;
+        for width in [4, 8] {
+            let base: u32 = if width == 8 { 0x1000 } else { 0x40_1000 };
+            // Type descriptor of B, at 0x140.
+            let other_td = base + 0x140;
+            let cases: [(&str, usize, u32); 6] = [
+                ("no entry", CHD + 8, 0),
+                (
+                    "more entries than the cap",
+                    CHD + 8,
+                    MSVC_MAX_BASES as u32 + 1,
+                ),
+                ("array past the end of the section", CHD + 12, base + 0xffc),
+                (
+                    "descriptor pointer that does not resolve",
+                    ARRAY + 4,
+                    base + 0x8000,
+                ),
+                ("first entry is another class", CHD + 0x40, other_td),
+                ("count larger than the array", CHD + 8, 64),
+            ];
+            for (what, at, value) in cases {
+                let fx = rtti_fixture_patched(width, |data| {
+                    data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                });
+                let types = CppAnalyzer::new(&fx.binary).analyze().types;
+                let c = type_named(&types, "C");
+                assert!(c.bases.is_empty(), "width {width}, {what}: {:?}", c.bases);
+                assert_eq!(c.name, "C", "width {width}, {what}");
+            }
+        }
+    }
+
+    /// An entry that claims more ancestors than the array holds ends the walk
+    /// over direct bases; it must not overflow or read past the entries.
+    #[test]
+    fn msvc_rtti_survives_a_contained_count_past_the_array() {
+        // `contained` of C's first base, A.
+        const A_CONTAINED: usize = 0x600 + 0x60 + 4;
+        for width in [4, 8] {
+            let fx = rtti_fixture_patched(width, |data| {
+                data[A_CONTAINED..A_CONTAINED + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+            });
+            let types = CppAnalyzer::new(&fx.binary).analyze().types;
+            let direct: Vec<_> = type_named(&types, "C")
+                .bases
+                .iter()
+                .map(|b| (b.name.as_str(), b.direct))
+                .collect();
+            assert_eq!(direct, [("A", true), ("B", false)], "width {width}");
+        }
+    }
+
     #[test]
     fn msvc_rtti_recovers_vtables_for_each_locator_x86_and_x64() {
         for width in [4, 8] {
