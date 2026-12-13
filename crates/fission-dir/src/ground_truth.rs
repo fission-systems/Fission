@@ -627,6 +627,8 @@ fn prefix_call_difference(
     prehir: &Result<InterpRun, anyhow::Error>,
     machine: &[ObservedCall],
     declared: &BTreeSet<String>,
+    tail_jumps: &BTreeSet<u64>,
+    repeated_tail_call_unknown: &mut Option<String>,
     suspect: &mut Option<String>,
 ) -> Option<String> {
     [("hir", hir), ("prehir", prehir)]
@@ -638,6 +640,8 @@ fn prefix_call_difference(
                 &run.calls[..machine.len().min(run.calls.len())],
                 machine,
                 declared,
+                tail_jumps,
+                repeated_tail_call_unknown,
                 suspect,
             )
         })
@@ -1478,11 +1482,14 @@ fn run_ground_truth_suite(
                         let prehir_r = eval_tree_side(harness, true);
                         let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
                         let mut prefix_suspect = None;
+                        let mut prefix_tail_call_unknown = None;
                         let prefix_diff = prefix_call_difference(
                             &hir_r,
                             &prehir_r,
                             &failed_calls[..trusted],
                             &grounding.declared_callees,
+                            &flow.tail_jumps,
+                            &mut prefix_tail_call_unknown,
                             &mut prefix_suspect,
                         );
                         let hir_ret = hir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
@@ -1888,11 +1895,14 @@ fn run_ground_truth_suite(
         if !machine.unanswered.is_empty() {
             let trusted = machine.calls_before_unanswered.min(machine.calls.len());
             let mut prefix_suspect = None;
+            let mut prefix_tail_call_unknown = None;
             let prefix_diff = prefix_call_difference(
                 &hir_r,
                 &prehir_r,
                 &machine.calls[..trusted],
                 &grounding.declared_callees,
+                &flow.tail_jumps,
+                &mut prefix_tail_call_unknown,
                 &mut prefix_suspect,
             );
             let emulator_val = machine_ret.map(|raw| norm(raw as i64));
@@ -2227,6 +2237,7 @@ fn run_ground_truth_suite(
         let hir_val = hir_run.ret.map(norm);
 
         let mut detail = None;
+        let mut repeated_tail_call_unknown = None;
         let mut suspect: Option<String> = None;
         let mut frame_obs =
             bound_escaped_frame_objects(&machine.frame_audit, &known_objects, &machine.all_writes);
@@ -2248,6 +2259,8 @@ fn run_ground_truth_suite(
                 &run.calls,
                 &machine.calls,
                 &grounding.declared_callees,
+                &flow.tail_jumps,
+                &mut repeated_tail_call_unknown,
                 &mut suspect,
             )
             .or_else(|| {
@@ -2281,7 +2294,8 @@ fn run_ground_truth_suite(
         // A wide tree against a machine that gave no pair has no value to
         // compare; the run is decided below as an unresolved width.
         let return_comparable = !(wide_return && machine.return_pair.is_none());
-        let return_differs = !ended_in_noreturn
+        let return_differs = repeated_tail_call_unknown.is_none()
+            && !ended_in_noreturn
             && return_comparable
             && returns_value
             && (hir_val != emulator_val || prehir_run.is_some() && prehir_val != emulator_val);
@@ -2397,7 +2411,10 @@ fn run_ground_truth_suite(
 
         // Every other comparison above agreed. A missing call-argument
         // or return observation is still undecided, not sampled agreement.
-        if let Some(msg) = stack_args_unresolved.or(return_width_unresolved) {
+        if let Some(msg) = repeated_tail_call_unknown
+            .or(stack_args_unresolved)
+            .or(return_width_unresolved)
+        {
             denominators.unknown_runs += 1;
             first_unknown.get_or_insert_with(|| msg.clone());
             push_witness_bounded(
@@ -3072,10 +3089,31 @@ fn compare_calls(
     calls: &[CallEvent],
     machine: &[ObservedCall],
     declared: &BTreeSet<String>,
+    tail_jumps: &BTreeSet<u64>,
+    repeated_tail_call_unknown: &mut Option<String>,
     suspect: &mut Option<String>,
 ) -> Option<String> {
     for (n, observed) in machine.iter().enumerate() {
         let Some(call) = calls.get(n) else {
+            if tail_jumps.contains(&observed.site)
+                && machine[..n].iter().any(|prior| prior.site == observed.site)
+            {
+                // A tail jump is stubbed as a return using the current stack.
+                // If that returns into this function, it may execute the same
+                // tail jump again. An unmatched repeat is not evidence that
+                // the tree omitted a call; the external call's return path is
+                // unresolved for this stack shape.
+                repeated_tail_call_unknown.get_or_insert_with(|| {
+                    format!(
+                        "{side}: machine repeated tail jump at {:#x} beyond the tree's {} call(s); \
+                         the return stub may re-enter this function through an internal stack address, \
+                         so the call sequence is unknown",
+                        observed.site,
+                        calls.len()
+                    )
+                });
+                return None;
+            }
             return Some(format!(
                 "{side}: machine call #{n} at {:#x} is missing from the tree",
                 observed.site
