@@ -231,6 +231,74 @@ fn decomp_of_an_unknown_name_is_function_not_found_with_exit_3() {
     assert_eq!(output.status.code(), Some(3));
 }
 
+/// `disasm <fixture> ... --json` under `--contract v1`: the `data` object.
+fn disassembly(args: &[&str]) -> Value {
+    let mut full = vec!["--contract", "v1", "disasm"];
+    full.extend_from_slice(args);
+    full.push("--json");
+    let body = envelope(&cli(&full));
+    assert_eq!(body["ok"], true, "{body}");
+    body["data"].clone()
+}
+
+#[test]
+fn disasm_by_name_is_disasm_by_the_address_that_name_stands_for() {
+    let fixture = switch_fixture();
+    let by_name = disassembly(&[&fixture, "--name", "dispatch"]);
+    let by_addr = disassembly(&[&fixture, "--addr", "0x1000"]);
+    assert_eq!(by_name, by_addr);
+    // The window form is an array of instruction rows. A name that fell
+    // through to `decomp --name` would give `[{"address", "code"}]` instead.
+    let rows = by_name.as_array().expect("instruction rows");
+    assert_eq!(rows[0]["address"], "0x1000", "{by_name}");
+    assert!(rows[0]["instruction"].is_string(), "{by_name}");
+    assert!(rows[0].get("code").is_none(), "{by_name}");
+}
+
+#[test]
+fn disasm_by_name_with_function_is_the_whole_function_at_that_address() {
+    let fixture = switch_fixture();
+    let by_name = disassembly(&[&fixture, "--name", "dispatch", "--function"]);
+    let by_addr = disassembly(&[&fixture, "--addr", "0x1000", "--function"]);
+    assert_eq!(by_name, by_addr);
+
+    // `--function` is an object naming the function; the window is a bare
+    // array. The two cannot have traded places.
+    assert_eq!(by_name["function"]["name"], "dispatch", "{by_name}");
+    assert_eq!(by_name["function"]["address"], "0x1000", "{by_name}");
+    let window = disassembly(&[&fixture, "--name", "dispatch", "--count", "1"]);
+    assert_eq!(window.as_array().map(Vec::len), Some(1), "{window}");
+    assert!(
+        by_name["instructions"].as_array().map(Vec::len) > Some(1),
+        "{by_name}"
+    );
+}
+
+#[test]
+fn disasm_of_an_unknown_name_is_function_not_found_with_exit_3() {
+    let fixture = switch_fixture();
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "disasm",
+        &fixture,
+        "--name",
+        "no_such_function",
+        "--json",
+    ]);
+    let body = envelope(&output);
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"]["code"], "function_not_found");
+    assert_eq!(output.status.code(), Some(3));
+}
+
+#[test]
+fn disasm_name_and_addr_together_are_a_usage_error() {
+    let fixture = switch_fixture();
+    let output = cli(&["disasm", &fixture, "--name", "dispatch", "--addr", "0x1000"]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
 #[test]
 fn name_and_addr_together_are_a_usage_error() {
     let fixture = switch_fixture();
