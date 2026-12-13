@@ -176,8 +176,9 @@ impl Protocol {
             ));
         };
         let has_method = object.get("method").is_some_and(Value::is_string);
-        let is_response =
-            !has_method && (object.contains_key("result") || object.contains_key("error"));
+        let is_response = !has_method
+            && object.contains_key("id")
+            && (object.contains_key("result") || object.contains_key("error"));
         if is_response {
             // This server never sends requests, so there is no response to
             // correlate or answer.
@@ -195,12 +196,12 @@ impl Protocol {
         let id = object.get("id").cloned();
         if id
             .as_ref()
-            .is_some_and(|id| !id.is_string() && !id.is_number())
+            .is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
         {
             return Action::Reply(failure(
                 Value::Null,
                 -32600,
-                "invalid request: id must be a string or number",
+                "invalid request: id must be a string or integer",
             ));
         }
 
@@ -986,13 +987,28 @@ mod tests {
     }
 
     #[test]
-    fn request_ids_must_be_strings_or_numbers() {
-        for id in [json!({"a": 1}), json!([1, 2]), json!(true), Value::Null] {
+    fn request_ids_must_be_strings_or_integers() {
+        for id in [
+            json!({"a": 1}),
+            json!([1, 2]),
+            json!(true),
+            Value::Null,
+            json!(1.5),
+            json!(1e2),
+        ] {
             let request = json!({"jsonrpc": "2.0", "id": id, "method": "ping"});
             let response = reply(&request.to_string());
             assert_eq!(response["error"]["code"], -32600, "request: {request}");
             assert_eq!(response["id"], Value::Null, "request: {request}");
         }
+        assert_eq!(
+            reply(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)["id"],
+            1
+        );
+        assert_eq!(
+            reply(r#"{"jsonrpc":"2.0","id":"request-1","method":"ping"}"#)["id"],
+            "request-1"
+        );
     }
 
     #[test]
@@ -1034,6 +1050,14 @@ mod tests {
             protocol.dispatch(r#"{"jsonrpc":"2.0","id":9,"result":{}}"#),
             Action::Silent
         );
+        // Preserve the previous behavior for responses to requests this
+        // server never sends: the id marks them as responses even if their
+        // envelope omits jsonrpc. An object without an id is still invalid.
+        assert_eq!(protocol.dispatch(r#"{"id":9,"result":{}}"#), Action::Silent);
+        assert!(matches!(
+            protocol.dispatch(r#"{"result":{}}"#),
+            Action::Reply(reply) if reply["error"]["code"] == -32600
+        ));
     }
 
     #[test]
