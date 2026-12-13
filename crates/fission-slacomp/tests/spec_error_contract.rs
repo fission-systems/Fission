@@ -37,17 +37,48 @@ use std::sync::Mutex;
 /// the incident it describes.
 const READ_LIMIT: usize = 64;
 
-/// Specs that are malformed in ways the compiler already reports, with the
-/// entry name the reader serves them under.
-const INVALID: &[(&str, &str)] = &[
-    ("empty.slaspec", ""),
+/// A minimal spec prefix the compiler accepts (see
+/// `a_minimal_valid_spec_compiles`), so each malformed fixture below fails at
+/// the construct it is named for and not at a missing `define endian`.
+const PREFIX: &str = "define endian=little;\n\
+                      define alignment=1;\n\
+                      define space ram type=ram_space size=4 default;\n\
+                      define space register type=register_space size=4;\n\
+                      define register offset=0 size=4 [ r0 r1 r2 r3 ];\n\
+                      define token instr (8) op=(0,7);\n";
+
+/// Specs that are malformed in ways the compiler already reports: entry name,
+/// body after `PREFIX` (or the whole file when `with_prefix` is false), and
+/// the compiler's own diagnostic, which the path in the message cannot supply.
+const INVALID: &[(&str, bool, &str, &str)] = &[
+    (
+        "empty.slaspec",
+        false,
+        "",
+        "SLEIGH parse error: expected DefineKey, got Eof",
+    ),
+    (
+        "comment-only.slaspec",
+        false,
+        "# nothing but a comment\n",
+        "SLEIGH parse error: expected DefineKey, got Eof",
+    ),
     (
         "truncated.slaspec",
-        "define register offset=0 size=4 [ r0 r1 r2 r3 ];\n:mov r0, \n",
+        true,
+        ":mov r0, \n",
+        "unexpected token in display section: Eof",
     ),
-    ("unterminated.slaspec", "define token t (8) a=\"x;\n"),
-    ("comment-only.slaspec", "# nothing but a comment\n"),
+    (
+        "unterminated.slaspec",
+        true,
+        ":nop \"x is op=0 {}\n",
+        "unexpected token in display section: Char1(34)",
+    ),
 ];
+
+/// The positive control for `PREFIX`.
+const VALID: &str = ":nop is op=0 {}\n";
 
 /// What one compile did. A panic is kept apart from a rejected spec on
 /// purpose: both would otherwise arrive as a message string, and a panic whose
@@ -63,19 +94,23 @@ enum Outcome {
 /// number and no test has to reset shared state.
 static READS: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
 
-fn source(name: &str) -> Option<&'static str> {
-    INVALID
-        .iter()
-        .find(|(entry, _)| *entry == name)
-        .map(|(_, text)| *text)
-        .or_else(|| match name {
-            // Includes itself. The reader cannot tell the entry from the
-            // include, which is exactly what a self-include looks like.
-            "cycle.slaspec" => Some("@include \"cycle.slaspec\"\n"),
-            // A directive the compiler does not know.
-            "directive.slaspec" => Some("@@@ nonsense ###\n"),
-            _ => None,
-        })
+fn source(name: &str) -> Option<String> {
+    if let Some((_, with_prefix, body, _)) = INVALID.iter().find(|(entry, ..)| *entry == name) {
+        return Some(if *with_prefix {
+            format!("{PREFIX}{body}")
+        } else {
+            (*body).to_owned()
+        });
+    }
+    match name {
+        "valid.slaspec" => Some(format!("{PREFIX}{VALID}")),
+        // Includes itself. The reader cannot tell the entry from the
+        // include, which is exactly what a self-include looks like.
+        "cycle.slaspec" => Some("@include \"cycle.slaspec\"\n".to_owned()),
+        // A directive the compiler does not know.
+        "directive.slaspec" => Some("@@@ nonsense ###\n".to_owned()),
+        _ => None,
+    }
 }
 
 fn reader(path: &Path) -> io::Result<Vec<u8>> {
@@ -95,7 +130,7 @@ fn reader(path: &Path) -> io::Result<Vec<u8>> {
         }
     }
     match source(&name) {
-        Some(text) => Ok(text.as_bytes().to_vec()),
+        Some(text) => Ok(text.into_bytes()),
         None => Err(io::Error::from(io::ErrorKind::NotFound)),
     }
 }
@@ -141,21 +176,32 @@ fn rejected(entry: &str) -> String {
     }
 }
 
-/// The contract for input the compiler rejects: an `Err`, with a diagnostic in
-/// it that names the spec. A caller that got `Ok` here would decode
-/// instructions with an image built from a spec that never parsed.
+/// The fixtures' prefix is a spec the compiler accepts, so a rejection below
+/// comes from the construct each fixture is named for.
+#[test]
+fn a_minimal_valid_spec_compiles() {
+    match compile("valid.slaspec") {
+        Outcome::Compiled(image) => assert!(!image.is_empty()),
+        other => panic!("the fixture prefix must compile: {other:?}"),
+    }
+}
+
+/// The contract for input the compiler rejects: an `Err` that names the spec
+/// and carries the compiler's own diagnostic for the malformed construct. A
+/// caller that got `Ok` here would decode instructions with an image built
+/// from a spec that never parsed.
 #[test]
 fn malformed_specs_return_an_error_carrying_a_diagnostic() {
     let mut checked = 0;
-    for (entry, _) in INVALID {
+    for (entry, _, _, diagnostic) in INVALID {
         let message = rejected(entry);
-        assert!(
-            !message.trim().is_empty(),
-            "{entry}: the error carries no diagnostic"
-        );
         assert!(
             message.contains(entry.trim_end_matches(".slaspec")),
             "{entry}: the error does not name the spec: {message}"
+        );
+        assert!(
+            message.contains(diagnostic),
+            "{entry}: the error does not carry the compiler's diagnostic `{diagnostic}`: {message}"
         );
         checked += 1;
     }
