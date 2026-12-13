@@ -33,12 +33,11 @@ crates/fission-sleigh/testdata/a64_csel_select.so 0x103e8 concrete #1549 D PreHI
 crates/fission-sleigh/testdata/a64_csel_select.so 0x103e8 symbolic #1549 D solver counterexample (csel)
 
 # Divergences for the libc-shaped static fixture added to the manifest beside
-# these (x64_static_printf_malloc.elf, 68 functions: 28 diverged, 8 equivalent,
-# 14 inconclusive, 12 unsupported, 6 suspect). Untriaged on purpose: the lines
+# these (x64_static_printf_malloc.elf, 68 functions: 27 diverged, 8 equivalent,
+# 15 inconclusive, 12 unsupported, 6 suspect). Untriaged on purpose: the lines
 # record what the tier sees today so a fix removes the line it fixes, and they
 # belong with the families in #1549. Generated from this PR's Linux
 # verify-gate-results artifact, the authority per the header above.
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002050 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002090 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002316 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x100237c ground_truth #1549 untriaged: added with the manifest entry, see the PR
