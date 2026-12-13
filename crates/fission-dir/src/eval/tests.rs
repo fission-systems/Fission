@@ -20,6 +20,58 @@ fn binary(op: HirBinaryOp, l: HirExpr, r: HirExpr, ty: NirType) -> HirExpr {
     }
 }
 
+#[test]
+fn floating_point_in_integer_abi_trees_is_explicitly_unsupported() {
+    let float_ty = NirType::Float { bits: 32 };
+    let comparison = HirExpr::Binary {
+        op: HirBinaryOp::Le,
+        lhs: Box::new(HirExpr::Const(0xc47a0000, float_ty.clone())),
+        rhs: Box::new(HirExpr::Cast {
+            ty: float_ty.clone(),
+            expr: Box::new(u32_const(0)),
+        }),
+        ty: NirType::Bool,
+    };
+    // Even an unreachable float expression makes the tree unsupported:
+    // input sampling must not accidentally bless unmodeled semantics.
+    let body = vec![
+        HirStmt::If {
+            cond: u32_const(0),
+            then_body: vec![HirStmt::Expr(comparison, Default::default())],
+            else_body: vec![],
+            origin: Default::default(),
+        },
+        HirStmt::Return(Some(u32_const(1)), Default::default()),
+    ];
+    let error = interpret_hir(&body, &[], &[], &[]).unwrap_err();
+    assert!(error.to_string().contains("floating-point expression"));
+    // A direct float->int conversion is refused by the independently
+    // typed PreHIR interpreter as well (both share the macro).
+    use fission_midend_prehir::{PreHirExpr, PreHirStmt};
+    let prehir = [PreHirStmt::Return(
+        Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 32,
+                signed: true,
+            },
+            expr: Box::new(PreHirExpr::Const(0x3f800000, float_ty)),
+        }),
+        Default::default(),
+    )];
+    let error = interpret_prehir(&prehir, &[], &[], &[]).unwrap_err();
+    assert!(error.to_string().contains("floating-point expression"));
+    assert_eq!(
+        interpret_hir(
+            &[HirStmt::Return(Some(u32_const(1)), Default::default())],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap(),
+        Some(1)
+    );
+}
+
 /// A value is stored zero-extended when its type is unsigned, so a signed
 /// operation on a 32-bit operand must read the sign from bit 31 rather than
 /// from bit 63 of the stored `i64`.

@@ -56,9 +56,8 @@ pub fn width_of(ty: &NirType) -> u32 {
         NirType::Bool => 1,
         NirType::Int { bits, .. } => *bits,
         NirType::Ptr(_) => 64,
-        // Not reachable for any supported expression (Aggregate/Float
-        // carriers are all rejected before evaluation reaches here); fall
-        // back to full width rather than panicking if one slips through.
+        // Float values are refused by the interpreter preflight. This helper
+        // also serves external width queries; keep a non-panicking fallback.
         NirType::Aggregate { .. } | NirType::Float { .. } | NirType::Unknown => 64,
     }
 }
