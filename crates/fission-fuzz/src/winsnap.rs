@@ -490,6 +490,14 @@ struct Shared {
     aliases: Vec<(u32, u32, u32)>,
 }
 
+/// What one checkpoint puts back: this model's state, and the state of the
+/// emulator's environment that the delegated calls write (`GetProcAddress`
+/// adds trampolines to its import table).
+struct SnapCheckpoint {
+    state: SnapState,
+    inner: Option<Arc<dyn std::any::Any + Send + Sync>>,
+}
+
 /// The Win32 model: this crate's handlers first, a few of the emulator's own
 /// for the string and code-page APIs, and a stop for everything else.
 pub struct SnapOs {
@@ -1271,16 +1279,20 @@ impl OsEnvironment for SnapOs {
     }
 
     fn capture_concolic_state(&self) -> Result<Option<Arc<dyn std::any::Any + Send + Sync>>> {
-        let st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(Some(Arc::new(st.clone())))
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Some(Arc::new(SnapCheckpoint {
+            state: state.clone(),
+            inner: self.inner.capture_concolic_state()?,
+        })))
     }
 
     fn restore_concolic_state(
         &self,
         snapshot: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Result<()> {
-        if let Some(saved) = snapshot.and_then(|s| s.downcast_ref::<SnapState>()) {
-            *self.shared.state.lock().unwrap_or_else(|e| e.into_inner()) = saved.clone();
+        if let Some(saved) = snapshot.and_then(|s| s.downcast_ref::<SnapCheckpoint>()) {
+            *self.shared.state.lock().unwrap_or_else(|e| e.into_inner()) = saved.state.clone();
+            self.inner.restore_concolic_state(saved.inner.as_deref())?;
         }
         Ok(())
     }
@@ -1730,6 +1742,7 @@ impl FuzzTarget for WinSnapHarness {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// An image with one module, one alias and one 4-byte region.
     fn synthetic() -> Vec<u8> {
@@ -1761,6 +1774,25 @@ mod tests {
         d[t + 12..t + 16].copy_from_slice(&0x20u32.to_le_bytes());
         d.extend_from_slice(&[1, 2, 3, 4]);
         d
+    }
+
+    /// The emulator's handlers answer `GetProcAddress` and keep what they
+    /// allocate; one execution must not see the previous one's.
+    #[test]
+    fn a_restore_puts_the_delegated_environment_back() {
+        let snapshot = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata")
+            .join("winsnap_fixture.snap");
+        let image = SnapImage::load(&snapshot).expect("fixture snapshot");
+        let mut harness =
+            WinSnapHarness::build(&image, &WinSnapOptions::default()).expect("harness");
+        // The import table and the heap are saved and restored together; the
+        // heap is the part reachable from here.
+        let allocate = |h: &WinSnapHarness| h.os.inner.heap.lock().unwrap().alloc(16);
+        harness.restore_only().expect("restore");
+        let first = allocate(&harness);
+        harness.restore_only().expect("restore");
+        assert_eq!(allocate(&harness), first);
     }
 
     #[test]

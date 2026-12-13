@@ -301,3 +301,23 @@ fn a_fault_under_an_seh_handler_is_first_chance_not_delivered() {
     );
     assert_eq!(h.last_return, None, "the handler never ran");
 }
+
+#[test]
+fn two_crashing_seeds_at_one_pc_are_one_crash() {
+    let report = fuzz_snapshot(
+        &testdata("winsnap_fixture.snap"),
+        Vec::new(),
+        Vec::new(),
+        &FuzzConfig {
+            seeds: vec![b"FZ!\x20....".to_vec(), b"FZ!\x30....".to_vec()],
+            max_execs: 0,
+            stop_on_crash: false,
+            ..config()
+        },
+        None,
+    )
+    .expect("fuzz run");
+    assert_eq!(report.execs, 2, "both seeds ran: {report:#?}");
+    assert_eq!(report.crashes.len(), 1, "{:#?}", report.crashes);
+    assert_eq!(report.crashes[0].pc, format!("{PLANTED_STORE:#x}"));
+}

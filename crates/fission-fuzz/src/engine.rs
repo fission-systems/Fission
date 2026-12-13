@@ -236,6 +236,22 @@ struct Search<'a, T: FuzzTarget> {
     pending_i2s: Vec<usize>,
 }
 
+/// Most distinct emulator-stop messages a report keeps. A message can carry a
+/// guest address, so without a cap the map can grow by one entry per execution.
+const EMULATOR_STOP_MESSAGES: usize = 64;
+/// Counts the stops past that cap.
+const OTHER_EMULATOR_STOPS: &str = "other emulator stops";
+
+fn count_emulator_stop(stops: &mut BTreeMap<String, u64>, message: String) {
+    let kept = stops.len() - usize::from(stops.contains_key(OTHER_EMULATOR_STOPS));
+    let key = if stops.contains_key(&message) || kept < EMULATOR_STOP_MESSAGES {
+        message
+    } else {
+        OTHER_EMULATOR_STOPS.to_string()
+    };
+    *stops.entry(key).or_default() += 1;
+}
+
 /// Most tokens cmp-log adds to the dictionary.
 const AUTO_DICTIONARY_CAP: usize = 256;
 /// Most input positions one comparison operand is replaced at.
@@ -255,7 +271,7 @@ impl<T: FuzzTarget> Search<'_, T> {
             ExecStatus::Ok => {}
             ExecStatus::Timeout => self.timeouts += 1,
             ExecStatus::EmulatorStop(message) => {
-                *self.emulator_stops.entry(message).or_default() += 1;
+                count_emulator_stop(&mut self.emulator_stops, message);
             }
             ExecStatus::Crash(signature) => {
                 if !self.found.iter().any(|f| f.signature == signature) {
@@ -655,5 +671,26 @@ fn crash_report(
             .collect(),
         stack_pointer: hex(context.stack_pointer),
         stack: context.stack.into_iter().map(hex).collect(),
+    }
+}
+
+#[cfg(test)]
+mod emulator_stop_tests {
+    use super::*;
+
+    #[test]
+    fn distinct_emulator_stop_messages_are_capped() {
+        let mut stops = BTreeMap::new();
+        for pc in 0..1000u32 {
+            count_emulator_stop(&mut stops, format!("stopped at {pc:#x}"));
+        }
+        // A message already kept still counts under its own name.
+        count_emulator_stop(&mut stops, "stopped at 0x0".to_string());
+        assert_eq!(stops.len(), EMULATOR_STOP_MESSAGES + 1);
+        assert_eq!(stops["stopped at 0x0"], 2);
+        assert_eq!(
+            stops[OTHER_EMULATOR_STOPS],
+            1000 - EMULATOR_STOP_MESSAGES as u64
+        );
     }
 }

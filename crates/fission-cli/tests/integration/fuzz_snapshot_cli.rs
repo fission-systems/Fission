@@ -36,7 +36,8 @@ fn stderr(output: &Output) -> String {
 #[test]
 fn a_target_is_required_and_a_snapshot_excludes_the_binary_flags() {
     let none = cli(&["fuzz"]);
-    assert!(!none.status.success());
+    // Exit 2 is clap's; the handler's `unreachable!` (101) names --snapshot too.
+    assert_eq!(none.status.code(), Some(2), "{}", stderr(&none));
     assert!(
         stderr(&none).contains("--snapshot"),
         "the error names the alternative: {}",
