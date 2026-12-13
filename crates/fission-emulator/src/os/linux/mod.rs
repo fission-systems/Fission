@@ -220,21 +220,11 @@ impl LinuxEnv {
         Some(match syscall {
             14 => {
                 use crate::os::procedure::SimProcedure;
-                let res = syscall::SysRtSigprocmask.run(emu);
-                if res.is_ok() {
-                    scheduler.deliver_unblocked_process_signals(emu);
-                }
-                res
+                syscall::SysRtSigprocmask.run(emu)
             }
             15 => {
                 use crate::os::procedure::SimProcedure;
-                // rt_sigreturn restores the pre-handler blocked mask, which can
-                // unblock a process-directed signal queued during the handler.
-                let res = syscall::SysRtSigreturn.run(emu);
-                if res.is_ok() {
-                    scheduler.deliver_unblocked_process_signals(emu);
-                }
-                res
+                syscall::SysRtSigreturn.run(emu)
             }
             24 => scheduler.sched_yield(emu),
             39 => scheduler.getpid(emu),

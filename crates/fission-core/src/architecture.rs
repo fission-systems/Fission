@@ -110,6 +110,7 @@ impl CompilerSpecId {
 }
 
 impl LanguageCompilerSpecPair {
+    /// Creates a pair from a language identifier and a compiler spec identifier.
     pub fn new(language_id: impl Into<String>, compiler_spec_id: impl Into<String>) -> Self {
         Self {
             language_id: GhidraLanguageId(language_id.into()),
@@ -119,6 +120,7 @@ impl LanguageCompilerSpecPair {
 }
 
 impl BinaryLoadSpec {
+    /// Creates a preferred binary load specification with the supplied format and architecture pair.
     pub fn new(
         format: impl Into<String>,
         image_base: u64,
@@ -135,6 +137,7 @@ impl BinaryLoadSpec {
         }
     }
 
+    /// Creates a compatibility load specification using the default compiler spec.
     pub fn compatibility_from_language_id(
         format: impl Into<String>,
         image_base: u64,
@@ -151,6 +154,7 @@ impl BinaryLoadSpec {
 }
 
 impl ArchitectureDescriptor {
+    /// Creates an architecture descriptor from the supplied processor and machine facts.
     pub fn new(
         processor: impl Into<String>,
         endian: impl Into<String>,
@@ -170,6 +174,7 @@ impl ArchitectureDescriptor {
     }
 }
 
+/// Result of selecting an architecture descriptor and binary load specification.
 pub type ArchitectureSelectionResult =
     Result<(ArchitectureDescriptor, BinaryLoadSpec), ArchitectureSelectionError>;
 
@@ -203,9 +208,12 @@ struct LanguageDescription {
     compiler_ids: Vec<String>,
 }
 
+/// A language and compiler spec match from the opinion database.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryResult {
+    /// The matched language identifier.
     pub language_id: String,
+    /// The matched compiler spec identifier.
     pub compiler_spec_id: String,
     pub preferred: bool,
 }
@@ -675,6 +683,7 @@ fn opinion_database() -> Result<&'static OpinionDatabase, String> {
         .map_err(Clone::clone)
 }
 
+/// Queries the opinion database for the loader and its primary and optional secondary keys.
 pub fn query_opinion_database(
     loader: &str,
     primary_key: &str,
@@ -688,6 +697,7 @@ pub fn query_opinion_database(
         .query(loader, primary_key, secondary_key))
 }
 
+/// Selects a PE load specification from the machine type, bitness and image base.
 pub fn select_pe_load_spec(
     machine: u16,
     is_64bit: bool,
@@ -719,6 +729,7 @@ pub fn select_pe_load_spec(
     })
 }
 
+/// Selects a COFF load specification from the machine type, bitness and image base.
 pub fn select_coff_load_spec(
     machine: u16,
     is_64bit: bool,
@@ -748,6 +759,7 @@ pub fn select_coff_load_spec(
     })
 }
 
+/// Selects an ELF load specification from the header facts and image base.
 pub fn select_elf_load_spec(
     machine: u16,
     class: u8,
@@ -831,6 +843,7 @@ fn macho_default_is_big_endian(cputype: i32) -> bool {
     )
 }
 
+/// Selects a Mach-O load specification with the CPU type’s default byte order.
 pub fn select_macho_load_spec(
     cputype: i32,
     cpusubtype: i32,
@@ -846,6 +859,7 @@ pub fn select_macho_load_spec(
     )
 }
 
+/// Selects a Mach-O load specification with explicitly supplied byte order.
 pub fn select_macho_load_spec_with_endian(
     cputype: i32,
     cpusubtype: i32,

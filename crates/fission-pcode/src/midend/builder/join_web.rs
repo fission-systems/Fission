@@ -1036,6 +1036,9 @@ impl<'a> PreviewBuilder<'a> {
         // of a web's storage, is not repairable.
         let origins = snapshot_register_origins();
         for (block, condition) in self.ssa_conditional_edge_conditions() {
+            // Redundant with touches_web for a valid web: each leaf writes
+            // its storage. Keep the explicit check as defensive documentation,
+            // not as a separately covered rejection path.
             let holds_leaf = applied
                 .iter()
                 .any(|web| web.leaves.iter().any(|leaf| leaf.block as usize == block));
@@ -1217,7 +1220,8 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Rebuild only: V1-V5 and V8 against the first lowering's `seed`.
+    /// Rebuild-only checks against the first lowering's `seed`, including
+    /// validate#16 (each conditional-copy snapshot was checked).
     pub(super) fn validate_join_web_repair(
         &self,
         seed: &JoinWebSeed,
@@ -1256,7 +1260,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
         }
-        // A conditional-copy snapshot prints the prelude's condition text: the
+        // A conditional-copy snapshot emits the prelude's condition expression: the
         // rebuild's own lowering must have checked every such branch (see
         // `lower_block_terminator`).
         for (block, _) in self.ssa_conditional_edge_conditions() {
@@ -1645,6 +1649,8 @@ fn storages_overlap(a: SsaStorageKey, b: SsaStorageKey) -> bool {
 }
 
 fn join_web_decline_note(stage: &str) -> bool {
+    #[cfg(test)]
+    LAST_GUARD_STAGE.with(|slot| *slot.borrow_mut() = Some(stage.to_owned()));
     if join_web_diag_enabled() {
         eprintln!("[JOINWEB] decline stage={stage}");
     }
@@ -1652,6 +1658,8 @@ fn join_web_decline_note(stage: &str) -> bool {
 }
 
 fn join_web_failure_note(failure: JoinWebRepairFailure, stage: &str) -> JoinWebRepairFailure {
+    #[cfg(test)]
+    LAST_GUARD_STAGE.with(|slot| *slot.borrow_mut() = Some(stage.to_owned()));
     if join_web_diag_enabled() {
         eprintln!("[JOINWEB] failure stage={stage} {failure:?}");
     }
@@ -1899,6 +1907,14 @@ impl JoinWebLeafRead {
             name: String::new(),
         }
     }
+}
+
+// Test-only diagnostics: pin the exact guard that rejected a rebuild, rather
+// than just its final failure enum (several guards share Validation).
+#[cfg(test)]
+thread_local! {
+    pub(super) static LAST_GUARD_STAGE: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 // Test seam: edits the rebuilt function before the post-build gate (V7)
