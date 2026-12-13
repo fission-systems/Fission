@@ -378,6 +378,34 @@ fn observed(site: u64, args: &[u64]) -> ObservedCall {
 }
 
 #[test]
+fn stack_arguments_are_not_a_successful_register_only_comparison() {
+    // i386: no argument registers, even if the tree dropped every arg.
+    for args in [&[7_i64, 8][..], &[][..]] {
+        let tree = [event(0x10, args)];
+        let machine = [observed(0x10, &[])];
+        assert_eq!(declared_compare(&tree, &machine), None);
+        assert!(
+            unobserved_call_arguments("hir", &tree, &machine)
+                .is_some_and(|reason| reason.contains("unobserved stack arguments"))
+        );
+    }
+
+    // Win64: a fifth tree argument is unresolved despite four matches.
+    let tree = [event(0x10, &[1, 2, 3, 4, 5])];
+    let machine = [observed(0x10, &[1, 2, 3, 4])];
+    assert_eq!(declared_compare(&tree, &machine), None);
+    assert!(unobserved_call_arguments("hir", &tree, &machine).is_some());
+
+    let register_only = [event(0x10, &[1, 2, 3, 4])];
+    assert_eq!(
+        unobserved_call_arguments("hir", &register_only, &machine),
+        None
+    );
+    assert_eq!(unobserved_call_arguments("hir", &[], &[]), None);
+    assert!(declared_compare(&tree, &[observed(0x10, &[9, 2, 3, 4])]).is_some());
+}
+
+#[test]
 fn matching_calls_agree_and_register_garbage_above_the_width_is_ignored() {
     let tree = [event(0x10, &[5, -1])];
     let machine = [observed(0x10, &[0xdead_0000_0005, 0xffff_ffff, 0x77])];
