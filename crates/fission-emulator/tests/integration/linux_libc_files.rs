@@ -14,7 +14,7 @@ fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_dyn_open_read_close.elf")
 }
 
-fn run_file_lifecycle() -> Result<Emulator> {
+fn run_file_lifecycle(seed_file: bool) -> Result<Emulator> {
     let path = fixture();
     let binary =
         LoadedBinary::from_file(&path).with_context(|| format!("load {}", path.display()))?;
@@ -31,7 +31,11 @@ fn run_file_lifecycle() -> Result<Emulator> {
     let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))?;
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))?
         .with_max_inst(Some(100_000));
-    emu.vfs.seed_path("pass.txt", b"FILEPASS".to_vec());
+    if seed_file {
+        emu.vfs.seed_path("pass.txt", b"FILEPASS".to_vec());
+    } else {
+        emu.vfs.host_files = fission_emulator::os::vfs::HostFiles::Deny;
+    }
     emu.apply_linux_image(image)?;
     emu.run()?;
     Ok(emu)
@@ -39,7 +43,8 @@ fn run_file_lifecycle() -> Result<Emulator> {
 
 #[test]
 fn dynamic_open_fstat_lseek_read_close_share_the_vfs_descriptor() {
-    let emu = run_file_lifecycle().unwrap_or_else(|error| panic!("dynamic file calls: {error:#}"));
+    let emu =
+        run_file_lifecycle(true).unwrap_or_else(|error| panic!("dynamic file calls: {error:#}"));
     assert!(
         emu.halt_requested,
         "expected guest to halt: {}",
@@ -59,4 +64,17 @@ fn dynamic_open_fstat_lseek_read_close_share_the_vfs_descriptor() {
             emu.metrics.summary_line()
         );
     }
+}
+
+#[test]
+fn dynamic_open_of_missing_path_returns_failure() {
+    let emu =
+        run_file_lifecycle(false).unwrap_or_else(|error| panic!("dynamic missing file: {error:#}"));
+    assert_eq!(
+        emu.exit_code,
+        Some(1),
+        "open of an unknown path should fail before fstat: {}",
+        emu.metrics.summary_line()
+    );
+    assert_eq!(emu.metrics.hle_miss_count("open"), 0);
 }
