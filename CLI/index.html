@@ -3316,7 +3316,11 @@ instruction behind it, a global name shared by several objects, and 32-bit PE
 when a difference was found, and <code>inconclusive</code> when the tier has insufficient
 evidence, including agreement across only part of the planned samples.
 <code>unsupported</code> reports an interpreter or model limitation and <code>harness</code>
-reports a failed emulator setup or run. A batch prints one JSON line per
+reports a failed emulator setup or run. The ground-truth emulator accepts
+ELF, PE, Raw Binary, Intel HEX, Motorola S-record, and UF2 images. Other
+formats, including Mach-O, report category <code>harness</code> with an emulator setup
+reason naming the unsupported format; <code>inconclusive</code> means the emulator ran
+but produced insufficient evidence. A batch prints one JSON line per
 function and a summary of outcomes and the most common reasons on stderr.
 Include the <code>unsupported</code> count alongside the <code>diverged</code> count.</p>
 <p>The <code>concrete</code> tier compares the pre-structuring tree with the printed one on
