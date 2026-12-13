@@ -52,6 +52,10 @@ struct Hit {
     referrers: Vec<u64>,
 }
 
+/// The width of the single constants (`fission_crypto` words) that can be an
+/// instruction operand; every table is longer.
+const CODE_OPERAND_WIDTH: usize = 4;
+
 struct CryptoHit {
     algorithm: &'static str,
     constant: &'static str,
@@ -199,7 +203,7 @@ fn collect_hits(
                 });
             }
         }
-        for finding in fission_crypto::scan(window, crypto) {
+        for finding in fission_crypto::scan_up_to(window, crypto, query.limit) {
             found.push(Hit {
                 address: section.virtual_address + finding.offset as u64,
                 width: finding.len(),
@@ -389,11 +393,14 @@ fn attach_referrers(binary: &LoadedBinary, hits: &mut [Hit]) {
     use fission_static::analysis::build_xref_index;
     use fission_static::analysis::xref_index::{XrefKind, XrefSourceCategory};
 
-    // A known constant inside code is an operand of the instruction that holds
-    // it, so the function that contains it is the reader; no xref points there.
+    // A single constant word inside code is an operand of the instruction that
+    // holds it, so the function that contains it is the reader; no xref points
+    // there. A table in an executable section is not attributed this way: the
+    // function before it need not have anything to do with it, and the data
+    // references below name the real readers.
     for hit in hits
         .iter_mut()
-        .filter(|hit| hit.crypto.is_some() && hit.in_code)
+        .filter(|hit| hit.crypto.is_some() && hit.in_code && hit.width == CODE_OPERAND_WIDTH)
     {
         if let Some(function) = enclosing_function(binary, hit.address) {
             hit.referrers.push(function);

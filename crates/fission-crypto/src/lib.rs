@@ -325,34 +325,56 @@ pub fn all_patterns(big_endian: bool) -> &'static [Pattern] {
 /// word of the SHA-1 initial state is part of that state, not a second find.
 #[must_use]
 pub fn scan<'a>(window: &[u8], patterns: &'a [Pattern]) -> Vec<Finding<'a>> {
+    scan_up_to(window, patterns, usize::MAX)
+}
+
+/// The first `cap` findings of [`scan`], without scanning past them.
+///
+/// The cost is linear in the window and the memory is bounded by `cap`, so a
+/// window that holds millions of copies of one constant cannot stall a caller
+/// that only wants the first few. A finding is covered only by one that starts
+/// at or before it, so working in offset order settles each one when it is
+/// reached and the first `cap` kept findings are the same ones `scan` returns.
+#[must_use]
+pub fn scan_up_to<'a>(window: &[u8], patterns: &'a [Pattern], cap: usize) -> Vec<Finding<'a>> {
     let mut by_first_byte: Vec<Vec<&Pattern>> = vec![Vec::new(); 256];
     for pattern in patterns.iter().filter(|p| !p.bytes.is_empty()) {
         by_first_byte[usize::from(pattern.bytes[0])].push(pattern);
     }
-    let mut found: Vec<Finding<'a>> = Vec::new();
+    let mut kept: Vec<Finding<'a>> = Vec::new();
+    // The furthest end of any finding that starts before the current offset.
+    let mut reach = 0usize;
     for (offset, byte) in window.iter().enumerate() {
+        if kept.len() >= cap {
+            break;
+        }
+        let mut here: Vec<Finding<'a>> = Vec::new();
         for pattern in &by_first_byte[usize::from(*byte)] {
             if window[offset..].starts_with(&pattern.bytes) {
-                found.push(Finding { offset, pattern });
+                here.push(Finding { offset, pattern });
             }
         }
+        if here.is_empty() {
+            continue;
+        }
+        let longest_end = here
+            .iter()
+            .map(|f| offset + f.len())
+            .max()
+            .unwrap_or(offset);
+        for finding in here {
+            let end = offset + finding.len();
+            // Covered by an earlier start that reaches at least as far, or by a
+            // finding at this offset that reaches further. Equal ranges from
+            // two patterns are both kept.
+            if reach >= end || end < longest_end {
+                continue;
+            }
+            kept.push(finding);
+        }
+        reach = reach.max(longest_end);
     }
-    let covered: Vec<bool> = found
-        .iter()
-        .map(|inner| {
-            found.iter().any(|outer| {
-                outer.len() > inner.len()
-                    && outer.offset <= inner.offset
-                    && inner.offset + inner.len() <= outer.offset + outer.len()
-            })
-        })
-        .collect();
-    let mut kept: Vec<Finding<'a>> = found
-        .into_iter()
-        .zip(covered)
-        .filter_map(|(finding, covered)| (!covered).then_some(finding))
-        .collect();
-    kept.sort_by_key(|finding| finding.offset);
+    kept.truncate(cap);
     kept
 }
 
@@ -688,6 +710,214 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].offset, 3);
         assert_eq!(found[0].pattern.algorithm, "ChaCha / Salsa20");
+    }
+
+    /// FNV-1a over the bytes of a table, as laid out in memory (little-endian
+    /// words). Pinned below from implementations written separately (Python:
+    /// big-integer roots of primes, zlib, a log/antilog AES S-box) so a
+    /// regression or a libm that rounds differently fails here, not in the field.
+    fn fnv1a(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    }
+
+    #[test]
+    fn every_shipped_table_matches_its_independently_computed_digest() {
+        // Read from `patterns`, the list `search` really uses, not from the
+        // generators: a wrong polynomial typed into the list must fail here.
+        let patterns = patterns(false);
+        let shipped = |algorithm: &str, constant: &str, encoding: Encoding| -> u64 {
+            fnv1a(&find(&patterns, algorithm, constant, encoding).bytes)
+        };
+        let expected: [(&str, &str, Encoding, u64); 10] = [
+            (
+                "AES",
+                "forward S-box",
+                Encoding::Bytes,
+                0xe6e1_048e_f0bc_324d,
+            ),
+            (
+                "AES",
+                "inverse S-box",
+                Encoding::Bytes,
+                0x88d1_6589_b07d_3b39,
+            ),
+            (
+                "AES",
+                "encryption T-table",
+                Encoding::Le32,
+                0x9ca3_a536_8014_62b5,
+            ),
+            (
+                "AES",
+                "decryption T-table",
+                Encoding::Le32,
+                0x1de7_fbec_4868_5cf9,
+            ),
+            (
+                "CRC-32",
+                "table, reflected",
+                Encoding::Le32,
+                0x3060_3b4e_fa40_d505,
+            ),
+            (
+                "CRC-32",
+                "table, MSB first",
+                Encoding::Le32,
+                0xa136_b0a9_79c2_b9a5,
+            ),
+            (
+                "CRC-32C",
+                "table, reflected",
+                Encoding::Le32,
+                0xc714_604d_6225_2085,
+            ),
+            (
+                "SHA-256",
+                "round constants",
+                Encoding::Le32,
+                0x5e2b_dd62_6424_f8c3,
+            ),
+            (
+                "SHA-256",
+                "initial state",
+                Encoding::Le32,
+                0xc9d1_f44c_aea8_59af,
+            ),
+            ("MD5", "sine table", Encoding::Le32, 0x08a8_e8aa_a0b0_ec79),
+        ];
+        for (algorithm, constant, encoding, digest) in expected {
+            assert_eq!(
+                shipped(algorithm, constant, encoding),
+                digest,
+                "{algorithm}: {constant}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_md5_table_is_all_64_constants_of_rfc_1321() {
+        // The step constants of RFC 1321 section 3.4 (the text prints two of
+        // them without their leading zero).
+        let rfc: [u32; 64] = [
+            0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
+            0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
+            0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
+            0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+            0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
+            0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
+            0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
+            0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+            0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
+            0xeb86d391,
+        ];
+        assert_eq!(md5_t(), rfc);
+    }
+
+    /// The covering rule written the obvious way, as a reference.
+    fn quadratic_scan<'a>(window: &[u8], patterns: &'a [Pattern]) -> Vec<(usize, &'a str)> {
+        let mut found = Vec::new();
+        for offset in 0..window.len() {
+            for pattern in patterns {
+                if window[offset..].starts_with(&pattern.bytes) {
+                    found.push((offset, pattern));
+                }
+            }
+        }
+        let mut kept: Vec<(usize, &str)> = found
+            .iter()
+            .filter(|(offset, inner)| {
+                !found.iter().any(|(other, outer)| {
+                    outer.bytes.len() > inner.bytes.len()
+                        && other <= offset
+                        && offset + inner.bytes.len() <= other + outer.bytes.len()
+                })
+            })
+            .map(|(offset, pattern)| (*offset, pattern.constant))
+            .collect();
+        kept.sort();
+        kept
+    }
+
+    #[test]
+    fn the_linear_scan_agrees_with_the_obvious_one_on_overlapping_windows() {
+        let patterns = patterns(false);
+        // Windows built from whole constants, from their halves and from noise,
+        // so that findings nest, overlap and sit side by side.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..120 {
+            let mut window = Vec::new();
+            for _ in 0..(next() % 14) {
+                let pattern = &patterns[(next() % patterns.len() as u64) as usize];
+                let bytes = &pattern.bytes;
+                match next() % 4 {
+                    0 => window.extend_from_slice(bytes),
+                    1 => window.extend_from_slice(&bytes[..bytes.len() / 2]),
+                    2 => window.extend_from_slice(&bytes[bytes.len() / 3..]),
+                    _ => window.extend((0..(next() % 9)).map(|_| next() as u8)),
+                }
+            }
+            let mut fast: Vec<(usize, &str)> = scan(&window, &patterns)
+                .iter()
+                .map(|f| (f.offset, f.pattern.constant))
+                .collect();
+            fast.sort();
+            assert_eq!(fast, quadratic_scan(&window, &patterns), "{window:02x?}");
+            // A cap returns the first findings of the full scan, in order.
+            let all = scan(&window, &patterns);
+            for cap in [0, 1, 2, 5] {
+                let capped = scan_up_to(&window, &patterns, cap);
+                assert_eq!(capped.len(), all.len().min(cap));
+                for (a, b) in capped.iter().zip(&all) {
+                    assert_eq!((a.offset, a.pattern), (b.offset, b.pattern));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_of_many_copies_is_scanned_in_linear_time() {
+        let patterns = patterns(false);
+        let word = 0x9E37_79B9u32.to_le_bytes();
+        let window: Vec<u8> = word.iter().copied().cycle().take(4 * 200_000).collect();
+        let started = std::time::Instant::now();
+        let all = scan(&window, &patterns);
+        assert_eq!(all.len(), 200_000);
+        let capped = scan_up_to(&window, &patterns, 10);
+        assert_eq!(capped.len(), 10);
+        assert_eq!(capped[9].offset, 36);
+        // The quadratic version took 33 s for 25,000 words and 246 s for
+        // 100,000 in a debug build; this takes milliseconds.
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_cap_stops_the_scan_instead_of_finishing_it() {
+        // 32 MiB of one constant: finishing the pass would collect eight
+        // million findings and takes about 0.7 s here. With a cap it stops
+        // after the tenth, in microseconds.
+        let patterns = patterns(false);
+        let word = 0x9E37_79B9u32.to_le_bytes();
+        let window: Vec<u8> = word.iter().copied().cycle().take(32 << 20).collect();
+        let started = std::time::Instant::now();
+        let capped = scan_up_to(&window, &patterns, 10);
+        assert_eq!(capped.len(), 10);
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(250),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

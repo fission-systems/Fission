@@ -325,14 +325,16 @@ fission_cli search app.exe --crypto --xrefs           # known cipher/hash consta
 ```
 
 `--crypto` looks for the constants that ciphers, hashes and checksums cannot be
-written without, and names the algorithm: the AES S-boxes and T-tables, the
-CRC-32 / CRC-32C tables, SHA-256 and MD5 round constants, the SHA-1 and MD5
+written without, and names the algorithm: the AES S-boxes and the `Te0` / `Td0`
+T-tables (the other three rotated tables of an implementation are not searched),
+the CRC-32 / CRC-32C tables, SHA-256 and MD5 round constants, the SHA-1 and MD5
 initial states, ChaCha/Salsa20's `expand 32-byte k`, the Base64 alphabets, and a
 few distinctive words (the TEA delta, MT19937's constants, RC5's `P32`). Each row
 adds `algorithm`, `constant`, `encoding` and `size` to the usual `address` and
-`section`. With `--xrefs`, a table in data lists the functions that read it, and a
-constant that sits inside code (an instruction operand) lists the function that
-holds it.
+`section`. With `--xrefs`, a table lists the functions whose code references it,
+and a single constant word that sits inside code (an instruction operand) lists
+the function that holds it. A table inside an executable section gets only the
+references, not a guess from its position.
 
 It finds constants that are *present*. An implementation that computes its table
 at run time, or splits a constant across instructions, has nothing to find, and a
