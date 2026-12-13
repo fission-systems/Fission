@@ -619,34 +619,44 @@ macro_rules! define_interp {
                 // An IR result type is not a C operand cast. Refuse a
                 // division/remainder whose declared signedness would make
                 // this interpreter compute a different operation from C.
-                // A small unsigned constant can print as an unsuffixed
-                // signed int; if paired with a signed operand, also check
-                // that spelling rather than silently certifying either view.
                 let common_bits = if matches!(op, $BinaryOp::Div | $BinaryOp::Mod) {
-                    let lhs_ty = infer_ty(lhs, env)?;
-                    let rhs_ty = infer_ty(rhs, env)?;
-                    let (bits, signed) = super::divmod_operand_type(lhs_ty, rhs_ty)
-                        .ok_or_else(|| anyhow::anyhow!("interp: unsupported division operand type"))?;
-                    let signed_literal = |expr: &$Expr, operand_ty: &NirType| {
-                        matches!(operand_ty, NirType::Int { signed: false, .. })
-                            && matches!(expr, $Expr::Const(value, _) if (0..=i32::MAX as i64).contains(value))
+                    // A constant prints as a bare decimal (the printer drops a
+                    // cast to the constant's own type), so C types it by its
+                    // value, not by the IR type it carries.
+                    fn printed_literal(expr: &$Expr) -> Option<i64> {
+                        match expr {
+                            $Expr::Const(value, ty @ NirType::Int { .. }) => {
+                                Some(super::printed_const(*value, ty))
+                            }
+                            $Expr::Cast { ty, expr } => match &**expr {
+                                $Expr::Const(_, inner) if inner == ty => printed_literal(expr),
+                                _ => None,
+                            },
+                            _ => None,
+                        }
+                    }
+                    let (lhs_literal, rhs_literal) = (printed_literal(lhs), printed_literal(rhs));
+                    let c_type = |expr: &$Expr, literal: Option<i64>| -> Result<NirType> {
+                        Ok(match literal {
+                            Some(value) => super::printed_const_type(value),
+                            None => infer_ty(expr, env)?.clone(),
+                        })
                     };
-                    let i32_ty = NirType::Int { bits: 32, signed: true };
-                    let literal_lhs = if is_signed(rhs_ty) && signed_literal(lhs, lhs_ty) {
-                        &i32_ty
-                    } else {
-                        lhs_ty
+                    let (bits, signed) = super::divmod_operand_type(
+                        &c_type(lhs, lhs_literal)?,
+                        &c_type(rhs, rhs_literal)?,
+                    )
+                    .ok_or_else(|| anyhow::anyhow!("interp: unsupported division operand type"))?;
+                    // The value held for a constant must be the one C reads.
+                    let misread = |literal: Option<i64>, held: i64| {
+                        literal.is_some_and(|value| {
+                            unsigned_masked(value, bits) != unsigned_masked(held, bits)
+                        })
                     };
-                    let literal_rhs = if is_signed(lhs_ty) && signed_literal(rhs, rhs_ty) {
-                        &i32_ty
-                    } else {
-                        rhs_ty
-                    };
-                    let (_, literal_signed) = super::divmod_operand_type(literal_lhs, literal_rhs)
-                        .ok_or_else(|| anyhow::anyhow!("interp: unsupported division literal type"))?;
                     if !matches!(ty, NirType::Int { .. })
                         || signed != is_signed(ty)
-                        || literal_signed != signed
+                        || misread(lhs_literal, l)
+                        || misread(rhs_literal, r)
                     {
                         bail!("interp: division/remainder signedness disagrees with C operand conversions");
                     }

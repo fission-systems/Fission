@@ -615,6 +615,39 @@ fn a_call_that_does_not_return_ends_the_run_and_keeps_earlier_stores() {
     assert_eq!(run.ret, Some(5));
 }
 
+/// `uint % 256` is unsigned in C whatever IR type the constant carries: it
+/// prints as a bare `256`, an `int`. Refusing it drops a checkable body.
+#[test]
+fn divmod_types_a_constant_as_the_literal_it_prints_as() {
+    use fission_midend_core::ir::HirBinaryOp::Mod;
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let divisors = [
+        HirExpr::Const(256, i64_ty),
+        HirExpr::Cast {
+            ty: u32_ty(),
+            expr: Box::new(HirExpr::Const(256, u32_ty())),
+        },
+    ];
+    let mut x = local("x");
+    x.ty = u32_ty();
+    for rhs in divisors {
+        let body = vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: Mod,
+                lhs: Box::new(HirExpr::Var("x".to_owned())),
+                rhs: Box::new(rhs),
+                ty: u32_ty(),
+            }),
+            Default::default(),
+        )];
+        let run = run_hir(&body, &[x.clone()], &[], &[0xffff_ff07], &World::default()).unwrap();
+        assert_eq!(run.ret, Some(7));
+    }
+}
+
 #[test]
 fn divmod_rejects_node_signedness_that_disagrees_with_operands() {
     use fission_midend_core::ir::HirBinaryOp::{Div, Mod};
