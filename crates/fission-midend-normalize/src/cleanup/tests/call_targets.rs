@@ -9,6 +9,7 @@ fn deindirect_resolves_const_address_to_symbol() {
     callee_summaries.insert(
         "target_func".to_string(),
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x401000),
                 symbol: "target_func".to_string(),
@@ -80,6 +81,7 @@ fn deindirect_resolves_var_initializer_to_symbol() {
     callee_summaries.insert(
         "target_func".to_string(),
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x401000),
                 symbol: "target_func".to_string(),
@@ -162,6 +164,7 @@ fn deindirect_resolves_iat_load_to_symbol() {
     callee_summaries.insert(
         "InitializeCriticalSection".to_string(),
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(IAT_SLOT_ADDR),
                 symbol: "InitializeCriticalSection".to_string(),

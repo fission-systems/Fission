@@ -32,8 +32,12 @@ use types::*;
 // Paths outside `printer` name these as `printer::<fn>`; keep them stable.
 pub(super) use calls::call_argument_type;
 pub(crate) use plain::{print_expr, print_stmt};
+pub(crate) use types::{
+    AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, aggregate_shape_key,
+    aggregate_variant_of, aggregate_variant_type_name, print_type, surface_type_definition_source,
+    type_byte_size,
+};
 pub use types::{aggregate_type_name, is_aggregate_type_name};
-pub(crate) use types::{print_type, surface_type_definition_source, type_byte_size};
 
 struct LineTrace<'a> {
     definitions: &'a HashMap<String, u64>,
@@ -307,7 +311,7 @@ impl<'a> PrintCtx<'a> {
         if !self.address_spelling?.hex.contains(&address)
             || (address >> 31 == 1)
             || address >> 63 != 0
-            || print_integer_const(value, ty) != value.to_string()
+            || print_const(value, ty) != value.to_string()
         {
             return None;
         }

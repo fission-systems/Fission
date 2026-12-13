@@ -19,6 +19,12 @@ use fission_sleigh::runtime::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+fn next_fact_store_revision() -> u64 {
+    static NEXT_REVISION: AtomicU64 = AtomicU64::new(1);
+    NEXT_REVISION.fetch_add(1, Ordering::Relaxed)
+}
 
 #[path = "fact_store_state.rs"]
 mod fact_store_state;
@@ -115,6 +121,7 @@ pub struct FactStore {
     dwarf_functions: Arc<HashMap<u64, DwarfFunctionInfo>>,
     pdb_functions: Arc<HashMap<u64, PdbFunctionInfo>>,
     decode_cache: DecodeCache,
+    cache_revision: u64,
 }
 
 impl Default for FactStore {
@@ -127,6 +134,7 @@ impl Default for FactStore {
             dwarf_functions: Arc::new(HashMap::new()),
             pdb_functions: Arc::new(HashMap::new()),
             decode_cache: DecodeCache::default(),
+            cache_revision: next_fact_store_revision(),
         }
     }
 }
@@ -396,6 +404,7 @@ impl FactStore {
             dwarf_functions: Arc::clone(&binary.dwarf_functions),
             pdb_functions: Arc::clone(&binary.pdb_functions),
             decode_cache: DecodeCache::default(),
+            cache_revision: next_fact_store_revision(),
         };
 
         for function in program.functions() {
@@ -1011,8 +1020,15 @@ impl FactStore {
         }
     }
 
+    /// Monotonically increasing revision stamped on creation and bumped whenever
+    /// any non-decode-cache fact in this store mutates.
+    pub fn cache_revision(&self) -> u64 {
+        self.cache_revision
+    }
+
     pub fn ingest_calling_convention(&mut self, address: u64, cc: fission_core::CallingConvention) {
         self.learned.calling_conventions.insert(address, cc);
+        self.cache_revision = next_fact_store_revision();
     }
 
     /// Returns a previously-cached full raw p-code decode for `address`, if
@@ -1065,6 +1081,7 @@ impl FactStore {
 
     pub fn ingest_name_fact(&mut self, address: u64, name: String, provenance: FactProvenance) {
         self.learned.ingest_name_fact(address, name, provenance);
+        self.cache_revision = next_fact_store_revision();
     }
 
     pub fn clear_name_facts_by_provenance(&mut self, address: u64, provenance: FactProvenance) {
@@ -1075,6 +1092,7 @@ impl FactStore {
         if facts.is_empty() {
             self.learned.name_facts.remove(&address);
         }
+        self.cache_revision = next_fact_store_revision();
     }
 
     pub fn ingest_native_function_types(&mut self, address: u64, types: Vec<InferredTypeInfo>) {
@@ -1082,6 +1100,7 @@ impl FactStore {
             return;
         }
         self.learned.native_type_facts.insert(address, types);
+        self.cache_revision = next_fact_store_revision();
     }
 
     pub fn resolved_name(&self, address: u64) -> Option<&str> {
@@ -1153,6 +1172,7 @@ impl FactStore {
             .entry(address)
             .and_modify(|current| merge_structuring_hints(current, &hints))
             .or_insert(hints);
+        self.cache_revision = next_fact_store_revision();
     }
 
     pub fn structuring_hints(

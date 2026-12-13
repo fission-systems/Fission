@@ -6,8 +6,12 @@ description: Use the Fission CLI (fission_cli) to inspect a binary, recover C-li
 # Fission for reversing binaries
 
 Fission is a headless CLI (`fission_cli`) on PATH. `fission_cli mcp` also serves
-five of its commands (info, list, decomp, xrefs, verify) as MCP tools, each returning
-the same `--contract v1` envelope; this guide covers the whole CLI. It holds no
+most of its commands as MCP tools (`info`, `list_functions`, `decompile`, `xrefs`,
+`verify`, `disassemble`, `strings`, `search`, `call`, `sandbox`, `fuzz`, `patch` and
+more; `tools/list` has the full set), each returning the same `--contract v1`
+envelope. `call`, `sandbox` and `fuzz` run guest code only in the emulator, under an
+instruction budget. `debug`, `script`, `quotient`, `fid build` and the editing
+`db`/`evidence` commands are not tools. This guide covers the whole CLI. It holds no
 resident session: every call loads and analyses the binary again. On ELF that cost
 about 0.01 s for a 28 KB binary and 0.07-0.14 s for 3-6 MB binaries with up to
 4,200 functions (PE and Mach-O were not measured), so many small calls are cheap;
@@ -112,8 +116,9 @@ fission_cli --contract v1 types ./target.bin --json
 
 `--addr` takes a hex address. To select by name, use `--name` (exact match; a name
 that stands for several addresses fails with `function_ambiguous` and lists them,
-and a missing one with `function_not_found`). A function without a symbol is listed,
-disassembled and decompiled as `sub_<hex address>`, and `--name` accepts that too.
+and a missing one with `function_not_found`). `disasm` takes `--name` too, with the
+same rules. A function without a symbol is listed, disassembled and decompiled as
+`sub_<hex address>`, and `--name` accepts that too.
 
 ```bash
 fission_cli --contract v1 decomp ./target.bin --name main --json

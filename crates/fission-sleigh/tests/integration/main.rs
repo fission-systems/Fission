@@ -10,8 +10,11 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod cfg_ghidra_parity_fixtures;
+// A directory module: the decoder against llvm-mc and GNU objdump.
+mod decode_differential;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
+mod unlace_provenance;
 mod x86_kuna_parity;
 
 #[test]

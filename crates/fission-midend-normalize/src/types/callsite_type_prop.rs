@@ -468,12 +468,19 @@ pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
         changed = true;
     }
     changed |= cast_direct_callee_pointer_arguments(func);
-    changed |= strip_pointer_width_integer_copy_casts_in_stmts(
-        &mut func.body,
-        &func.locals,
-        &func.params,
-        pointer_bits,
-    );
+    let has_pointer_binding = func
+        .locals
+        .iter()
+        .chain(func.params.iter())
+        .any(|binding| matches!(binding.ty, NirType::Ptr(_)));
+    if has_pointer_binding {
+        changed |= strip_pointer_width_integer_copy_casts_in_stmts(
+            &mut func.body,
+            &func.locals,
+            &func.params,
+            pointer_bits,
+        );
+    }
 
     changed
 }
@@ -515,10 +522,9 @@ fn strip_pointer_width_integer_copy_casts_in_stmts(
                 rhs,
                 ..
             } => {
-                let destination_is_pointer = binding_type(locals, params, destination)
-                    .is_some_and(|ty| matches!(ty, NirType::Ptr(_)));
-                if destination_is_pointer
-                    && let Some(source) = pointer_width_integer_copy_source(rhs, pointer_bits)
+                if let Some(source) = pointer_width_integer_copy_source(rhs, pointer_bits)
+                    && binding_type(locals, params, destination)
+                        .is_some_and(|ty| matches!(ty, NirType::Ptr(_)))
                     && binding_type(locals, params, source)
                         .is_some_and(|ty| matches!(ty, NirType::Ptr(_)))
                 {
@@ -1155,6 +1161,7 @@ mod tests {
         surface: Option<&str>,
     ) -> CallSummary {
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x2000),
                 symbol: target.to_string(),
@@ -1188,6 +1195,7 @@ mod tests {
 
     fn imported_variadic_summary(target: &str, fixed_arity: usize) -> CallSummary {
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x3000),
                 symbol: target.to_string(),
@@ -2208,6 +2216,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "wrapper_foo".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: None,
                         symbol: "wrapper_foo".to_string(),
@@ -2360,6 +2369,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "printf".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: Some(0x140007000),
                         symbol: "printf".to_string(),
@@ -2738,6 +2748,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "wrapper_message_box".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: None,
                         symbol: "wrapper_message_box".to_string(),
@@ -2825,6 +2836,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "recursive_fib".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: Some(0x100000),
                         symbol: "recursive_fib".to_string(),
@@ -2899,6 +2911,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "known_without_signature".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: None,
                         symbol: "known_without_signature".to_string(),

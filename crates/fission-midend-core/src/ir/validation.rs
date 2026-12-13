@@ -2167,6 +2167,7 @@ mod tests {
         bad_effect.callee_summaries = std::sync::Arc::new(IndexMap::from([(
             "callee".to_string(),
             CallSummary {
+                alias_addresses: Vec::new(),
                 target: CallTargetRef {
                     address: Some(0x1000),
                     symbol: "callee".to_string(),

@@ -9,6 +9,8 @@
 //!
 //! [ADR 0022]: https://github.com/fission-systems/Fission/blob/main/docs/adr/0022-one-binary-embedded-resources.md
 
+#![forbid(unsafe_code)]
+
 include!(concat!(env!("OUT_DIR"), "/files.rs"));
 
 /// The embedded file at `path`, if there is one.

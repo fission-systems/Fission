@@ -224,8 +224,7 @@ impl<'a> PreviewBuilder<'a> {
         };
 
         if VarnodeKey::from(def_output) == VarnodeKey::from(&requested) {
-            let expr =
-                self.with_lowering_site(def_site, |this| this.lower_def_op(&def, visiting))?;
+            let expr = self.lower_def_op_at(def_site, &def, visiting)?;
             return Ok(Some(expr));
         }
 

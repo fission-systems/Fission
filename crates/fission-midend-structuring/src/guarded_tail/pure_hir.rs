@@ -14,7 +14,7 @@ use crate::cleanup::{
 use crate::guarded_tail_pure::{
     count_var_defs_stmt, count_var_reads_expr, count_var_reads_lvalue, count_var_reads_stmt,
     expr_contains_var, lvalue_contains_var, replace_var_in_expr, replace_var_in_lvalue,
-    replace_var_in_stmt,
+    replace_var_in_stmt, slice_defines_var, slice_reads_var,
 };
 use crate::regions::{
     BlockGraphLegalityReason, BlockGraphRegionKind, BlockGraphRegionProof, EmitReadyDecision,
@@ -178,69 +178,69 @@ pub fn build_nested_before_alias_ownership_proof(
     }
 }
 
-/// Every label a statement's subtree `goto`s, with counts -- one traversal for
-/// all labels rather than one per label.
-fn collect_stmt_goto_counts(stmt: &PreHirStmt, out: &mut HashMap<String, usize>) {
-    // DAG, not a tree -- see [`crate::stmt_dag`]. Counts accumulate, so
-    // merging a cached sub-count by addition is what walking it inline did.
-    let mut memo: crate::stmt_dag::StmtMemo<HashMap<String, usize>> = Default::default();
-    collect_stmt_goto_counts_memo(stmt, out, &mut memo);
-}
-
-fn collect_stmt_goto_counts_memo(
-    stmt: &PreHirStmt,
-    out: &mut HashMap<String, usize>,
-    memo: &mut crate::stmt_dag::StmtMemo<HashMap<String, usize>>,
+fn collect_slice_goto_counts<'a>(
+    stmts: &'a [PreHirStmt],
+    out: &mut HashMap<&'a str, usize>,
+    memo: &mut crate::stmt_dag::StmtMemo<HashMap<&'a str, usize>>,
 ) {
-    let key = crate::stmt_dag::stmt_key(stmt);
-    if let Some(cached) = memo.get(&key) {
-        for (label, n) in cached {
-            *out.entry(label.clone()).or_insert(0) += n;
-        }
-        return;
+    for stmt in stmts {
+        collect_stmt_goto_counts_memo(stmt, out, memo);
     }
-    let mut local: HashMap<String, usize> = HashMap::default();
-    collect_stmt_goto_counts_uncached(stmt, &mut local, memo);
-    for (label, n) in &local {
-        *out.entry(label.clone()).or_insert(0) += n;
-    }
-    memo.insert(key, local);
 }
 
-fn collect_stmt_goto_counts_uncached(
-    stmt: &PreHirStmt,
-    out: &mut HashMap<String, usize>,
-    memo: &mut crate::stmt_dag::StmtMemo<HashMap<String, usize>>,
+fn collect_stmt_goto_counts_memo<'a>(
+    stmt: &'a PreHirStmt,
+    out: &mut HashMap<&'a str, usize>,
+    memo: &mut crate::stmt_dag::StmtMemo<HashMap<&'a str, usize>>,
 ) {
     match stmt {
         PreHirStmt::Goto(target) => {
-            *out.entry(target.clone()).or_insert(0) += 1;
+            *out.entry(target.as_str()).or_insert(0) += 1;
         }
         PreHirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            for s in then_body.iter().chain(else_body.iter()) {
-                collect_stmt_goto_counts_memo(s, out, memo);
-            }
+            crate::stmt_dag::memo_shared_body_counts(
+                then_body,
+                out,
+                memo,
+                collect_slice_goto_counts,
+            );
+            crate::stmt_dag::memo_shared_body_counts(
+                else_body,
+                out,
+                memo,
+                collect_slice_goto_counts,
+            );
         }
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
-        | PreHirStmt::DoWhile { body, .. }
-        | PreHirStmt::For { body, .. } => {
-            for s in body.iter() {
+        | PreHirStmt::DoWhile { body, .. } => {
+            crate::stmt_dag::memo_shared_body_counts(body, out, memo, collect_slice_goto_counts);
+        }
+        PreHirStmt::For {
+            init, update, body, ..
+        } => {
+            for s in init.iter() {
                 collect_stmt_goto_counts_memo(s, out, memo);
             }
+            for s in update.iter() {
+                collect_stmt_goto_counts_memo(s, out, memo);
+            }
+            crate::stmt_dag::memo_shared_body_counts(body, out, memo, collect_slice_goto_counts);
         }
         PreHirStmt::Switch { cases, default, .. } => {
-            for s in cases
-                .iter()
-                .flat_map(|case| case.body.iter())
-                .chain(default.iter())
-            {
-                collect_stmt_goto_counts_memo(s, out, memo);
+            for case in cases {
+                crate::stmt_dag::memo_shared_body_counts(
+                    &case.body,
+                    out,
+                    memo,
+                    collect_slice_goto_counts,
+                );
             }
+            crate::stmt_dag::memo_shared_body_counts(default, out, memo, collect_slice_goto_counts);
         }
         _ => {}
     }
@@ -256,17 +256,18 @@ pub type LabelRefSites = HashMap<String, Vec<(usize, usize, bool)>>;
 
 pub fn label_ref_sites(body: &[PreHirStmt]) -> LabelRefSites {
     let mut sites: LabelRefSites = HashMap::default();
-    let mut counts: HashMap<String, usize> = HashMap::default();
+    let mut counts: HashMap<&str, usize> = HashMap::default();
+    let mut memo: crate::stmt_dag::StmtMemo<HashMap<&str, usize>> = Default::default();
     for (idx, stmt) in body.iter().enumerate() {
         counts.clear();
-        collect_stmt_goto_counts(stmt, &mut counts);
+        collect_stmt_goto_counts_memo(stmt, &mut counts, &mut memo);
         if counts.is_empty() {
             continue;
         }
         let top_level_goto = matches!(stmt, PreHirStmt::Goto(_));
         for (label, n) in counts.drain() {
             sites
-                .entry(label)
+                .entry(label.to_string())
                 .or_default()
                 .push((idx, n, top_level_goto));
         }
@@ -1437,36 +1438,37 @@ pub fn resolve_terminal_tail_exit_stmt(
     body: &[PreHirStmt],
     target_label: &str,
 ) -> Option<PreHirStmt> {
-    let mut current = target_label.to_string();
-    let mut seen = HashSet::default();
+    let mut current: &str = target_label;
+    let mut seen: HashSet<&str> = HashSet::default();
 
     // Both per-hop questions -- how many gotos target this label, and where is
     // its `Label` statement -- are answered for *every* label by one pass, so
     // index once instead of walking the body once per hop. This function is
     // called from six sites and is one of the three roughly equal shares of
     // `openssh-portable/ssh`'s `main`.
-    let mut goto_counts: HashMap<String, usize> = HashMap::default();
-    let mut label_positions: HashMap<String, usize> = HashMap::default();
+    let mut goto_counts: HashMap<&str, usize> = HashMap::default();
+    let mut label_positions: HashMap<&str, usize> = HashMap::default();
+    let mut memo: crate::stmt_dag::StmtMemo<HashMap<&str, usize>> = Default::default();
     for (idx, stmt) in body.iter().enumerate() {
-        collect_stmt_goto_counts(stmt, &mut goto_counts);
+        collect_stmt_goto_counts_memo(stmt, &mut goto_counts, &mut memo);
         if let PreHirStmt::Label(label) = stmt {
-            label_positions.entry(label.clone()).or_insert(idx);
+            label_positions.entry(label.as_str()).or_insert(idx);
         }
     }
 
     loop {
-        if !seen.insert(current.clone()) {
+        if !seen.insert(current) {
             return None;
         }
 
         // Safe subcase guard: no external re-entry into any hop label.
         // The only allowed predecessor is the unique previous hop goto.
-        let ref_count = goto_counts.get(&current).copied().unwrap_or(0);
+        let ref_count = goto_counts.get(current).copied().unwrap_or(0);
         if ref_count != 1 {
             return None;
         }
 
-        let label_idx = label_positions.get(&current).copied()?;
+        let label_idx = label_positions.get(current).copied()?;
         let next_label_idx = body[label_idx + 1..]
             .iter()
             .position(|stmt| matches!(stmt, PreHirStmt::Label(_)))
@@ -1474,7 +1476,7 @@ pub fn resolve_terminal_tail_exit_stmt(
             .unwrap_or(body.len());
 
         let mut terminal_return: Option<Option<PreHirExpr>> = None;
-        let mut terminal_goto: Option<String> = None;
+        let mut terminal_goto: Option<&str> = None;
 
         for stmt in &body[label_idx + 1..next_label_idx] {
             if is_ignorable_discovery_stmt(stmt)
@@ -1499,7 +1501,7 @@ pub fn resolve_terminal_tail_exit_stmt(
                     if terminal_return.is_some() || terminal_goto.is_some() {
                         return None;
                     }
-                    terminal_goto = Some(next.clone());
+                    terminal_goto = Some(next.as_str());
                 }
                 // Keep nested/nonlocal control-flow crossing forbidden.
                 PreHirStmt::Break
@@ -3756,17 +3758,11 @@ pub fn suffix_known_pure_helper_call_is_owned_safe(
     if !(target_known_pure && args_pure) {
         return false;
     }
-    let no_redefine = body[stmt_idx + 1..]
-        .iter()
-        .map(|stmt| count_var_defs_stmt(stmt, binding_name))
-        .sum::<usize>()
-        == 0;
+    let no_redefine = !slice_defines_var(&body[stmt_idx + 1..], binding_name);
     let pre_terminal_owned_safe = body[stmt_idx + 1..terminal_label_idx]
         .iter()
         .all(|stmt| stmt_reads_binding_only_in_owned_safe_context(stmt, binding_name));
-    let no_terminal_escape = body[terminal_label_idx..]
-        .iter()
-        .all(|stmt| count_var_reads_stmt(stmt, binding_name) == 0);
+    let no_terminal_escape = !slice_reads_var(&body[terminal_label_idx..], binding_name);
     let result = target_known_pure
         && args_pure
         && no_redefine
@@ -3807,12 +3803,7 @@ pub fn suffix_memory_read_only_assign_is_owned_safe(
         return false;
     }
 
-    if body[stmt_idx + 1..]
-        .iter()
-        .map(|stmt| count_var_defs_stmt(stmt, binding_name))
-        .sum::<usize>()
-        > 0
-    {
+    if slice_defines_var(&body[stmt_idx + 1..], binding_name) {
         return false;
     }
 
@@ -3823,9 +3814,7 @@ pub fn suffix_memory_read_only_assign_is_owned_safe(
         return false;
     }
 
-    body[terminal_label_idx..]
-        .iter()
-        .all(|stmt| count_var_reads_stmt(stmt, binding_name) == 0)
+    !slice_reads_var(&body[terminal_label_idx..], binding_name)
 }
 
 pub fn suffix_stmt_has_nested_or_nonlocal_ref(stmt: &PreHirStmt) -> bool {
@@ -4215,6 +4204,26 @@ mod rewrite_sequence_tests {
                 .any(|s| matches!(s, PreHirStmt::Label(l) if l == "L")),
             "a surviving `goto L` needs its label: {:?}",
             rewritten.stmts
+        );
+    }
+
+    #[test]
+    fn label_ref_sites_matches_individual_classification_on_shared_dag() {
+        let shared_branch = std::rc::Rc::new(vec![goto("L_end")]);
+        let stmts = vec![
+            PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("c".to_string()),
+                then_body: std::rc::Rc::clone(&shared_branch),
+                else_body: shared_branch,
+            },
+            label("L_end"),
+            goto("L_end"),
+        ];
+        let sites = label_ref_sites(&stmts);
+        assert_eq!(
+            classify_alias_ref_sites_indexed(&sites, 1, "L_end"),
+            classify_alias_ref_sites(&stmts, 1, "L_end")
         );
     }
 }

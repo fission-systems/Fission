@@ -1,0 +1,30 @@
+# Entries of imported (Unlace) processors that run at runtime, as
+# `<processor>/<entry_id>` from ghidra_language_manifest.json. An imported
+# entry is `executable_candidate` only when it is listed here and its
+# processor is not in compile-only-processors.txt: promotion follows the
+# evidence, which is per entry. Each line names the committed execution
+# oracle (crates/fission-emulator/tests/integration/imported_elf_oracles.rs)
+# that runs that entry's language. Other entries of the same processor stay
+# compile-only until an oracle runs them.
+Allegrex/allegrex            # sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles
+Alpha/21264UNIX              # alpha_unix_arith_cmov_loop_and_mem_match_qemu
+AMDGPU/amdgcn_gfx10          # wave3_pe_ebc_and_elf_architectures_match_oracles
+Blackfin/blackfin            # wave3_pe_ebc_and_elf_architectures_match_oracles
+CellSPU/spu                  # wave3_pe_ebc_and_elf_architectures_match_oracles
+CSKY/csky_le                 # wave3_pe_ebc_and_elf_architectures_match_oracles
+CSKY/csky_v1_be              # wave3_pe_ebc_and_elf_architectures_match_oracles
+EBC/EBC                      # wave3_pe_ebc_and_elf_architectures_match_oracles
+EmotionEngine/r5900          # sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles (MIPS-I subset only)
+Lanai/lanai                  # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles
+M32R/m32r                    # wave3_pe_ebc_and_elf_architectures_match_oracles
+MicroBlaze/microblaze_be32   # microblaze_be32_and_nios2_le32_match_qemu, microblaze_be32_memory_and_import_slots_are_big_endian
+NiosII/nios2_le              # microblaze_be32_and_nios2_le32_match_qemu
+PRU/pru_v4                   # wave3_pe_ebc_and_elf_architectures_match_oracles
+RL78/rl78                    # wave3_pe_ebc_and_elf_architectures_match_oracles
+RX/rx_v3                     # sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles
+s390x/s390x                  # s390x_big_endian_arith_and_mem_sext_match_qemu_and_unicorn
+sBPF/sbpf_v2                 # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles
+SH/sh3_le                    # sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles
+VAX/vax                      # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles
+Wasm/Wasm                    # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles
+xCORE/xcore_xs3              # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles

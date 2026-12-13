@@ -1,0 +1,8 @@
+(set-logic QF_BV)
+(set-info :status unsat)
+(declare-const x (_ BitVec 4))
+(declare-const y (_ BitVec 4))
+(define-fun signed_product () (_ BitVec 8) (bvmul ((_ sign_extend 4) x) ((_ sign_extend 4) y)))
+(define-fun unsigned_product () (_ BitVec 8) (bvmul ((_ zero_extend 4) x) ((_ zero_extend 4) y)))
+(assert (or (distinct (bvsmulo x y) (not (= signed_product ((_ sign_extend 4) ((_ extract 3 0) signed_product))))) (distinct (bvumulo x y) (not (= ((_ extract 7 4) unsigned_product) #x0)))))
+(check-sat)

@@ -697,3 +697,387 @@ fn packed_conversions_round_to_even_and_return_the_integer_indefinite() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+fn write_reg_u128(emu: &mut Emulator, name: &str, lo: u64, hi: u64) {
+    let &(space_id, offset, size) = emu
+        .register_map
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .expect("register in map")
+        .1;
+    assert_eq!(size, 16, "{name} size mismatch");
+    let mut bytes = Vec::with_capacity(16);
+    bytes.extend_from_slice(&lo.to_le_bytes());
+    bytes.extend_from_slice(&hi.to_le_bytes());
+    emu.state.write_space(space_id, offset, &bytes).unwrap();
+}
+
+fn read_reg_u128(emu: &mut Emulator, name: &str) -> [u64; 2] {
+    let &(space_id, offset, size) = emu
+        .register_map
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .expect("register in map")
+        .1;
+    assert_eq!(size, 16, "{name} size mismatch");
+    let bytes = emu.state.read_space(space_id, offset, 16).unwrap();
+    [
+        u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+        u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+    ]
+}
+
+fn write_u64_mem(emu: &mut Emulator, address: u64, value: u64) {
+    let ram = emu.state.ram_space();
+    emu.state
+        .write_space(ram, address, &value.to_le_bytes())
+        .expect("write_u64_mem");
+}
+
+/// VEX scalar conversions (VCVTSD2SI/VCVTSS2SI/VCVTTSD2SI/VCVTTSS2SI) follow
+/// the same MXCSR.RC=00 ties-to-even rounding and integer indefinite rules as
+/// the SSE forms, and 32-bit GPR forms zero-extend into 64 bits (#1396).
+#[test]
+fn vex_scalar_conversions_round_to_even_and_return_the_integer_indefinite() {
+    // 3-byte VEX, mmmmm=1 (0F), R=1 X=1 B=1 => 0xE1; R=0 (r8d) => 0x61.
+    let vcvtsd2si_eax = [0xC4, 0xE1, 0x7B, 0x2D, 0xC1];
+    let vcvtsd2si_r8d = [0xC4, 0x61, 0x7B, 0x2D, 0xC1];
+    let vcvtsd2si_rax = [0xC4, 0xE1, 0xFB, 0x2D, 0xC1];
+    let vcvttsd2si_eax = [0xC4, 0xE1, 0x7B, 0x2C, 0xC1];
+    let vcvttsd2si_r8d = [0xC4, 0x61, 0x7B, 0x2C, 0xC1];
+    let vcvttsd2si_rax = [0xC4, 0xE1, 0xFB, 0x2C, 0xC1];
+    let vcvtss2si_eax = [0xC4, 0xE1, 0x7A, 0x2D, 0xC1];
+    let vcvtss2si_r8d = [0xC4, 0x61, 0x7A, 0x2D, 0xC1];
+    let vcvtss2si_rax = [0xC4, 0xE1, 0xFA, 0x2D, 0xC1];
+    let vcvttss2si_eax = [0xC4, 0xE1, 0x7A, 0x2C, 0xC1];
+    let vcvttss2si_r8d = [0xC4, 0x61, 0x7A, 0x2C, 0xC1];
+    let vcvttss2si_rax = [0xC4, 0xE1, 0xFA, 0x2C, 0xC1];
+    let d = |x: f64| x.to_bits();
+    let s = |x: f32| u64::from(x.to_bits());
+    let cases: &[(&str, &[u8], &str, u64, u64)] = &[
+        // Upstream rounded ties away from zero (`2.5 -> 3`).
+        ("vcvtsd2si eax, 2.5", &vcvtsd2si_eax, "RAX", d(2.5), 2),
+        ("vcvtsd2si eax, 3.5", &vcvtsd2si_eax, "RAX", d(3.5), 4),
+        (
+            "vcvtsd2si eax, -2.5",
+            &vcvtsd2si_eax,
+            "RAX",
+            d(-2.5),
+            0xFFFF_FFFE,
+        ),
+        (
+            "vcvtsd2si eax, NaN",
+            &vcvtsd2si_eax,
+            "RAX",
+            NAN64,
+            0x8000_0000,
+        ),
+        (
+            "vcvtsd2si eax, 2147483647.5",
+            &vcvtsd2si_eax,
+            "RAX",
+            d(2147483647.5),
+            0x8000_0000,
+        ),
+        ("vcvtsd2si r8d, 2.5", &vcvtsd2si_r8d, "R8", d(2.5), 2),
+        // Upstream wrote raw `round(x)` (a double bit pattern) into Reg64.
+        ("vcvtsd2si rax, 2.5", &vcvtsd2si_rax, "RAX", d(2.5), 2),
+        ("vcvtsd2si rax, 0.5", &vcvtsd2si_rax, "RAX", d(0.5), 0),
+        (
+            "vcvtsd2si rax, 1e19",
+            &vcvtsd2si_rax,
+            "RAX",
+            d(1e19),
+            0x8000_0000_0000_0000,
+        ),
+        (
+            "vcvttsd2si eax, -3.9",
+            &vcvttsd2si_eax,
+            "RAX",
+            d(-3.9),
+            0xFFFF_FFFD,
+        ),
+        (
+            "vcvttsd2si eax, -2147483647.9",
+            &vcvttsd2si_eax,
+            "RAX",
+            d(-2147483647.9),
+            0x8000_0001,
+        ),
+        (
+            "vcvttsd2si eax, -2147483649.0",
+            &vcvttsd2si_eax,
+            "RAX",
+            d(-2147483649.0),
+            0x8000_0000,
+        ),
+        (
+            "vcvttsd2si eax, NaN",
+            &vcvttsd2si_eax,
+            "RAX",
+            NAN64,
+            0x8000_0000,
+        ),
+        // Upper 32 bits of 64-bit GPR must be cleared for check_Reg32_dest.
+        (
+            "vcvttsd2si r8d, -3.9",
+            &vcvttsd2si_r8d,
+            "R8",
+            d(-3.9),
+            0xFFFF_FFFD,
+        ),
+        (
+            "vcvttsd2si rax, -1e19",
+            &vcvttsd2si_rax,
+            "RAX",
+            d(-1e19),
+            0x8000_0000_0000_0000,
+        ),
+        ("vcvtss2si eax, 1.5", &vcvtss2si_eax, "RAX", s(1.5), 2),
+        ("vcvtss2si eax, 0.5", &vcvtss2si_eax, "RAX", s(0.5), 0),
+        ("vcvtss2si eax, -0.5", &vcvtss2si_eax, "RAX", s(-0.5), 0),
+        (
+            "vcvtss2si eax, 3e9",
+            &vcvtss2si_eax,
+            "RAX",
+            s(3e9),
+            0x8000_0000,
+        ),
+        ("vcvtss2si r8d, 1.5", &vcvtss2si_r8d, "R8", s(1.5), 2),
+        ("vcvtss2si rax, 2.5", &vcvtss2si_rax, "RAX", s(2.5), 2),
+        (
+            "vcvtss2si rax, 1e19",
+            &vcvtss2si_rax,
+            "RAX",
+            s(1e19),
+            0x8000_0000_0000_0000,
+        ),
+        (
+            "vcvttss2si eax, -7.9",
+            &vcvttss2si_eax,
+            "RAX",
+            s(-7.9),
+            0xFFFF_FFF9,
+        ),
+        (
+            "vcvttss2si eax, NaN",
+            &vcvttss2si_eax,
+            "RAX",
+            0x7FC0_0000,
+            0x8000_0000,
+        ),
+        (
+            "vcvttss2si r8d, -7.9",
+            &vcvttss2si_r8d,
+            "R8",
+            s(-7.9),
+            0xFFFF_FFF9,
+        ),
+        (
+            "vcvttss2si rax, +inf",
+            &vcvttss2si_rax,
+            "RAX",
+            s(f32::INFINITY),
+            0x8000_0000_0000_0000,
+        ),
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    for &(name, code, reg, bits, expected) in cases {
+        let mut emu = run_one(code, |emu| {
+            emu.write_register_u64(reg, 0x1234_5678_9ABC_DEF0).unwrap();
+            emu.write_register_u64("XMM1_Qa", bits).unwrap();
+        });
+        let got = emu.read_register_u64(reg).unwrap();
+        if got != expected {
+            failures.push(format!("{name} gave {got:#x}, want {expected:#x}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// VEX packed truncating conversions (VCVTTPS2DQ / VCVTTPD2DQ 128- and
+/// 256-bit) return 0x80000000 for NaN/out-of-range lanes and zero bits above
+/// the destination width (#1396).
+#[test]
+fn vex_packed_truncating_conversions_return_the_integer_indefinite() {
+    let f = |x: f32| u64::from(x.to_bits());
+    let d = |x: f64| x.to_bits();
+    let neg = |x: i32| u64::from(x as u32);
+    let clear_ymm0 = |emu: &mut Emulator| {
+        emu.write_register_u64("XMM0_Qa", u64::MAX).unwrap();
+        emu.write_register_u64("XMM0_Qb", u64::MAX).unwrap();
+        write_reg_u128(emu, "YMM0_H", u64::MAX, u64::MAX);
+    };
+
+    // 1. VCVTTPS2DQ xmm0, xmm1
+    {
+        let mut emu = run_one(&[0xC4, 0xE1, 0x7A, 0x5B, 0xC1], |emu| {
+            emu.write_register_u64("XMM1_Qa", f(1.9) | (f(-2.9) << 32))
+                .unwrap();
+            emu.write_register_u64("XMM1_Qb", u64::from(0x7FC0_0000u32) | (f(3e9) << 32))
+                .unwrap();
+            clear_ymm0(emu);
+        });
+        assert_eq!(
+            emu.read_register_u64("XMM0_Qa").unwrap(),
+            1 | (neg(-2) << 32)
+        );
+        assert_eq!(
+            emu.read_register_u64("XMM0_Qb").unwrap(),
+            0x8000_0000 | (0x8000_0000 << 32)
+        );
+        assert_eq!(read_reg_u128(&mut emu, "YMM0_H"), [0, 0]);
+    }
+
+    // 2. VCVTTPS2DQ ymm0, ymm1
+    {
+        let mut emu = run_one(&[0xC4, 0xE1, 0x7E, 0x5B, 0xC1], |emu| {
+            emu.write_register_u64("XMM1_Qa", f(0.5) | (f(1.5) << 32))
+                .unwrap();
+            emu.write_register_u64("XMM1_Qb", f(-2.5) | (u64::from(0x7FC0_0000u32) << 32))
+                .unwrap();
+            write_reg_u128(
+                emu,
+                "YMM1_H",
+                f(3e9) | (f(-3e9) << 32),
+                f(f32::INFINITY) | (f(-9.9) << 32),
+            );
+            clear_ymm0(emu);
+        });
+        assert_eq!(
+            emu.read_register_u64("XMM0_Qa").unwrap(),
+            (1 << 32) // trunc(0.5)=0, trunc(1.5)=1
+        );
+        assert_eq!(
+            emu.read_register_u64("XMM0_Qb").unwrap(),
+            neg(-2) | (0x8000_0000 << 32)
+        );
+        assert_eq!(
+            read_reg_u128(&mut emu, "YMM0_H"),
+            [
+                0x8000_0000 | (0x8000_0000 << 32),
+                0x8000_0000 | (neg(-9) << 32)
+            ]
+        );
+    }
+
+    // 3. VCVTTPD2DQ xmm0, xmm1
+    {
+        let mut emu = run_one(&[0xC4, 0xE1, 0x79, 0xE6, 0xC1], |emu| {
+            emu.write_register_u64("XMM1_Qa", d(-4.9)).unwrap();
+            emu.write_register_u64("XMM1_Qb", d(3e9)).unwrap();
+            clear_ymm0(emu);
+        });
+        assert_eq!(
+            emu.read_register_u64("XMM0_Qa").unwrap(),
+            neg(-4) | (0x8000_0000 << 32)
+        );
+        assert_eq!(emu.read_register_u64("XMM0_Qb").unwrap(), 0);
+        assert_eq!(read_reg_u128(&mut emu, "YMM0_H"), [0, 0]);
+    }
+
+    // 4. VCVTTPD2DQ xmm0, ymm1
+    {
+        let mut emu = run_one(&[0xC4, 0xE1, 0x7D, 0xE6, 0xC1], |emu| {
+            emu.write_register_u64("XMM1_Qa", d(7.9)).unwrap();
+            emu.write_register_u64("XMM1_Qb", d(-2147483649.0)).unwrap();
+            write_reg_u128(emu, "YMM1_H", d(-2147483647.9), NAN64);
+            clear_ymm0(emu);
+        });
+        assert_eq!(
+            emu.read_register_u64("XMM0_Qa").unwrap(),
+            7 | (0x8000_0000 << 32)
+        );
+        assert_eq!(
+            emu.read_register_u64("XMM0_Qb").unwrap(),
+            0x8000_0001 | (0x8000_0000 << 32)
+        );
+        assert_eq!(read_reg_u128(&mut emu, "YMM0_H"), [0, 0]);
+    }
+}
+
+/// MMX conversions (CVTPD2PI/CVTPS2PI/CVTTPD2PI/CVTTPS2PI, register and
+/// memory forms) convert to signed 32-bit integers with MXCSR rounding and the
+/// integer indefinite (#1396). Upstream had `CVTPS2PI` writing float bits
+/// (`round(x)` without `trunc`) and `CVTPD2PI` truncating instead of rounding.
+#[test]
+fn mmx_conversions_round_to_even_and_return_the_integer_indefinite() {
+    let f = |x: f32| u64::from(x.to_bits());
+    let d = |x: f64| x.to_bits();
+    let neg = |x: i32| u64::from(x as u32);
+    let set_pd = |emu: &mut Emulator| {
+        emu.write_register_u64("XMM1_Qa", d(2.5)).unwrap();
+        emu.write_register_u64("XMM1_Qb", d(2147483647.5)).unwrap();
+        emu.write_register_u64("RDI", DATA).unwrap();
+        write_u64_mem(emu, DATA, d(3.5));
+        write_u64_mem(emu, DATA + 8, NAN64);
+        emu.write_register_u64("MM0", u64::MAX).unwrap();
+    };
+    let set_ps = |emu: &mut Emulator| {
+        emu.write_register_u64("XMM1_Qa", f(1.5) | (f(-2.5) << 32))
+            .unwrap();
+        emu.write_register_u64("RDI", DATA).unwrap();
+        write_u64_mem(emu, DATA, f(0.5) | (f(3e9) << 32));
+        emu.write_register_u64("MM0", u64::MAX).unwrap();
+    };
+    type MmxCase<'a> = (&'static str, &'static [u8], &'a dyn Fn(&mut Emulator), u64);
+    let cases: [MmxCase; 8] = [
+        (
+            "cvtpd2pi mm0, xmm1",
+            &[0x66, 0x0F, 0x2D, 0xC1],
+            &set_pd,
+            2 | (0x8000_0000 << 32),
+        ),
+        (
+            "cvtpd2pi mm0, [rdi]",
+            &[0x66, 0x0F, 0x2D, 0x07],
+            &set_pd,
+            4 | (0x8000_0000 << 32),
+        ),
+        (
+            "cvttpd2pi mm0, xmm1",
+            &[0x66, 0x0F, 0x2C, 0xC1],
+            &set_pd,
+            2 | (0x7FFF_FFFF << 32),
+        ),
+        (
+            "cvttpd2pi mm0, [rdi]",
+            &[0x66, 0x0F, 0x2C, 0x07],
+            &set_pd,
+            3 | (0x8000_0000 << 32),
+        ),
+        (
+            "cvtps2pi mm0, xmm1",
+            &[0x0F, 0x2D, 0xC1],
+            &set_ps,
+            2 | (neg(-2) << 32),
+        ),
+        (
+            "cvtps2pi mm0, [rdi]",
+            &[0x0F, 0x2D, 0x07],
+            &set_ps,
+            0x8000_0000 << 32,
+        ),
+        (
+            "cvttps2pi mm0, xmm1",
+            &[0x0F, 0x2C, 0xC1],
+            &set_ps,
+            1 | (neg(-2) << 32),
+        ),
+        (
+            "cvttps2pi mm0, [rdi]",
+            &[0x0F, 0x2C, 0x07],
+            &set_ps,
+            0x8000_0000 << 32,
+        ),
+    ];
+    let mut failures: Vec<String> = Vec::new();
+    for (name, code, setup, expected) in cases {
+        let mut emu = run_one(code, setup);
+        let got = emu.read_register_u64("MM0").unwrap();
+        if got != expected {
+            failures.push(format!("{name} gave {got:#x}, want {expected:#x}"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

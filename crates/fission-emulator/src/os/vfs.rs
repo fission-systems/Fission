@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The largest a simulated file grows. Its bytes are host memory, and where a
 /// write lands is the guest's choice (`lseek` reaches any offset), so without
@@ -67,7 +68,9 @@ impl VfsOpenAccess {
 #[derive(Clone, Debug)]
 pub struct SimFile {
     pub name: String,
-    pub content: Vec<u8>,
+    /// Copy-on-write: a TTD snapshot of the VFS shares this buffer until the
+    /// guest next writes the file ([`Arc::make_mut`]).
+    pub content: Arc<Vec<u8>>,
     pub cursor: usize,
     pub eof: bool,
     pub access: VfsOpenAccess,
@@ -81,7 +84,7 @@ impl SimFile {
     pub fn new(name: impl Into<String>, content: Vec<u8>) -> Self {
         Self {
             name: name.into(),
-            content,
+            content: Arc::new(content),
             cursor: 0,
             eof: false,
             access: VfsOpenAccess::ReadWrite,
@@ -136,10 +139,11 @@ impl SimFile {
         if data.is_empty() {
             return Ok(0);
         }
-        if self.content.len() < end {
-            self.content.resize(end, 0);
+        let content = Arc::make_mut(&mut self.content);
+        if content.len() < end {
+            content.resize(end, 0);
         }
-        self.content[start..end].copy_from_slice(data);
+        content[start..end].copy_from_slice(data);
         self.cursor = end;
         Ok(data.len())
     }
@@ -158,13 +162,28 @@ impl SimFile {
     }
 }
 
+/// Whether a guest may reach host files it was not explicitly given.
+///
+/// `Allow` keeps the historical behaviour: a guest `open` of an existing host
+/// path reads it (dynlink / library search depends on this). `Deny` makes the
+/// guest's filesystem exactly what the user seeded (`path_seeds`) or aliased
+/// (`host_aliases`); every other host path does not exist for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostFiles {
+    #[default]
+    Allow,
+    Deny,
+}
+
 /// The Virtual File System (SimVFS) mapping FDs to SimFiles.
 #[derive(Clone, Debug)]
 pub struct SimVFS {
+    /// Host-filesystem policy for guest-driven opens.
+    pub host_files: HostFiles,
     pub files: HashMap<u64, SimFile>,
     pub next_fd: u64,
     /// Guest path (or basename) → preloaded content (e.g. main binary for ld.so).
-    pub path_seeds: HashMap<String, Vec<u8>>,
+    pub path_seeds: HashMap<String, Arc<Vec<u8>>>,
     /// Guest path → host path for lazy open.
     pub host_aliases: HashMap<String, PathBuf>,
     /// Explicit guest symlinks available to `readlinkat`.
@@ -187,6 +206,7 @@ impl SimVFS {
         files.insert(1, stdout);
         files.insert(2, stderr);
         Self {
+            host_files: HostFiles::Allow,
             files,
             next_fd: 3,
             path_seeds: HashMap::new(),
@@ -199,7 +219,10 @@ impl SimVFS {
     /// compared before they are copied: they rarely change between two
     /// restores of one saved state, and they can hold whole images.
     pub fn restore_from(&mut self, src: &SimVFS) {
+        // The host-file policy belongs to the live emulator, not to a saved
+        // state: restoring a baseline must not undo it.
         let SimVFS {
+            host_files: _,
             files,
             next_fd,
             path_seeds,
@@ -222,7 +245,8 @@ impl SimVFS {
     /// Preload a guest-visible path with bytes (in-memory).
     pub fn seed_path(&mut self, guest_path: impl Into<String>, content: Vec<u8>) {
         let g = guest_path.into();
-        self.path_seeds.insert(g.clone(), content.clone());
+        let content = Arc::new(content);
+        self.path_seeds.insert(g.clone(), Arc::clone(&content));
         // Also alias basename for open("./prog") style.
         if let Some(base) = Path::new(&g).file_name().and_then(|s| s.to_str()) {
             self.path_seeds.entry(base.to_string()).or_insert(content);
@@ -268,7 +292,7 @@ impl SimVFS {
 
     fn resolve_content(&self, name: &str, fallback: Vec<u8>) -> (Vec<u8>, Option<PathBuf>) {
         if let Some(c) = self.path_seeds.get(name) {
-            return (c.clone(), self.host_aliases.get(name).cloned());
+            return (c.as_ref().clone(), self.host_aliases.get(name).cloned());
         }
         // Try absolute/relative normalization of trailing component.
         let base = Path::new(name)
@@ -277,7 +301,7 @@ impl SimVFS {
             .unwrap_or(name);
         if base != name {
             if let Some(c) = self.path_seeds.get(base) {
-                return (c.clone(), self.host_aliases.get(base).cloned());
+                return (c.as_ref().clone(), self.host_aliases.get(base).cloned());
             }
         }
         if let Some(host) = self
@@ -291,7 +315,7 @@ impl SimVFS {
         }
         // Direct host open when path exists (dynlink / library search).
         let p = Path::new(name);
-        if p.is_file() {
+        if self.host_files == HostFiles::Allow && p.is_file() {
             if let Ok(bytes) = std::fs::read(p) {
                 return (bytes, Some(p.to_path_buf()));
             }
@@ -306,7 +330,13 @@ impl SimVFS {
     pub fn path_known(&self, path: &str) -> bool {
         self.path_seeds.contains_key(path)
             || self.host_aliases.contains_key(path)
-            || Path::new(path).is_file()
+            || self.host_path_exists(path)
+    }
+
+    /// Whether `path` is a host file the guest may see: only under
+    /// [`HostFiles::Allow`].
+    pub fn host_path_exists(&self, path: &str) -> bool {
+        self.host_files == HostFiles::Allow && Path::new(path).is_file()
     }
 
     pub fn contains_fd(&self, fd: u64) -> bool {
@@ -411,6 +441,53 @@ impl Default for SimVFS {
 mod tests {
     use super::*;
 
+    #[test]
+    fn deny_hides_unseeded_host_files_and_allow_reads_them() {
+        let dir = std::env::temp_dir().join(format!("fission_vfs_policy_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = dir.join("secret.txt");
+        std::fs::write(&host, b"TOPSECRET").unwrap();
+        let name = host.to_str().unwrap();
+
+        let mut vfs = SimVFS::new();
+        assert!(vfs.path_known(name));
+        let fd = vfs.open(name, Vec::new());
+        assert_eq!(vfs.read(fd, 64).unwrap(), b"TOPSECRET");
+
+        let mut vfs = SimVFS::new();
+        vfs.host_files = HostFiles::Deny;
+        assert!(!vfs.path_known(name));
+        let fd = vfs.open(name, Vec::new());
+        assert!(vfs.read(fd, 64).unwrap().is_empty());
+
+        // An explicit alias (a user-supplied flag) stays readable under Deny.
+        vfs.alias_host("input.bin", host.clone());
+        assert!(vfs.path_known("input.bin"));
+        let fd = vfs.open("input.bin", Vec::new());
+        assert_eq!(vfs.read(fd, 64).unwrap(), b"TOPSECRET");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The host-file policy belongs to the live VFS: restoring from a saved
+    /// VFS that was captured under `Allow` must not re-open host files.
+    #[test]
+    fn restore_from_keeps_the_live_host_file_policy() {
+        let dir = std::env::temp_dir().join(format!("fission_vfs_restore_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = dir.join("secret.txt");
+        std::fs::write(&host, b"TOPSECRET").unwrap();
+        let name = host.to_str().unwrap();
+
+        let allow_source = SimVFS::new();
+        assert_eq!(allow_source.host_files, HostFiles::Allow);
+        let mut vfs = SimVFS::new();
+        vfs.host_files = HostFiles::Deny;
+        vfs.restore_from(&allow_source);
+        assert_eq!(vfs.host_files, HostFiles::Deny);
+        assert!(!vfs.path_known(name));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// `lseek` may leave the cursor anywhere a `usize` reaches. A write there
     /// computed `cursor + len` unchecked: an overflow panic in a debug build,
     /// and in a release one a wrapped end that the slice then rejected.
@@ -451,6 +528,22 @@ mod tests {
         assert_eq!(vfs.file_bytes(fd, 1, usize::MAX).unwrap(), b"ello");
         assert_eq!(vfs.file_bytes(fd, usize::MAX, usize::MAX).unwrap(), b"");
         assert_eq!(vfs.peek(fd, 3, 4).unwrap(), [b'l', b'o', 0, 0]);
+    }
+
+    /// A snapshot of the VFS shares file buffers copy-on-write: a write after
+    /// the snapshot is the guest's, and must not appear in the saved copy.
+    #[test]
+    fn a_cloned_vfs_does_not_see_later_writes() {
+        let mut vfs = SimVFS::new();
+        vfs.files.get_mut(&1).unwrap().write(b"one").unwrap();
+        let saved = vfs.clone();
+        vfs.files.get_mut(&1).unwrap().write(b"two").unwrap();
+        assert_eq!(saved.files[&1].content.as_slice(), b"one");
+        assert_eq!(vfs.files[&1].content.as_slice(), b"onetwo");
+
+        let mut restored = SimVFS::new();
+        restored.restore_from(&saved);
+        assert_eq!(restored.files[&1].content.as_slice(), b"one");
     }
 
     #[test]

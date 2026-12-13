@@ -30,16 +30,16 @@ pub use analyzers::{cpp, golang, rust};
 pub use types::*;
 
 impl LoadedBinary {
-    /// Load and parse a binary file using memory mapping
+    /// Load and parse a binary file.
+    ///
+    /// The file is read into memory, not mapped: a mapped file that is
+    /// truncated while loaded raises SIGBUS on the next read past its new end,
+    /// and one rewritten in place changes bytes under a live `&[u8]`. The
+    /// loaded binary keeps working on the copy it read.
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path_ref = path.as_ref();
         let path_str = path_ref.to_string_lossy().to_string();
-
-        let file = std::fs::File::open(path_ref)?;
-        let mmap = unsafe { memmap2::Mmap::map(&file)? };
-        let data = DataBuffer::Mapped(mmap);
-
-        Self::auto_detect_and_parse(data, path_str)
+        Self::from_bytes(std::fs::read(path_ref)?, path_str)
     }
 
     /// Parse binary from bytes

@@ -22,18 +22,69 @@ fn run(args: &[&str]) -> (String, String) {
 #[test]
 fn a_global_flag_a_subcommand_cannot_honor_is_reported_as_ignored() {
     let binary = fixture();
+    // `call` loads the program as `decomp` does but applies no analysis
+    // database, so `--no-db` is the flag it cannot honor.
     let (_, stderr) = run(&[
-        "--language",
-        "x86:LE:64:default",
-        "verify",
+        "--no-db",
+        "call",
         binary.to_str().unwrap(),
         "--addr",
         "0x1002030",
+        "--max-inst",
+        "1",
     ]);
     assert!(
-        stderr.contains("--language") && stderr.contains("ignored"),
-        "expected a warning naming --language:\n{stderr}"
+        stderr.contains("--no-db") && stderr.contains("ignored"),
+        "expected a warning naming --no-db:\n{stderr}"
     );
+}
+
+/// `verify`, `call` and `sandbox` load the program through the same path as
+/// `decomp` (#1933), so the flags that decide which program that is are not
+/// ignored by them any more.
+#[test]
+fn load_flags_are_not_ignored_by_the_commands_that_honor_them() {
+    let binary = fixture();
+    let binary = binary.to_str().unwrap();
+    for command in [
+        &[
+            "verify",
+            binary,
+            "--addr",
+            "0x1002030",
+            "--tier",
+            "concrete",
+        ][..],
+        &["call", binary, "--addr", "0x1002030", "--max-inst", "1"],
+    ] {
+        let mut args = vec![
+            "--language",
+            "x86:LE:64:default",
+            "--arch",
+            "x86_64",
+            "--library-path",
+            "/nonexistent-library-dir",
+            "--base",
+            "0x1000",
+            "--entry",
+            "0x1000",
+        ];
+        args.extend(command);
+        let (_, stderr) = run(&args);
+        for flag in [
+            "--language",
+            "--arch",
+            "--library-path",
+            "--base",
+            "--entry",
+        ] {
+            assert!(
+                !stderr.contains(&format!("`{flag}` is accepted but ignored")),
+                "{} ignored {flag}:\n{stderr}",
+                command[0]
+            );
+        }
+    }
 }
 
 #[test]

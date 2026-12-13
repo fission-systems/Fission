@@ -17,6 +17,7 @@
 //! ...), which never needs to compile in `PreHirStmt`/`action_pipeline`/`vsa`
 //! at all.
 
+#![forbid(unsafe_code)]
 #![allow(clippy::all)]
 #![allow(dead_code)]
 #![allow(unused_imports)]

@@ -44,6 +44,7 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
         stop_on_crash: args.stop_on_crash,
         snapshot_at: args.snapshot_at,
         cmplog: !args.no_cmplog,
+        host_files: args.host_files.into(),
         ..FuzzConfig::default()
     };
 

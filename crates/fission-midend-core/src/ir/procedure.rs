@@ -309,6 +309,12 @@ impl CallTargetRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallSummary {
     pub target: CallTargetRef,
+    /// Every other entry address that carries this summary's symbol, ascending
+    /// and without `target.address`. One symbol can sit at several addresses
+    /// (an ARM PLT stub and the Thumb trampoline in front of it, a GOT slot),
+    /// and a call through any of them is a call to the symbol; keeping only one
+    /// address made the others unresolvable.
+    pub alias_addresses: Vec<u64>,
     pub prototype: PrototypeSummary,
     pub effect_summary: CallEffectSummary,
 }

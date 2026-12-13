@@ -196,6 +196,13 @@ impl RuntimeSleighFrontend {
         self.compiled.as_deref()
     }
 
+    pub fn flowing_context_masks(&self) -> &[u32] {
+        self.compiled
+            .as_deref()
+            .map(|c| c.sla_context_flow_mask.as_slice())
+            .unwrap_or(&[])
+    }
+
     pub fn compile_language_runtime(&self) -> Result<LanguageRuntime> {
         LanguageRuntime::compile(&self.entry)
     }

@@ -81,6 +81,7 @@ pub(super) fn decode_construct_templates(
     let source_files = decode_source_files(&root)?;
     let space_result = decode_spaces(&root)?;
     let spaces = space_result.spaces;
+    let default_space_index = space_result.default_space_index;
     let unique_space_index = space_result.unique_space_index;
     let register_space_index = space_result.register_space_index;
     let uniqbase = root
@@ -571,6 +572,7 @@ pub(super) fn decode_construct_templates(
         version: artifact.version,
         source_files,
         spaces,
+        default_space_index,
         unique_space_index,
         register_space_index,
         uniqbase,
@@ -609,11 +611,16 @@ fn decode_context_field_names(
     // Bit ranges live on `ELEM_CONTEXTFIELD` under the symbol *body*, keyed by
     // the same id as the header entry that carries the name. Index the bodies
     // first, then walk the heads.
-    let mut ranges: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+    let mut ranges: BTreeMap<u32, (u32, u32, bool)> = BTreeMap::new();
+    let mut flows: BTreeMap<u32, bool> = BTreeMap::new();
     for body in root.descendants_with_id(sla_format::ELEM_CONTEXT_SYM) {
         let Ok(id) = required_unsigned_u32(body, sla_format::ATTR_ID, "context_sym id") else {
             continue;
         };
+        let sym_flow = body.attr_bool_value(sla_format::ATTR_FLOW);
+        if let Some(f) = sym_flow {
+            flows.insert(id, f);
+        }
         let Some(field) = body
             .children
             .iter()
@@ -630,7 +637,10 @@ fn decode_context_field_names(
         let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(end)) else {
             continue;
         };
-        ranges.insert(id, (start, end));
+        let flow = sym_flow
+            .or_else(|| field.attr_bool_value(sla_format::ATTR_FLOW))
+            .unwrap_or(true);
+        ranges.insert(id, (start, end, flow));
     }
 
     root.descendants_with_id(sla_format::ELEM_CONTEXT_SYM_HEAD)
@@ -647,15 +657,16 @@ fn decode_context_field_names(
                 .attr_string(sla_format::ATTR_NAME)
                 .expect("filtered above")
                 .to_string();
-            let (bit_start, bit_end) = match ranges.get(&symbol_id) {
-                Some((s, e)) => (Some(*s), Some(*e)),
-                None => (None, None),
+            let (bit_start, bit_end, flow) = match ranges.get(&symbol_id) {
+                Some((s, e, flow)) => (Some(*s), Some(*e), *flow),
+                None => (None, None, flows.get(&symbol_id).copied().unwrap_or(true)),
             };
             Ok(crate::compiler::sla::SlaContextField {
                 name,
                 symbol_id,
                 bit_start,
                 bit_end,
+                flow,
             })
         })
         .collect()

@@ -165,6 +165,22 @@ jobs:
           shared-key: fission-bisect
       - name: Build the measured commit
         run: cargo build --locked --release -p fission-cli --manifest-path measured/Cargo.toml
+      # Since 45d8e543e the FID packs are not in utils/ but installed from
+      # fission-data as resources.lock pins them (ADR 0022). Without this a
+      # commit after it ran with no FID at all while an older good commit ran
+      # with its in-tree packs, so a speed probe across that commit compared
+      # FID against no FID (#1780). The packs go to the per-user bundle, which
+      # the CLI falls back to when its --resource-root has no fid/ (added with
+      # the installer in 79c9470f9, before the move); a good commit from before
+      # the move still uses its own in-tree packs.
+      - name: Install the measured commit's FID databases
+        run: |
+          set -euo pipefail
+          if [[ -f measured/scripts/install-resources.sh && -f measured/resources.lock ]]; then
+            sh measured/scripts/install-resources.sh
+          else
+            echo "measured commit predates resources.lock: FID comes from its utils/"
+          fi
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: inputs.probe == 'output'
         with:

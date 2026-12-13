@@ -72,6 +72,23 @@ pub enum StubbedEnd {
     Other(CallOutcome),
 }
 
+/// What a 32-bit target's return register pair held when the function
+/// returned. The ABI table says which registers are the pair
+/// ([`fission_emulator::arch::CallingConvention::wide_return_regs`]); this
+/// records them so a check can read the whole location instead of the primary
+/// register alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReturnPair {
+    /// The low word's register, as it stood at return.
+    pub low: u64,
+    /// The high word's register, as it stood at return.
+    pub high: u64,
+    /// The high word's register as it stood at entry. A function that
+    /// returns a value of one word leaves the high register alone or uses it
+    /// as scratch; a difference here is all the machine says about it.
+    pub high_at_entry: u64,
+}
+
 /// How far above `entry_sp` is inspected when auditing writes into caller
 /// stack space outside ABI home/shadow slots.
 const CALLER_STACK_AUDIT_WINDOW: u64 = 4096;
@@ -299,10 +316,26 @@ pub struct StubbedRun {
     /// The first byte of the function's own frame, below its entry stack
     /// pointer, that it read before anything in this run wrote it.
     pub undefined_frame_read: Option<u64>,
+    /// What the run reached that nothing in the environment answers, by name
+    /// and count, for this run only: a userop with no handler, an HLE stub or
+    /// syscall the environment does not implement, a dispatch that failed.
+    /// The emulator carries on with a made-up value (zero), so whatever the
+    /// run computed after the first of them rests on a value nothing defined.
+    pub unanswered: BTreeMap<String, u64>,
+    /// How many of `calls` were made before the first of `unanswered` was
+    /// reached; all of them when nothing was. Those calls' sites and arguments
+    /// come from the function's own computation, so they stay evidence.
+    pub calls_before_unanswered: usize,
     pub exit_code: Option<u32>,
     pub exit_signal: Option<i32>,
     pub frame_audit: FrameExclusionAudit,
     pub memory_audit: MemoryAccessAudit,
+    /// Whether the machine read a byte the run seeded in zero-initialized
+    /// image memory (see [`EmulatorHarness::begin_run`]).
+    pub read_seeded_zero_init: bool,
+    /// The return register pair, for a function that returned on a target
+    /// whose ABI returns a two-word value in two registers; `None` elsewhere.
+    pub return_pair: Option<ReturnPair>,
 }
 
 /// Per-call observation state installed into [`HarnessObserver`] without
@@ -313,6 +346,10 @@ struct ActiveRunObservers {
     first_undefined_read: Option<u64>,
     writes: Vec<(u64, u32)>,
     read_pages: BTreeMap<u64, u64>,
+    /// The seeded zero-initialized ranges of this run (empty when unseeded).
+    seeded: Vec<std::ops::Range<u64>>,
+    /// Whether the run read any byte of `seeded`.
+    read_seeded: bool,
 }
 
 /// Persistent single observer installed once on [`EmulatorHarness::build`].
@@ -347,6 +384,10 @@ impl fission_emulator::observe::Observer for HarnessObserver {
         if write {
             run.writes.push((addr, size));
         } else if size > 0 {
+            if !run.read_seeded && !run.seeded.is_empty() {
+                let end = addr.saturating_add(u64::from(size));
+                run.read_seeded = run.seeded.iter().any(|r| addr < r.end && r.start < end);
+            }
             let first_page = addr & !0xfff;
             let last_page = addr.saturating_add(u64::from(size) - 1) & !0xfff;
             let mut page = first_page;
@@ -551,6 +592,60 @@ pub struct EmulatorHarness {
     scratch: Option<(u64, usize)>,
     lazy_memory_active: bool,
     last_call_args: Vec<u64>,
+    /// See [`EmulatorHarness::last_run_unanswered`].
+    last_unanswered: BTreeMap<String, u64>,
+    /// See [`EmulatorHarness::last_failed_run_calls`].
+    last_calls: Vec<ObservedCall>,
+    last_calls_before_unanswered: usize,
+    /// Writable, zero-initialized parts of the image (`.bss` and the like),
+    /// capped at [`MAX_SEEDED_ZERO_INIT_BYTES`] bytes in all.
+    zero_init: Vec<std::ops::Range<u64>>,
+    /// The state whose bytes the current run put into `zero_init`, when it
+    /// did. See [`EmulatorHarness::begin_run`].
+    seeded: Option<crate::initial_state::InitialState>,
+}
+
+/// The most zero-initialized image bytes one run seeds. Bounds the per-run
+/// cost; ranges past it keep their zeros.
+const MAX_SEEDED_ZERO_INIT_BYTES: u64 = 256 * 1024;
+
+/// The writable, zero-initialized byte ranges of `binary`'s image: the part
+/// of a writable section past its file bytes (all of a `.bss`). Excluded:
+/// a range another section with file bytes also covers, which is how an ELF
+/// `.tbss` (a TLS template with no storage of its own) overlaps the data
+/// behind it.
+fn zero_init_ranges(binary: &LoadedBinary) -> Vec<std::ops::Range<u64>> {
+    let sections = &binary.inner().sections;
+    let file_backed: Vec<std::ops::Range<u64>> = sections
+        .iter()
+        .filter(|s| s.is_addressable() && s.file_size > 0 && s.virtual_size > 0)
+        .map(|s| {
+            s.virtual_address
+                ..s.virtual_address
+                    .saturating_add(s.file_size.min(s.virtual_size))
+        })
+        .collect();
+    let mut out: Vec<std::ops::Range<u64>> = Vec::new();
+    let mut budget = MAX_SEEDED_ZERO_INIT_BYTES;
+    for s in sections {
+        if !s.is_writable || s.virtual_size <= s.file_size || s.name.starts_with(".tbss") {
+            continue;
+        }
+        let start = s.virtual_address.saturating_add(s.file_size);
+        let end = s
+            .virtual_address
+            .saturating_add(s.virtual_size)
+            .min(start.saturating_add(budget));
+        if end <= start {
+            continue;
+        }
+        if file_backed.iter().any(|f| f.start < end && start < f.end) {
+            continue;
+        }
+        budget -= end - start;
+        out.push(start..end);
+    }
+    out
 }
 
 fn collect_memory_access_audit(
@@ -781,6 +876,38 @@ fn encode_word(value: u64, ptr_size: u8, endian: Endianness) -> Vec<u8> {
     }
 }
 
+/// Everything the emulator ran past with a value nothing answered, by name:
+/// userops no environment handles, HLE stubs it does not implement, and
+/// syscall numbers it does not know. Each ran as a no-op returning zero.
+fn unanswered_counts(
+    metrics: &fission_emulator::metrics::EmulatorMetrics,
+) -> BTreeMap<String, u64> {
+    let mut all = metrics.unhandled_userops.clone();
+    for (name, count) in &metrics.hle_misses {
+        *all.entry(format!("{name} (unimplemented HLE)"))
+            .or_insert(0) += count;
+    }
+    for (number, count) in &metrics.unknown_syscalls {
+        *all.entry(format!("syscall {number} (unknown)"))
+            .or_insert(0) += count;
+    }
+    all
+}
+
+/// What `after` counts beyond `before`, by name.
+fn unanswered_since(
+    before: &BTreeMap<String, u64>,
+    after: &BTreeMap<String, u64>,
+) -> BTreeMap<String, u64> {
+    after
+        .iter()
+        .filter_map(|(name, &count)| {
+            let new = count.saturating_sub(before.get(name).copied().unwrap_or(0));
+            (new > 0).then(|| (name.clone(), new))
+        })
+        .collect()
+}
+
 impl EmulatorHarness {
     /// Build a fully-loaded emulator for `binary_path`, mirroring
     /// `fission-cli`'s `sandbox` setup sequence exactly (format-aware image
@@ -797,6 +924,7 @@ impl EmulatorHarness {
     /// embedder with no file path (the wasm module) loads the same image the
     /// same way.
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
+        let zero_init = zero_init_ranges(&binary);
         let mut state = MachineState::new();
         let mut linux_image = None;
         let mut pe_image = None;
@@ -806,10 +934,16 @@ impl EmulatorHarness {
                     &mut state, &binary,
                 )?);
             }
-            "ELF" | "ELF64" => {
+            "ELF" | "ELF32" | "ELF64" => {
                 linux_image = Some(fission_emulator::os::linux::loader::load_elf(
                     &mut state, &binary,
                 )?);
+            }
+            // A flat image (raw `--base`, Intel HEX, S-record, UF2) has no
+            // loader of its own: its sections are the image, and there is no
+            // operating system under it.
+            fmt if fission_emulator::os::is_flat_image_format(fmt) => {
+                fission_emulator::loader::map_binary_to_state(&mut state, &binary)?
             }
             fmt => bail!("unsupported binary format for emulator ground truth: {fmt}"),
         }
@@ -833,11 +967,18 @@ impl EmulatorHarness {
 
         let os: Box<dyn OsEnvironment> = match binary.format.as_str() {
             "PE" => Box::new(WindowsEnv::new()),
-            "ELF" | "ELF64" => Box::new(LinuxEnv::new()),
+            "ELF" | "ELF32" | "ELF64" => Box::new(LinuxEnv::new()),
+            fmt if fission_emulator::os::is_flat_image_format(fmt) => {
+                Box::new(fission_emulator::os::BareMetalEnv::new())
+            }
             fmt => bail!("unsupported binary format for emulator ground truth: {fmt}"),
         };
 
         let mut emu = Emulator::new(state, binary, sleigh, arch, os)?.with_max_inst(max_inst);
+        // A verification harness reports through its caller: guest console
+        // writes must not land on this process's stdout, where a `--json`
+        // report is the only thing that may be.
+        emu.set_host_stdout_echo(false);
 
         if let Some(info) = linux_image {
             emu.apply_linux_image(info)?;
@@ -847,6 +988,12 @@ impl EmulatorHarness {
         }
 
         emu.add_observer(Box::new(HarnessObserver { run: None }));
+
+        // Ground truth never needs a host file the caller did not seed: a
+        // harness starts with no host-file access (image load above has
+        // already done any dynlink reads it was configured for). A caller
+        // that wants them back says so through `set_host_files`.
+        emu.vfs.host_files = fission_emulator::os::vfs::HostFiles::Deny;
 
         let baseline_state = emu.state.clone();
         let baseline_pc = emu.pc;
@@ -859,7 +1006,38 @@ impl EmulatorHarness {
             scratch: None,
             lazy_memory_active: false,
             last_call_args: Vec::new(),
+            last_unanswered: BTreeMap::new(),
+            last_calls: Vec::new(),
+            last_calls_before_unanswered: 0,
+            zero_init,
+            seeded: None,
         })
+    }
+
+    /// Set whether guest code may open host files it was not explicitly
+    /// given. The harness starts at `Deny`. The policy is applied to the live
+    /// VFS and to the stored baseline VFS, so it holds structurally across
+    /// the per-call restore rather than relying on `restore_from` ignoring it.
+    pub fn set_host_files(&mut self, policy: fission_emulator::os::vfs::HostFiles) {
+        self.emu.vfs.host_files = policy;
+        self.baseline_process.vfs.host_files = policy;
+    }
+
+    /// The live VFS's host-file policy.
+    pub fn host_files(&self) -> fission_emulator::os::vfs::HostFiles {
+        self.emu.vfs.host_files
+    }
+
+    /// Whether the guest's file system currently knows `path`. For tests of
+    /// the host-file policy.
+    pub fn guest_path_known(&self, path: &str) -> bool {
+        self.emu.vfs.path_known(path)
+    }
+
+    /// Run the per-call process restore without a call (tests of what
+    /// survives it).
+    pub fn restore_process_baseline_for_test(&mut self) {
+        self.baseline_process.restore(&mut self.emu);
     }
 
     /// Map a readable/writable scratch buffer and fill it, returning its
@@ -1040,6 +1218,9 @@ impl EmulatorHarness {
     }
 
     pub fn baseline_byte(&self, addr: u64) -> Option<u8> {
+        if let Some(byte) = self.seeded_byte(addr) {
+            return Some(byte);
+        }
         // The raw space read zero-fills a page nothing mapped, which would
         // let a tree's stray load agree with machine code that never made it.
         if self.baseline_state.enforce_page_faults
@@ -1056,6 +1237,22 @@ impl EmulatorHarness {
             .read_space_readonly(ram, addr, 1)
             .ok()
             .and_then(|bytes| bytes.first().copied())
+    }
+
+    /// The byte the current run seeded at `addr` in zero-initialized image
+    /// memory, if it did.
+    pub fn seeded_byte(&self, addr: u64) -> Option<u8> {
+        let state = self.seeded.as_ref()?;
+        self.zero_init
+            .iter()
+            .any(|r| r.contains(&addr))
+            .then(|| state.memory_byte(addr))
+    }
+
+    /// Whether the current run replaced the zeros of zero-initialized image
+    /// memory with bytes of its initial state.
+    pub fn seeded_zero_init(&self) -> bool {
+        self.seeded.is_some()
     }
 
     /// Call `address` as [`Self::call`] does, but stop at every call
@@ -1098,6 +1295,20 @@ impl EmulatorHarness {
         let lazy = *state;
         self.emu.state.lazy_memory = Some(Arc::new(move |addr| lazy.memory_byte(addr)));
         self.lazy_memory_active = true;
+        // A global the program has already written holds whatever it holds
+        // when a function is called, not the zeros the loader left. Every
+        // other run starts from those zeros, so the image's own bytes stay
+        // exercised; the odd runs fill them from the state, which is what
+        // lets a store wider than the machine's show: over a zero it
+        // changes nothing the comparison could see.
+        if state.run() % 2 == 1 && !self.zero_init.is_empty() {
+            let ram = self.emu.state.ram_space();
+            for range in self.zero_init.clone() {
+                let bytes: Vec<u8> = range.clone().map(|a| state.memory_byte(a)).collect();
+                self.emu.state.write_space(ram, range.start, &bytes)?;
+            }
+            self.seeded = Some(*state);
+        }
         let sp = self.emu.arch.sp_reg;
         let pc = self.emu.arch.pc_reg;
         let link = self.emu.arch.cc.return_addr_reg();
@@ -1210,6 +1421,16 @@ impl EmulatorHarness {
         self.emu.arch.gp_regs.to_vec()
     }
 
+    /// The two registers a value of twice the register width returns in, as
+    /// `[low word, high word]`: `Some` only on a 32-bit target whose ABI table
+    /// names the pair. On a 64-bit target one register is the whole value.
+    pub fn wide_return_registers(&self) -> Option<[&'static str; 2]> {
+        if self.emu.arch.pointer_size != 4 {
+            return None;
+        }
+        self.emu.arch.cc.wide_return_regs(self.emu.arch.endian)
+    }
+
     /// The calling convention's return-value register.
     pub fn return_register(&self) -> &'static str {
         self.emu.arch.cc.return_reg()
@@ -1254,6 +1475,53 @@ impl EmulatorHarness {
         flow: &crate::call_sites::MachineFlow,
         stub: &CallStub<'_>,
     ) -> Result<StubbedRun> {
+        // The counters live on the emulator for its whole life; this run's
+        // share is the difference. It is kept even when the run fails: a
+        // fault the machine reached after a made-up value is not evidence
+        // either.
+        let before = unanswered_counts(&self.emu.metrics);
+        let mut calls = Vec::new();
+        let mut calls_before_unanswered: Option<usize> = None;
+        let result = self.run_prepared_counting(
+            flow,
+            stub,
+            &before,
+            &mut calls,
+            &mut calls_before_unanswered,
+        );
+        self.last_unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        // A run that fails still made the calls it made, and the ones ahead of
+        // the first made-up value are evidence the failure does not erase.
+        self.last_calls_before_unanswered = calls_before_unanswered.unwrap_or(calls.len());
+        self.last_calls = if result.is_err() { calls } else { Vec::new() };
+        result.map(|mut run| {
+            run.unanswered = self.last_unanswered.clone();
+            run
+        })
+    }
+
+    /// What the last [`Self::run_prepared`] ran past with a value nothing
+    /// answered, whether or not the run finished.
+    pub fn last_run_unanswered(&self) -> &BTreeMap<String, u64> {
+        &self.last_unanswered
+    }
+
+    /// The calls the last [`Self::run_prepared`] made before it failed, and how
+    /// many of them came before the first value nothing answered. Empty after
+    /// a run that finished: [`StubbedRun`] carries them then.
+    pub fn last_failed_run_calls(&self) -> (&[ObservedCall], usize) {
+        (&self.last_calls, self.last_calls_before_unanswered)
+    }
+
+    fn run_prepared_counting(
+        &mut self,
+        flow: &crate::call_sites::MachineFlow,
+        stub: &CallStub<'_>,
+        unanswered_before: &BTreeMap<String, u64>,
+        calls: &mut Vec<ObservedCall>,
+        calls_before_unanswered: &mut Option<usize>,
+    ) -> Result<StubbedRun> {
+        let unanswered_total_before: u64 = unanswered_before.values().sum();
         let sp_reg = self.emu.arch.sp_reg;
         let pc_reg = self.emu.arch.pc_reg;
         let return_reg = self.emu.arch.cc.return_reg();
@@ -1289,6 +1557,8 @@ impl EmulatorHarness {
                 !is_special && !is_arg && !is_killed
             })
             .collect();
+        let wide_regs = self.wide_return_registers();
+        let high_at_entry = wide_regs.and_then(|[_, high]| self.emu.read_register_u64(high).ok());
         let entry_callee_saved: Vec<(&'static str, u64)> = callee_saved_names
             .iter()
             .filter_map(|&name| self.emu.read_register_u64(name).ok().map(|val| (name, val)))
@@ -1303,6 +1573,12 @@ impl EmulatorHarness {
                 first_undefined_read: None,
                 writes: Vec::new(),
                 read_pages: BTreeMap::new(),
+                seeded: if self.seeded.is_some() {
+                    self.zero_init.clone()
+                } else {
+                    Vec::new()
+                },
+                read_seeded: false,
             });
         }
         self.emu.set_allowed_code_pcs(
@@ -1322,7 +1598,6 @@ impl EmulatorHarness {
             }
         }
 
-        let mut calls = Vec::new();
         let end = loop {
             // The emulator does not stop at a breakpoint on the PC it starts
             // from -- a debugger has to be able to continue past one -- so a
@@ -1345,6 +1620,15 @@ impl EmulatorHarness {
                     .map(|reg| self.emu.read_register_u64(reg))
                     .collect::<Result<Vec<_>>>()?;
                 let n = calls.len();
+                // The arguments above were read from the machine; whether a
+                // made-up value could already have reached them is known
+                // here and nowhere else.
+                if calls_before_unanswered.is_none()
+                    && unanswered_counts(&self.emu.metrics).values().sum::<u64>()
+                        > unanswered_total_before
+                {
+                    *calls_before_unanswered = Some(n);
+                }
                 let writes = (stub.writes)(n, &args);
                 calls.push(ObservedCall { site: pc, args });
                 if is_call && flow.calls[&pc].is_none() {
@@ -1547,16 +1831,39 @@ impl EmulatorHarness {
             &write_pages,
         );
 
+        let return_pair = match (&end, wide_regs, high_at_entry) {
+            (StubbedEnd::Returned(_), Some([low, high]), Some(high_at_entry)) => {
+                match (
+                    self.emu.read_register_u64(low),
+                    self.emu.read_register_u64(high),
+                ) {
+                    (Ok(low), Ok(high)) => Some(ReturnPair {
+                        low,
+                        high,
+                        high_at_entry,
+                    }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+
+        let calls = std::mem::take(calls);
+        let calls_before_unanswered = calls_before_unanswered.unwrap_or(calls.len());
         Ok(StubbedRun {
             end,
             calls,
             writes,
             all_writes,
             undefined_frame_read,
+            unanswered: BTreeMap::new(),
+            calls_before_unanswered,
             exit_code: self.emu.exit_code,
             exit_signal: self.emu.exit_signal,
             frame_audit,
             memory_audit,
+            return_pair,
+            read_seeded_zero_init: obs.read_seeded,
         })
     }
 
@@ -1617,6 +1924,7 @@ impl EmulatorHarness {
         // them saw what the first left.
         self.baseline_process.restore(&mut self.emu);
         self.lazy_memory_active = false;
+        self.seeded = None;
         self.last_call_args.clear();
     }
 
@@ -1638,7 +1946,10 @@ impl EmulatorHarness {
 
         self.emu.pc = address;
         if let Some(lr) = self.emu.arch.cc.return_addr_reg() {
-            self.emu.write_register_u64(lr, SENTINEL_RET)?;
+            // The callee returns to the link plus the ABI's offset
+            // (MicroBlaze `rtsd r15, 8`).
+            let link = SENTINEL_RET.wrapping_sub(self.emu.arch.cc.return_addr_offset());
+            self.emu.write_register_u64(lr, link)?;
             let base_offset = self.emu.arch.cc.stack_arg_offset(0);
             let new_sp = link_reg_call_frame_sp(sp, ptr_size, base_offset, stack_args);
             if new_sp != sp {
@@ -1688,358 +1999,4 @@ impl EmulatorHarness {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        CallOutcome, EmulatorHarness, EscapedFramePointer, FrameExclusionJustification,
-        FrameExclusionSpec, MAX_AUDIT_SAMPLES, ObservedCall, call_frame_sp,
-        collect_escaped_frame_pointers, encode_word, justify_frame_exclusion,
-        link_reg_call_frame_sp, read_pointer, read_written_spans,
-    };
-    use fission_emulator::arch::Endianness;
-    use std::collections::BTreeMap;
-
-    /// Where the callee finds stack argument `n`, as `call` writes it:
-    /// `new_sp + stack_arg_offset(n)` with `stack_arg_offset(n) = ptr + shadow
-    /// + n * ptr` (SysV/cdecl have `shadow == 0`, Win64 has 32).
-    fn arg_slot(new_sp: u64, ptr: u64, shadow: u64, n: u64) -> u64 {
-        new_sp + ptr + shadow + n * ptr
-    }
-
-    /// A run of written bytes that crosses into a page the guest cannot read
-    /// must still report the bytes on the readable side: the span is split at
-    /// the page boundary so one unreadable page does not drop its neighbour.
-    #[test]
-    fn written_span_crossing_into_an_unreadable_page_keeps_the_readable_part() {
-        use fission_emulator::pcode::page_map::prot;
-        use fission_emulator::pcode::state::MachineState;
-        use std::collections::BTreeSet;
-
-        let mut state = MachineState::new();
-        let ram = state.ram_space();
-        state.page_map.map_region(0x10000, 0x1000, prot::RW, true);
-        state
-            .write_space(ram, 0x10ff8, &[0xaa; 8])
-            .expect("write the mapped page");
-        state.enforce_page_faults = true;
-
-        let written: BTreeSet<u64> = (0x10ff8..0x11008).collect();
-        let (all, observable) = read_written_spans(&mut state, ram, &written, &written);
-        let readable: Vec<u64> = (0x10ff8..0x11000).collect();
-        assert_eq!(all.keys().copied().collect::<Vec<_>>(), readable);
-        assert_eq!(observable.len(), readable.len());
-        assert!(all.values().all(|b| *b == 0xaa));
-    }
-
-    #[test]
-    fn stack_arguments_live_below_the_baseline_sp() {
-        for (ptr, shadow) in [(8u64, 0u64), (8, 32), (4, 0)] {
-            for stack_args in [0u64, 1, 2, 5, 9] {
-                let sp = 0x7fff_ffff_e000u64;
-                let new_sp = call_frame_sp(sp, ptr, shadow, stack_args);
-                for n in 0..stack_args {
-                    let slot = arg_slot(new_sp, ptr, shadow, n);
-                    assert!(
-                        slot + ptr <= sp,
-                        "ptr {ptr} shadow {shadow}: argument {n} of {stack_args} at {slot:#x} reaches the baseline sp {sp:#x}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_entry_stack_pointer_keeps_its_abi_alignment() {
-        // At function entry (return address just pushed) `sp + ptr` is 16-byte
-        // aligned on SysV and Win64, whatever the number of stack arguments.
-        for (ptr, shadow) in [(8u64, 0u64), (8, 32)] {
-            for stack_args in 0..12u64 {
-                let new_sp = call_frame_sp(0x7fff_ffff_e000, ptr, shadow, stack_args);
-                assert_eq!(
-                    (new_sp + ptr) % 16,
-                    0,
-                    "ptr {ptr} shadow {shadow} stack_args {stack_args}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_call_without_stack_arguments_is_unchanged() {
-        assert_eq!(call_frame_sp(0x1000, 8, 0, 0), 0x1000 - 8);
-        assert_eq!(call_frame_sp(0x1000, 8, 32, 0), 0x1000 - 8 - 32);
-    }
-
-    #[test]
-    fn link_register_stack_args_reserve_aligned_frame_below_baseline_sp() {
-        let sp = 0x7fff_ffff_e000u64;
-        for (ptr, base) in [(8u64, 0u64), (4, 0), (4, 0x10), (4, 0x08)] {
-            for stack_args in 1..=6u64 {
-                let new_sp = link_reg_call_frame_sp(sp, ptr, base, stack_args);
-                assert_eq!(new_sp % 16, 0);
-                for n in 0..stack_args {
-                    let slot = new_sp + base + n * ptr;
-                    assert!(
-                        slot + ptr <= sp,
-                        "ptr={ptr} base={base:#x} arg {n}: {slot:#x} reaches {sp:#x}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn encode_word_respects_endianness_and_pointer_width() {
-        assert_eq!(
-            encode_word(0x1234_5678, 4, Endianness::Little),
-            vec![0x78, 0x56, 0x34, 0x12]
-        );
-        assert_eq!(
-            encode_word(0x1234_5678, 4, Endianness::Big),
-            vec![0x12, 0x34, 0x56, 0x78]
-        );
-        assert_eq!(
-            encode_word(0x0102_0304_0506_0708, 8, Endianness::Big),
-            vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
-        );
-    }
-
-    /// The time-stamp counter is the emulator's own state, not the machine
-    /// state's: `rdtsc` reads `instructions * 4 + reads so far`. Each call
-    /// starts from the baseline, so two calls of `rdtsc; ret` return the
-    /// same count; a read count kept from the first call made the second
-    /// one return one more.
-    #[test]
-    fn a_call_does_not_see_the_time_stamp_reads_of_the_call_before() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/ground_truth_fixture.elf"
-        );
-        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(1000))
-            .expect("build harness from fixture");
-        // sum_bytes, rewritten in the baseline as `rdtsc; ret` (its page
-        // made writable for the patch, then read/execute again).
-        use fission_emulator::pcode::page_map::prot;
-        let function = 0x201470;
-        let page = function & !0xfff;
-        let map = &mut harness.baseline_state.page_map;
-        map.mprotect(page, 0x1000, prot::READ | prot::WRITE | prot::EXEC);
-        harness
-            .write_baseline(function, &[0x0f, 0x31, 0xc3])
-            .expect("patch the baseline");
-        let map = &mut harness.baseline_state.page_map;
-        map.mprotect(page, 0x1000, prot::READ | prot::EXEC);
-        let first = harness.call(function, &[]).expect("first call");
-        let second = harness.call(function, &[]).expect("second call");
-        let (CallOutcome::Returned(first), CallOutcome::Returned(second)) = (&first, &second)
-        else {
-            panic!("both calls return: {first:?}, {second:?}");
-        };
-        assert_eq!(first, second);
-    }
-
-    #[test]
-    fn install_scratch_expands_or_rewrites_when_buffer_grows() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../fission-emulator/testdata/win_x64_write.exe"
-        );
-        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(1000))
-            .expect("build harness from fixture");
-        let small = vec![0xAAu8; 128];
-        let addr_small = harness.install_scratch(&small).expect("install 128B");
-        assert_eq!(harness.baseline_byte(addr_small + 127), Some(0xAA));
-
-        let large = vec![0x55u8; 512];
-        let addr_large = harness.install_scratch(&large).expect("install 512B");
-        assert_eq!(harness.baseline_byte(addr_large + 511), Some(0x55));
-    }
-
-    #[test]
-    fn frame_exclusion_spec_respects_abi_boundaries_and_aliases() {
-        let entry_sp = 0x7fff_0000_u64;
-        // SysV64: 8B return address at [entry_sp..entry_sp+8), 0 shadow space,
-        // arg6 at [entry_sp+8..entry_sp+16).
-        let sysv = FrameExclusionSpec::from_abi(entry_sp, 8, false, 8, 6, &[1, 2, 3, 4, 5, 6, 7]);
-        assert!(sysv.is_excluded(entry_sp - 4));
-        assert!(!sysv.is_excluded(entry_sp));
-        assert!(!sysv.is_excluded(entry_sp + 4));
-        assert!(!sysv.is_excluded(entry_sp + 8));
-        assert!(!sysv.is_excluded(entry_sp + 16));
-        assert!(sysv.is_caller_stack(entry_sp + 16));
-        assert!(sysv.is_caller_stack(entry_sp));
-
-        // Win64: 8B return address at [entry_sp..entry_sp+8), 32B shadow space at
-        // [entry_sp+8..entry_sp+0x28), stack arg at [entry_sp+0x28..entry_sp+0x30).
-        let win64 = FrameExclusionSpec::from_abi(entry_sp, 8, false, 0x28, 4, &[1, 2, 3, 4, 5]);
-        assert!(win64.is_excluded(entry_sp - 16));
-        assert!(!win64.is_excluded(entry_sp));
-        assert!(win64.is_excluded(entry_sp + 8));
-        assert!(win64.is_excluded(entry_sp + 0x20));
-        assert!(!win64.is_excluded(entry_sp + 0x28));
-        assert!(!win64.is_caller_stack(entry_sp + 8));
-        assert!(win64.is_caller_stack(entry_sp + 0x28));
-
-        // An input pointer into the private frame is recorded, not given a
-        // guessed observable window: the ground-truth check bounds it by a
-        // known object or reports it unbounded.
-        let alias_ptr = entry_sp - 0x200;
-        let aliased = FrameExclusionSpec::from_abi(entry_sp, 8, false, 8, 6, &[7, alias_ptr]);
-        assert!(aliased.in_private_frame(alias_ptr));
-        assert_eq!(aliased.aliased_inputs, vec![(1, alias_ptr)]);
-        assert!(aliased.is_excluded(alias_ptr + 0x100));
-        assert!(aliased.is_excluded(entry_sp - 4));
-    }
-
-    fn sysv_spec() -> FrameExclusionSpec {
-        FrameExclusionSpec::from_abi(0x7fff_0000, 8, false, 8, 6, &[])
-    }
-
-    #[test]
-    fn escape_collection_is_not_truncated_by_the_audit_sample_cap() {
-        let spec = sysv_spec();
-        let frame_ptr = spec.entry_sp - 0x80;
-        let calls: Vec<ObservedCall> = (0..(MAX_AUDIT_SAMPLES as u64 + 4))
-            .map(|n| ObservedCall {
-                site: 0x1000 + n,
-                args: vec![frame_ptr],
-            })
-            .collect();
-        let global = 0x60_0000_u64;
-        let writes: BTreeMap<u64, u8> = frame_ptr
-            .to_le_bytes()
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (global + i as u64, *b))
-            .collect();
-        let escaped =
-            collect_escaped_frame_pointers(None, &calls, &writes, &spec, 8, Endianness::Little);
-        assert_eq!(
-            escaped
-                .iter()
-                .filter(|e| matches!(e, EscapedFramePointer::PassedToCall { .. }))
-                .count(),
-            calls.len()
-        );
-        assert!(escaped.contains(&EscapedFramePointer::StoredExternally {
-            at: global,
-            target: frame_ptr
-        }));
-        assert!(matches!(
-            justify_frame_exclusion(&escaped, Some(0), &[]),
-            FrameExclusionJustification::Unjustified { .. }
-        ));
-    }
-
-    #[test]
-    fn callee_and_input_escapes_require_object_bounds() {
-        let spec = FrameExclusionSpec::from_abi(0x7fff_0000, 8, false, 8, 6, &[0x7fff_0000 - 0x40]);
-        let calls = vec![ObservedCall {
-            site: 0x1000,
-            args: vec![0x7fff_0000 - 0x80],
-        }];
-        let escaped = collect_escaped_frame_pointers(
-            Some(1),
-            &calls,
-            &BTreeMap::new(),
-            &spec,
-            8,
-            Endianness::Little,
-        );
-        assert_eq!(escaped.len(), 2);
-        assert_eq!(
-            justify_frame_exclusion(&escaped, Some(0), &[]),
-            FrameExclusionJustification::RequiresObjectBounds { count: 2 }
-        );
-        assert_eq!(
-            justify_frame_exclusion(&[], Some(0), &[]),
-            FrameExclusionJustification::JustifiedPrivateFrame
-        );
-        assert!(matches!(
-            justify_frame_exclusion(&[], Some(8), &[]),
-            FrameExclusionJustification::Unjustified { .. }
-        ));
-    }
-
-    #[test]
-    fn read_pointer_needs_every_byte_and_respects_width() {
-        let bytes: BTreeMap<u64, u8> = (0..8u64).map(|i| (0x100 + i, i as u8 + 1)).collect();
-        assert_eq!(
-            read_pointer(&bytes, 0x100, 8, Endianness::Little),
-            Some(0x0807_0605_0403_0201)
-        );
-        assert_eq!(
-            read_pointer(&bytes, 0x100, 4, Endianness::Big),
-            Some(0x0102_0304)
-        );
-        assert_eq!(read_pointer(&bytes, 0x101, 8, Endianness::Little), None);
-        assert_eq!(read_pointer(&bytes, 0x100, 2, Endianness::Little), None);
-    }
-
-    #[test]
-    fn repeated_call_stubbed_reuses_hot_block_cache() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../fission-emulator/testdata/win_x64_write.exe"
-        );
-        let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
-            .expect("load win_x64_write");
-        let entry = binary.entry_point;
-        let flow = crate::call_sites(&binary, entry).expect("decode entry call_sites");
-        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(20_000))
-            .expect("build harness");
-
-        let _ = harness
-            .call_stubbed(entry, &[], &flow, &|_| 0)
-            .expect("first call_stubbed");
-        let hits_before = harness.emu.metrics.tbs_cache_hits;
-
-        let _ = harness
-            .call_stubbed(entry, &[], &flow, &|_| 0)
-            .expect("second call_stubbed");
-        assert!(
-            harness.emu.metrics.tbs_cache_hits > hits_before,
-            "expected block cache hits to increase across unchanged-flow calls (before={hits_before}, after={})",
-            harness.emu.metrics.tbs_cache_hits
-        );
-    }
-
-    #[test]
-    fn nonreturning_exit_in_musl_fixture_halts_before_stray_runaway() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../fission-causal/testdata/x64_xor_gate_o2.elf"
-        );
-        let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
-            .expect("load x64_xor_gate_o2");
-        let exit_addr = binary
-            .functions
-            .iter()
-            .find(|f| f.name == "exit")
-            .expect("exit function in fixture")
-            .address;
-        let flow = crate::call_sites(&binary, exit_addr).expect("decode exit call_sites");
-        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(200_000))
-            .expect("build harness");
-        let state = crate::initial_state::InitialState::new(crate::initial_state::DEFAULT_SEED, 1);
-        harness
-            .begin_run(exit_addr, &[0], &state)
-            .expect("begin_run on exit");
-
-        let run = harness
-            .run_prepared(&flow, &super::CallStub::returning(&|_| 0))
-            .expect("run_prepared on exit");
-        assert!(
-            matches!(
-                run.end,
-                super::StubbedEnd::LeftDecodedCode(_) | super::StubbedEnd::NoReturnCall(_)
-            ),
-            "expected exit to halt on no-return or leaving decoded code, got {:?}",
-            run.end
-        );
-        assert!(
-            harness.emu.inst_count < 1000,
-            "expected exit to stop immediately without stray execution, executed {} instructions",
-            harness.emu.inst_count
-        );
-    }
-}
+mod tests;

@@ -10,7 +10,7 @@ Baseline workspace scan recorded 237 `unsafe` blocks/items across non-test sourc
 | Tier | Primary Modules | Reachability | Ownership & Invariants |
 |---|---|---|---|
 | **Tier 1 (Untrusted Guest Bytes)** | `crates/fission-emulator` | Lifting and interpreting arbitrary analyzed binaries | **No `unsafe`.** The crate is `#![cfg_attr(not(test), forbid(unsafe_code))]`. Guest bytes are decoded by SLEIGH and executed by the p-code interpreter over `MachineState`; there is no compiled code, executable memory, or raw-pointer callback. |
-| **Tier 2 (Live Process / Plugin FFI)** | `crates/fission-dynamic/src/debug/platform/{macos/mach.rs, windows/**, linux/debugger.rs}`, `crates/fission-plugin/src/plugin/manager/` | Active debugging sessions and explicitly loaded plugins | Native OS debugging APIs (`mach`, Win32 debug/memory APIs, `ptrace`), dynamic plugin symbol resolution and C ABI adapters |
+| **Tier 2 (Live Process)** | `crates/fission-dynamic/src/debug/platform/{macos/mach.rs, windows/**, linux/debugger.rs}` | Active debugging sessions | Native OS debugging APIs (`mach`, Win32 debug/memory APIs, `ptrace`) |
 | **Tier 3 (Host CLI / Internal Helpers)** | `crates/fission-cli/src/cli/output.rs`, `crates/fission-signatures/`, `crates/fission-pcode/`, `crates/fission-midend-*/` | Local terminal queries, process identity, internal fast paths | Console/ioctl/Win32 queries, aligned buffer conversions, internal slice/pointer optimizations |
 
 Hardening in #1171 made the JIT's callbacks sound (raw-pointer self-borrows,
@@ -21,6 +21,13 @@ JIT on 2026-12-02, together with the `cranelift-*` 0.133.1 dependency; see
 survives is the first one: guest addresses in p-code `LOAD`/`STORE` never
 become host pointers; every guest access goes through `MachineState` and the
 guest page map.
+
+The in-tree `fission-plugin` crate (dylib loading, C ABI adapters and the
+external worker; 59 `unsafe` lines in `src/`) was removed on 2026-12-08, after
+`v1.0.0`. No code path loaded a plugin. Plugins now run out of process through
+[fission-plugin-api](https://github.com/fission-systems/fission-plugin-api),
+which talks to Fission only through the CLI JSON contract, so Fission holds no
+plugin FFI. The 237 baseline above predates both removals.
 
 ## 2. Verification Tooling Scope
 

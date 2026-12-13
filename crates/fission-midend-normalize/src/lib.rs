@@ -3,6 +3,7 @@
 //! HIR normalization passes: arith, idioms, memory, global opts, recovery, typing.
 //! Shared substrate comes from [`fission_midend_core`].
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
 #![allow(clippy::all)]
 #![allow(dead_code)]
 #![allow(unused_imports)]
@@ -64,7 +65,7 @@ pub mod recovery;
 mod rule_normalizer;
 mod subvar_flow;
 mod types;
-pub use types::set_operand_metatype_names;
+pub use types::{set_operand_metatype_names, snapshot_operand_metatype_names};
 
 pub use rule_normalizer::apply_rule_normalization;
 

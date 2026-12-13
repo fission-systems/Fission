@@ -12,7 +12,7 @@ use super::ResourceLimits;
 use std::cell::Cell;
 
 /// The highest value a counter reached, and how often it crossed its limit.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct PeakMeter {
     peak: Cell<u64>,
     trips: Cell<usize>,
@@ -70,7 +70,7 @@ impl PeakMeter {
 }
 
 /// One [`PeakMeter`] per limit in [`ResourceLimits`].
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ResourceUsage {
     pub structuring_total_work: PeakMeter,
     pub condition_recovery_subcalls: PeakMeter,

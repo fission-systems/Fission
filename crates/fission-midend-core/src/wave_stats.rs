@@ -16,6 +16,17 @@ pub fn take_normalize_wave_stats() -> NirBuildStats {
     WAVE.with(|w| std::mem::take(&mut *w.borrow_mut()))
 }
 
+/// A copy of the counters as they stand, to be put back with
+/// [`set_normalize_wave_stats`]: a lowering that is run twice and keeps one of
+/// the two must not count both.
+pub fn snapshot_normalize_wave_stats() -> NirBuildStats {
+    WAVE.with(|w| w.borrow().clone())
+}
+
+pub fn set_normalize_wave_stats(stats: NirBuildStats) {
+    WAVE.with(|w| *w.borrow_mut() = stats);
+}
+
 /// RAII guard that resets normalize wave stats on creation and ensures thread-local
 /// wave stats are never leaked across pipeline failures on drop.
 pub struct WaveStatsGuard {

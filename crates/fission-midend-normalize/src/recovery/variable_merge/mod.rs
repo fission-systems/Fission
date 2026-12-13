@@ -232,7 +232,6 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
             continue;
         }
         let b1_name = current_locals[i].name.clone();
-        let b1_ty = current_locals[i].ty.clone();
         let b1_init = current_locals[i].initializer.is_some();
         if param_names.contains(&b1_name) || b1_init {
             continue;
@@ -247,7 +246,6 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
         if !name_facts[i].eligible {
             continue;
         }
-        let span1 = get_stack_span_from_parts(current_locals[i].origin, &b1_ty);
 
         for j in (i + 1)..current_locals.len() {
             if disjoint_merged[j] {
@@ -297,6 +295,9 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
                 continue;
             }
 
+            // A preceding merge in this same outer iteration may have
+            // widened the survivor or supplied its storage origin.
+            let span1 = get_stack_span_from_parts(current_locals[i].origin, &current_locals[i].ty);
             let span2 = get_stack_span_from_parts(current_locals[j].origin, b2_ty);
             if let (Some((off1, _, _)), Some((off2, _, _))) = (span1, span2) {
                 if off1 != off2 {
@@ -329,7 +330,7 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
                 continue;
             }
 
-            if let Some(unified_ty) = unify_types_for_merge(&b1_ty, b2_ty) {
+            if let Some(unified_ty) = unify_types_for_merge(&current_locals[i].ty, b2_ty) {
                 let p1 = name_facts[i].priority;
                 let p2 = name_facts[j].priority;
 
@@ -396,13 +397,20 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
     }
 
     if !disjoint_renames.is_empty() {
-        rename_vars_in_function_refs(func, &disjoint_renames);
-        let renamed_from: crate::HashSet<String> = disjoint_renames
+        // A merge can pick a survivor that a later merge itself removes.
+        // Resolve the plan in reverse before applying the simultaneous rename.
+        let mut survivors = HashMap::<&str, &str>::default();
+        for (from, to) in disjoint_renames.iter().rev() {
+            let survivor = survivors.get(to.as_str()).copied().unwrap_or(to);
+            survivors.insert(from, survivor);
+        }
+        let resolved_renames: Vec<_> = disjoint_renames
             .iter()
-            .map(|(from, _)| from.clone())
+            .map(|(from, _)| (from.clone(), survivors[from.as_str()].to_owned()))
             .collect();
+        rename_vars_in_function_refs(func, &resolved_renames);
         func.locals
-            .retain(|local| !renamed_from.contains(&local.name));
+            .retain(|local| !survivors.contains_key(local.name.as_str()));
         for local in &mut func.locals {
             if let Some(updated) = current_locals.iter().find(|l| l.name == local.name) {
                 local.ty = updated.ty.clone();

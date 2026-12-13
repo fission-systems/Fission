@@ -77,7 +77,130 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
-        self.register_param_for_write(output)
+        // No earlier write in this block is not enough: the value the guarded
+        // write replaces is whatever reaches the block's entry. At a loop
+        // header or any other join that value is the merge's carrier, not the
+        // formal parameter; naming the guarded write after the parameter gives
+        // its two paths two variables, and a read after the skip sees the
+        // wrong one on the path that skipped the write. The guarded write
+        // instead takes the name of the value it replaces.
+        let reaching = self.register_value_reaching_block_entry(block_idx, output)?;
+        // Only a register that can carry a formal parameter was ever handed
+        // one here. Any other register keeps the later naming steps, such as
+        // the primary-return surface, exactly as before.
+        if !matches!(reaching, ReachingRegisterCarrier::Entry)
+            && !self
+                .register_namer()
+                .register_name_with_param_owned(output.offset, output.size)
+                .is_some_and(|(_, index)| index.is_some())
+        {
+            return None;
+        }
+        match reaching {
+            ReachingRegisterCarrier::Entry => self.register_param_for_write(output),
+            ReachingRegisterCarrier::Merge(merge_block) => self
+                .explicit_merge_bindings
+                .get(&(merge_block, VarnodeKey::from(output)))
+                .cloned()
+                .or_else(|| self.dominating_register_write_name(block_idx, op_idx, output)),
+            ReachingRegisterCarrier::DominatingWrite => {
+                self.dominating_register_write_name(block_idx, op_idx, output)
+            }
+        }
+    }
+
+    /// The materialized name of the nearest write of `output` that dominates
+    /// the op at `block_idx`/`op_idx`.
+    ///
+    /// A read is named after that write: every write reaching a merge is
+    /// emitted under one name, so whichever dominates the site carries it.
+    /// `None` until that write has been materialized, or when the nearest
+    /// write is of a different piece of the register.
+    fn dominating_register_write_name(
+        &mut self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<String> {
+        let saved_site = self
+            .current_lowering_site
+            .replace(LoweringSite { block_idx, op_idx });
+        let dominating = self.lookup_dominating_def_site(output);
+        self.current_lowering_site = saved_site;
+        let (_, def_op) = dominating?;
+        let def_output = def_op.output.as_ref()?;
+        if VarnodeKey::from(def_output) != VarnodeKey::from(output) {
+            return None;
+        }
+        self.materialized_vns
+            .get(&MaterializedVarnodeKey::new(def_output, def_op))
+            .cloned()
+    }
+
+    /// Where the value of `output`'s register that reaches the entry of
+    /// `block_idx` comes from, or `None` when a partial or wider merge leaves
+    /// it unknown.
+    ///
+    /// Scalar SSA places a phi wherever writes of a storage merge, and its phi
+    /// placement is not pruned by liveness. So walking the dominator chain
+    /// from the block upward, the first block that merges the register or
+    /// the first strict dominator that writes it owns the reaching value;
+    /// with neither, the function's entry value reaches the block.
+    fn register_value_reaching_block_entry(
+        &self,
+        block_idx: usize,
+        output: &Varnode,
+    ) -> Option<ReachingRegisterCarrier> {
+        let output_end = output.offset.saturating_add(u64::from(output.size));
+        // `Some(true)`: a phi for exactly this storage; `Some(false)`: a phi
+        // that only overlaps it.
+        let merge_here = |block: usize| {
+            let phis = u32::try_from(block)
+                .ok()
+                .and_then(|block| self.scalar_ssa.phis.get(&block))?;
+            phis.iter()
+                .filter(|phi| {
+                    phi.storage.space_id == output.space_id
+                        && phi.storage.offset < output_end
+                        && output.offset
+                            < phi
+                                .storage
+                                .offset
+                                .saturating_add(u64::from(phi.storage.size))
+                })
+                .map(|phi| phi.storage.offset == output.offset && phi.storage.size == output.size)
+                .reduce(|exact, other| exact && other)
+        };
+        let mut block = block_idx;
+        loop {
+            match merge_here(block) {
+                Some(true) => return Some(ReachingRegisterCarrier::Merge(block)),
+                Some(false) => return None,
+                None => {}
+            }
+            match self.heritage_idom.get(block).copied().flatten() {
+                Some(parent) => {
+                    let writes_register = self.pcode.blocks.get(parent).is_some_and(|parent| {
+                        parent.ops.iter().any(|op| {
+                            op.output.as_ref().is_some_and(|written| {
+                                self.varnode_aliases_value(written, output)
+                                    || (written.space_id == output.space_id
+                                        && written.offset < output_end
+                                        && output.offset
+                                            < written
+                                                .offset
+                                                .saturating_add(u64::from(written.size)))
+                            })
+                        })
+                    });
+                    if writes_register {
+                        return Some(ReachingRegisterCarrier::DominatingWrite);
+                    }
+                    block = parent;
+                }
+                None => return (block == 0).then_some(ReachingRegisterCarrier::Entry),
+            }
+        }
     }
 
     /// The name of a call result that reaches a merge together with this
@@ -313,6 +436,70 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
+    /// True when the definition at `op_idx` is a bit-field insert into the
+    /// previous value of `output`'s own storage: the new value contains
+    /// old-value bits that this write did not overwrite.
+    ///
+    /// The shape recognised is exactly the one ARM `movt` lifts to
+    /// (`movt rd, #imm` keeps the low half of `rd`):
+    /// `t = reg & <non-zero constant mask>; ...; reg = u | t`. The final op
+    /// names no register input, yet the old bits survive in it. It is checked
+    /// at full register width: the final op is an `IntOr` combining a unique
+    /// temp of the register's size that is `old & mask`, `old` being the
+    /// register itself at the same size, with no narrowing between the old
+    /// value and the result.
+    ///
+    /// Deliberately narrower than "keeps old bits": a write whose result is
+    /// `zext(subpiece(old) & m)` (an AArch64 `w` write) replaces the whole
+    /// register, so it is excluded. Real inserts whose lift differs are not
+    /// recognised either, and keep their own names: ARM/Thumb `bfi` with a
+    /// mask computed in uniques (`IntNegate`), and AArch64 64-bit `bfm`/`bfxil`
+    /// where the destination is first copied to a unique. Those are not
+    /// regressions; they were never shared. x86 sub-register writes (`mov ah,..`)
+    /// are direct writes of a narrower register, not this shape.
+    fn definition_keeps_unwritten_bits_of_prior_value(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> bool {
+        let op = &block.ops[op_idx];
+        if op.opcode != PcodeOpcode::IntOr {
+            return false;
+        }
+        for input in &op.inputs {
+            if input.is_constant || !is_unique_space_id(input.space_id) || input.size != output.size
+            {
+                continue;
+            }
+            let key = VarnodeKey::from(input);
+            let Some(def_idx) = block.ops[..op_idx].iter().rposition(|candidate| {
+                candidate
+                    .output
+                    .as_ref()
+                    .is_some_and(|out| VarnodeKey::from(out) == key)
+            }) else {
+                continue;
+            };
+            let def = &block.ops[def_idx];
+            if def.opcode != PcodeOpcode::IntAnd || def.inputs.len() != 2 {
+                continue;
+            }
+            let keeps_old = def.inputs.iter().enumerate().any(|(i, old)| {
+                let mask = &def.inputs[1 - i];
+                !old.is_constant
+                    && old.size == output.size
+                    && self.varnode_aliases_value(old, output)
+                    && mask.is_constant
+                    && mask.offset != 0
+            });
+            if keeps_old {
+                return true;
+            }
+        }
+        false
+    }
+
     fn prove_same_block_register_join(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -322,10 +509,33 @@ impl<'a> PreviewBuilder<'a> {
         if output.is_constant || !is_register_space_id(output.space_id) {
             return None;
         }
+        // A bit-field update through temps shares the register's name only
+        // when another block reads the result by that name: such a reader
+        // cannot see this block's temporaries. A value consumed only inside
+        // the block keeps its own name, so constant folding still composes
+        // the two halves (`return 0x64104`, not `0x4104`-then-merge).
         let current_definition_reads_prior_value = block.ops[op_idx]
             .inputs
             .iter()
-            .any(|input| self.varnode_aliases_value(input, output));
+            .any(|input| self.varnode_aliases_value(input, output))
+            || (self
+                .first_output_use_site_outside_block_by_index(
+                    self.lowering_block_index(block),
+                    op_idx,
+                    output,
+                )
+                .is_some()
+                // Cross-block lowering can materialize this definition before
+                // its own block is lowered, when the reader in the other
+                // block asks for it. That reader has then already been given
+                // this definition's name; renaming it to the prior
+                // definition's name now would leave the reader naming a
+                // variable nothing assigns. A definition that already carries
+                // a name keeps it.
+                && !self
+                    .materialized_vns
+                    .contains_key(&MaterializedVarnodeKey::new(output, &block.ops[op_idx]))
+                && self.definition_keeps_unwritten_bits_of_prior_value(block, op_idx, output));
         // A plain same-block register rewrite is not a value join. In
         // particular, call argument registers are consumed by the ABI even
         // though the P-code CALL itself does not list those registers as
@@ -616,4 +826,14 @@ impl<'a> PreviewBuilder<'a> {
     fn type_is_scalar_live_register_merge(ty: &NirType) -> bool {
         matches!(ty, NirType::Bool | NirType::Int { .. })
     }
+}
+
+/// Where the value of a register that reaches a block's entry lives.
+enum ReachingRegisterCarrier {
+    /// The function's entry value, carried by the ABI parameter.
+    Entry,
+    /// The phi of the register at this block, carried by its merge binding.
+    Merge(usize),
+    /// A write in a strict dominator, with no merge in between.
+    DominatingWrite,
 }

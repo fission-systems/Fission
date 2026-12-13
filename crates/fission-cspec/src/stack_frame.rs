@@ -599,7 +599,7 @@ pub fn call_stack_alignment(convention: CallingConvention) -> Option<u64> {
 /// Inner callees are assumed to touch only stack below this body's own entry
 /// stack pointer (what this body allocated for them) and to keep the
 /// registers the convention preserves. The return-address check in
-/// [`Walk::record_return`] catches an inner call that moves the stack pointer
+/// `Walk::record_return` catches an inner call that moves the stack pointer
 /// by other than its prototype says, on every path to a return.
 pub fn summarize_callee_stack_frame(
     pcode: &PcodeFunction,

@@ -2,7 +2,7 @@ use super::super::utils::{
     expr_has_side_effects, is_dead_local_clobber_name, is_trivial_temp_name,
 };
 use crate::HashSet;
-use crate::analysis::defuse::DefUseMap;
+use crate::analysis::defuse::{DefUseMap, names_read_by_initializers};
 use crate::analysis::preservation::should_keep_unused_temp_binding;
 use crate::prelude::*;
 
@@ -18,13 +18,39 @@ pub fn prune_unused_temp_bindings(func: &mut PreHirFunction) -> bool {
     let mut side_effect_assigned = std::collections::HashSet::new();
     collect_names_assigned_from_side_effecting_exprs(&func.body, &mut side_effect_assigned);
     let mut changed = false;
-    func.locals.retain(|binding| {
+    // A name read only by another binding's initializer is live, but only while
+    // that binding stays: pruning it can free the names it read, so iterate to
+    // a fixpoint (each round removes at least one local, so this terminates).
+    loop {
+        let read_by_initializers = names_read_by_initializers(func);
+        if !prune_unused_temp_bindings_round(
+            &mut func.locals,
+            &use_map,
+            &side_effect_assigned,
+            &read_by_initializers,
+        ) {
+            break;
+        }
+        changed = true;
+    }
+    changed
+}
+
+fn prune_unused_temp_bindings_round(
+    locals: &mut Vec<PreHirBinding>,
+    use_map: &DefUseMap,
+    side_effect_assigned: &std::collections::HashSet<&str>,
+    read_by_initializers: &HashSet<String>,
+) -> bool {
+    let mut changed = false;
+    locals.retain(|binding| {
         let used = use_map
             .use_count
             .get(binding.name.as_str())
             .copied()
             .unwrap_or(0)
-            > 0;
+            > 0
+            || read_by_initializers.contains(binding.name.as_str());
         let written = use_map
             .def_count
             .get(binding.name.as_str())
@@ -218,6 +244,7 @@ pub fn prune_unused_dead_local_bindings(func: &mut PreHirFunction) -> bool {
     // Built once for the whole function rather than per-binding: same
     // rationale as `prune_unused_temp_bindings` above.
     let use_map = DefUseMap::build(&func.body);
+    let read_by_initializers = names_read_by_initializers(func);
     let mut changed = false;
     func.locals.retain(|binding| {
         // LHS assigns do not count as "uses" in `use_map`, so a
@@ -235,6 +262,7 @@ pub fn prune_unused_dead_local_bindings(func: &mut PreHirFunction) -> bool {
                 .copied()
                 .unwrap_or(0)
                 > 0
+            || read_by_initializers.contains(binding.name.as_str())
             || binding
                 .initializer
                 .as_ref()

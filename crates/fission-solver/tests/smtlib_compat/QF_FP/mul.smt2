@@ -1,0 +1,5 @@
+(set-logic QF_FP)
+(set-info :status unsat)
+(set-info :source "Fission synthetic compatibility regression")
+(assert (not (fp.isNaN (fp.mul RNE (_ +zero 5 11) (_ +oo 5 11)))))
+(check-sat)

@@ -81,7 +81,7 @@ mod self_replacing_os {
 
 /// The x86-64 fixture's register and stack spaces, with `code` placed on a
 /// page of its own and the PC pointing at it.
-fn x64_machine(code: &[u8], count: u64) -> Emulator {
+pub(crate) fn x64_machine(code: &[u8], count: u64) -> Emulator {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");

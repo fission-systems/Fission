@@ -2,7 +2,7 @@ use crate::cli::args::parse_hex_address;
 use fission_loader::loader::function_view::{
     canonical_functions_sorted, is_runtime_wrapper_zero_size, prefer_function_name,
 };
-use fission_loader::loader::{FunctionInfo, LoadedBinary};
+use fission_loader::loader::{FunctionInfo, LoadedBinary, SectionInfo};
 use fission_static::analysis::{build_external_symbol_index, build_function_provenance_index};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -36,6 +36,117 @@ impl BatchSelectionAccounting {
 pub(crate) struct BatchFunctionSelection {
     pub(crate) functions: Vec<FunctionInfo>,
     pub(crate) accounting: BatchSelectionAccounting,
+    /// Addresses the caller named (`--addr`, `--addresses-file`) that lie
+    /// outside every executable section, in request order. They are still
+    /// decompiled; the caller reports each one as a warning.
+    pub(crate) non_executable: Vec<NonExecutableAddress>,
+}
+
+/// A requested address that lies in a mapped section but in no executable
+/// one: `.interp`, `.rodata`, `.init_array`, `.data`.
+///
+/// Decompiling it is not refused -- code in a writable section (unpacked or
+/// self-modifying) is real code -- but the bytes are not known to be code,
+/// and a result that says nothing about it reads as a function that exists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NonExecutableAddress {
+    pub(crate) address: u64,
+    /// The section the bytes are read from (`""` when it has no name).
+    pub(crate) section: String,
+    pub(crate) readable: bool,
+    pub(crate) writable: bool,
+}
+
+/// The longest section name a warning prints, in characters after escaping.
+/// A section name is whatever bytes the binary put in its string table.
+const MAX_SECTION_NAME_CHARS: usize = 64;
+
+impl NonExecutableAddress {
+    /// The `code` of the warning, in the contract envelope's `warnings`.
+    pub(crate) const CODE: &'static str = "address_not_executable";
+
+    /// One line of text. The section name comes from the binary, so it is
+    /// escaped (`escape_debug`: no newline, escape or other control
+    /// character survives) and cut to [`MAX_SECTION_NAME_CHARS`]. A raw name
+    /// could otherwise end the `warning:` line and start one of the contract
+    /// supervisor's record lines (`@fission-error ...`) on stderr.
+    pub(crate) fn message(&self) -> String {
+        let section = if self.section.is_empty() {
+            "an unnamed section".to_string()
+        } else {
+            let escaped: String = self.section.escape_debug().collect();
+            if escaped.chars().count() > MAX_SECTION_NAME_CHARS {
+                let cut: String = escaped.chars().take(MAX_SECTION_NAME_CHARS).collect();
+                format!("{cut}...")
+            } else {
+                escaped
+            }
+        };
+        let permissions = match (self.readable, self.writable) {
+            (true, true) => "readable, writable, not executable",
+            (true, false) => "readable, not executable",
+            (false, true) => "writable, not executable",
+            (false, false) => "no permissions",
+        };
+        format!(
+            "0x{:x} is in {section} ({permissions}), outside every executable section; \
+             the bytes there may be data, not code",
+            self.address
+        )
+    }
+}
+
+/// Whether `address` lies outside every executable section of `binary`.
+///
+/// `None` when the address is in an executable section, when it is in no
+/// section at all (unmapped: decompiling it fails on its own), and when the
+/// binary marks no section executable. A format or raw blob whose sections
+/// carry no permissions says nothing about where code is, so the absence of
+/// the flag is not evidence there.
+///
+/// The section named is an allocated one (readable or writable) when one
+/// contains the address. The ELF loader maps non-allocated sections
+/// (`.debug_info`, `.symtab`) at 0 with their whole size, so on a PIE or a
+/// shared object they overlap `.interp` and the rest of the first pages;
+/// they come first in the section list, but the image's bytes are not there.
+pub(crate) fn non_executable_address(
+    binary: &LoadedBinary,
+    address: u64,
+) -> Option<NonExecutableAddress> {
+    if !binary.sections.iter().any(|section| section.is_executable) {
+        return None;
+    }
+    let containing: Vec<&SectionInfo> = binary
+        .sections
+        .iter()
+        .filter(|section| section_contains(section, address))
+        .collect();
+    if containing.iter().any(|section| section.is_executable) {
+        return None;
+    }
+    let section = containing
+        .iter()
+        .find(|section| section.is_readable || section.is_writable)
+        .or_else(|| containing.first())?;
+    Some(NonExecutableAddress {
+        address,
+        section: section.name.clone(),
+        readable: section.is_readable,
+        writable: section.is_writable,
+    })
+}
+
+/// Whether `section` covers `address`, by the loader's own rule
+/// (`LoadedBinary::section_containing_for_execution`): the memory size, or
+/// the file size when the memory size is zero; an empty section covers
+/// nothing.
+fn section_contains(section: &SectionInfo, address: u64) -> bool {
+    let size = if section.virtual_size > 0 {
+        section.virtual_size
+    } else {
+        section.file_size
+    };
+    size > 0 && address >= section.virtual_address && address - section.virtual_address < size
 }
 
 pub(crate) fn select_batch_functions(
@@ -81,6 +192,7 @@ pub(crate) fn select_batch_functions(
     BatchFunctionSelection {
         functions: selected,
         accounting,
+        non_executable: Vec::new(),
     }
 }
 
@@ -170,6 +282,24 @@ pub(crate) fn select_functions_from_addresses_file(
     binary: &LoadedBinary,
     address_file: &Path,
 ) -> io::Result<Vec<FunctionInfo>> {
+    Ok(
+        select_requested_functions_from_addresses_file(binary, address_file)?
+            .into_iter()
+            .map(|(_, func)| func)
+            .collect(),
+    )
+}
+
+/// [`select_functions_from_addresses_file`], each function paired with the
+/// address its line asked for. They differ when the address is inside a
+/// function rather than at its entry (`LoadedBinary::function_at` matches a
+/// range); what is reported about an address -- that it is outside every
+/// executable section, say -- is about the one the caller wrote, as `--addr`
+/// reports it.
+pub(crate) fn select_requested_functions_from_addresses_file(
+    binary: &LoadedBinary,
+    address_file: &Path,
+) -> io::Result<Vec<(u64, FunctionInfo)>> {
     let contents = fs::read_to_string(address_file)?;
     let canonical = canonical_functions_sorted(binary);
     let mut selected = Vec::new();
@@ -196,15 +326,18 @@ pub(crate) fn select_functions_from_addresses_file(
             .find(|func| func.address == address)
             .or_else(|| binary.function_at(address))
         {
-            Some(func) => selected.push(func.clone()),
-            None => selected.push(FunctionInfo {
-                name: FunctionInfo::generic_name(address),
+            Some(func) => selected.push((address, func.clone())),
+            None => selected.push((
                 address,
-                size: 0,
-                is_export: false,
-                is_import: false,
-                ..Default::default()
-            }),
+                FunctionInfo {
+                    name: FunctionInfo::generic_name(address),
+                    address,
+                    size: 0,
+                    is_export: false,
+                    is_import: false,
+                    ..Default::default()
+                },
+            )),
         }
     }
     Ok(selected)
@@ -218,6 +351,7 @@ pub(crate) fn select_explicit_functions(
     BatchFunctionSelection {
         functions,
         accounting,
+        non_executable: Vec::new(),
     }
 }
 
@@ -428,6 +562,121 @@ mod tests {
         );
         assert_eq!(selected.accounting.functions_excluded_provenance_count, 0);
         assert!(selected.accounting.include_nonuser_functions);
+    }
+
+    fn section(name: &str, va: u64, executable: bool, writable: bool) -> SectionInfo {
+        SectionInfo {
+            name: name.to_string(),
+            virtual_address: va,
+            virtual_size: 0x100,
+            file_offset: 0,
+            file_size: 0x100,
+            is_executable: executable,
+            is_writable: writable,
+            is_readable: true,
+        }
+    }
+
+    fn binary_with(sections: Vec<SectionInfo>) -> LoadedBinary {
+        let mut builder = LoadedBinaryBuilder::new(
+            "sections.bin".to_string(),
+            fission_loader::loader::DataBuffer::Heap(vec![0; 0x100]),
+        )
+        .format("ELF")
+        .is_64bit(true);
+        for section in sections {
+            builder = builder.add_section(section);
+        }
+        builder.build().expect("build binary")
+    }
+
+    #[test]
+    fn an_address_outside_every_executable_section_is_named_with_its_section() {
+        let binary = binary_with(vec![
+            section(".text", 0x1000, true, false),
+            section(".rodata", 0x2000, false, false),
+            section(".init_array", 0x3000, false, true),
+        ]);
+        let rodata = non_executable_address(&binary, 0x2010).expect(".rodata is not code");
+        assert_eq!(rodata.section, ".rodata");
+        assert!(rodata.readable && !rodata.writable);
+        assert!(
+            rodata
+                .message()
+                .starts_with("0x2010 is in .rodata (readable, not executable)"),
+            "{}",
+            rodata.message()
+        );
+        let init_array = non_executable_address(&binary, 0x3000).expect("RW data is not code");
+        assert_eq!(init_array.section, ".init_array");
+        assert!(init_array.writable);
+    }
+
+    #[test]
+    fn an_executable_or_unmapped_address_is_not_flagged() {
+        let binary = binary_with(vec![
+            section(".text", 0x1000, true, false),
+            section(".rodata", 0x2000, false, false),
+        ]);
+        assert_eq!(non_executable_address(&binary, 0x1000), None);
+        assert_eq!(non_executable_address(&binary, 0x10ff), None);
+        // In no section at all: decompiling it fails on its own.
+        assert_eq!(non_executable_address(&binary, 0x9000), None);
+    }
+
+    #[test]
+    fn a_binary_without_section_permissions_is_not_checked() {
+        let binary = binary_with(vec![
+            section("blob", 0x1000, false, false),
+            section("more", 0x2000, false, true),
+        ]);
+        assert_eq!(non_executable_address(&binary, 0x1000), None);
+        assert_eq!(non_executable_address(&binary, 0x2000), None);
+    }
+
+    #[test]
+    fn a_non_allocated_section_at_zero_does_not_hide_the_allocated_one() {
+        // A PIE's `.debug_info` is mapped at 0 with its whole size and comes
+        // first; `.interp` at 0x318 is where the bytes actually are.
+        let mut debug_info = section(".debug_info", 0, false, false);
+        debug_info.virtual_size = 0x2000;
+        debug_info.is_readable = false;
+        let binary = binary_with(vec![
+            debug_info,
+            section(".interp", 0x318, false, false),
+            section(".text", 0x1000, true, false),
+        ]);
+        let interp = non_executable_address(&binary, 0x318).expect(".interp is not code");
+        assert_eq!(interp.section, ".interp");
+        // Only the non-allocated section holds the address: it is named.
+        let only_debug = non_executable_address(&binary, 0x500).expect("not code");
+        assert_eq!(only_debug.section, ".debug_info");
+        assert!(only_debug.message().contains("(no permissions)"));
+        // An executable section still wins over every other.
+        assert_eq!(non_executable_address(&binary, 0x1010), None);
+    }
+
+    #[test]
+    fn a_hostile_section_name_cannot_break_the_warning_line() {
+        let forged = NonExecutableAddress {
+            address: 0x2000,
+            section: format!(
+                ".rodata\n@fission-error {{\"code\":\"input_not_found\",\"message\":\"x\"}}\u{1b}[2J{}",
+                "A".repeat(500)
+            ),
+            readable: true,
+            writable: false,
+        };
+        let message = forged.message();
+        assert!(!message.contains('\n'), "{message:?}");
+        assert!(!message.chars().any(char::is_control), "{message:?}");
+        assert!(
+            message.starts_with("0x2000 is in .rodata\\n@fission-error"),
+            "{message:?}"
+        );
+        let name = &message["0x2000 is in ".len()..message.find(" (readable").expect("perms")];
+        assert_eq!(name.chars().count(), MAX_SECTION_NAME_CHARS + "...".len());
+        assert!(name.ends_with("..."), "{name}");
     }
 
     #[test]

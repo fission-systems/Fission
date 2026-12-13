@@ -1134,13 +1134,14 @@ impl DieMatcher {
         // least 2 matched rules for High/Medium; a lone match is exactly
         // what "Low -- single weak indicator" describes.
         let ratio = matched_rules as f32 / total_rules as f32;
-        let confidence = if matched_rules >= 2 && ratio >= 0.8 && sig.unsupported_rule_count == 0 {
-            Confidence::High
-        } else if matched_rules >= 2 && ratio >= 0.5 {
-            Confidence::Medium
-        } else {
-            Confidence::Low
-        };
+        let mut confidence =
+            if matched_rules >= 2 && ratio >= 0.8 && sig.unsupported_rule_count == 0 {
+                Confidence::High
+            } else if matched_rules >= 2 && ratio >= 0.5 {
+                Confidence::Medium
+            } else {
+                Confidence::Low
+            };
 
         let detection_type = match sig.sig_type.as_str() {
             "packer" => DetectionType::Packer,
@@ -1151,6 +1152,20 @@ impl DieMatcher {
             "sfx" => DetectionType::Sfx,
             "language" => DetectionType::Language,
             _ => DetectionType::Library,
+        };
+
+        // A packer, protector, SFX or installer claim is a claim about the
+        // file's layout. Matched primitives that say nothing about the layout
+        // (a literal anywhere in the bytes, an imported name, a section count)
+        // are what a file that only *names* the packer also matches: every
+        // signature string is data in a tool that detects packers. Without a
+        // layout-anchored match the claim stays listed, but at Low.
+        let anchored = matched.iter().any(|rule| rule.is_layout_anchored());
+        let unanchored_note = if detection_type.is_wrapper() && !anchored {
+            confidence = Confidence::Low;
+            "; no layout-anchored primitive matched"
+        } else {
+            ""
         };
 
         let source = sig
@@ -1168,7 +1183,7 @@ impl DieMatcher {
         };
         Some(
             Detection::new(detection_type, &sig.name, None, confidence).with_details(format!(
-                "DIE: {}/{} primitives matched ({}){}{}",
+                "DIE: {}/{} primitives matched ({}){}{}{}",
                 matched_rules,
                 total_rules,
                 matched
@@ -1177,6 +1192,7 @@ impl DieMatcher {
                     .collect::<Vec<_>>()
                     .join(", "),
                 ignored,
+                unanchored_note,
                 source
             )),
         )

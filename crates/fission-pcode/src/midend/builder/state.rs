@@ -88,6 +88,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// it tries.
     pub(crate) scalar_ssa: std::rc::Rc<NirScalarSsa>,
     pub(super) ssa_emission: super::ssa_emission::SsaEmissionPlan,
+    /// Issue #2060: observation of join readers that took the hardware-name
+    /// fallback (see `join_web.rs`).
+    pub(super) join_web: super::join_web::JoinWebState,
     pub(crate) successors: Vec<Vec<usize>>,
     pub(crate) predecessors: Vec<Vec<usize>>,
     pub(crate) reachability_cache: RefCell<BuilderCacheMap<(usize, usize, usize), bool>>,
@@ -150,6 +153,15 @@ pub(crate) struct PreviewBuilder<'a> {
     /// space. Nothing in a single varnode tells them apart, so this is decided
     /// once per function from the space ids the whole op stream uses.
     pub(crate) runtime_space_numbering: std::cell::Cell<Option<bool>>,
+    /// Whether an address into the x86-32 frame reaches anything but a load
+    /// or store's address; computed once. See
+    /// `x86_32_frame_address_escapes`.
+    pub(crate) x86_32_frame_address_escapes: std::cell::Cell<Option<bool>>,
+    /// Each block's definitions, indexed on first use by the x86-32 def-use
+    /// walks; keyed by (index, start address, op count).
+    pub(in crate::midend::builder) x86_32_block_definitions: RefCell<
+        HashMap<(u32, u64, usize), std::rc::Rc<super::calls::call_recovery::X86BlockDefinitions>>,
+    >,
     /// The 16-byte globals `opaque_global_containing` can name, sorted by
     /// base address, then name. Built on first use from `options`, which
     /// never changes for a builder; a lookup was a scan of every global.
@@ -169,6 +181,8 @@ pub(crate) struct PreviewBuilder<'a> {
     /// control transfers, so the result type is carried beside the binding
     /// name when a cspec return carrier is observed.
     pub(crate) call_result_types: HashMap<LoweringSite, NirType>,
+    /// The return register each call's result binding was sized against.
+    pub(crate) call_result_carriers: HashMap<LoweringSite, Varnode>,
     pub(crate) selector_representatives: BuilderCacheMap<(usize, u64, u64), PreHirExpr>,
     pub(crate) current_lowering_site: Option<LoweringSite>,
     /// Loops inside one instruction, by `(block, instruction address)`;
@@ -247,6 +261,22 @@ pub(crate) struct PreviewBuilder<'a> {
     /// available only when CFG propagation proves every reachable stack
     /// adjustment and join.
     pub(crate) rsp_frame_coordinate_table: Option<HashMap<LoweringSite, i64>>,
+    /// Past the entry block, the stack pointer's coordinate at each op where
+    /// the walk proves one. See
+    /// `entry_analysis::infer_block_stack_pointer_table`.
+    pub(crate) block_stack_pointer_deltas: HashMap<LoweringSite, i64>,
+    /// Whether a call whose pop is not proven reaches a stack-pointer read,
+    /// so every site of the function keeps the old reading of the stack
+    /// pointer. See `entry_analysis::unproven_call_pop_reaches_stack_pointer`.
+    pub(crate) stack_pointer_walk_gated: bool,
+    /// Blocks two predecessors reach with the stack pointer proven at
+    /// different depths, and the blocks past them. See
+    /// `entry_analysis::BlockStackPointerTable`.
+    pub(crate) stack_pointer_join_conflicts: HashSet<usize>,
+    /// Whether the frame pointer holds this function's frame wherever it is
+    /// read, so `[ebp+k]` names a frame slot. See
+    /// `entry_analysis::frame_pointer_holds_frame`.
+    pub(crate) frame_pointer_holds_frame: bool,
     pub(crate) linear_exit_cache: BuilderCacheMap<usize, Option<LinearExit>>,
     pub(crate) linear_body_cache: BuilderCacheMap<LinearBodyCacheKey, LinearBodyCachedOutcome>,
     pub(crate) active_linear_body_keys: BuilderCacheSet<LinearBodyCacheKey>,
@@ -285,6 +315,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// bound the selector; a re-entry for the same block gets no bound.
     pub(crate) branchind_bound_probes: HashSet<usize>,
     pub(crate) lowering_site_depth: usize,
+    /// The outermost site being lowered: the site the lowered expression is
+    /// placed at, whatever nested sites its operands are lowered at.
+    pub(crate) placement_site: Option<LoweringSite>,
     pub(in crate::midend::builder) materialize_owner_repartition:
         RefCell<super::materialize::MaterializeOwnerRepartition>,
     pub(crate) current_stack_home_ptr: Option<Varnode>,
