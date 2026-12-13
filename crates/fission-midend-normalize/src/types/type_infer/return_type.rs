@@ -1010,10 +1010,219 @@ pub(super) fn narrow_zero_extended_return_width(
     // Rewrite join-temp constants only for signed narrow (signum/INT_MIN paths).
     // Unsigned zext narrow must not rewrite body temps (breaks loop-carried casts).
     if candidate_signed {
-        rewrite_i32_compatible_constants_in_body(&mut func.body, &candidate);
-        narrow_returned_temp_bindings(func, &candidate);
+        let returned = narrowable_returned_vars(func);
+        rewrite_i32_compatible_constants_in_body(&mut func.body, &candidate, &returned);
+        for binding in &mut func.locals {
+            if returned.contains(&binding.name) {
+                binding.ty = candidate.clone();
+            }
+        }
     }
     true
+}
+
+/// Width the signed return is narrowed to (`rewrite_i32_compatible_constants_in_expr`
+/// only handles 32-bit targets).
+const NARROWED_BITS: i64 = 32;
+
+/// Returned variables whose value is read only through the low bits of the
+/// narrowed return: every use is a `return`, a truncating cast, a modular
+/// operator (`+ - * & | ^ << ~ -`) whose result is used the same way, or the
+/// definition of another such variable. A use that reads upper bits (a compare,
+/// division, right shift, store, call argument, widening) keeps the variable
+/// wide, with the truncation left at the `return`.
+fn narrowable_returned_vars(func: &PreHirFunction) -> HashSet<String> {
+    let body = &func.body[..];
+    let mut candidates = HashSet::default();
+    collect_returned_var_names(body, &mut candidates);
+    // A returned global is not a local temporary: its definitions are stores,
+    // which keep their width.
+    candidates.retain(|name| func.locals.iter().any(|b| &b.name == name));
+    // An alias local's initializer (`(T *)(&r + off)`, built by the slot pass)
+    // exposes `r` to reads and writes of any width, outside `func.body`.
+    let initializers = func
+        .locals
+        .iter()
+        .chain(func.params.iter())
+        .filter_map(|binding| binding.initializer.clone())
+        .map(|expr| PreHirStmt::Expr(expr, Default::default()))
+        .collect::<Vec<_>>();
+    let escaped = crate::analysis::defuse::collect_address_taken_locals(&initializers);
+    candidates.retain(|name| !escaped.contains(name));
+    loop {
+        let mut unsafe_vars = HashSet::default();
+        narrowing_uses_stmts(body, &candidates, &mut unsafe_vars);
+        if unsafe_vars.is_empty() {
+            return candidates;
+        }
+        candidates.retain(|name| !unsafe_vars.contains(name));
+    }
+}
+
+fn narrowing_uses_stmts(stmts: &[PreHirStmt], safe: &HashSet<String>, bad: &mut HashSet<String>) {
+    for stmt in stmts {
+        narrowing_uses_stmt(stmt, safe, bad);
+    }
+}
+
+fn narrowing_uses_stmt(stmt: &PreHirStmt, safe: &HashSet<String>, bad: &mut HashSet<String>) {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            let sink = matches!(lhs, PreHirLValue::Var(n) if safe.contains(n));
+            narrowing_uses_lvalue(lhs, safe, bad);
+            narrowing_uses_expr(rhs, sink, safe, bad);
+        }
+        PreHirStmt::Return(Some(PreHirExpr::Var(_)), _) => {}
+        PreHirStmt::Return(Some(expr), _) => narrowing_uses_expr(expr, true, safe, bad),
+        PreHirStmt::Expr(expr, _) => narrowing_uses_expr(expr, false, safe, bad),
+        PreHirStmt::VaStart { va_list, .. } => narrowing_uses_expr(va_list, false, safe, bad),
+        PreHirStmt::Block(body) => narrowing_uses_stmts(body, safe, bad),
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
+            narrowing_uses_expr(cond, false, safe, bad);
+            narrowing_uses_stmts(body, safe, bad);
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            if let Some(i) = init {
+                narrowing_uses_stmt(i, safe, bad);
+            }
+            if let Some(c) = cond {
+                narrowing_uses_expr(c, false, safe, bad);
+            }
+            if let Some(u) = update {
+                narrowing_uses_stmt(u, safe, bad);
+            }
+            narrowing_uses_stmts(body, safe, bad);
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            narrowing_uses_expr(cond, false, safe, bad);
+            narrowing_uses_stmts(then_body, safe, bad);
+            narrowing_uses_stmts(else_body, safe, bad);
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            narrowing_uses_expr(expr, false, safe, bad);
+            for case in cases {
+                narrowing_uses_stmts(&case.body, safe, bad);
+            }
+            narrowing_uses_stmts(default, safe, bad);
+        }
+        PreHirStmt::Return(None, _)
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => {}
+    }
+}
+
+fn narrowing_uses_lvalue(lhs: &PreHirLValue, safe: &HashSet<String>, bad: &mut HashSet<String>) {
+    match lhs {
+        PreHirLValue::Var(_) => {}
+        PreHirLValue::Deref { ptr, .. } => narrowing_uses_expr(ptr, false, safe, bad),
+        PreHirLValue::Index { base, index, .. } => {
+            narrowing_uses_expr(base, false, safe, bad);
+            narrowing_uses_expr(index, false, safe, bad);
+        }
+        PreHirLValue::FieldAccess { base, .. } => narrowing_uses_expr(base, false, safe, bad),
+    }
+}
+
+/// `low_bits_only`: the value of `expr` is consumed through its low 32 bits.
+fn narrowing_uses_expr(
+    expr: &PreHirExpr,
+    low_bits_only: bool,
+    safe: &HashSet<String>,
+    bad: &mut HashSet<String>,
+) {
+    match expr {
+        PreHirExpr::Var(name) => {
+            if !low_bits_only && safe.contains(name) {
+                bad.insert(name.clone());
+            }
+        }
+        PreHirExpr::AddressOfLocal(name) | PreHirExpr::AddressOfGlobal(name) => {
+            if safe.contains(name) {
+                bad.insert(name.clone());
+            }
+        }
+        PreHirExpr::Const(..) => {}
+        PreHirExpr::Binary { op, lhs, rhs, .. } => {
+            use PreHirBinaryOp::*;
+            match op {
+                Add | Sub | Mul | And | Or | Xor => {
+                    narrowing_uses_expr(lhs, low_bits_only, safe, bad);
+                    narrowing_uses_expr(rhs, low_bits_only, safe, bad);
+                }
+                Shl => {
+                    // The low bits of `x << n` depend on the low bits of `x`
+                    // only while `n` stays below the narrowed width.
+                    let small = matches!(
+                        rhs.as_ref(),
+                        PreHirExpr::Const(n, _) if (0..NARROWED_BITS).contains(n)
+                    );
+                    narrowing_uses_expr(lhs, low_bits_only && small, safe, bad);
+                    narrowing_uses_expr(rhs, false, safe, bad);
+                }
+                _ => {
+                    narrowing_uses_expr(lhs, false, safe, bad);
+                    narrowing_uses_expr(rhs, false, safe, bad);
+                }
+            }
+        }
+        PreHirExpr::Unary {
+            op, expr: inner, ..
+        } => {
+            let modular = matches!(op, PreHirUnaryOp::Neg | PreHirUnaryOp::BitNot);
+            narrowing_uses_expr(inner, modular && low_bits_only, safe, bad);
+        }
+        PreHirExpr::Cast { ty, expr: inner } => {
+            // Only an integer conversion keeps "low bits only" through it; a
+            // float, bool or pointer conversion reads the whole value.
+            let int_cast = matches!(ty, NirType::Int { .. });
+            let truncates =
+                matches!(ty, NirType::Int { bits, .. } if i64::from(*bits) <= NARROWED_BITS);
+            narrowing_uses_expr(inner, int_cast && (truncates || low_bits_only), safe, bad);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            narrowing_uses_expr(cond, false, safe, bad);
+            narrowing_uses_expr(then_expr, low_bits_only, safe, bad);
+            narrowing_uses_expr(else_expr, low_bits_only, safe, bad);
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                narrowing_uses_expr(arg, false, safe, bad);
+            }
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            narrowing_uses_expr(base, false, safe, bad);
+            narrowing_uses_expr(index, false, safe, bad);
+        }
+        PreHirExpr::Load { ptr: inner, .. }
+        | PreHirExpr::PtrOffset { base: inner, .. }
+        | PreHirExpr::AggregateCopy { src: inner, .. }
+        | PreHirExpr::FieldAccess { base: inner, .. } => {
+            narrowing_uses_expr(inner, false, safe, bad)
+        }
+    }
 }
 
 fn narrow_returned_temp_bindings(func: &mut PreHirFunction, narrowed_ty: &NirType) {
@@ -1252,28 +1461,43 @@ fn collect_returned_var_names(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
 fn rewrite_i32_compatible_constants_in_body(
     stmts: &mut [PreHirStmt],
     narrowed_ty: &NirType,
+    returned: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts {
-        changed |= rewrite_i32_compatible_constants_in_stmt(stmt, narrowed_ty);
+        changed |= rewrite_i32_compatible_constants_in_stmt(stmt, narrowed_ty, returned);
     }
     changed
 }
 
-fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: &NirType) -> bool {
+fn rewrite_i32_compatible_constants_in_stmt(
+    stmt: &mut PreHirStmt,
+    narrowed_ty: &NirType,
+    returned: &HashSet<String>,
+) -> bool {
     match stmt {
-        PreHirStmt::Assign { rhs, .. } => {
-            rewrite_i32_compatible_constants_in_expr(rhs, narrowed_ty)
-        }
+        // Only a returned temporary is narrowed to the return width, so only its
+        // definitions may read as 32-bit values. Any other variable keeps its
+        // width: retyping `x = (ulong)y` or `x = 0xaaaaaaabUL` there turns a
+        // zero-extension into a truncation (or a sign-extending constant) that
+        // a later 64-bit use then reads. Constants both types read the same
+        // are still retyped, so conditions built beside the join stay equal.
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            ..
+        } if returned.contains(name) => rewrite_i32_compatible_constants_in_expr(rhs, narrowed_ty),
+        PreHirStmt::Assign { rhs, .. } => retype_domain_neutral_constants(rhs, narrowed_ty),
         PreHirStmt::Return(Some(expr), _) => {
             rewrite_i32_compatible_constants_in_expr(expr, narrowed_ty)
         }
-        PreHirStmt::Expr(expr, _) => rewrite_i32_compatible_constants_in_expr(expr, narrowed_ty),
+        PreHirStmt::Expr(expr, _) => retype_domain_neutral_constants(expr, narrowed_ty),
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. } => rewrite_i32_compatible_constants_in_body(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
             narrowed_ty,
+            returned,
         ),
         PreHirStmt::If {
             then_body,
@@ -1281,14 +1505,16 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
             cond,
             ..
         } => {
-            rewrite_i32_compatible_constants_in_expr(cond, narrowed_ty)
+            retype_domain_neutral_constants(cond, narrowed_ty)
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     narrowed_ty,
+                    returned,
                 )
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     narrowed_ty,
+                    returned,
                 )
         }
         PreHirStmt::Switch {
@@ -1297,17 +1523,19 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
             default,
             ..
         } => {
-            let mut changed = rewrite_i32_compatible_constants_in_expr(expr, narrowed_ty);
+            let mut changed = retype_domain_neutral_constants(expr, narrowed_ty);
             for case in cases {
                 changed |= rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                     narrowed_ty,
+                    returned,
                 );
             }
             changed
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     narrowed_ty,
+                    returned,
                 )
         }
         PreHirStmt::For {
@@ -1315,15 +1543,16 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
         } => {
             let mut changed = false;
             if let Some(i) = init {
-                changed |= rewrite_i32_compatible_constants_in_stmt(i, narrowed_ty);
+                changed |= rewrite_i32_compatible_constants_in_stmt(i, narrowed_ty, returned);
             }
             if let Some(u) = update {
-                changed |= rewrite_i32_compatible_constants_in_stmt(u, narrowed_ty);
+                changed |= rewrite_i32_compatible_constants_in_stmt(u, narrowed_ty, returned);
             }
             changed
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     narrowed_ty,
+                    returned,
                 )
         }
         _ => false,
@@ -1387,6 +1616,11 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
             }
             changed
         }
+        // A conversion to a float, bool or pointer reads the whole operand:
+        // `(double)(ulong)x` is not `(double)(int)x`.
+        PreHirExpr::Cast { expr: inner, ty } if !matches!(ty, NirType::Int { .. }) => {
+            retype_domain_neutral_constants(inner, narrowed_ty)
+        }
         PreHirExpr::Cast { expr: inner, ty } => {
             let mut changed = rewrite_i32_compatible_constants_in_expr(inner, narrowed_ty);
             if matches!(
@@ -1402,8 +1636,14 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
             }
             changed
         }
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Neg | PreHirUnaryOp::BitNot,
+            expr: inner,
+            ty: NirType::Int { .. },
+        } => rewrite_i32_compatible_constants_in_expr(inner, narrowed_ty),
+        // `!x` (and any non-integer result) reads the whole operand.
         PreHirExpr::Unary { expr: inner, .. } => {
-            rewrite_i32_compatible_constants_in_expr(inner, narrowed_ty)
+            retype_domain_neutral_constants(inner, narrowed_ty)
         }
         // The operands of `/ % >> < ==` carry the operation's numeric domain:
         // turning `(ulong)x / (ulong)y` into `(int)x / (int)y` makes an
@@ -1414,6 +1654,34 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
         // the same value stay structurally equal: `x - 0u == 0u` beside
         // `x - 0 < 0` would otherwise stop the flag-condition fold to `x <= 0`.
         PreHirExpr::Binary { op, lhs, rhs, .. } if op.reads_operand_domain() => {
+            retype_domain_neutral_constants(lhs, narrowed_ty)
+                | retype_domain_neutral_constants(rhs, narrowed_ty)
+        }
+        // A left shift keeps the low bits of its left operand only while the
+        // amount stays below the width the operand is narrowed to: `(ulong)p << 32`
+        // is not `(int)p << 32`.
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let NirType::Int { bits, .. } = narrowed_ty else {
+                return false;
+            };
+            let small_amount = matches!(
+                rhs.as_ref(),
+                PreHirExpr::Const(n, _) if (0..i64::from(*bits)).contains(n)
+            );
+            if small_amount {
+                rewrite_i32_compatible_constants_in_expr(lhs, narrowed_ty)
+                    | retype_domain_neutral_constants(rhs, narrowed_ty)
+            } else {
+                retype_domain_neutral_constants(lhs, narrowed_ty)
+                    | retype_domain_neutral_constants(rhs, narrowed_ty)
+            }
+        }
+        PreHirExpr::Binary { lhs, rhs, ty, .. } if !matches!(ty, NirType::Int { .. }) => {
             retype_domain_neutral_constants(lhs, narrowed_ty)
                 | retype_domain_neutral_constants(rhs, narrowed_ty)
         }

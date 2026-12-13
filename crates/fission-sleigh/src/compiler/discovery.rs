@@ -365,13 +365,7 @@ fn unwritable_cache_fallback_root() -> PathBuf {
     ROOT.get_or_init(|| {
         fission_util::tempdir::private_temp_dir("fission-sleigh")
             .map(|dir| dir.join(rfs::process_tag().to_string()))
-            .or_else(|_| {
-                fission_util::tempdir::tempdir().map(|dir| {
-                    let path = dir.path().to_path_buf();
-                    std::mem::forget(dir);
-                    path
-                })
-            })
+            .or_else(|_| fission_util::tempdir::tempdir().map(fission_util::tempdir::TempDir::keep))
             .unwrap_or_else(|e| {
                 tracing::error!("no fallback directory for compiled SLEIGH images: {e}");
                 PathBuf::from("/nonexistent-fission-sleigh-fallback")

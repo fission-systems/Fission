@@ -169,13 +169,13 @@ fn incomplete_ground_truth_agreement_is_inconclusive() {
     );
     let ground_truth = &body["tiers"]["ground_truth"];
     assert_eq!(ground_truth["category"], "inconclusive", "{ground_truth}");
-    assert_eq!(ground_truth["checked"], 13, "{ground_truth}");
+    assert_eq!(ground_truth["checked"], 14, "{ground_truth}");
     assert_eq!(
         ground_truth["denominators"]["planned_runs"], 64,
         "{ground_truth}"
     );
     assert_eq!(
-        ground_truth["denominators"]["unknown_runs"], 51,
+        ground_truth["denominators"]["unknown_runs"], 50,
         "{ground_truth}"
     );
 }

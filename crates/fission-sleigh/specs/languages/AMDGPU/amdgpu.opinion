@@ -1,0 +1,63 @@
+<opinions>
+    <!-- EM_AMDGPU = 224. EF_AMDGPU_MACH is the low 8 bits of e_flags.
+         There is no fallback: an ELF whose MACH is 0 or not listed below
+         selects no language, rather than running as GFX10. -->
+    <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+        <!-- GFX9 family (gfx900..gfx90c: 0x2c..0x32, excluding gfx90a=0x3f) -->
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX9"
+            secondary="0b.... .... .... .... .... .... 0010 11.."/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX9"
+            secondary="0b.... .... .... .... .... .... 0011 0000"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX9"
+            secondary="0b.... .... .... .... .... .... 0011 0001"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX9"
+            secondary="0b.... .... .... .... .... .... 0011 0010"/>
+        <!-- GFX90A (CDNA2: 0x3f) -->
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX90A"
+            secondary="0b.... .... .... .... .... .... 0011 1111"/>
+        <!-- GFX942 (CDNA3: 0x4c, 0x4f, 0x5f) -->
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX942"
+            secondary="0b.... .... .... .... .... .... 0100 1100"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX942"
+            secondary="0b.... .... .... .... .... .... 0100 1111"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX942"
+            secondary="0b.... .... .... .... .... .... 0101 1111"/>
+        <!-- GFX10 family (0x33..0x39, 0x3d..0x3e, 0x42, 0x45) -->
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
+            secondary="0b.... .... .... .... .... .... 0011 0011"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
+            secondary="0b.... .... .... .... .... .... 0011 01.."/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
+            secondary="0b.... .... .... .... .... .... 0011 100."/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
+            secondary="0b.... .... .... .... .... .... 0011 1101"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
+            secondary="0b.... .... .... .... .... .... 0011 1110"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
+            secondary="0b.... .... .... .... .... .... 0100 0010"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
+            secondary="0b.... .... .... .... .... .... 0100 0101"/>
+        <!-- GFX11 family (0x41, 0x43, 0x44, 0x46, 0x47, 0x4a, 0x55, 0x58) -->
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX11"
+            secondary="0b.... .... .... .... .... .... 0100 0001"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX11"
+            secondary="0b.... .... .... .... .... .... 0100 0011"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX11"
+            secondary="0b.... .... .... .... .... .... 0100 0100"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX11"
+            secondary="0b.... .... .... .... .... .... 0100 011."/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX11"
+            secondary="0b.... .... .... .... .... .... 0100 1010"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX11"
+            secondary="0b.... .... .... .... .... .... 0101 0101"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX11"
+            secondary="0b.... .... .... .... .... .... 0101 1000"/>
+        <!-- GFX12 family (0x48, 0x49, 0x4e, 0x5a) -->
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX12"
+            secondary="0b.... .... .... .... .... .... 0100 100."/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX12"
+            secondary="0b.... .... .... .... .... .... 0100 1110"/>
+        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX12"
+            secondary="0b.... .... .... .... .... .... 0101 1010"/>
+    </constraint>
+</opinions>

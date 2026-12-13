@@ -61,7 +61,15 @@ fn stubbed_json(run: &fission_dir::StubbedRun) -> Value {
 }
 
 pub(crate) fn run(args: &CallArgs) -> Result<()> {
-    let binary = crate::cli::unpack::load_analysed(&args.binary)?;
+    let binary = super::load::load_program(&super::load::LoadRequest {
+        path: &args.binary,
+        flags: &args.load,
+        unpack: true,
+        archive_listing: false,
+        verbose: false,
+    })?
+    .program()?
+    .binary;
     let address = match (args.addr, args.name.as_deref()) {
         (Some(address), _) => address,
         (None, Some(name)) => {
@@ -72,8 +80,11 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
         (None, None) => anyhow::bail!("give --addr or --name"),
     };
 
-    let mut harness = fission_dir::EmulatorHarness::build(&args.binary, Some(args.max_inst))
+    // What runs is the file as it is, loaded with the options `decomp` takes.
+    let image = super::load::load_execution_image(&args.binary, &args.load)?;
+    let mut harness = fission_dir::EmulatorHarness::from_binary(image, Some(args.max_inst))
         .context("failed to set up the emulator for this binary")?;
+    harness.set_host_files(args.host_files.into());
     let mut report = json!({
         "address": hex(address),
         "args": args.args.iter().map(|a| hex(*a)).collect::<Vec<_>>(),

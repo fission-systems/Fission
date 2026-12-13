@@ -45,6 +45,21 @@ pub fn function_unique_space_id(func: &PcodeFunction) -> Option<u64> {
     legacy.then_some(UNIQUE_SPACE_ID)
 }
 
+/// Whether a space may hold memory with externally observable accesses.
+/// Only proven register and unique spaces can be treated as local storage.
+pub(super) fn space_has_observable_storage(space_id: u64, unique_space_id: Option<u64>) -> bool {
+    match unique_space_id {
+        Some(RUST_SLEIGH_UNIQUE_SPACE_ID) => !matches!(
+            space_id,
+            RUST_SLEIGH_UNIQUE_SPACE_ID
+                | RUST_SLEIGH_REGISTER_SPACE_ID
+                | RUST_SLEIGH_ALT_REGISTER_SPACE_ID
+        ),
+        Some(UNIQUE_SPACE_ID) => !matches!(space_id, UNIQUE_SPACE_ID | REGISTER_SPACE_ID),
+        _ => true,
+    }
+}
+
 /// Is `vn` a temporary of a function whose unique space is `unique_space_id`
 /// (from [`function_unique_space_id`])?
 pub(super) fn is_temp_varnode(vn: &Varnode, unique_space_id: u64) -> bool {

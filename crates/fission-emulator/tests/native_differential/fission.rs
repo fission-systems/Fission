@@ -111,6 +111,11 @@ impl FissionMachine {
         }
     }
 
+    /// Where `Isa::flags[i]` lives: (space, offset, size).
+    pub fn flag_loc(&self, i: usize) -> (u64, u64, u32) {
+        self.flags[i]
+    }
+
     pub fn lift(&self, bytes: &[u8], pc: u64) -> Option<Lifted> {
         self.try_lift(bytes, pc).ok()
     }

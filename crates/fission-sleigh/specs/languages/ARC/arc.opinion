@@ -1,0 +1,9 @@
+<opinions>
+    <!-- EM_ARC_COMPACT = 93 (ARCompact), EM_ARC_COMPACT2 = 195 (ARCv2) -->
+    <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+        <constraint primary="93" processor="ARC" endian="little" size="32" variant="ARCompact"/>
+        <constraint primary="93" processor="ARC" endian="big" size="32" variant="ARCompact"/>
+        <constraint primary="195" processor="ARC" endian="little" size="32" variant="ARCv2"/>
+        <constraint primary="195" processor="ARC" endian="big" size="32" variant="ARCv2"/>
+    </constraint>
+</opinions>

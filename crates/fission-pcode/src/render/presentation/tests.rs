@@ -259,6 +259,35 @@ fn hir_presentation_keeps_local_referenced_only_in_dowhile_condition() {
     );
 }
 
+/// A local read only by another local's initializer (subvariable flow's
+/// `int x_sub32 = (uint)x;`) is referenced: the initializer is printed with the
+/// declaration. Dropping `x` left the emitted C reading an undeclared variable.
+/// A local read only by the initializer of a *dropped* local is not referenced.
+#[test]
+fn hir_presentation_keeps_local_read_only_by_a_kept_initializer() {
+    let mut narrow = local("x_sub32");
+    narrow.initializer = Some(HirExpr::Cast {
+        ty: int_ty(32, false),
+        expr: Box::new(HirExpr::Var("x".into())),
+    });
+    let mut dead = local("dead");
+    dead.initializer = Some(HirExpr::Var("only_for_dead".into()));
+    let mut func = HirFunction {
+        name: "f".into(),
+        params: vec![],
+        locals: vec![local("x"), narrow, dead, local("only_for_dead")],
+        return_type: int_ty(32, true),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("x_sub32".into())),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    apply_hir_presentation(&mut func);
+    let names: Vec<&str> = func.locals.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, vec!["x", "x_sub32"]);
+}
+
 #[test]
 fn hir_presentation_keeps_snapshot_used_after_loop_cursor_update() {
     // `end = data + length` is evaluated once before the loop.  The

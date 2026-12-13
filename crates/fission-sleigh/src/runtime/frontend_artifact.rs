@@ -565,56 +565,91 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Every executable constructor of every checked-in entry reads back from
+    /// Shards of [`read_back_shard`]: over every entry the check took 67 s on
+    /// a CI runner with four threads, so it runs as this many single-threaded
+    /// tests instead, like the compiler's frontend parity check.
+    const READ_BACK_SHARDS: usize = 8;
+
+    /// Every executable constructor of every checked-in entry in the
+    /// `shard`-th of [`READ_BACK_SHARDS`] interleaved slices reads back from
     /// its artifact equal to the one it was written from, so a lazy decode
     /// cannot fail on an artifact this build wrote.
-    #[test]
-    fn every_entry_reads_back_from_its_artifact_constructor_for_constructor() {
+    fn read_back_shard(shard: usize) {
         let slas: Vec<(String, String)> = compiler::discovery::compiled_language_entries().unwrap();
         assert!(slas.len() > 100, "{} entries", slas.len());
-        let dir = scratch_dir("every-entry");
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let failures = std::sync::Mutex::new(Vec::new());
-        // Capped: nextest already runs tests in parallel on a shared machine.
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(4));
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((arch, id)) = slas.get(i) else { break };
-                    let relative = std::path::PathBuf::from(arch).join(id);
-                    let spec = compiler::sleigh_languages_root()
-                        .join(arch)
-                        .join(format!("{id}.slaspec"));
-                    let outcome = (|| -> Result<()> {
-                        let built = load_or_build_in(&spec, &dir)?;
-                        let sources = compiler::frontend_sources(&spec)?;
-                        let (_, lazy) = read(&artifact_path(&dir, &sources))?;
-                        for (name, table) in &lazy.subtables {
-                            ensure!(table.constructors.is_lazy() || table.constructors.is_empty());
-                            let expected = &built.subtables[name].constructors;
-                            for index in 0..table.constructors.len() {
-                                let read_back = table.constructors.get(index)?.unwrap();
-                                ensure!(
-                                    Some(read_back) == expected.get(index)?,
-                                    "{name} constructor {index} differs"
-                                );
-                            }
-                        }
-                        ensure!(lazy == built, "frontends differ");
-                        Ok(())
-                    })();
-                    if let Err(error) = outcome {
-                        failures
-                            .lock()
-                            .unwrap()
-                            .push(format!("{}: {error:#}", relative.display()));
+        let dir = scratch_dir(&format!("every-entry-{shard}"));
+        // One thread: nextest already runs as many tests as the runner has
+        // cores, and a shard that spawned more starved the others.
+        let mut failures = Vec::new();
+        let mut checked = 0;
+        for (arch, id) in slas
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % READ_BACK_SHARDS == shard)
+            .map(|(_, entry)| entry)
+        {
+            checked += 1;
+            let relative = std::path::PathBuf::from(arch).join(id);
+            let spec = compiler::sleigh_languages_root()
+                .join(arch)
+                .join(format!("{id}.slaspec"));
+            let outcome = (|| -> Result<()> {
+                let built = load_or_build_in(&spec, &dir)?;
+                let sources = compiler::frontend_sources(&spec)?;
+                let (_, lazy) = read(&artifact_path(&dir, &sources))?;
+                for (name, table) in &lazy.subtables {
+                    ensure!(table.constructors.is_lazy() || table.constructors.is_empty());
+                    let expected = &built.subtables[name].constructors;
+                    for index in 0..table.constructors.len() {
+                        let read_back = table.constructors.get(index)?.unwrap();
+                        ensure!(
+                            Some(read_back) == expected.get(index)?,
+                            "{name} constructor {index} differs"
+                        );
                     }
-                });
+                }
+                ensure!(lazy == built, "frontends differ");
+                Ok(())
+            })();
+            if let Err(error) = outcome {
+                failures.push(format!("{}: {error:#}", relative.display()));
             }
-        });
+        }
         let _ = fs::remove_dir_all(&dir);
-        let failures = failures.into_inner().unwrap();
+        assert!(checked > 0, "shard {shard} checked no entry");
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn every_entry_reads_back_from_its_artifact_shard_0() {
+        read_back_shard(0);
+    }
+    #[test]
+    fn every_entry_reads_back_from_its_artifact_shard_1() {
+        read_back_shard(1);
+    }
+    #[test]
+    fn every_entry_reads_back_from_its_artifact_shard_2() {
+        read_back_shard(2);
+    }
+    #[test]
+    fn every_entry_reads_back_from_its_artifact_shard_3() {
+        read_back_shard(3);
+    }
+    #[test]
+    fn every_entry_reads_back_from_its_artifact_shard_4() {
+        read_back_shard(4);
+    }
+    #[test]
+    fn every_entry_reads_back_from_its_artifact_shard_5() {
+        read_back_shard(5);
+    }
+    #[test]
+    fn every_entry_reads_back_from_its_artifact_shard_6() {
+        read_back_shard(6);
+    }
+    #[test]
+    fn every_entry_reads_back_from_its_artifact_shard_7() {
+        read_back_shard(7);
     }
 }

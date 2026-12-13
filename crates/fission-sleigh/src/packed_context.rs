@@ -215,6 +215,22 @@ impl PackedContextOverride {
         Self { context, mask }
     }
 
+    /// Keep only committed bits whose word masks appear in `flow_masks`.
+    pub fn retain_flow_mask(self, flow_masks: &[u32]) -> Option<Self> {
+        let mut context = ContextWords::ZERO;
+        let mut mask = ContextWords::ZERO;
+        let mut any = false;
+        for (index, &flow_word) in flow_masks.iter().enumerate().take(CONTEXT_WORD_CAP) {
+            let kept = self.mask.0[index] & flow_word;
+            if kept != 0 {
+                context.0[index] = self.context.0[index] & kept;
+                mask.0[index] = kept;
+                any = true;
+            }
+        }
+        any.then_some(Self { context, mask })
+    }
+
     pub fn apply_to(self, context_register: &mut ContextWords, known_mask: &mut ContextWords) {
         for index in 0..CONTEXT_WORD_CAP {
             let mask = self.mask.0[index];

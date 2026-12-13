@@ -142,7 +142,7 @@ pub fn create_file(
         .open_with_access(name, Vec::new(), access_from_mask(access));
     if truncate {
         if let Some(file) = emu.vfs.files.get_mut(&fd) {
-            file.content.clear();
+            std::sync::Arc::make_mut(&mut file.content).clear();
         }
     }
     tracing::debug!("CreateFile({name}, access {access:#x}, disposition {disposition}) -> fd {fd}");

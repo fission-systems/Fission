@@ -19,6 +19,8 @@
 //! fdlibm's `log` ([`sleigh::fdlibm_log`]), and the image is compressed by a
 //! deflate that reproduces zlib's level-6 output ([`base::deflate`]).
 
+#![forbid(unsafe_code)]
+
 use std::fmt;
 use std::path::Path;
 

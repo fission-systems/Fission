@@ -10,15 +10,22 @@ use crate::cli::args::{CANONICAL_SUBCOMMANDS, SchemaArgs};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
-/// Commands the contract covers: everything except `schema` and `skill`,
-/// which print their own documents, and `mcp`, whose stdout is a JSON-RPC
-/// stream.
+/// Commands the contract covers: everything except `schema`, which prints
+/// its own documents, and `mcp`, whose stdout is a JSON-RPC stream. `skill`
+/// is covered through `skill --install --json`; plain `skill` prints the
+/// guide and, like any command without `--json`, is `json_required` under
+/// the contract.
 pub(super) fn contract_commands() -> Vec<&'static str> {
     CANONICAL_SUBCOMMANDS
         .iter()
         .copied()
-        .filter(|name| !matches!(*name, "schema" | "skill" | "mcp"))
+        .filter(|name| !is_outside_contract(name))
         .collect()
+}
+
+/// The commands `--contract v1` does not wrap.
+pub(super) fn is_outside_contract(name: &str) -> bool {
+    matches!(name, "schema" | "mcp")
 }
 
 pub(super) fn has_payload_schema(command: &str) -> bool {
@@ -82,6 +89,7 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "fuzz" => include_str!("../../../../../docs/schemas/cli-fuzz-data.v1.schema.json"),
         "types" => include_str!("../../../../../docs/schemas/cli-types-data.v1.schema.json"),
         "whatis" => include_str!("../../../../../docs/schemas/cli-whatis-data.v1.schema.json"),
+        "skill" => include_str!("../../../../../docs/schemas/cli-skill-data.v1.schema.json"),
         _ => return None,
     };
     Some(text)

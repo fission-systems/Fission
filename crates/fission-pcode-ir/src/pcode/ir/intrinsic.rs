@@ -162,10 +162,12 @@ pub enum IntrinsicMemoryEffect {
     ReadsGlobal,
     WritesGlobal,
     ReadsAndWritesGlobal,
+    /// The memory effect is unknown.
     Unknown,
 }
 
 impl IntrinsicMemoryEffect {
+    /// Combine two memory effects conservatively.
     #[must_use]
     pub const fn join(self, other: Self) -> Self {
         use IntrinsicMemoryEffect::*;
@@ -180,17 +182,25 @@ impl IntrinsicMemoryEffect {
     }
 }
 
+/// Register and architectural-state effects of an intrinsic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum IntrinsicRegisterEffect {
+    /// Only the declared output is affected.
     OutputOnly,
+    /// Reads architectural flags.
     ReadsFlags,
+    /// Writes architectural flags.
     WritesFlags,
+    /// Reads and writes architectural flags.
     ReadsAndWritesFlags,
+    /// Clobbers architectural state.
     ClobbersArchitecturalState,
+    /// The register effect is unknown.
     Unknown,
 }
 
 impl IntrinsicRegisterEffect {
+    /// Combine two register effects conservatively.
     #[must_use]
     pub const fn join(self, other: Self) -> Self {
         use IntrinsicRegisterEffect::*;
@@ -208,16 +218,23 @@ impl IntrinsicRegisterEffect {
     }
 }
 
+/// Control-flow effects of an intrinsic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum IntrinsicControlEffect {
+    /// Returns without trapping.
     TotalNoTrap,
+    /// May fault.
     MayFault,
+    /// May trap or exit.
     MayTrapOrExit,
+    /// Does not return.
     NonReturning,
+    /// The control-flow effect is unknown.
     Unknown,
 }
 
 impl IntrinsicControlEffect {
+    /// Combine two control-flow effects conservatively.
     #[must_use]
     pub const fn join(self, other: Self) -> Self {
         use IntrinsicControlEffect::*;
@@ -231,16 +248,23 @@ impl IntrinsicControlEffect {
     }
 }
 
+/// Effects of an intrinsic on its execution environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum IntrinsicEnvironmentEffect {
+    /// Produces deterministic results.
     Deterministic,
+    /// Reads hardware state.
     ReadsHardwareState,
+    /// Has an external side effect.
     ExternalSideEffect,
+    /// May produce nondeterministic results.
     Nondeterministic,
+    /// The environment effect is unknown.
     Unknown,
 }
 
 impl IntrinsicEnvironmentEffect {
+    /// Combine two environment effects conservatively.
     #[must_use]
     pub const fn join(self, other: Self) -> Self {
         use IntrinsicEnvironmentEffect::*;
@@ -254,12 +278,18 @@ impl IntrinsicEnvironmentEffect {
     }
 }
 
+/// Memory-ordering effects of an intrinsic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum IntrinsicOrderingEffect {
+    /// No ordering effect.
     None,
+    /// Acquire ordering.
     Acquire,
+    /// Release ordering.
     Release,
+    /// Acquire and release ordering.
     AcqRel,
+    /// Sequentially consistent ordering.
     SeqCst,
     DeviceBarrier,
     Unknown,
@@ -845,7 +875,7 @@ impl IntrinsicRegistry {
         issues
     }
 
-    /// Check a lifted [`PcodeOp::CallOther`] against this scoped contract table.
+    /// Check a lifted [`PcodeOpcode::CallOther`] against this scoped contract table.
     ///
     /// Returns [`CheckedIntrinsicOutcome::OpaqueBarrier`] on any scope mismatch, version skew,
     /// unresolved/ambiguous operation, or arity/width violation.

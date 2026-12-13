@@ -232,3 +232,19 @@ fn a_session_restores_from_the_database_db_names() {
     assert_eq!(with_db, serde_json::json!([{ "breakpoint": "0x4000b2" }]));
     assert_eq!(without, serde_json::json!([]));
 }
+
+/// A guest that writes to stdout must not put those bytes before `call`'s
+/// JSON report: the whole of stdout is one parseable document. The fixture's
+/// entry point (`_start`) writes a greeting with `write(1, ...)`.
+#[test]
+fn call_json_stdout_is_one_document_when_the_guest_prints() {
+    let hello = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/linux_x64_hello_sys.elf"
+    );
+    let out = run(&["call", hello, "--addr", "0x400078", "--json"]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let report: Value = serde_json::from_slice(&out.stdout)
+        .unwrap_or_else(|e| panic!("stdout is not one JSON document ({e}): {text:?}\n{out:?}"));
+    assert!(report.get("outcome").is_some(), "{report}");
+}

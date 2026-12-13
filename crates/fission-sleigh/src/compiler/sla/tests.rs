@@ -1034,15 +1034,25 @@ fn sla_carries_the_context_fields_the_runtime_resolves_by_name() {
     );
 }
 
+/// Shards of [`sla_context_field_names_shard`]. Each entry's `.sla` is
+/// compiled on first use; on a cold cache one test compiling all 381 of them
+/// took 86 s of nextest's 120 s on a CI runner, so the walk is split.
+const CONTEXT_NAME_SHARDS: usize = 4;
+
 /// Names come from the symbol-table *header* pass, which nothing read before.
-#[test]
-fn sla_context_field_names_are_never_empty() {
+/// Checks every `shard`-th entry; returns how many context fields it saw.
+fn sla_context_field_names_shard(shard: usize) -> usize {
     use crate::compiler::packaged_sla_for_entry_spec;
 
     let specs = crate::compiler::discover_all_entry_specs()
         .expect("entry specs from the committed spec tree");
     let mut with_fields = 0usize;
-    for entry in specs.iter() {
+    for entry in specs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i % CONTEXT_NAME_SHARDS == shard)
+        .map(|(_, entry)| entry)
+    {
         let Ok(Some(sla_path)) = packaged_sla_for_entry_spec(&entry.path) else {
             continue;
         };
@@ -1059,10 +1069,32 @@ fn sla_context_field_names_are_never_empty() {
             with_fields += 1;
         }
     }
+    // The unsharded test required more than 500 in the whole corpus. Shards
+    // run as separate processes and cannot add their counts up, so each must
+    // reach its share of that floor: four shards over 125 is over 500.
+    const CORPUS_FLOOR: usize = 500;
     assert!(
-        with_fields > 500,
-        "expected the full corpus, got {with_fields}"
+        with_fields > CORPUS_FLOOR / CONTEXT_NAME_SHARDS,
+        "shard {shard} saw {with_fields} context fields, under its share of {CORPUS_FLOOR}"
     );
+    with_fields
+}
+
+#[test]
+fn sla_context_field_names_are_never_empty_0() {
+    sla_context_field_names_shard(0);
+}
+#[test]
+fn sla_context_field_names_are_never_empty_1() {
+    sla_context_field_names_shard(1);
+}
+#[test]
+fn sla_context_field_names_are_never_empty_2() {
+    sla_context_field_names_shard(2);
+}
+#[test]
+fn sla_context_field_names_are_never_empty_3() {
+    sla_context_field_names_shard(3);
 }
 
 /// The bit ranges decoded from the `.sla` must equal the ones the `.slaspec`

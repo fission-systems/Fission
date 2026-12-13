@@ -1157,6 +1157,12 @@ pub fn set_operand_metatype_names(names: HashSet<String>) {
     OPERAND_METATYPE_NAMES.with(|slot| *slot.borrow_mut() = names);
 }
 
+/// The names currently recorded, so a caller that lets another build overwrite
+/// the channel can put them back.
+pub fn snapshot_operand_metatype_names() -> HashSet<String> {
+    operand_metatype_names()
+}
+
 /// Read them. Deliberately a clone rather than a take: `apply_type_flow_pass`
 /// is driven to a fixed point, so taking would let only the first iteration see
 /// the seeds. The builder overwrites the channel per function, which is what

@@ -450,6 +450,77 @@ fn a_part_of_a_named_global_is_accessed_through_its_address() {
     assert!(!code.contains("(&pair) + 4"), "{code}");
 }
 
+/// Regression test for #1980: pointer-based `PcodeOpcode::Store` of 4 bytes at
+/// offset 0 of a 16-byte named global must stay a 4-byte dereference
+/// (`*(uint *)(&g_data) = ...`) rather than assigning the whole 16-byte global
+/// and overwriting trailing bytes 4..15.
+#[test]
+fn sub_object_pointer_store_at_global_base_preserves_store_width() {
+    let page = register(0x4000, 8);
+    let ptr = varnode(0x9000);
+    let val = register(0x0, 4);
+    let render = |global_size: Option<u64>| {
+        let mut options = test_options();
+        options.calling_convention = CallingConvention::AArch64;
+        options.format = "ELF64".to_string();
+        options.pe_x64_only = false;
+        options.global_names.insert(0x2201d4, "g_data".to_string());
+        if let Some(size) = global_size {
+            options.global_sizes.insert(0x2201d4, size);
+        }
+        let pcode = pcode_function(vec![block_at(
+            0x210178,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(page.clone()),
+                    vec![constant(0x220000)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::IntAdd,
+                    Some(ptr.clone()),
+                    vec![page.clone(), constant(0x1d4)],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![constant_sized(3, 8), ptr.clone(), val.clone()],
+                ),
+                op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+            ],
+        )]);
+        render_nir_with_context_output(&pcode, "store_data", 0x210178, &options, None, None)
+            .expect("render sub-object global store")
+            .code
+    };
+
+    let narrow_into_16b = render(Some(16));
+    assert!(
+        narrow_into_16b.contains("*(uint *)(&g_data) = "),
+        "4-byte store into 16-byte global must keep 4-byte pointer cast:\n{narrow_into_16b}"
+    );
+    assert!(
+        !narrow_into_16b.contains("g_data = "),
+        "4-byte store must not assign whole 16-byte global:\n{narrow_into_16b}"
+    );
+
+    // Controls: exact-size (4-byte) and unsized globals still assign directly.
+    let exact_4b = render(Some(4));
+    assert!(
+        exact_4b.contains("g_data = "),
+        "matching 4-byte global should assign directly:\n{exact_4b}"
+    );
+    let unknown_size = render(None);
+    assert!(
+        unknown_size.contains("g_data = "),
+        "unsized global should assign directly:\n{unknown_size}"
+    );
+}
+
 #[test]
 fn opaque_wide_store_does_not_create_integer_lane_projection() {
     let source = Varnode {
@@ -3697,6 +3768,134 @@ fn cdq_piece_int_srem_uses_low_half_only() {
         !code.contains("<< 32") && !code.contains("<<32"),
         "CDQ piece dividend must collapse:\n{code}"
     );
+}
+
+/// `IntSExt` must state its sign extension in the tree: a cast to a wider signed
+/// type extends by the *operand's* signedness, so the operand is viewed at its
+/// own signed width first. A `uint` (or a `u32` constant with bit 31 set) cast
+/// straight to `long long` would zero-extend.
+#[test]
+fn int_sext_views_its_source_as_signed_at_the_input_width() {
+    let eax = register(0x0, 4);
+    let low = unique_sized(0x500, 4);
+    let mut wide = varnode(0x510);
+    wide.size = 8;
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntOr,
+                Some(low.clone()),
+                vec![eax, constant_sized(0x9249_2493, 4)],
+            ),
+            op(1, PcodeOpcode::IntSExt, Some(wide.clone()), vec![low]),
+            op(
+                2,
+                PcodeOpcode::Return,
+                None,
+                vec![constant(0), wide.clone()],
+            ),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    let lowered = builder
+        .lower_varnode(&wide, &mut HashSet::default())
+        .expect("lower the sign-extended value");
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected the widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, i64_ty, "{lowered:?}");
+    assert!(
+        matches!(expr.as_ref(), PreHirExpr::Cast { ty, .. } if *ty == i32_ty),
+        "the operand must be viewed as a signed 32-bit value before widening: {lowered:?}"
+    );
+}
+
+fn render_x64(ops: Vec<PcodeOp>, name: &str) -> String {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    render_mlil_preview(&pcode, name, 0x1000, &test_options()).expect("preview")
+}
+
+/// The real `smull` / one-operand `imul r32` shape, end to end: a 32-bit
+/// constant with bit 31 set, sign-extended and multiplied at 64 bits, prints
+/// as the negative constant the p-code extends it to.
+#[test]
+fn signed_widening_multiply_prints_its_sign_extended_constant() {
+    let c = unique_sized(0x500, 4);
+    let a_wide = unique_sized(0x510, 8);
+    let c_wide = unique_sized(0x520, 8);
+    let prod = unique_sized(0x530, 8);
+    let code = render_x64(
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(c.clone()),
+                vec![constant_sized(0x9249_2493, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntSExt,
+                Some(a_wide.clone()),
+                vec![register(0x38, 4)],
+            ),
+            op(2, PcodeOpcode::IntSExt, Some(c_wide.clone()), vec![c]),
+            op(
+                3,
+                PcodeOpcode::IntMult,
+                Some(prod.clone()),
+                vec![a_wide, c_wide],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![constant(0), prod]),
+        ],
+        "smull_shape",
+    );
+    assert!(code.contains("-1840700269"), "{code}");
+    assert!(!code.contains("2454267027"), "{code}");
+}
+
+/// Negative control: `INT_ZEXT` of a folded 32-bit result with bit 31 set stays
+/// the zero-extended value.
+#[test]
+fn zero_extension_of_a_folded_constant_stays_unsigned() {
+    let low = unique_sized(0x500, 4);
+    let wide = unique_sized(0x510, 8);
+    let code = render_x64(
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(low.clone()),
+                vec![constant_sized(0x7fff_ffff, 4), constant_sized(1, 4)],
+            ),
+            op(1, PcodeOpcode::IntZExt, Some(wide.clone()), vec![low]),
+            op(
+                2,
+                PcodeOpcode::Store,
+                None,
+                vec![constant_sized(3, 4), register(0x08, 8), wide],
+            ),
+            op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+        ],
+        "zext_fold",
+    );
+    assert!(code.contains("= 2147483648"), "{code}");
+    assert!(!code.contains("-2147483648"), "{code}");
 }
 
 /// SLEIGH idiv form: IntSExt → SubPiece(hi) → (ZExt(hi)<<32)|ZExt(lo) → IntSRem.

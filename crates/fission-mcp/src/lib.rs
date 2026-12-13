@@ -101,6 +101,13 @@ pub trait ToolRunner: Sync {
     fn dropped_item_fields(&self, _tool: &str) -> &'static [&'static str] {
         &[]
     }
+
+    /// Environment variables the server process may hold that no tool child
+    /// may inherit (each is removed from the child's environment). None by
+    /// default.
+    fn removed_env_vars(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// What to do with one incoming message.
@@ -499,6 +506,18 @@ impl<W: Write> Session<W> {
 }
 
 impl<R: ToolRunner> Server<R> {
+    /// The child process for one call: its arguments, and an environment
+    /// without the variables the runner removes.
+    fn child_command(&self, argv: &[String]) -> Command {
+        let child = &self.child;
+        let mut command = Command::new(&child.program);
+        command.args(&child.leading_args).args(argv);
+        for name in self.runner.removed_env_vars() {
+            command.env_remove(name);
+        }
+        command
+    }
+
     /// Answer one `tools/call`.
     pub fn call(&self, call: ToolCall) -> Value {
         self.call_until(call, &|| false)
@@ -519,8 +538,7 @@ impl<R: ToolRunner> Server<R> {
             Err(ArgvError::InvalidArguments(message)) => return success(id, tool_error(message)),
         };
         let child = &self.child;
-        let mut command = Command::new(&child.program);
-        command.args(&child.leading_args).args(&argv);
+        let mut command = self.child_command(&argv);
         let result = match output_until(&mut command, child.timeout, cancelled) {
             Ok(Some(output)) => tool_result(
                 &child.display_name,
@@ -848,7 +866,12 @@ fn output_until(
 }
 
 /// Stop the child and, on Unix, every process in its group.
-pub fn kill_tree(child: &mut std::process::Child) {
+///
+/// Private on purpose: it signals the child's process-group id, which is only
+/// the child's own group while the child is not yet reaped. After `wait` or a
+/// successful `try_wait` the pid may belong to an unrelated process, so the
+/// only caller, [`output_with_timeout`], calls it before it reaps.
+fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
         // SAFETY: killpg only sends a signal; the group is the one the child
@@ -1104,6 +1127,66 @@ mod tests {
         let text = none["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("panicked"), "{text}");
         assert!(text.starts_with("prog did not print"), "{text}");
+    }
+
+    /// `Echo` that also removes a variable every cargo-run test process has.
+    struct EchoNoManifestDir;
+
+    impl ToolRunner for EchoNoManifestDir {
+        fn tools(&self) -> Vec<Value> {
+            Echo.tools()
+        }
+
+        fn argv(
+            &self,
+            tool: &str,
+            arguments: &Map<String, Value>,
+        ) -> Result<Vec<String>, ArgvError> {
+            Echo.argv(tool, arguments)
+        }
+
+        fn removed_env_vars(&self) -> &'static [&'static str] {
+            &["CARGO_MANIFEST_DIR"]
+        }
+    }
+
+    fn child_sees_manifest_dir<R: ToolRunner>(runner: R) -> bool {
+        let server = Server {
+            info: INFO,
+            runner,
+            child: ChildCommand {
+                program: PathBuf::from("sh"),
+                display_name: "sh".to_string(),
+                leading_args: vec![OsString::from("-c")],
+                timeout: Duration::from_secs(30),
+            },
+        };
+        let reply = server.call(ToolCall {
+            id: json!(1),
+            tool: "echo".to_string(),
+            arguments: arguments(json!({
+                "text": r#"if [ -n "${CARGO_MANIFEST_DIR+x}" ]; then echo '{"seen":true}'; else echo '{"seen":false}'; fi"#
+            })),
+        });
+        let text: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        text["seen"].as_bool().unwrap()
+    }
+
+    /// A variable the runner removes never reaches the child, while without
+    /// the hook the same child does inherit it (so the check is not vacuous).
+    #[cfg(unix)]
+    #[test]
+    fn removed_env_vars_do_not_reach_the_child() {
+        assert!(
+            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+            "the control needs the variable in the test process"
+        );
+        assert!(child_sees_manifest_dir(Echo), "control: inherited");
+        assert!(
+            !child_sees_manifest_dir(EchoNoManifestDir),
+            "the removed variable reached the child"
+        );
     }
 
     /// The whole loop: replies to immediate requests, a call run as a child

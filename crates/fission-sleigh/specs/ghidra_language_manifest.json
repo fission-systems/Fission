@@ -1,7 +1,45 @@
 {
-  "processor_count": 39,
-  "variant_count": 150,
+  "processor_count": 177,
+  "variant_count": 394,
   "entries": [
+    {
+      "processor": "2650",
+      "entry_spec": "2650.slaspec",
+      "entry_id": "2650",
+      "language_id": "2650:BE:16:default",
+      "language_ids": [
+        "2650:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "2650.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "2650.cspec",
+        "2650.ldefs",
+        "2650.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "4004",
+      "entry_spec": "4004.slaspec",
+      "entry_id": "4004",
+      "language_id": "4004:LE:16:default",
+      "language_ids": [
+        "4004:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "4004.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "4004.cspec",
+        "4004.ldefs",
+        "4004.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
     {
       "processor": "6502",
       "entry_spec": "6502.slaspec",
@@ -38,6 +76,30 @@
         "6502.pspec"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "65816",
+      "entry_spec": "65816.slaspec",
+      "entry_id": "65816",
+      "language_id": "65816:LE:16:default",
+      "language_ids": [
+        "65816:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "65816.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "65816.cspec",
+        "65816.ldefs",
+        "65816.opinion",
+        "65816.pspec",
+        "658xx.sinc",
+        "658xx_memaccess.sinc",
+        "658xx_memaccess_other.sinc",
+        "658xx_memaccess_pc.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -153,6 +215,67 @@
         "68000_register.cspec"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "78K0",
+      "entry_spec": "78k0.slaspec",
+      "entry_id": "78k0",
+      "language_id": "78K0:LE:16:default",
+      "language_ids": [
+        "78K0:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "78k0.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "78k0.cspec",
+        "78k0.ldefs",
+        "78k0.pspec",
+        "78k0s.cspec",
+        "78k0s.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "78K0",
+      "entry_spec": "78k0s.slaspec",
+      "entry_id": "78k0s",
+      "language_id": "78K0S:LE:16:default",
+      "language_ids": [
+        "78K0S:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "78k0s.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "78k0.cspec",
+        "78k0.ldefs",
+        "78k0.pspec",
+        "78k0s.cspec",
+        "78k0s.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "8008",
+      "entry_spec": "8008.slaspec",
+      "entry_id": "8008",
+      "language_id": "8008:LE:16:default",
+      "language_ids": [
+        "8008:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "8008.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "8008.cspec",
+        "8008.ldefs",
+        "8008.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -359,6 +482,48 @@
       "language_aliases": []
     },
     {
+      "processor": "A29K",
+      "entry_spec": "a29k_be.slaspec",
+      "entry_id": "a29k_be",
+      "language_id": "a29k:BE:32:default",
+      "language_ids": [
+        "a29k:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "a29k.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "a29k.cspec",
+        "a29k.ldefs",
+        "a29k.opinion",
+        "a29k.pspec",
+        "a29k.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "A29K",
+      "entry_spec": "a29k_le.slaspec",
+      "entry_id": "a29k_le",
+      "language_id": "a29k:LE:32:default",
+      "language_ids": [
+        "a29k:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "a29k.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "a29k.cspec",
+        "a29k.ldefs",
+        "a29k.opinion",
+        "a29k.pspec",
+        "a29k.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "AARCH64",
       "entry_spec": "AARCH64.slaspec",
       "entry_id": "AARCH64",
@@ -470,6 +635,415 @@
       "language_aliases": [
         "aarch64"
       ]
+    },
+    {
+      "processor": "ADSP218x",
+      "entry_spec": "adsp218x.slaspec",
+      "entry_id": "adsp218x",
+      "language_id": "ADSP218x:BE:16:default",
+      "language_ids": [
+        "ADSP218x:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "adsp218x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "adsp218x.cspec",
+        "adsp218x.ldefs",
+        "adsp218x.pspec",
+        "adsp218x_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "AMDGPU",
+      "entry_spec": "amdgcn_gfx10.slaspec",
+      "entry_id": "amdgcn_gfx10",
+      "language_id": "AMDGPU:LE:64:GFX10",
+      "language_ids": [
+        "AMDGPU:LE:64:GFX10"
+      ],
+      "endian": "little",
+      "processor_spec": "amdgcn.pspec",
+      "variant_class": "GFX10",
+      "imported_aux_files": [
+        "amdgcn.cspec",
+        "amdgcn.pspec",
+        "amdgcn_cdna_mem.sinc",
+        "amdgcn_gfx11_mimg.sinc",
+        "amdgcn_gfx11_valu.sinc",
+        "amdgcn_gfx11_vop3p.sinc",
+        "amdgcn_gfx12_mem.sinc",
+        "amdgcn_gfx12_valu.sinc",
+        "amdgcn_gfx12_vop3p.sinc",
+        "amdgcn_gfx90a_cdna.sinc",
+        "amdgcn_gfx942_cdna.sinc",
+        "amdgcn_gfx9_dpp.sinc",
+        "amdgcn_gfx9_mem.sinc",
+        "amdgcn_gfx9_valu.sinc",
+        "amdgcn_gfx9_vop3p.sinc",
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "AMDGPU",
+      "entry_spec": "amdgcn_gfx10_w64.slaspec",
+      "entry_id": "amdgcn_gfx10_w64",
+      "language_id": "AMDGPU:LE:64:GFX10-W64",
+      "language_ids": [
+        "AMDGPU:LE:64:GFX10-W64"
+      ],
+      "endian": "little",
+      "processor_spec": "amdgcn.pspec",
+      "variant_class": "GFX10-W64",
+      "imported_aux_files": [
+        "amdgcn.cspec",
+        "amdgcn.pspec",
+        "amdgcn_cdna_mem.sinc",
+        "amdgcn_gfx11_mimg.sinc",
+        "amdgcn_gfx11_valu.sinc",
+        "amdgcn_gfx11_vop3p.sinc",
+        "amdgcn_gfx12_mem.sinc",
+        "amdgcn_gfx12_valu.sinc",
+        "amdgcn_gfx12_vop3p.sinc",
+        "amdgcn_gfx90a_cdna.sinc",
+        "amdgcn_gfx942_cdna.sinc",
+        "amdgcn_gfx9_dpp.sinc",
+        "amdgcn_gfx9_mem.sinc",
+        "amdgcn_gfx9_valu.sinc",
+        "amdgcn_gfx9_vop3p.sinc",
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "AMDGPU",
+      "entry_spec": "amdgcn_gfx11.slaspec",
+      "entry_id": "amdgcn_gfx11",
+      "language_id": "AMDGPU:LE:64:GFX11",
+      "language_ids": [
+        "AMDGPU:LE:64:GFX11"
+      ],
+      "endian": "little",
+      "processor_spec": "amdgcn.pspec",
+      "variant_class": "GFX11",
+      "imported_aux_files": [
+        "amdgcn.cspec",
+        "amdgcn.pspec",
+        "amdgcn_cdna_mem.sinc",
+        "amdgcn_gfx11_mimg.sinc",
+        "amdgcn_gfx11_valu.sinc",
+        "amdgcn_gfx11_vop3p.sinc",
+        "amdgcn_gfx12_mem.sinc",
+        "amdgcn_gfx12_valu.sinc",
+        "amdgcn_gfx12_vop3p.sinc",
+        "amdgcn_gfx90a_cdna.sinc",
+        "amdgcn_gfx942_cdna.sinc",
+        "amdgcn_gfx9_dpp.sinc",
+        "amdgcn_gfx9_mem.sinc",
+        "amdgcn_gfx9_valu.sinc",
+        "amdgcn_gfx9_vop3p.sinc",
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "AMDGPU",
+      "entry_spec": "amdgcn_gfx11_w64.slaspec",
+      "entry_id": "amdgcn_gfx11_w64",
+      "language_id": "AMDGPU:LE:64:GFX11-W64",
+      "language_ids": [
+        "AMDGPU:LE:64:GFX11-W64"
+      ],
+      "endian": "little",
+      "processor_spec": "amdgcn.pspec",
+      "variant_class": "GFX11-W64",
+      "imported_aux_files": [
+        "amdgcn.cspec",
+        "amdgcn.pspec",
+        "amdgcn_cdna_mem.sinc",
+        "amdgcn_gfx11_mimg.sinc",
+        "amdgcn_gfx11_valu.sinc",
+        "amdgcn_gfx11_vop3p.sinc",
+        "amdgcn_gfx12_mem.sinc",
+        "amdgcn_gfx12_valu.sinc",
+        "amdgcn_gfx12_vop3p.sinc",
+        "amdgcn_gfx90a_cdna.sinc",
+        "amdgcn_gfx942_cdna.sinc",
+        "amdgcn_gfx9_dpp.sinc",
+        "amdgcn_gfx9_mem.sinc",
+        "amdgcn_gfx9_valu.sinc",
+        "amdgcn_gfx9_vop3p.sinc",
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "AMDGPU",
+      "entry_spec": "amdgcn_gfx12.slaspec",
+      "entry_id": "amdgcn_gfx12",
+      "language_id": "AMDGPU:LE:64:GFX12",
+      "language_ids": [
+        "AMDGPU:LE:64:GFX12"
+      ],
+      "endian": "little",
+      "processor_spec": "amdgcn.pspec",
+      "variant_class": "GFX12",
+      "imported_aux_files": [
+        "amdgcn.cspec",
+        "amdgcn.pspec",
+        "amdgcn_cdna_mem.sinc",
+        "amdgcn_gfx11_mimg.sinc",
+        "amdgcn_gfx11_valu.sinc",
+        "amdgcn_gfx11_vop3p.sinc",
+        "amdgcn_gfx12_mem.sinc",
+        "amdgcn_gfx12_valu.sinc",
+        "amdgcn_gfx12_vop3p.sinc",
+        "amdgcn_gfx90a_cdna.sinc",
+        "amdgcn_gfx942_cdna.sinc",
+        "amdgcn_gfx9_dpp.sinc",
+        "amdgcn_gfx9_mem.sinc",
+        "amdgcn_gfx9_valu.sinc",
+        "amdgcn_gfx9_vop3p.sinc",
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "AMDGPU",
+      "entry_spec": "amdgcn_gfx12_w64.slaspec",
+      "entry_id": "amdgcn_gfx12_w64",
+      "language_id": "AMDGPU:LE:64:GFX12-W64",
+      "language_ids": [
+        "AMDGPU:LE:64:GFX12-W64"
+      ],
+      "endian": "little",
+      "processor_spec": "amdgcn.pspec",
+      "variant_class": "GFX12-W64",
+      "imported_aux_files": [
+        "amdgcn.cspec",
+        "amdgcn.pspec",
+        "amdgcn_cdna_mem.sinc",
+        "amdgcn_gfx11_mimg.sinc",
+        "amdgcn_gfx11_valu.sinc",
+        "amdgcn_gfx11_vop3p.sinc",
+        "amdgcn_gfx12_mem.sinc",
+        "amdgcn_gfx12_valu.sinc",
+        "amdgcn_gfx12_vop3p.sinc",
+        "amdgcn_gfx90a_cdna.sinc",
+        "amdgcn_gfx942_cdna.sinc",
+        "amdgcn_gfx9_dpp.sinc",
+        "amdgcn_gfx9_mem.sinc",
+        "amdgcn_gfx9_valu.sinc",
+        "amdgcn_gfx9_vop3p.sinc",
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "AMDGPU",
+      "entry_spec": "amdgcn_gfx9.slaspec",
+      "entry_id": "amdgcn_gfx9",
+      "language_id": "AMDGPU:LE:64:GFX9",
+      "language_ids": [
+        "AMDGPU:LE:64:GFX9"
+      ],
+      "endian": "little",
+      "processor_spec": "amdgcn.pspec",
+      "variant_class": "GFX9",
+      "imported_aux_files": [
+        "amdgcn.cspec",
+        "amdgcn.pspec",
+        "amdgcn_cdna_mem.sinc",
+        "amdgcn_gfx11_mimg.sinc",
+        "amdgcn_gfx11_valu.sinc",
+        "amdgcn_gfx11_vop3p.sinc",
+        "amdgcn_gfx12_mem.sinc",
+        "amdgcn_gfx12_valu.sinc",
+        "amdgcn_gfx12_vop3p.sinc",
+        "amdgcn_gfx90a_cdna.sinc",
+        "amdgcn_gfx942_cdna.sinc",
+        "amdgcn_gfx9_dpp.sinc",
+        "amdgcn_gfx9_mem.sinc",
+        "amdgcn_gfx9_valu.sinc",
+        "amdgcn_gfx9_vop3p.sinc",
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "AMDGPU",
+      "entry_spec": "amdgcn_gfx90a.slaspec",
+      "entry_id": "amdgcn_gfx90a",
+      "language_id": "AMDGPU:LE:64:GFX90A",
+      "language_ids": [
+        "AMDGPU:LE:64:GFX90A"
+      ],
+      "endian": "little",
+      "processor_spec": "amdgcn.pspec",
+      "variant_class": "GFX90A",
+      "imported_aux_files": [
+        "amdgcn.cspec",
+        "amdgcn.pspec",
+        "amdgcn_cdna_mem.sinc",
+        "amdgcn_gfx11_mimg.sinc",
+        "amdgcn_gfx11_valu.sinc",
+        "amdgcn_gfx11_vop3p.sinc",
+        "amdgcn_gfx12_mem.sinc",
+        "amdgcn_gfx12_valu.sinc",
+        "amdgcn_gfx12_vop3p.sinc",
+        "amdgcn_gfx90a_cdna.sinc",
+        "amdgcn_gfx942_cdna.sinc",
+        "amdgcn_gfx9_dpp.sinc",
+        "amdgcn_gfx9_mem.sinc",
+        "amdgcn_gfx9_valu.sinc",
+        "amdgcn_gfx9_vop3p.sinc",
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "AMDGPU",
+      "entry_spec": "amdgcn_gfx942.slaspec",
+      "entry_id": "amdgcn_gfx942",
+      "language_id": "AMDGPU:LE:64:GFX942",
+      "language_ids": [
+        "AMDGPU:LE:64:GFX942"
+      ],
+      "endian": "little",
+      "processor_spec": "amdgcn.pspec",
+      "variant_class": "GFX942",
+      "imported_aux_files": [
+        "amdgcn.cspec",
+        "amdgcn.pspec",
+        "amdgcn_cdna_mem.sinc",
+        "amdgcn_gfx11_mimg.sinc",
+        "amdgcn_gfx11_valu.sinc",
+        "amdgcn_gfx11_vop3p.sinc",
+        "amdgcn_gfx12_mem.sinc",
+        "amdgcn_gfx12_valu.sinc",
+        "amdgcn_gfx12_vop3p.sinc",
+        "amdgcn_gfx90a_cdna.sinc",
+        "amdgcn_gfx942_cdna.sinc",
+        "amdgcn_gfx9_dpp.sinc",
+        "amdgcn_gfx9_mem.sinc",
+        "amdgcn_gfx9_valu.sinc",
+        "amdgcn_gfx9_vop3p.sinc",
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ARC",
+      "entry_spec": "arcompact_be.slaspec",
+      "entry_id": "arcompact_be",
+      "language_id": "ARC:BE:32:ARCompact",
+      "language_ids": [
+        "ARC:BE:32:ARCompact"
+      ],
+      "endian": "big",
+      "processor_spec": "arcv2.pspec",
+      "variant_class": "ARCompact",
+      "imported_aux_files": [
+        "arc.ldefs",
+        "arc.opinion",
+        "arcompact.sinc",
+        "arcv2.pspec",
+        "arcv2.sinc",
+        "arcv2_be.cspec",
+        "arcv2_le.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ARC",
+      "entry_spec": "arcompact_le.slaspec",
+      "entry_id": "arcompact_le",
+      "language_id": "ARC:LE:32:ARCompact",
+      "language_ids": [
+        "ARC:LE:32:ARCompact"
+      ],
+      "endian": "little",
+      "processor_spec": "arcv2.pspec",
+      "variant_class": "ARCompact",
+      "imported_aux_files": [
+        "arc.ldefs",
+        "arc.opinion",
+        "arcompact.sinc",
+        "arcv2.pspec",
+        "arcv2.sinc",
+        "arcv2_be.cspec",
+        "arcv2_le.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ARC",
+      "entry_spec": "arcv2_be.slaspec",
+      "entry_id": "arcv2_be",
+      "language_id": "ARC:BE:32:ARCv2",
+      "language_ids": [
+        "ARC:BE:32:ARCv2"
+      ],
+      "endian": "big",
+      "processor_spec": "arcv2.pspec",
+      "variant_class": "ARCv2",
+      "imported_aux_files": [
+        "arc.ldefs",
+        "arc.opinion",
+        "arcompact.sinc",
+        "arcv2.pspec",
+        "arcv2.sinc",
+        "arcv2_be.cspec",
+        "arcv2_le.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ARC",
+      "entry_spec": "arcv2_le.slaspec",
+      "entry_id": "arcv2_le",
+      "language_id": "ARC:LE:32:ARCv2",
+      "language_ids": [
+        "ARC:LE:32:ARCv2"
+      ],
+      "endian": "little",
+      "processor_spec": "arcv2.pspec",
+      "variant_class": "ARCv2",
+      "imported_aux_files": [
+        "arc.ldefs",
+        "arc.opinion",
+        "arcompact.sinc",
+        "arcv2.pspec",
+        "arcv2.sinc",
+        "arcv2_be.cspec",
+        "arcv2_le.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
     },
     {
       "processor": "ARM",
@@ -1166,6 +1740,466 @@
       ]
     },
     {
+      "processor": "Allegrex",
+      "entry_spec": "allegrex.slaspec",
+      "entry_id": "allegrex",
+      "language_id": "Allegrex:LE:32:default",
+      "language_ids": [
+        "Allegrex:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "allegrex.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "Allegrex.opinion",
+        "allegrex.cspec",
+        "allegrex.ldefs",
+        "allegrex.pspec",
+        "allegrex.sinc",
+        "allegrexFloat.sinc",
+        "allegrexInstructions.sinc",
+        "allegrexVfpu.sinc",
+        "allegrexVfpuFields.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21064NT.slaspec",
+      "entry_id": "21064NT",
+      "language_id": "21064:LE:64:nt",
+      "language_ids": [
+        "21064:LE:64:nt"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21064 (Windows NT)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21064UNIX.slaspec",
+      "entry_id": "21064UNIX",
+      "language_id": "21064:LE:64:unix",
+      "language_ids": [
+        "21064:LE:64:unix"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21064 (Unix)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21064VMS.slaspec",
+      "entry_id": "21064VMS",
+      "language_id": "21064:LE:64:vms",
+      "language_ids": [
+        "21064:LE:64:vms"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21064 (VMS)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21164NT.slaspec",
+      "entry_id": "21164NT",
+      "language_id": "21164:LE:64:nt",
+      "language_ids": [
+        "21164:LE:64:nt"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21164 (Windows NT)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21164UNIX.slaspec",
+      "entry_id": "21164UNIX",
+      "language_id": "21164:LE:64:unix",
+      "language_ids": [
+        "21164:LE:64:unix"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21164 (Unix)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21164VMS.slaspec",
+      "entry_id": "21164VMS",
+      "language_id": "21164:LE:64:vms",
+      "language_ids": [
+        "21164:LE:64:vms"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21164 (VMS)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21264NT.slaspec",
+      "entry_id": "21264NT",
+      "language_id": "21264:LE:64:nt",
+      "language_ids": [
+        "21264:LE:64:nt"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21264 (Windows NT)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21264UNIX.slaspec",
+      "entry_id": "21264UNIX",
+      "language_id": "21264:LE:64:unix",
+      "language_ids": [
+        "21264:LE:64:unix"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21264 (Unix)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21264VMS.slaspec",
+      "entry_id": "21264VMS",
+      "language_id": "21264:LE:64:vms",
+      "language_ids": [
+        "21264:LE:64:vms"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21264 (VMS)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21364NT.slaspec",
+      "entry_id": "21364NT",
+      "language_id": "21364:LE:64:nt",
+      "language_ids": [
+        "21364:LE:64:nt"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21364 (Windows NT)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21364UNIX.slaspec",
+      "entry_id": "21364UNIX",
+      "language_id": "21364:LE:64:unix",
+      "language_ids": [
+        "21364:LE:64:unix"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21364 (Unix)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21364VMS.slaspec",
+      "entry_id": "21364VMS",
+      "language_id": "21364:LE:64:vms",
+      "language_ids": [
+        "21364:LE:64:vms"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21364 (VMS)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21464NT.slaspec",
+      "entry_id": "21464NT",
+      "language_id": "21464:LE:64:nt",
+      "language_ids": [
+        "21464:LE:64:nt"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21464 (Windows NT)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21464UNIX.slaspec",
+      "entry_id": "21464UNIX",
+      "language_id": "21464:LE:64:unix",
+      "language_ids": [
+        "21464:LE:64:unix"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21464 (Unix)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Alpha",
+      "entry_spec": "21464VMS.slaspec",
+      "entry_id": "21464VMS",
+      "language_id": "21464:LE:64:vms",
+      "language_ids": [
+        "21464:LE:64:vms"
+      ],
+      "endian": "little",
+      "processor_spec": "alpha.pspec",
+      "variant_class": "21464 (VMS)",
+      "imported_aux_files": [
+        "alpha.ldefs",
+        "alpha.opinion",
+        "alpha.pspec",
+        "alpha.sinc",
+        "alpha_nt.dwarf",
+        "alpha_pal_nt.sinc",
+        "alpha_pal_unix.sinc",
+        "alpha_pal_vms.sinc",
+        "alpha_unix.dwarf",
+        "alpha_vms.dwarf",
+        "alphant.cspec",
+        "alphaunix.cspec",
+        "alphavms.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "Atmel",
       "entry_spec": "avr32a.slaspec",
       "entry_id": "avr32a",
@@ -1400,6 +2434,254 @@
       "language_aliases": []
     },
     {
+      "processor": "Blackfin",
+      "entry_spec": "blackfin.slaspec",
+      "entry_id": "blackfin",
+      "language_id": "Blackfin:LE:32:default",
+      "language_ids": [
+        "Blackfin:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "blackfin.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "blackfin.cspec",
+        "blackfin.ldefs",
+        "blackfin.opinion",
+        "blackfin.pspec"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "C7x",
+      "entry_spec": "c7100.slaspec",
+      "entry_id": "c7100",
+      "language_id": "C7x:LE:64:C7100",
+      "language_ids": [
+        "C7x:LE:64:C7100"
+      ],
+      "endian": "little",
+      "processor_spec": "c7x.pspec",
+      "variant_class": "C7100",
+      "imported_aux_files": [
+        "c7x.cspec",
+        "c7x.ldefs",
+        "c7x.opinion",
+        "c7x.pspec",
+        "c7x.sinc",
+        "c7x_fields_7100.sinc",
+        "c7x_fields_7120.sinc",
+        "c7x_fields_7504.sinc",
+        "c7x_fields_7524.sinc",
+        "c7x_gen_7100.sinc",
+        "c7x_gen_7120.sinc",
+        "c7x_gen_7504.sinc",
+        "c7x_gen_7524.sinc",
+        "c7x_ops_7100.sinc",
+        "c7x_ops_7120.sinc",
+        "c7x_ops_7504.sinc",
+        "c7x_ops_7524.sinc",
+        "c7x_regs_7100.sinc",
+        "c7x_regs_7120.sinc",
+        "c7x_regs_7504.sinc",
+        "c7x_regs_7524.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "C7x",
+      "entry_spec": "c7120.slaspec",
+      "entry_id": "c7120",
+      "language_id": "C7x:LE:64:C7120",
+      "language_ids": [
+        "C7x:LE:64:C7120"
+      ],
+      "endian": "little",
+      "processor_spec": "c7x.pspec",
+      "variant_class": "C7120",
+      "imported_aux_files": [
+        "c7x.cspec",
+        "c7x.ldefs",
+        "c7x.opinion",
+        "c7x.pspec",
+        "c7x.sinc",
+        "c7x_fields_7100.sinc",
+        "c7x_fields_7120.sinc",
+        "c7x_fields_7504.sinc",
+        "c7x_fields_7524.sinc",
+        "c7x_gen_7100.sinc",
+        "c7x_gen_7120.sinc",
+        "c7x_gen_7504.sinc",
+        "c7x_gen_7524.sinc",
+        "c7x_ops_7100.sinc",
+        "c7x_ops_7120.sinc",
+        "c7x_ops_7504.sinc",
+        "c7x_ops_7524.sinc",
+        "c7x_regs_7100.sinc",
+        "c7x_regs_7120.sinc",
+        "c7x_regs_7504.sinc",
+        "c7x_regs_7524.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "C7x",
+      "entry_spec": "c7504.slaspec",
+      "entry_id": "c7504",
+      "language_id": "C7x:LE:64:C7504",
+      "language_ids": [
+        "C7x:LE:64:C7504"
+      ],
+      "endian": "little",
+      "processor_spec": "c7x.pspec",
+      "variant_class": "C7504",
+      "imported_aux_files": [
+        "c7x.cspec",
+        "c7x.ldefs",
+        "c7x.opinion",
+        "c7x.pspec",
+        "c7x.sinc",
+        "c7x_fields_7100.sinc",
+        "c7x_fields_7120.sinc",
+        "c7x_fields_7504.sinc",
+        "c7x_fields_7524.sinc",
+        "c7x_gen_7100.sinc",
+        "c7x_gen_7120.sinc",
+        "c7x_gen_7504.sinc",
+        "c7x_gen_7524.sinc",
+        "c7x_ops_7100.sinc",
+        "c7x_ops_7120.sinc",
+        "c7x_ops_7504.sinc",
+        "c7x_ops_7524.sinc",
+        "c7x_regs_7100.sinc",
+        "c7x_regs_7120.sinc",
+        "c7x_regs_7504.sinc",
+        "c7x_regs_7524.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "C7x",
+      "entry_spec": "c7524.slaspec",
+      "entry_id": "c7524",
+      "language_id": "C7x:LE:64:C7524",
+      "language_ids": [
+        "C7x:LE:64:C7524"
+      ],
+      "endian": "little",
+      "processor_spec": "c7x.pspec",
+      "variant_class": "C7524",
+      "imported_aux_files": [
+        "c7x.cspec",
+        "c7x.ldefs",
+        "c7x.opinion",
+        "c7x.pspec",
+        "c7x.sinc",
+        "c7x_fields_7100.sinc",
+        "c7x_fields_7120.sinc",
+        "c7x_fields_7504.sinc",
+        "c7x_fields_7524.sinc",
+        "c7x_gen_7100.sinc",
+        "c7x_gen_7120.sinc",
+        "c7x_gen_7504.sinc",
+        "c7x_gen_7524.sinc",
+        "c7x_ops_7100.sinc",
+        "c7x_ops_7120.sinc",
+        "c7x_ops_7504.sinc",
+        "c7x_ops_7524.sinc",
+        "c7x_regs_7100.sinc",
+        "c7x_regs_7120.sinc",
+        "c7x_regs_7504.sinc",
+        "c7x_regs_7524.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "CDP1802",
+      "entry_spec": "1802.slaspec",
+      "entry_id": "1802",
+      "language_id": null,
+      "language_ids": [
+        "CDP1802:BE:16:default",
+        "CDP1802:BE:16:SCRT"
+      ],
+      "endian": "big",
+      "processor_spec": null,
+      "variant_class": "default",
+      "imported_aux_files": [
+        "1802.cspec",
+        "1802.ldefs",
+        "1802.pspec",
+        "1802_scrt.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "CHIP8",
+      "entry_spec": "chip8_schip.slaspec",
+      "entry_id": "chip8_schip",
+      "language_id": "CHIP8:BE:16:SCHIP",
+      "language_ids": [
+        "CHIP8:BE:16:SCHIP"
+      ],
+      "endian": "big",
+      "processor_spec": "chip8.pspec",
+      "variant_class": "SCHIP",
+      "imported_aux_files": [
+        "chip8.cspec",
+        "chip8.ldefs",
+        "chip8.pspec",
+        "chip8.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "CHIP8",
+      "entry_spec": "chip8_vip.slaspec",
+      "entry_id": "chip8_vip",
+      "language_id": "CHIP8:BE:16:VIP",
+      "language_ids": [
+        "CHIP8:BE:16:VIP"
+      ],
+      "endian": "big",
+      "processor_spec": "chip8.pspec",
+      "variant_class": "VIP",
+      "imported_aux_files": [
+        "chip8.cspec",
+        "chip8.ldefs",
+        "chip8.pspec",
+        "chip8.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "CIL",
+      "entry_spec": "CIL.slaspec",
+      "entry_id": "CIL",
+      "language_id": "CIL:LE:64:default",
+      "language_ids": [
+        "CIL:LE:64:default"
+      ],
+      "endian": "little",
+      "processor_spec": "CIL.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "CIL.cspec",
+        "CIL.ldefs",
+        "CIL.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "CP1600",
       "entry_spec": "CP1600.slaspec",
       "entry_id": "CP1600",
@@ -1417,6 +2699,25 @@
         "CP1600.pspec"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "CPython",
+      "entry_spec": "cpython312.slaspec",
+      "entry_id": "cpython312",
+      "language_id": "CPython:LE:32:3.12",
+      "language_ids": [
+        "CPython:LE:32:3.12"
+      ],
+      "endian": "little",
+      "processor_spec": "cpython.pspec",
+      "variant_class": "3.12",
+      "imported_aux_files": [
+        "cpython.cspec",
+        "cpython.ldefs",
+        "cpython.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1464,6 +2765,234 @@
       "language_aliases": []
     },
     {
+      "processor": "CSKY",
+      "entry_spec": "csky_810v.slaspec",
+      "entry_id": "csky_810v",
+      "language_id": "CSKY:LE:32:ck810v",
+      "language_ids": [
+        "CSKY:LE:32:ck810v"
+      ],
+      "endian": "little",
+      "processor_spec": "csky.pspec",
+      "variant_class": "ck810v",
+      "imported_aux_files": [
+        "csky.cspec",
+        "csky.ldefs",
+        "csky.opinion",
+        "csky.pspec",
+        "csky.sinc",
+        "csky_dsp.sinc",
+        "csky_edsp.sinc",
+        "csky_fpuv2.sinc",
+        "csky_fpuv3.sinc",
+        "csky_v1.cspec",
+        "csky_v1.sinc",
+        "csky_vdsp.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "CSKY",
+      "entry_spec": "csky_860.slaspec",
+      "entry_id": "csky_860",
+      "language_id": "CSKY:LE:32:ck860",
+      "language_ids": [
+        "CSKY:LE:32:ck860"
+      ],
+      "endian": "little",
+      "processor_spec": "csky.pspec",
+      "variant_class": "ck860",
+      "imported_aux_files": [
+        "csky.cspec",
+        "csky.ldefs",
+        "csky.opinion",
+        "csky.pspec",
+        "csky.sinc",
+        "csky_dsp.sinc",
+        "csky_edsp.sinc",
+        "csky_fpuv2.sinc",
+        "csky_fpuv3.sinc",
+        "csky_v1.cspec",
+        "csky_v1.sinc",
+        "csky_vdsp.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "CSKY",
+      "entry_spec": "csky_be.slaspec",
+      "entry_id": "csky_be",
+      "language_id": "CSKY:BE:32:v2",
+      "language_ids": [
+        "CSKY:BE:32:v2"
+      ],
+      "endian": "big",
+      "processor_spec": "csky.pspec",
+      "variant_class": "v2",
+      "imported_aux_files": [
+        "csky.cspec",
+        "csky.ldefs",
+        "csky.opinion",
+        "csky.pspec",
+        "csky.sinc",
+        "csky_dsp.sinc",
+        "csky_edsp.sinc",
+        "csky_fpuv2.sinc",
+        "csky_fpuv3.sinc",
+        "csky_v1.cspec",
+        "csky_v1.sinc",
+        "csky_vdsp.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "CSKY",
+      "entry_spec": "csky_le.slaspec",
+      "entry_id": "csky_le",
+      "language_id": "CSKY:LE:32:v2",
+      "language_ids": [
+        "CSKY:LE:32:v2"
+      ],
+      "endian": "little",
+      "processor_spec": "csky.pspec",
+      "variant_class": "v2",
+      "imported_aux_files": [
+        "csky.cspec",
+        "csky.ldefs",
+        "csky.opinion",
+        "csky.pspec",
+        "csky.sinc",
+        "csky_dsp.sinc",
+        "csky_edsp.sinc",
+        "csky_fpuv2.sinc",
+        "csky_fpuv3.sinc",
+        "csky_v1.cspec",
+        "csky_v1.sinc",
+        "csky_vdsp.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "CSKY",
+      "entry_spec": "csky_v1_be.slaspec",
+      "entry_id": "csky_v1_be",
+      "language_id": "CSKY:BE:32:v1",
+      "language_ids": [
+        "CSKY:BE:32:v1"
+      ],
+      "endian": "big",
+      "processor_spec": "csky.pspec",
+      "variant_class": "v1",
+      "imported_aux_files": [
+        "csky.cspec",
+        "csky.ldefs",
+        "csky.opinion",
+        "csky.pspec",
+        "csky.sinc",
+        "csky_dsp.sinc",
+        "csky_edsp.sinc",
+        "csky_fpuv2.sinc",
+        "csky_fpuv3.sinc",
+        "csky_v1.cspec",
+        "csky_v1.sinc",
+        "csky_vdsp.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "CSKY",
+      "entry_spec": "csky_v1_le.slaspec",
+      "entry_id": "csky_v1_le",
+      "language_id": "CSKY:LE:32:v1",
+      "language_ids": [
+        "CSKY:LE:32:v1"
+      ],
+      "endian": "little",
+      "processor_spec": "csky.pspec",
+      "variant_class": "v1",
+      "imported_aux_files": [
+        "csky.cspec",
+        "csky.ldefs",
+        "csky.opinion",
+        "csky.pspec",
+        "csky.sinc",
+        "csky_dsp.sinc",
+        "csky_edsp.sinc",
+        "csky_fpuv2.sinc",
+        "csky_fpuv3.sinc",
+        "csky_v1.cspec",
+        "csky_v1.sinc",
+        "csky_vdsp.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "CellSPU",
+      "entry_spec": "spu.slaspec",
+      "entry_id": "spu",
+      "language_id": "SPU:BE:32:default",
+      "language_ids": [
+        "SPU:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "spu.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "spu.cspec",
+        "spu.dwarf",
+        "spu.ldefs",
+        "spu.opinion",
+        "spu.pspec",
+        "spu.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "Clipper",
+      "entry_spec": "clipper.slaspec",
+      "entry_id": "clipper",
+      "language_id": "clipper:LE:32:default",
+      "language_ids": [
+        "clipper:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "clipper.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "clipper.cspec",
+        "clipper.ldefs",
+        "clipper.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Cortus",
+      "entry_spec": "aps3.slaspec",
+      "entry_id": "aps3",
+      "language_id": "Cortus:LE:32:APS3",
+      "language_ids": [
+        "Cortus:LE:32:APS3"
+      ],
+      "endian": "little",
+      "processor_spec": "aps3.pspec",
+      "variant_class": "APS3",
+      "imported_aux_files": [
+        "aps3.cspec",
+        "aps3.ldefs",
+        "aps3.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "DATA",
       "entry_spec": "data-be-64.slaspec",
       "entry_id": "data-be-64",
@@ -1505,6 +3034,92 @@
         "data.sinc"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "DSP56000",
+      "entry_spec": "dsp56000.slaspec",
+      "entry_id": "dsp56000",
+      "language_id": "DSP56000:BE:16:default",
+      "language_ids": [
+        "DSP56000:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "dsp56000.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "dsp56000.cspec",
+        "dsp56000.ldefs",
+        "dsp56000.pspec",
+        "dsp56000_gen.sinc",
+        "dsp56156.cspec",
+        "dsp56156.pspec",
+        "dsp56156_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "DSP56000",
+      "entry_spec": "dsp56156.slaspec",
+      "entry_id": "dsp56156",
+      "language_id": "DSP56000:BE:16:DSP56156",
+      "language_ids": [
+        "DSP56000:BE:16:DSP56156"
+      ],
+      "endian": "big",
+      "processor_spec": "dsp56156.pspec",
+      "variant_class": "DSP56156",
+      "imported_aux_files": [
+        "dsp56000.cspec",
+        "dsp56000.ldefs",
+        "dsp56000.pspec",
+        "dsp56000_gen.sinc",
+        "dsp56156.cspec",
+        "dsp56156.pspec",
+        "dsp56156_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "DSP56300",
+      "entry_spec": "dsp56300.slaspec",
+      "entry_id": "dsp56300",
+      "language_id": "DSP56300:LE:24:default",
+      "language_ids": [
+        "DSP56300:LE:24:default"
+      ],
+      "endian": "little",
+      "processor_spec": "dsp56300.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "dsp56300.cspec",
+        "dsp56300.ldefs",
+        "dsp56300.pspec",
+        "dsp56300.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "DSP56300",
+      "entry_spec": "dsp56300_modulo.slaspec",
+      "entry_id": "dsp56300_modulo",
+      "language_id": "DSP56300:LE:24:modulo",
+      "language_ids": [
+        "DSP56300:LE:24:modulo"
+      ],
+      "endian": "little",
+      "processor_spec": "dsp56300.pspec",
+      "variant_class": "modulo",
+      "imported_aux_files": [
+        "dsp56300.cspec",
+        "dsp56300.ldefs",
+        "dsp56300.pspec",
+        "dsp56300.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2016,6 +3631,290 @@
       "language_aliases": []
     },
     {
+      "processor": "EBC",
+      "entry_spec": "EBC.slaspec",
+      "entry_id": "EBC",
+      "language_id": "EBC:LE:64:default",
+      "language_ids": [
+        "EBC:LE:64:default"
+      ],
+      "endian": "little",
+      "processor_spec": "EBC.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "EBC.cspec",
+        "EBC.ldefs",
+        "EBC.opinion",
+        "EBC.pspec",
+        "EBC.sinc",
+        "EBC32.cspec",
+        "EBC32.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "EBC",
+      "entry_spec": "EBC32.slaspec",
+      "entry_id": "EBC32",
+      "language_id": "EBC:LE:32:default",
+      "language_ids": [
+        "EBC:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "EBC.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "EBC.cspec",
+        "EBC.ldefs",
+        "EBC.opinion",
+        "EBC.pspec",
+        "EBC.sinc",
+        "EBC32.cspec",
+        "EBC32.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ESRL",
+      "entry_spec": "ESR-L.slaspec",
+      "entry_id": "ESR-L",
+      "language_id": "ESR-L:LE:20:default",
+      "language_ids": [
+        "ESR-L:LE:20:default"
+      ],
+      "endian": "little",
+      "processor_spec": "ESR-L.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "ESR-L.cspec",
+        "ESR-L.ldefs",
+        "ESR-L.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "EVM",
+      "entry_spec": "evm.slaspec",
+      "entry_id": "evm",
+      "language_id": "EVM:BE:32:Cancun",
+      "language_ids": [
+        "EVM:BE:32:Cancun"
+      ],
+      "endian": "big",
+      "processor_spec": "evm.pspec",
+      "variant_class": "Cancun",
+      "imported_aux_files": [
+        "evm.cspec",
+        "evm.ldefs",
+        "evm.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "EmotionEngine",
+      "entry_spec": "r5900.slaspec",
+      "entry_id": "r5900",
+      "language_id": "r5900:LE:32:default",
+      "language_ids": [
+        "r5900:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "r5900.pspec",
+      "variant_class": "PS2",
+      "imported_aux_files": [
+        "base.sinc",
+        "cop0.sinc",
+        "cop1.sinc",
+        "eecore.sinc",
+        "emotionengine.ldefs",
+        "lanefields.sinc",
+        "lanes.sinc",
+        "mips.sinc",
+        "r5900.cspec",
+        "r5900.dwarf",
+        "r5900.opinion",
+        "r5900.pspec",
+        "vu.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "Epiphany",
+      "entry_spec": "epiphany.slaspec",
+      "entry_id": "epiphany",
+      "language_id": "epiphany:LE:32:default",
+      "language_ids": [
+        "epiphany:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "epiphany.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "epiphany.cspec",
+        "epiphany.ldefs",
+        "epiphany.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "F2MC16",
+      "entry_spec": "F2MC.slaspec",
+      "entry_id": "F2MC",
+      "language_id": "F2MC:LE:24:default",
+      "language_ids": [
+        "F2MC:LE:24:default"
+      ],
+      "endian": "little",
+      "processor_spec": "F2MC.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "F2MC.cspec",
+        "F2MC.ldefs",
+        "F2MC.opinion",
+        "F2MC.pspec",
+        "F2MC_far.cspec",
+        "F2MC_rlist.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "F8",
+      "entry_spec": "F8.slaspec",
+      "entry_id": "F8",
+      "language_id": null,
+      "language_ids": [
+        "F8:BE:16:default",
+        "F8:BE:16:F3850",
+        "F8:BE:16:MK3870",
+        "F8:BE:16:F3870",
+        "F8:BE:16:MK3873"
+      ],
+      "endian": "big",
+      "processor_spec": null,
+      "variant_class": "default",
+      "imported_aux_files": [
+        "F3850.pspec",
+        "F8.cspec",
+        "F8.ldefs",
+        "F8.opinion",
+        "F8.pspec",
+        "MK3870.pspec",
+        "MK3873.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "FR",
+      "entry_spec": "fr.slaspec",
+      "entry_id": "fr",
+      "language_id": "FR:BE:32:default",
+      "language_ids": [
+        "FR:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "fr.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "fr.cspec",
+        "fr.ldefs",
+        "fr.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "FRV",
+      "entry_spec": "frv.slaspec",
+      "entry_id": "frv",
+      "language_id": "FRV:BE:32:default",
+      "language_ids": [
+        "FRV:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "frv.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "frv.cspec",
+        "frv.ldefs",
+        "frv.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "FT32",
+      "entry_spec": "ft32.slaspec",
+      "entry_id": "ft32",
+      "language_id": "ft32:LE:32:default",
+      "language_ids": [
+        "ft32:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "ft32.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "ft32.cspec",
+        "ft32.ldefs",
+        "ft32.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "H8500",
+      "entry_spec": "h8500_max.slaspec",
+      "entry_id": "h8500_max",
+      "language_id": "H8500:BE:24:maximum",
+      "language_ids": [
+        "H8500:BE:24:maximum"
+      ],
+      "endian": "big",
+      "processor_spec": "h8500.pspec",
+      "variant_class": "maximum",
+      "imported_aux_files": [
+        "h8500.ldefs",
+        "h8500.pspec",
+        "h8500.sinc",
+        "h8500_general.sinc",
+        "h8500_max.cspec",
+        "h8500_min.cspec",
+        "h8500_short.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "H8500",
+      "entry_spec": "h8500_min.slaspec",
+      "entry_id": "h8500_min",
+      "language_id": "H8500:BE:16:minimum",
+      "language_ids": [
+        "H8500:BE:16:minimum"
+      ],
+      "endian": "big",
+      "processor_spec": "h8500.pspec",
+      "variant_class": "minimum",
+      "imported_aux_files": [
+        "h8500.ldefs",
+        "h8500.pspec",
+        "h8500.sinc",
+        "h8500_general.sinc",
+        "h8500_max.cspec",
+        "h8500_min.cspec",
+        "h8500_short.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "HCS08",
       "entry_spec": "HC05.slaspec",
       "entry_id": "HC05",
@@ -2212,6 +4111,44 @@
       "language_aliases": []
     },
     {
+      "processor": "HuC6280",
+      "entry_spec": "huc6280.slaspec",
+      "entry_id": "huc6280",
+      "language_id": "HuC6280:LE:16:default",
+      "language_ids": [
+        "HuC6280:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "huc6280.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "huc6280.cspec",
+        "huc6280.ldefs",
+        "huc6280.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "IQ2000",
+      "entry_spec": "iq2000.slaspec",
+      "entry_id": "iq2000",
+      "language_id": "iq2000:BE:32:default",
+      "language_ids": [
+        "iq2000:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "iq2000.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "iq2000.cspec",
+        "iq2000.ldefs",
+        "iq2000.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "JVM",
       "entry_spec": "JVM.slaspec",
       "entry_id": "JVM",
@@ -2227,6 +4164,191 @@
         "JVM.ldefs",
         "JVM.opinion",
         "JVM.pspec"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "JavaCard",
+      "entry_spec": "javacard.slaspec",
+      "entry_id": "javacard",
+      "language_id": "JavaCard:BE:16:3.1",
+      "language_ids": [
+        "JavaCard:BE:16:3.1"
+      ],
+      "endian": "big",
+      "processor_spec": "javacard.pspec",
+      "variant_class": "3.1",
+      "imported_aux_files": [
+        "javacard.cspec",
+        "javacard.ldefs",
+        "javacard.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "JieLi",
+      "entry_spec": "q32s.slaspec",
+      "entry_id": "q32s",
+      "language_id": "q32s:LE:32:default",
+      "language_ids": [
+        "q32s:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "pi32.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "JieLi.ldefs",
+        "JieLi.opinion",
+        "pi32.cspec",
+        "pi32.pspec",
+        "pi32_gen.sinc",
+        "pi32_rep.sinc",
+        "pi32v2.cspec",
+        "pi32v2_gen.sinc",
+        "q32s.cspec",
+        "q32s_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "KR1878",
+      "entry_spec": "kr1878.slaspec",
+      "entry_id": "kr1878",
+      "language_id": "KR1878:LE:16:default",
+      "language_ids": [
+        "KR1878:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "kr1878.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "kr1878.cspec",
+        "kr1878.ldefs",
+        "kr1878.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "KVX",
+      "entry_spec": "kvx_kv3_1.slaspec",
+      "entry_id": "kvx_kv3_1",
+      "language_id": "KVX:LE:64:kv3-1",
+      "language_ids": [
+        "KVX:LE:64:kv3-1"
+      ],
+      "endian": "little",
+      "processor_spec": "kvx.pspec",
+      "variant_class": "kv3-1",
+      "imported_aux_files": [
+        "kvx.cspec",
+        "kvx.ldefs",
+        "kvx.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "KVX",
+      "entry_spec": "kvx_kv3_2.slaspec",
+      "entry_id": "kvx_kv3_2",
+      "language_id": "KVX:LE:64:kv3-2",
+      "language_ids": [
+        "KVX:LE:64:kv3-2"
+      ],
+      "endian": "little",
+      "processor_spec": "kvx.pspec",
+      "variant_class": "kv3-2",
+      "imported_aux_files": [
+        "kvx.cspec",
+        "kvx.ldefs",
+        "kvx.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "KonamiCPU",
+      "entry_spec": "konami.slaspec",
+      "entry_id": "konami",
+      "language_id": "KONAMI:BE:16:default",
+      "language_ids": [
+        "KONAMI:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "konami.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "konami.cspec",
+        "konami.ldefs",
+        "konami.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "LM32",
+      "entry_spec": "lm32_be.slaspec",
+      "entry_id": "lm32_be",
+      "language_id": "lm32:BE:32:default",
+      "language_ids": [
+        "lm32:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "lm32.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "lm32.cspec",
+        "lm32.dwarf",
+        "lm32.ldefs",
+        "lm32.opinion",
+        "lm32.pspec",
+        "lm32.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "LM32",
+      "entry_spec": "lm32_le.slaspec",
+      "entry_id": "lm32_le",
+      "language_id": "lm32:LE:32:default",
+      "language_ids": [
+        "lm32:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "lm32.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "lm32.cspec",
+        "lm32.dwarf",
+        "lm32.ldefs",
+        "lm32.opinion",
+        "lm32.pspec",
+        "lm32.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Lanai",
+      "entry_spec": "lanai.slaspec",
+      "entry_id": "lanai",
+      "language_id": "lanai:BE:32:default",
+      "language_ids": [
+        "lanai:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "lanai.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "lanai.cspec",
+        "lanai.ldefs",
+        "lanai.opinion",
+        "lanai.pspec"
       ],
       "runtime_status": "executable_candidate",
       "language_aliases": []
@@ -2364,6 +4486,82 @@
       "language_aliases": []
     },
     {
+      "processor": "Lua",
+      "entry_spec": "lua51.slaspec",
+      "entry_id": "lua51",
+      "language_id": "Lua:LE:32:5.1",
+      "language_ids": [
+        "Lua:LE:32:5.1"
+      ],
+      "endian": "little",
+      "processor_spec": "lua.pspec",
+      "variant_class": "5.1",
+      "imported_aux_files": [
+        "lua.cspec",
+        "lua.ldefs",
+        "lua.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Lua",
+      "entry_spec": "lua52.slaspec",
+      "entry_id": "lua52",
+      "language_id": "Lua:LE:32:5.2",
+      "language_ids": [
+        "Lua:LE:32:5.2"
+      ],
+      "endian": "little",
+      "processor_spec": "lua.pspec",
+      "variant_class": "5.2",
+      "imported_aux_files": [
+        "lua.cspec",
+        "lua.ldefs",
+        "lua.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Lua",
+      "entry_spec": "lua53.slaspec",
+      "entry_id": "lua53",
+      "language_id": "Lua:LE:32:5.3",
+      "language_ids": [
+        "Lua:LE:32:5.3"
+      ],
+      "endian": "little",
+      "processor_spec": "lua.pspec",
+      "variant_class": "5.3",
+      "imported_aux_files": [
+        "lua.cspec",
+        "lua.ldefs",
+        "lua.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Lua",
+      "entry_spec": "lua54.slaspec",
+      "entry_id": "lua54",
+      "language_id": "Lua:LE:32:5.4",
+      "language_ids": [
+        "Lua:LE:32:5.4"
+      ],
+      "endian": "little",
+      "processor_spec": "lua.pspec",
+      "variant_class": "5.4",
+      "imported_aux_files": [
+        "lua.cspec",
+        "lua.ldefs",
+        "lua.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "M16C",
       "entry_spec": "M16C_60.slaspec",
       "entry_id": "M16C_60",
@@ -2405,6 +4603,241 @@
         "M16C_80.pspec"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "M32R",
+      "entry_spec": "m32r.slaspec",
+      "entry_id": "m32r",
+      "language_id": "M32R:BE:32:default",
+      "language_ids": [
+        "M32R:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "m32r.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "m32r.cspec",
+        "m32r.ldefs",
+        "m32r.opinion",
+        "m32r.pspec"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "M6800",
+      "entry_spec": "hd6301.slaspec",
+      "entry_id": "hd6301",
+      "language_id": "HD6301:BE:16:default",
+      "language_ids": [
+        "HD6301:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "mc6801.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "hd6301.sinc",
+        "mc6800.cspec",
+        "mc6800.ldefs",
+        "mc6800.pspec",
+        "mc6800.sinc",
+        "mc6801.pspec",
+        "mc6801.sinc",
+        "mc68hc11.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "M6800",
+      "entry_spec": "mc6800.slaspec",
+      "entry_id": "mc6800",
+      "language_id": "MC6800:BE:16:default",
+      "language_ids": [
+        "MC6800:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "mc6800.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "hd6301.sinc",
+        "mc6800.cspec",
+        "mc6800.ldefs",
+        "mc6800.pspec",
+        "mc6800.sinc",
+        "mc6801.pspec",
+        "mc6801.sinc",
+        "mc68hc11.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "M6800",
+      "entry_spec": "mc6801.slaspec",
+      "entry_id": "mc6801",
+      "language_id": "MC6801:BE:16:default",
+      "language_ids": [
+        "MC6801:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "mc6801.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "hd6301.sinc",
+        "mc6800.cspec",
+        "mc6800.ldefs",
+        "mc6800.pspec",
+        "mc6800.sinc",
+        "mc6801.pspec",
+        "mc6801.sinc",
+        "mc68hc11.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "M6800",
+      "entry_spec": "mc68hc11.slaspec",
+      "entry_id": "mc68hc11",
+      "language_id": "MC68HC11:BE:16:default",
+      "language_ids": [
+        "MC68HC11:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "mc6801.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "hd6301.sinc",
+        "mc6800.cspec",
+        "mc6800.ldefs",
+        "mc6800.pspec",
+        "mc6800.sinc",
+        "mc6801.pspec",
+        "mc6801.sinc",
+        "mc68hc11.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "M740",
+      "entry_spec": "melps740.slaspec",
+      "entry_id": "melps740",
+      "language_id": "MELPS740:LE:16:default",
+      "language_ids": [
+        "MELPS740:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "melps740.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "melps740.cspec",
+        "melps740.ldefs",
+        "melps740.pspec",
+        "melps740.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "M740",
+      "entry_spec": "melps740_muldiv.slaspec",
+      "entry_id": "melps740_muldiv",
+      "language_id": "MELPS740:LE:16:muldiv",
+      "language_ids": [
+        "MELPS740:LE:16:muldiv"
+      ],
+      "endian": "little",
+      "processor_spec": "melps740.pspec",
+      "variant_class": "muldiv",
+      "imported_aux_files": [
+        "melps740.cspec",
+        "melps740.ldefs",
+        "melps740.pspec",
+        "melps740.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "M740",
+      "entry_spec": "melps740_wit.slaspec",
+      "entry_id": "melps740_wit",
+      "language_id": "MELPS740:LE:16:wit",
+      "language_ids": [
+        "MELPS740:LE:16:wit"
+      ],
+      "endian": "little",
+      "processor_spec": "melps740.pspec",
+      "variant_class": "wit",
+      "imported_aux_files": [
+        "melps740.cspec",
+        "melps740.ldefs",
+        "melps740.pspec",
+        "melps740.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "M7700",
+      "entry_spec": "m7700.slaspec",
+      "entry_id": "m7700",
+      "language_id": "M7700:LE:24:default",
+      "language_ids": [
+        "M7700:LE:24:default"
+      ],
+      "endian": "little",
+      "processor_spec": "m7700.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "M7700.ldefs",
+        "m7700.cspec",
+        "m7700.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "M7900",
+      "entry_spec": "m7900.slaspec",
+      "entry_id": "m7900",
+      "language_id": null,
+      "language_ids": [
+        "M7900:LE:24:default",
+        "M7900:LE:24:DPR4"
+      ],
+      "endian": "little",
+      "processor_spec": null,
+      "variant_class": "default",
+      "imported_aux_files": [
+        "M7900.ldefs",
+        "m7900.cspec",
+        "m7900.pspec",
+        "m7900_dpr4.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "M88000",
+      "entry_spec": "m88k.slaspec",
+      "entry_id": "m88k",
+      "language_id": "88000:BE:32:default",
+      "language_ids": [
+        "88000:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "m88k.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "m88k.cspec",
+        "m88k.ldefs",
+        "m88k.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2506,6 +4939,31 @@
       "language_aliases": []
     },
     {
+      "processor": "MC68HC16",
+      "entry_spec": "68HC16.slaspec",
+      "entry_id": "68HC16",
+      "language_id": null,
+      "language_ids": [
+        "68HC16:BE:24:cpu16",
+        "68HC16:BE:24:default",
+        "68HC16:BE:24:JTEC"
+      ],
+      "endian": "big",
+      "processor_spec": null,
+      "variant_class": "default",
+      "imported_aux_files": [
+        "68HC16.cspec",
+        "68HC16.ldefs",
+        "68HC16.pspec",
+        "68HC16_JTEC.cspec",
+        "68HC16_JTEC.pspec",
+        "68HC16_PSHM_PULM.sinc",
+        "68HC16_cpu16.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "MCS96",
       "entry_spec": "MCS96.slaspec",
       "entry_id": "MCS96",
@@ -2523,6 +4981,27 @@
         "MCS96.sinc"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "META",
+      "entry_spec": "metag.slaspec",
+      "entry_id": "metag",
+      "language_id": "META:LE:32:default",
+      "language_ids": [
+        "META:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "metag.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "metag.cspec",
+        "metag.ldefs",
+        "metag.pspec",
+        "metag_dsp.sinc",
+        "metag_fpu.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2818,6 +5297,374 @@
       ]
     },
     {
+      "processor": "MMIX",
+      "entry_spec": "mmix.slaspec",
+      "entry_id": "mmix",
+      "language_id": "MMIX:BE:64:default",
+      "language_ids": [
+        "MMIX:BE:64:default"
+      ],
+      "endian": "big",
+      "processor_spec": "mmix.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "mmix.cspec",
+        "mmix.ldefs",
+        "mmix.opinion",
+        "mmix.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MN102",
+      "entry_spec": "MN102.slaspec",
+      "entry_id": "MN102",
+      "language_id": "MN102:BE:24:default",
+      "language_ids": [
+        "MN102:BE:24:default"
+      ],
+      "endian": "little",
+      "processor_spec": "MN102.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "MN102.cspec",
+        "MN102.ldefs",
+        "MN102.opinion",
+        "MN102.pspec",
+        "MN102_main.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MN103",
+      "entry_spec": "mn103.slaspec",
+      "entry_id": "mn103",
+      "language_id": "mn10300:LE:32:default",
+      "language_ids": [
+        "mn10300:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "mn103.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "mn103.cspec",
+        "mn103.dwarf",
+        "mn103.ldefs",
+        "mn103.opinion",
+        "mn103.pspec",
+        "mn103.sinc",
+        "mn103_am33.cspec",
+        "mn103_am33.sinc",
+        "mn103_base.sinc",
+        "mn103_gen.sinc",
+        "mn103_mn10300.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MN103",
+      "entry_spec": "mn103_am33.slaspec",
+      "entry_id": "mn103_am33",
+      "language_id": "mn10300:LE:32:am33",
+      "language_ids": [
+        "mn10300:LE:32:am33"
+      ],
+      "endian": "little",
+      "processor_spec": "mn103.pspec",
+      "variant_class": "am33",
+      "imported_aux_files": [
+        "mn103.cspec",
+        "mn103.dwarf",
+        "mn103.ldefs",
+        "mn103.opinion",
+        "mn103.pspec",
+        "mn103.sinc",
+        "mn103_am33.cspec",
+        "mn103_am33.sinc",
+        "mn103_base.sinc",
+        "mn103_gen.sinc",
+        "mn103_mn10300.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MN103",
+      "entry_spec": "mn103_mn10300.slaspec",
+      "entry_id": "mn103_mn10300",
+      "language_id": "mn10300:LE:32:mn10300",
+      "language_ids": [
+        "mn10300:LE:32:mn10300"
+      ],
+      "endian": "little",
+      "processor_spec": "mn103.pspec",
+      "variant_class": "mn10300",
+      "imported_aux_files": [
+        "mn103.cspec",
+        "mn103.dwarf",
+        "mn103.ldefs",
+        "mn103.opinion",
+        "mn103.pspec",
+        "mn103.sinc",
+        "mn103_am33.cspec",
+        "mn103_am33.sinc",
+        "mn103_base.sinc",
+        "mn103_gen.sinc",
+        "mn103_mn10300.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MULTOS",
+      "entry_spec": "mel.slaspec",
+      "entry_id": "mel",
+      "language_id": "MULTOS:BE:16:MEL",
+      "language_ids": [
+        "MULTOS:BE:16:MEL"
+      ],
+      "endian": "big",
+      "processor_spec": "mel.pspec",
+      "variant_class": "MEL",
+      "imported_aux_files": [
+        "mel.cspec",
+        "mel.ldefs",
+        "mel.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MeP",
+      "entry_spec": "mep_be.slaspec",
+      "entry_id": "mep_be",
+      "language_id": "MeP:BE:32:default",
+      "language_ids": [
+        "MeP:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "mep.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "mep.cspec",
+        "mep.ldefs",
+        "mep.pspec",
+        "mep.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MeP",
+      "entry_spec": "mep_le.slaspec",
+      "entry_id": "mep_le",
+      "language_id": "MeP:LE:32:default",
+      "language_ids": [
+        "MeP:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "mep.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "mep.cspec",
+        "mep.ldefs",
+        "mep.pspec",
+        "mep.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MicroBlaze",
+      "entry_spec": "microblaze_be32.slaspec",
+      "entry_id": "microblaze_be32",
+      "language_id": "MicroBlaze:BE:32:default",
+      "language_ids": [
+        "MicroBlaze:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "microblaze32.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "microblaze.dwarf",
+        "microblaze.ldefs",
+        "microblaze.opinion",
+        "microblaze.sinc",
+        "microblaze32.pspec",
+        "microblaze32_be.cspec",
+        "microblaze32_le.cspec",
+        "microblaze64.cspec",
+        "microblaze64.pspec",
+        "microblaze64.sinc",
+        "microblaze_fsl.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "MicroBlaze",
+      "entry_spec": "microblaze_be64.slaspec",
+      "entry_id": "microblaze_be64",
+      "language_id": "MicroBlaze:BE:64:default",
+      "language_ids": [
+        "MicroBlaze:BE:64:default"
+      ],
+      "endian": "big",
+      "processor_spec": "microblaze64.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "microblaze.dwarf",
+        "microblaze.ldefs",
+        "microblaze.opinion",
+        "microblaze.sinc",
+        "microblaze32.pspec",
+        "microblaze32_be.cspec",
+        "microblaze32_le.cspec",
+        "microblaze64.cspec",
+        "microblaze64.pspec",
+        "microblaze64.sinc",
+        "microblaze_fsl.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MicroBlaze",
+      "entry_spec": "microblaze_le32.slaspec",
+      "entry_id": "microblaze_le32",
+      "language_id": "MicroBlaze:LE:32:default",
+      "language_ids": [
+        "MicroBlaze:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "microblaze32.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "microblaze.dwarf",
+        "microblaze.ldefs",
+        "microblaze.opinion",
+        "microblaze.sinc",
+        "microblaze32.pspec",
+        "microblaze32_be.cspec",
+        "microblaze32_le.cspec",
+        "microblaze64.cspec",
+        "microblaze64.pspec",
+        "microblaze64.sinc",
+        "microblaze_fsl.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "MicroBlaze",
+      "entry_spec": "microblaze_le64.slaspec",
+      "entry_id": "microblaze_le64",
+      "language_id": "MicroBlaze:LE:64:default",
+      "language_ids": [
+        "MicroBlaze:LE:64:default"
+      ],
+      "endian": "little",
+      "processor_spec": "microblaze64.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "microblaze.dwarf",
+        "microblaze.ldefs",
+        "microblaze.opinion",
+        "microblaze.sinc",
+        "microblaze32.pspec",
+        "microblaze32_be.cspec",
+        "microblaze32_le.cspec",
+        "microblaze64.cspec",
+        "microblaze64.pspec",
+        "microblaze64.sinc",
+        "microblaze_fsl.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Moxie",
+      "entry_spec": "moxie_be.slaspec",
+      "entry_id": "moxie_be",
+      "language_id": "moxie:BE:32:default",
+      "language_ids": [
+        "moxie:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "moxie.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "moxie.cspec",
+        "moxie.ldefs",
+        "moxie.pspec",
+        "moxie.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Moxie",
+      "entry_spec": "moxie_le.slaspec",
+      "entry_id": "moxie_le",
+      "language_id": "moxie:LE:32:default",
+      "language_ids": [
+        "moxie:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "moxie.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "moxie.cspec",
+        "moxie.ldefs",
+        "moxie.pspec",
+        "moxie.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "N64RSP",
+      "entry_spec": "rsp.slaspec",
+      "entry_id": "rsp",
+      "language_id": "RSP:BE:32:default",
+      "language_ids": [
+        "RSP:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "rsp.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "rsp.cspec",
+        "rsp.ldefs",
+        "rsp.pspec",
+        "rsp_vector.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ND100",
+      "entry_spec": "nd100.slaspec",
+      "entry_id": "nd100",
+      "language_id": "ND100:BE:16:default",
+      "language_ids": [
+        "ND100:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "nd100.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "nd100.cspec",
+        "nd100.ldefs",
+        "nd100.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "NDS32",
       "entry_spec": "nds32be.slaspec",
       "entry_id": "nds32be",
@@ -2864,6 +5711,124 @@
       "language_aliases": []
     },
     {
+      "processor": "NFP",
+      "entry_spec": "nfp.slaspec",
+      "entry_id": "nfp",
+      "language_id": "NFP:LE:32:ME28",
+      "language_ids": [
+        "NFP:LE:32:ME28"
+      ],
+      "endian": "little",
+      "processor_spec": "nfp.pspec",
+      "variant_class": "ME28",
+      "imported_aux_files": [
+        "nfp.cspec",
+        "nfp.ldefs",
+        "nfp.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "NS32000",
+      "entry_spec": "NS32016.slaspec",
+      "entry_id": "NS32016",
+      "language_id": "NS32016:LE:32:default",
+      "language_ids": [
+        "NS32016:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "NS32016.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "NS32016.cspec",
+        "NS32016.ldefs",
+        "NS32016.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "NS32000",
+      "entry_spec": "NS32532.slaspec",
+      "entry_id": "NS32532",
+      "language_id": "NS32016:LE:32:NS32532",
+      "language_ids": [
+        "NS32016:LE:32:NS32532"
+      ],
+      "endian": "little",
+      "processor_spec": "NS32016.pspec",
+      "variant_class": "NS32532",
+      "imported_aux_files": [
+        "NS32016.cspec",
+        "NS32016.ldefs",
+        "NS32016.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "NiosII",
+      "entry_spec": "nios2_be.slaspec",
+      "entry_id": "nios2_be",
+      "language_id": "nios2:BE:32:R1",
+      "language_ids": [
+        "nios2:BE:32:R1"
+      ],
+      "endian": "big",
+      "processor_spec": "nios2.pspec",
+      "variant_class": "R1",
+      "imported_aux_files": [
+        "nios2.cspec",
+        "nios2.ldefs",
+        "nios2.opinion",
+        "nios2.pspec",
+        "nios2.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "NiosII",
+      "entry_spec": "nios2_le.slaspec",
+      "entry_id": "nios2_le",
+      "language_id": "nios2:LE:32:R1",
+      "language_ids": [
+        "nios2:LE:32:R1"
+      ],
+      "endian": "little",
+      "processor_spec": "nios2.pspec",
+      "variant_class": "R1",
+      "imported_aux_files": [
+        "nios2.cspec",
+        "nios2.ldefs",
+        "nios2.opinion",
+        "nios2.pspec",
+        "nios2.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "Nova",
+      "entry_spec": "nova.slaspec",
+      "entry_id": "nova",
+      "language_id": "Nova:BE:16:default",
+      "language_ids": [
+        "Nova:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "nova.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "nova.cspec",
+        "nova.ldefs",
+        "nova.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "PA-RISC",
       "entry_spec": "pa-risc32be.slaspec",
       "entry_id": "pa-risc32be",
@@ -2883,6 +5848,245 @@
         "pa-riscInstructions.sinc"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "PDK",
+      "entry_spec": "PMC884.slaspec",
+      "entry_id": "PMC884",
+      "language_id": "pmc884:LE:16:default",
+      "language_ids": [
+        "pmc884:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "PMC884.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "PMC884.pspec",
+        "pdk.ldefs",
+        "pdk13.cspec",
+        "pdk13.pspec",
+        "pdk13_attach.sinc",
+        "pdk13_ops.sinc",
+        "pdk13_regs.sinc",
+        "pdk13_tok.sinc",
+        "pdk14.cspec",
+        "pdk14.pspec",
+        "pdk14_ops.sinc",
+        "pdk14_tok.sinc",
+        "pdk15.cspec",
+        "pdk15.pspec",
+        "pdk15_ops.sinc",
+        "pdk15_tok.sinc",
+        "pdk16.cspec",
+        "pdk16_ops.sinc",
+        "pdk16_tok.sinc",
+        "pdk_common.sinc",
+        "pmc884_attach.sinc",
+        "pmc884_regs.sinc",
+        "pms132_attach.sinc",
+        "pms132_regs.sinc",
+        "pms134_attach.sinc",
+        "pms134_regs.sinc",
+        "pms152_attach.sinc",
+        "pms152_regs.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PDK",
+      "entry_spec": "PMS132.slaspec",
+      "entry_id": "PMS132",
+      "language_id": "pms132:LE:16:default",
+      "language_ids": [
+        "pms132:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "pdk14.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "PMC884.pspec",
+        "pdk.ldefs",
+        "pdk13.cspec",
+        "pdk13.pspec",
+        "pdk13_attach.sinc",
+        "pdk13_ops.sinc",
+        "pdk13_regs.sinc",
+        "pdk13_tok.sinc",
+        "pdk14.cspec",
+        "pdk14.pspec",
+        "pdk14_ops.sinc",
+        "pdk14_tok.sinc",
+        "pdk15.cspec",
+        "pdk15.pspec",
+        "pdk15_ops.sinc",
+        "pdk15_tok.sinc",
+        "pdk16.cspec",
+        "pdk16_ops.sinc",
+        "pdk16_tok.sinc",
+        "pdk_common.sinc",
+        "pmc884_attach.sinc",
+        "pmc884_regs.sinc",
+        "pms132_attach.sinc",
+        "pms132_regs.sinc",
+        "pms134_attach.sinc",
+        "pms134_regs.sinc",
+        "pms152_attach.sinc",
+        "pms152_regs.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PDK",
+      "entry_spec": "PMS134.slaspec",
+      "entry_id": "PMS134",
+      "language_id": "pms134:LE:16:default",
+      "language_ids": [
+        "pms134:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "pdk15.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "PMC884.pspec",
+        "pdk.ldefs",
+        "pdk13.cspec",
+        "pdk13.pspec",
+        "pdk13_attach.sinc",
+        "pdk13_ops.sinc",
+        "pdk13_regs.sinc",
+        "pdk13_tok.sinc",
+        "pdk14.cspec",
+        "pdk14.pspec",
+        "pdk14_ops.sinc",
+        "pdk14_tok.sinc",
+        "pdk15.cspec",
+        "pdk15.pspec",
+        "pdk15_ops.sinc",
+        "pdk15_tok.sinc",
+        "pdk16.cspec",
+        "pdk16_ops.sinc",
+        "pdk16_tok.sinc",
+        "pdk_common.sinc",
+        "pmc884_attach.sinc",
+        "pmc884_regs.sinc",
+        "pms132_attach.sinc",
+        "pms132_regs.sinc",
+        "pms134_attach.sinc",
+        "pms134_regs.sinc",
+        "pms152_attach.sinc",
+        "pms152_regs.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PDK",
+      "entry_spec": "PMS152.slaspec",
+      "entry_id": "PMS152",
+      "language_id": "pms152:LE:16:default",
+      "language_ids": [
+        "pms152:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "pdk14.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "PMC884.pspec",
+        "pdk.ldefs",
+        "pdk13.cspec",
+        "pdk13.pspec",
+        "pdk13_attach.sinc",
+        "pdk13_ops.sinc",
+        "pdk13_regs.sinc",
+        "pdk13_tok.sinc",
+        "pdk14.cspec",
+        "pdk14.pspec",
+        "pdk14_ops.sinc",
+        "pdk14_tok.sinc",
+        "pdk15.cspec",
+        "pdk15.pspec",
+        "pdk15_ops.sinc",
+        "pdk15_tok.sinc",
+        "pdk16.cspec",
+        "pdk16_ops.sinc",
+        "pdk16_tok.sinc",
+        "pdk_common.sinc",
+        "pmc884_attach.sinc",
+        "pmc884_regs.sinc",
+        "pms132_attach.sinc",
+        "pms132_regs.sinc",
+        "pms134_attach.sinc",
+        "pms134_regs.sinc",
+        "pms152_attach.sinc",
+        "pms152_regs.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PDK",
+      "entry_spec": "pdk13.slaspec",
+      "entry_id": "pdk13",
+      "language_id": "pdk13:LE:16:default",
+      "language_ids": [
+        "pdk13:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "pdk13.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "PMC884.pspec",
+        "pdk.ldefs",
+        "pdk13.cspec",
+        "pdk13.pspec",
+        "pdk13_attach.sinc",
+        "pdk13_ops.sinc",
+        "pdk13_regs.sinc",
+        "pdk13_tok.sinc",
+        "pdk14.cspec",
+        "pdk14.pspec",
+        "pdk14_ops.sinc",
+        "pdk14_tok.sinc",
+        "pdk15.cspec",
+        "pdk15.pspec",
+        "pdk15_ops.sinc",
+        "pdk15_tok.sinc",
+        "pdk16.cspec",
+        "pdk16_ops.sinc",
+        "pdk16_tok.sinc",
+        "pdk_common.sinc",
+        "pmc884_attach.sinc",
+        "pmc884_regs.sinc",
+        "pms132_attach.sinc",
+        "pms132_regs.sinc",
+        "pms134_attach.sinc",
+        "pms134_regs.sinc",
+        "pms152_attach.sinc",
+        "pms152_regs.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PDP11",
+      "entry_spec": "pdp11.slaspec",
+      "entry_id": "pdp11",
+      "language_id": "PDP-11:LE:16:default",
+      "language_ids": [
+        "PDP-11:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "pdp11.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "pdp11.cspec",
+        "pdp11.ldefs",
+        "pdp11.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -3507,6 +6711,197 @@
         "pic18_instructions.sinc"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "PIC16F153xx",
+      "entry_spec": "pic16f153xx.slaspec",
+      "entry_id": "pic16f153xx",
+      "language_id": "PIC-16:LE:16:PIC-16F153xx",
+      "language_ids": [
+        "PIC-16:LE:16:PIC-16F153xx"
+      ],
+      "endian": "little",
+      "processor_spec": "pic16f153xx.pspec",
+      "variant_class": "PIC-16F153XX",
+      "imported_aux_files": [
+        "pic16.sinc",
+        "pic16_instructions.sinc",
+        "pic16f153xx.cspec",
+        "pic16f153xx.ldefs",
+        "pic16f153xx.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PRU",
+      "entry_spec": "pru_v0.slaspec",
+      "entry_id": "pru_v0",
+      "language_id": "PRU:LE:32:v0",
+      "language_ids": [
+        "PRU:LE:32:v0"
+      ],
+      "endian": "little",
+      "processor_spec": "pru.pspec",
+      "variant_class": "v0",
+      "imported_aux_files": [
+        "pru.cspec",
+        "pru.ldefs",
+        "pru.opinion",
+        "pru.pspec",
+        "pru.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PRU",
+      "entry_spec": "pru_v1.slaspec",
+      "entry_id": "pru_v1",
+      "language_id": "PRU:LE:32:v1",
+      "language_ids": [
+        "PRU:LE:32:v1"
+      ],
+      "endian": "little",
+      "processor_spec": "pru.pspec",
+      "variant_class": "v1",
+      "imported_aux_files": [
+        "pru.cspec",
+        "pru.ldefs",
+        "pru.opinion",
+        "pru.pspec",
+        "pru.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PRU",
+      "entry_spec": "pru_v2.slaspec",
+      "entry_id": "pru_v2",
+      "language_id": "PRU:LE:32:v2",
+      "language_ids": [
+        "PRU:LE:32:v2"
+      ],
+      "endian": "little",
+      "processor_spec": "pru.pspec",
+      "variant_class": "v2",
+      "imported_aux_files": [
+        "pru.cspec",
+        "pru.ldefs",
+        "pru.opinion",
+        "pru.pspec",
+        "pru.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PRU",
+      "entry_spec": "pru_v3.slaspec",
+      "entry_id": "pru_v3",
+      "language_id": "PRU:LE:32:v3",
+      "language_ids": [
+        "PRU:LE:32:v3"
+      ],
+      "endian": "little",
+      "processor_spec": "pru.pspec",
+      "variant_class": "v3",
+      "imported_aux_files": [
+        "pru.cspec",
+        "pru.ldefs",
+        "pru.opinion",
+        "pru.pspec",
+        "pru.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PRU",
+      "entry_spec": "pru_v4.slaspec",
+      "entry_id": "pru_v4",
+      "language_id": "PRU:LE:32:v4",
+      "language_ids": [
+        "PRU:LE:32:v4"
+      ],
+      "endian": "little",
+      "processor_spec": "pru.pspec",
+      "variant_class": "v4",
+      "imported_aux_files": [
+        "pru.cspec",
+        "pru.ldefs",
+        "pru.opinion",
+        "pru.pspec",
+        "pru.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "PXF",
+      "entry_spec": "pxf.slaspec",
+      "entry_id": "pxf",
+      "language_id": "PXF:BE:16:NSE-100",
+      "language_ids": [
+        "PXF:BE:16:NSE-100"
+      ],
+      "endian": "big",
+      "processor_spec": "pxf.pspec",
+      "variant_class": "NSE-100",
+      "imported_aux_files": [
+        "pxf.cspec",
+        "pxf.ldefs",
+        "pxf.pspec",
+        "pxf_branches.sinc",
+        "pxf_tables.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PicoBlaze",
+      "entry_spec": "KCPSM3.slaspec",
+      "entry_id": "KCPSM3",
+      "language_id": "KCPSM3:BE:24:default",
+      "language_ids": [
+        "KCPSM3:BE:24:default"
+      ],
+      "endian": "big",
+      "processor_spec": "KCPSM3.pspec",
+      "variant_class": "KCPSM3",
+      "imported_aux_files": [
+        "KCPSM3.cspec",
+        "KCPSM3.pspec",
+        "KCPSM6.cspec",
+        "KCPSM6.pspec",
+        "picoblaze.ldefs",
+        "picoblaze_common.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "PicoBlaze",
+      "entry_spec": "KCPSM6.slaspec",
+      "entry_id": "KCPSM6",
+      "language_id": "KCPSM6:BE:24:default",
+      "language_ids": [
+        "KCPSM6:BE:24:default"
+      ],
+      "endian": "big",
+      "processor_spec": "KCPSM6.pspec",
+      "variant_class": "KCPSM6",
+      "imported_aux_files": [
+        "KCPSM3.cspec",
+        "KCPSM3.pspec",
+        "KCPSM6.cspec",
+        "KCPSM6.pspec",
+        "picoblaze.ldefs",
+        "picoblaze_common.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -4595,6 +7990,67 @@
       ]
     },
     {
+      "processor": "Propeller",
+      "entry_spec": "propeller.slaspec",
+      "entry_id": "propeller",
+      "language_id": "propeller:LE:16:default",
+      "language_ids": [
+        "propeller:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "propeller.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "propeller.cspec",
+        "propeller.ldefs",
+        "propeller.pspec",
+        "propeller2.cspec",
+        "propeller2.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Propeller",
+      "entry_spec": "propeller2.slaspec",
+      "entry_id": "propeller2",
+      "language_id": "propeller2:LE:32:default",
+      "language_ids": [
+        "propeller2:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "propeller2.pspec",
+      "variant_class": "P2",
+      "imported_aux_files": [
+        "propeller.cspec",
+        "propeller.ldefs",
+        "propeller.pspec",
+        "propeller2.cspec",
+        "propeller2.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "R32C",
+      "entry_spec": "r32c.slaspec",
+      "entry_id": "r32c",
+      "language_id": "R32C:LE:32:default",
+      "language_ids": [
+        "R32C:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "r32c.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "R32C.ldefs",
+        "r32c.cspec",
+        "r32c.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "RISCV",
       "entry_spec": "andestar_v5.slaspec",
       "entry_id": "andestar_v5",
@@ -4769,6 +8225,892 @@
       ]
     },
     {
+      "processor": "RL78",
+      "entry_spec": "rl78.slaspec",
+      "entry_id": "rl78",
+      "language_id": "RL78:LE:16:default",
+      "language_ids": [
+        "RL78:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "rl78.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "rl78.cspec",
+        "rl78.dwarf",
+        "rl78.ldefs",
+        "rl78.opinion",
+        "rl78.pspec",
+        "rl78.sinc",
+        "rl78_base.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "RL78",
+      "entry_spec": "rl78_s2.slaspec",
+      "entry_id": "rl78_s2",
+      "language_id": "RL78:LE:16:S2",
+      "language_ids": [
+        "RL78:LE:16:S2"
+      ],
+      "endian": "little",
+      "processor_spec": "rl78.pspec",
+      "variant_class": "S2",
+      "imported_aux_files": [
+        "rl78.cspec",
+        "rl78.dwarf",
+        "rl78.ldefs",
+        "rl78.opinion",
+        "rl78.pspec",
+        "rl78.sinc",
+        "rl78_base.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ROMP",
+      "entry_spec": "romp.slaspec",
+      "entry_id": "romp",
+      "language_id": "ROMP:BE:32:default",
+      "language_ids": [
+        "ROMP:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "romp.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "romp.cspec",
+        "romp.ldefs",
+        "romp.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "RX",
+      "entry_spec": "rx_v1.slaspec",
+      "entry_id": "rx_v1",
+      "language_id": "RX:LE:32:RXv1",
+      "language_ids": [
+        "RX:LE:32:RXv1"
+      ],
+      "endian": "little",
+      "processor_spec": "rx.pspec",
+      "variant_class": "RXv1",
+      "imported_aux_files": [
+        "rx.cspec",
+        "rx.dwarf",
+        "rx.ldefs",
+        "rx.opinion",
+        "rx.pspec",
+        "rx.sinc",
+        "rx_d64.cspec",
+        "rx_gen.sinc",
+        "rx_tokens.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "RX",
+      "entry_spec": "rx_v2.slaspec",
+      "entry_id": "rx_v2",
+      "language_id": "RX:LE:32:RXv2",
+      "language_ids": [
+        "RX:LE:32:RXv2"
+      ],
+      "endian": "little",
+      "processor_spec": "rx.pspec",
+      "variant_class": "RXv2",
+      "imported_aux_files": [
+        "rx.cspec",
+        "rx.dwarf",
+        "rx.ldefs",
+        "rx.opinion",
+        "rx.pspec",
+        "rx.sinc",
+        "rx_d64.cspec",
+        "rx_gen.sinc",
+        "rx_tokens.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "RX",
+      "entry_spec": "rx_v3.slaspec",
+      "entry_id": "rx_v3",
+      "language_id": "RX:LE:32:RXv3",
+      "language_ids": [
+        "RX:LE:32:RXv3"
+      ],
+      "endian": "little",
+      "processor_spec": "rx.pspec",
+      "variant_class": "RXv3",
+      "imported_aux_files": [
+        "rx.cspec",
+        "rx.dwarf",
+        "rx.ldefs",
+        "rx.opinion",
+        "rx.pspec",
+        "rx.sinc",
+        "rx_d64.cspec",
+        "rx_gen.sinc",
+        "rx_tokens.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "Rabbit",
+      "entry_spec": "rabbit2000.slaspec",
+      "entry_id": "rabbit2000",
+      "language_id": "Rabbit2000:LE:16:default",
+      "language_ids": [
+        "Rabbit2000:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "rabbit.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "rabbit.cspec",
+        "rabbit.ldefs",
+        "rabbit.pspec",
+        "rabbit.sinc",
+        "rabbit4000.sinc",
+        "rabbit6000.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Rabbit",
+      "entry_spec": "rabbit3000.slaspec",
+      "entry_id": "rabbit3000",
+      "language_id": "Rabbit3000:LE:16:default",
+      "language_ids": [
+        "Rabbit3000:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "rabbit.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "rabbit.cspec",
+        "rabbit.ldefs",
+        "rabbit.pspec",
+        "rabbit.sinc",
+        "rabbit4000.sinc",
+        "rabbit6000.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Rabbit",
+      "entry_spec": "rabbit4000.slaspec",
+      "entry_id": "rabbit4000",
+      "language_id": "Rabbit4000:LE:16:default",
+      "language_ids": [
+        "Rabbit4000:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "rabbit.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "rabbit.cspec",
+        "rabbit.ldefs",
+        "rabbit.pspec",
+        "rabbit.sinc",
+        "rabbit4000.sinc",
+        "rabbit6000.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Rabbit",
+      "entry_spec": "rabbit6000.slaspec",
+      "entry_id": "rabbit6000",
+      "language_id": "Rabbit6000:LE:16:default",
+      "language_ids": [
+        "Rabbit6000:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "rabbit.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "rabbit.cspec",
+        "rabbit.ldefs",
+        "rabbit.pspec",
+        "rabbit.sinc",
+        "rabbit4000.sinc",
+        "rabbit6000.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "RadeonF32",
+      "entry_spec": "f32be.slaspec",
+      "entry_id": "f32be",
+      "language_id": "F32:BE:64:default",
+      "language_ids": [
+        "F32:BE:64:default"
+      ],
+      "endian": "big",
+      "processor_spec": "f32.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "f32.cspec",
+        "f32.ldefs",
+        "f32.pspec",
+        "f32.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "RadeonF32",
+      "entry_spec": "f32le.slaspec",
+      "entry_id": "f32le",
+      "language_id": "F32:LE:64:default",
+      "language_ids": [
+        "F32:LE:64:default"
+      ],
+      "endian": "little",
+      "processor_spec": "f32.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "f32.cspec",
+        "f32.ldefs",
+        "f32.pspec",
+        "f32.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "S12Z",
+      "entry_spec": "s12z.slaspec",
+      "entry_id": "s12z",
+      "language_id": "S12Z:BE:24:default",
+      "language_ids": [
+        "S12Z:BE:24:default"
+      ],
+      "endian": "big",
+      "processor_spec": "s12z.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "s12z.cspec",
+        "s12z.ldefs",
+        "s12z.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "S1C",
+      "entry_spec": "s1c17.slaspec",
+      "entry_id": "s1c17",
+      "language_id": "S1C17:LE:24:default",
+      "language_ids": [
+        "S1C17:LE:24:default"
+      ],
+      "endian": "little",
+      "processor_spec": "s1c17.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "S1C.ldefs",
+        "s1c17.cspec",
+        "s1c17.pspec",
+        "s1c33.cspec",
+        "s1c33.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "S1C",
+      "entry_spec": "s1c33.slaspec",
+      "entry_id": "s1c33",
+      "language_id": "S1C33:LE:32:default",
+      "language_ids": [
+        "S1C33:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "s1c33.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "S1C.ldefs",
+        "s1c17.cspec",
+        "s1c17.pspec",
+        "s1c33.cspec",
+        "s1c33.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "S1C6200",
+      "entry_spec": "s1c6200.slaspec",
+      "entry_id": "s1c6200",
+      "language_id": "S1C6200:BE:16:default",
+      "language_ids": [
+        "S1C6200:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "s1c6200.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "S1C6200.ldefs",
+        "s1c6200.cspec",
+        "s1c6200.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "S1C88",
+      "entry_spec": "s1c88.slaspec",
+      "entry_id": "s1c88",
+      "language_id": "S1C88:LE:16:default",
+      "language_ids": [
+        "S1C88:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "s1c88.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "S1C88.ldefs",
+        "s1c88.cspec",
+        "s1c88.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SAM8",
+      "entry_spec": "sam8.slaspec",
+      "entry_id": "sam8",
+      "language_id": "SAM8:BE:16:default",
+      "language_ids": [
+        "SAM8:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "sam8.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sam8.cspec",
+        "sam8.ldefs",
+        "sam8.pspec",
+        "sam8.sinc",
+        "sam88rcri.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SAM8",
+      "entry_spec": "sam88rcri.slaspec",
+      "entry_id": "sam88rcri",
+      "language_id": "SAM88RCRI:BE:16:default",
+      "language_ids": [
+        "SAM88RCRI:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "sam88rcri.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sam8.cspec",
+        "sam8.ldefs",
+        "sam8.pspec",
+        "sam8.sinc",
+        "sam88rcri.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SCMP",
+      "entry_spec": "scmp.slaspec",
+      "entry_id": "scmp",
+      "language_id": "SCMP:LE:16:default",
+      "language_ids": [
+        "SCMP:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "scmp.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "scmp.cspec",
+        "scmp.ldefs",
+        "scmp.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SH",
+      "entry_spec": "sh2e.slaspec",
+      "entry_id": "sh2e",
+      "language_id": "sh2e:BE:32:default",
+      "language_ids": [
+        "sh2e:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "sh.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sh.cspec",
+        "sh.dwarf",
+        "sh.ldefs",
+        "sh.opinion",
+        "sh.pspec",
+        "sh.sinc",
+        "sh_fpu.cspec",
+        "sh_fpu.dwarf"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SH",
+      "entry_spec": "sh3.slaspec",
+      "entry_id": "sh3",
+      "language_id": "sh3:BE:32:default",
+      "language_ids": [
+        "sh3:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "sh.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sh.cspec",
+        "sh.dwarf",
+        "sh.ldefs",
+        "sh.opinion",
+        "sh.pspec",
+        "sh.sinc",
+        "sh_fpu.cspec",
+        "sh_fpu.dwarf"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SH",
+      "entry_spec": "sh3_le.slaspec",
+      "entry_id": "sh3_le",
+      "language_id": "sh3:LE:32:default",
+      "language_ids": [
+        "sh3:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "sh.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sh.cspec",
+        "sh.dwarf",
+        "sh.ldefs",
+        "sh.opinion",
+        "sh.pspec",
+        "sh.sinc",
+        "sh_fpu.cspec",
+        "sh_fpu.dwarf"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "SH",
+      "entry_spec": "sh3e.slaspec",
+      "entry_id": "sh3e",
+      "language_id": "sh3e:BE:32:default",
+      "language_ids": [
+        "sh3e:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "sh.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sh.cspec",
+        "sh.dwarf",
+        "sh.ldefs",
+        "sh.opinion",
+        "sh.pspec",
+        "sh.sinc",
+        "sh_fpu.cspec",
+        "sh_fpu.dwarf"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SH",
+      "entry_spec": "sh3e_le.slaspec",
+      "entry_id": "sh3e_le",
+      "language_id": "sh3e:LE:32:default",
+      "language_ids": [
+        "sh3e:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "sh.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sh.cspec",
+        "sh.dwarf",
+        "sh.ldefs",
+        "sh.opinion",
+        "sh.pspec",
+        "sh.sinc",
+        "sh_fpu.cspec",
+        "sh_fpu.dwarf"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SH4ALDSP",
+      "entry_spec": "sh4aldsp.slaspec",
+      "entry_id": "sh4aldsp",
+      "language_id": "SH4ALDSP:BE:32:default",
+      "language_ids": [
+        "SH4ALDSP:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "sh4aldsp.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sh4aldsp.cspec",
+        "sh4aldsp.dwarf",
+        "sh4aldsp.ldefs",
+        "sh4aldsp.opinion",
+        "sh4aldsp.pspec",
+        "sh4aldsp.sinc",
+        "sh4aldsp_pops.sinc",
+        "sh4aldsp_xy.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SH4ALDSP",
+      "entry_spec": "sh4aldsp_le.slaspec",
+      "entry_id": "sh4aldsp_le",
+      "language_id": "SH4ALDSP:LE:32:default",
+      "language_ids": [
+        "SH4ALDSP:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "sh4aldsp.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sh4aldsp.cspec",
+        "sh4aldsp.dwarf",
+        "sh4aldsp.ldefs",
+        "sh4aldsp.opinion",
+        "sh4aldsp.pspec",
+        "sh4aldsp.sinc",
+        "sh4aldsp_pops.sinc",
+        "sh4aldsp_xy.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SH5",
+      "entry_spec": "sh5_be.slaspec",
+      "entry_id": "sh5_be",
+      "language_id": "SH5:BE:64:SHmedia",
+      "language_ids": [
+        "SH5:BE:64:SHmedia"
+      ],
+      "endian": "big",
+      "processor_spec": "sh5.pspec",
+      "variant_class": "SHmedia",
+      "imported_aux_files": [
+        "sh5.cspec",
+        "sh5.ldefs",
+        "sh5.pspec",
+        "sh5.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SH5",
+      "entry_spec": "sh5_le.slaspec",
+      "entry_id": "sh5_le",
+      "language_id": "SH5:LE:64:SHmedia",
+      "language_ids": [
+        "SH5:LE:64:SHmedia"
+      ],
+      "endian": "little",
+      "processor_spec": "sh5.pspec",
+      "variant_class": "SHmedia",
+      "imported_aux_files": [
+        "sh5.cspec",
+        "sh5.ldefs",
+        "sh5.pspec",
+        "sh5.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SHARC",
+      "entry_spec": "sharc214xx.slaspec",
+      "entry_id": "sharc214xx",
+      "language_id": "SHARC:BE:32:214xx",
+      "language_ids": [
+        "SHARC:BE:32:214xx"
+      ],
+      "endian": "big",
+      "processor_spec": "sharc214xx.pspec",
+      "variant_class": "214xx",
+      "imported_aux_files": [
+        "sharc214xx.cspec",
+        "sharc214xx.ldefs",
+        "sharc214xx.pspec",
+        "sharc214xx.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SM83",
+      "entry_spec": "sm83.slaspec",
+      "entry_id": "sm83",
+      "language_id": "SM83:LE:16:default",
+      "language_ids": [
+        "SM83:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "sm83.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "sm83.cspec",
+        "sm83.ldefs",
+        "sm83.pspec",
+        "sm83.sinc",
+        "sm83_instructions.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SPC700",
+      "entry_spec": "spc700-65816.slaspec",
+      "entry_id": "spc700-65816",
+      "language_id": "spc700:LE:16:65816",
+      "language_ids": [
+        "spc700:LE:16:65816"
+      ],
+      "endian": "little",
+      "processor_spec": "spc700.pspec",
+      "variant_class": "65816",
+      "imported_aux_files": [
+        "spc700.arch",
+        "spc700.cspec",
+        "spc700.ldefs",
+        "spc700.pspec",
+        "spc700.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SPC700",
+      "entry_spec": "spc700-native.slaspec",
+      "entry_id": "spc700-native",
+      "language_id": "spc700:LE:16:default",
+      "language_ids": [
+        "spc700:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "spc700.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "spc700.arch",
+        "spc700.cspec",
+        "spc700.ldefs",
+        "spc700.pspec",
+        "spc700.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ST20",
+      "entry_spec": "st20.slaspec",
+      "entry_id": "st20",
+      "language_id": "ST20:LE:32:default",
+      "language_ids": [
+        "ST20:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "st20.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "st20.cspec",
+        "st20.ldefs",
+        "st20.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ST7",
+      "entry_spec": "ST70.slaspec",
+      "entry_id": "ST70",
+      "language_id": "ST7:BE:16:default",
+      "language_ids": [
+        "ST7:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "ST7.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "ST7.cspec",
+        "ST7.opinion",
+        "ST7.pspec",
+        "ST7.sinc",
+        "STM.ldefs"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ST7",
+      "entry_spec": "ST72.slaspec",
+      "entry_id": "ST72",
+      "language_id": "ST72:BE:16:default",
+      "language_ids": [
+        "ST72:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "ST7.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "ST7.cspec",
+        "ST7.opinion",
+        "ST7.pspec",
+        "ST7.sinc",
+        "STM.ldefs"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ST9",
+      "entry_spec": "st9.slaspec",
+      "entry_id": "st9",
+      "language_id": "ST9:BE:16:default",
+      "language_ids": [
+        "ST9:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "st9.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "st9.cspec",
+        "st9.ldefs",
+        "st9.pspec",
+        "st9.sinc",
+        "st9_gen.sinc",
+        "st9p.pspec",
+        "st9p_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "ST9",
+      "entry_spec": "st9p.slaspec",
+      "entry_id": "st9p",
+      "language_id": "ST9:BE:24:ST9+",
+      "language_ids": [
+        "ST9:BE:24:ST9+"
+      ],
+      "endian": "big",
+      "processor_spec": "st9p.pspec",
+      "variant_class": "ST9+",
+      "imported_aux_files": [
+        "st9.cspec",
+        "st9.ldefs",
+        "st9.pspec",
+        "st9.sinc",
+        "st9_gen.sinc",
+        "st9p.pspec",
+        "st9p_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "STM8",
+      "entry_spec": "STM8_large.slaspec",
+      "entry_id": "STM8_large",
+      "language_id": "STM8:BE:24:default",
+      "language_ids": [
+        "STM8:BE:24:default"
+      ],
+      "endian": "big",
+      "processor_spec": "STM8.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "STM8.cspec",
+        "STM8.ldefs",
+        "STM8.pspec",
+        "STM8.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "STM8",
+      "entry_spec": "STM8_medium.slaspec",
+      "entry_id": "STM8_medium",
+      "language_id": "STM8:BE:16:default",
+      "language_ids": [
+        "STM8:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "STM8.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "STM8.cspec",
+        "STM8.ldefs",
+        "STM8.pspec",
+        "STM8.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Si4440",
+      "entry_spec": "si4440.slaspec",
+      "entry_id": "si4440",
+      "language_id": "8051:BE:24:si4440",
+      "language_ids": [
+        "8051:BE:24:si4440"
+      ],
+      "endian": "big",
+      "processor_spec": "si4440.pspec",
+      "variant_class": "Si4440",
+      "imported_aux_files": [
+        "8051_main.sinc",
+        "si4440.cspec",
+        "si4440.ldefs",
+        "si4440.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "Sparc",
       "entry_spec": "SparcV9_32.slaspec",
       "entry_id": "SparcV9_32",
@@ -4814,6 +9156,44 @@
         "SparcVIS.sinc"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "StarCore",
+      "entry_spec": "sc140.slaspec",
+      "entry_id": "sc140",
+      "language_id": "StarCore:LE:32:SC140",
+      "language_ids": [
+        "StarCore:LE:32:SC140"
+      ],
+      "endian": "little",
+      "processor_spec": "starcore.pspec",
+      "variant_class": "SC140",
+      "imported_aux_files": [
+        "starcore.cspec",
+        "starcore.ldefs",
+        "starcore.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "SuperFX",
+      "entry_spec": "superfx.slaspec",
+      "entry_id": "superfx",
+      "language_id": "SuperFX:LE:24:default",
+      "language_ids": [
+        "SuperFX:LE:24:default"
+      ],
+      "endian": "little",
+      "processor_spec": "superfx.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "superfx.cspec",
+        "superfx.ldefs",
+        "superfx.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -4932,6 +9312,66 @@
       "language_aliases": []
     },
     {
+      "processor": "TC32",
+      "entry_spec": "tc32.slaspec",
+      "entry_id": "tc32",
+      "language_id": "TC32:LE:32:default",
+      "language_ids": [
+        "TC32:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tc32.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tc32.cspec",
+        "tc32.dwarf",
+        "tc32.ldefs",
+        "tc32.opinion",
+        "tc32.pspec",
+        "tc32_lists.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TILEGX",
+      "entry_spec": "tilegx.slaspec",
+      "entry_id": "tilegx",
+      "language_id": "TILEGX:LE:64:default",
+      "language_ids": [
+        "TILEGX:LE:64:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tilegx.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tilegx.cspec",
+        "tilegx.ldefs",
+        "tilegx.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TILEPRO",
+      "entry_spec": "tilepro.slaspec",
+      "entry_id": "tilepro",
+      "language_id": "TILEPRO:LE:32:default",
+      "language_ids": [
+        "TILEPRO:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tilepro.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tilepro.cspec",
+        "tilepro.ldefs",
+        "tilepro.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "TI_MSP430",
       "entry_spec": "TI_MSP430.slaspec",
       "entry_id": "TI_MSP430",
@@ -4979,6 +9419,446 @@
         "ti_msp430.opinion"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "TLCS870",
+      "entry_spec": "tlcs870.slaspec",
+      "entry_id": "tlcs870",
+      "language_id": "TLCS870:LE:16:default",
+      "language_ids": [
+        "TLCS870:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tlcs870.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tlcs870.cspec",
+        "tlcs870.ldefs",
+        "tlcs870.pspec",
+        "tlcs870c.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TLCS870",
+      "entry_spec": "tlcs870c.slaspec",
+      "entry_id": "tlcs870c",
+      "language_id": "TLCS870C:LE:16:default",
+      "language_ids": [
+        "TLCS870C:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tlcs870.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tlcs870.cspec",
+        "tlcs870.ldefs",
+        "tlcs870.pspec",
+        "tlcs870c.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TLCS90",
+      "entry_spec": "tlcs90.slaspec",
+      "entry_id": "tlcs90",
+      "language_id": "TLCS90:LE:16:default",
+      "language_ids": [
+        "TLCS90:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tlcs90.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tlcs90.cspec",
+        "tlcs90.ldefs",
+        "tlcs90.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TLCS900H",
+      "entry_spec": "tlcs900h.slaspec",
+      "entry_id": "tlcs900h",
+      "language_id": "TLCS900H:LE:32:default",
+      "language_ids": [
+        "TLCS900H:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tlcs900h.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tlcs900h.cspec",
+        "tlcs900h.ldefs",
+        "tlcs900h.opinion",
+        "tlcs900h.pspec",
+        "tlcs900h.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C1x",
+      "entry_spec": "tms320c1x.slaspec",
+      "entry_id": "tms320c1x",
+      "language_id": "TMS320C1x:BE:16:default",
+      "language_ids": [
+        "TMS320C1x:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "tms320c1x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms320c1x.cspec",
+        "tms320c1x.ldefs",
+        "tms320c1x.pspec",
+        "tms320c1x.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C1x",
+      "entry_spec": "tms320c1x_le.slaspec",
+      "entry_id": "tms320c1x_le",
+      "language_id": "TMS320C1x:LE:16:default",
+      "language_ids": [
+        "TMS320C1x:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tms320c1x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms320c1x.cspec",
+        "tms320c1x.ldefs",
+        "tms320c1x.pspec",
+        "tms320c1x.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C24x",
+      "entry_spec": "tms320c24x.slaspec",
+      "entry_id": "tms320c24x",
+      "language_id": "TMS320c24x:LE:16:default",
+      "language_ids": [
+        "TMS320c24x:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tms320c24x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms320c24x.cspec",
+        "tms320c24x.ldefs",
+        "tms320c24x.opinion",
+        "tms320c24x.pspec",
+        "tms320c24x.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C24x",
+      "entry_spec": "tms320c24x_be.slaspec",
+      "entry_id": "tms320c24x_be",
+      "language_id": "TMS320c24x:BE:16:default",
+      "language_ids": [
+        "TMS320c24x:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "tms320c24x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms320c24x.cspec",
+        "tms320c24x.ldefs",
+        "tms320c24x.opinion",
+        "tms320c24x.pspec",
+        "tms320c24x.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C2x",
+      "entry_spec": "tms320c2x.slaspec",
+      "entry_id": "tms320c2x",
+      "language_id": "TMS320C2x:BE:16:default",
+      "language_ids": [
+        "TMS320C2x:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "tms320c2x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms320.ldefs",
+        "tms320.opinion",
+        "tms320c2x.cspec",
+        "tms320c2x.pspec",
+        "tms320c2x.sinc",
+        "tms320c5x.cspec",
+        "tms320c5x.pspec",
+        "tms320c5x.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C2x",
+      "entry_spec": "tms320c2x_le.slaspec",
+      "entry_id": "tms320c2x_le",
+      "language_id": "TMS320C2x:LE:16:default",
+      "language_ids": [
+        "TMS320C2x:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tms320c2x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms320.ldefs",
+        "tms320.opinion",
+        "tms320c2x.cspec",
+        "tms320c2x.pspec",
+        "tms320c2x.sinc",
+        "tms320c5x.cspec",
+        "tms320c5x.pspec",
+        "tms320c5x.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C2x",
+      "entry_spec": "tms320c5x.slaspec",
+      "entry_id": "tms320c5x",
+      "language_id": "TMS320C5x:BE:16:default",
+      "language_ids": [
+        "TMS320C5x:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "tms320c5x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms320.ldefs",
+        "tms320.opinion",
+        "tms320c2x.cspec",
+        "tms320c2x.pspec",
+        "tms320c2x.sinc",
+        "tms320c5x.cspec",
+        "tms320c5x.pspec",
+        "tms320c5x.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C2x",
+      "entry_spec": "tms320c5x_le.slaspec",
+      "entry_id": "tms320c5x_le",
+      "language_id": "TMS320C5x:LE:16:default",
+      "language_ids": [
+        "TMS320C5x:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tms320c5x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms320.ldefs",
+        "tms320.opinion",
+        "tms320c2x.cspec",
+        "tms320c2x.pspec",
+        "tms320c2x.sinc",
+        "tms320c5x.cspec",
+        "tms320c5x.pspec",
+        "tms320c5x.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C3x",
+      "entry_spec": "tms320c3x.slaspec",
+      "entry_id": "tms320c3x",
+      "language_id": "TMS320C3x:LE:32:default",
+      "language_ids": [
+        "TMS320C3x:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tms320c3x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms320c3x.cspec",
+        "tms320c3x.ldefs",
+        "tms320c3x.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS320C54x",
+      "entry_spec": "TMS320C54x.slaspec",
+      "entry_id": "TMS320C54x",
+      "language_id": "TMS320C54x:BE:16:default",
+      "language_ids": [
+        "TMS320C54x:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "TMS320C54x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "TMS320C54x.cspec",
+        "TMS320C54x.ldefs",
+        "TMS320C54x.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS34010",
+      "entry_spec": "tms34010.slaspec",
+      "entry_id": "tms34010",
+      "language_id": "tms34010:LE:32:default",
+      "language_ids": [
+        "tms34010:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tms34010.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms34010.cspec",
+        "tms34010.ldefs",
+        "tms34010.pspec",
+        "tms34010.sinc",
+        "tms34010_gfx.sinc",
+        "tms34010_mm.sinc",
+        "tms34010_tic.cspec",
+        "tms34020.pspec",
+        "tms34020.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS34010",
+      "entry_spec": "tms34020.slaspec",
+      "entry_id": "tms34020",
+      "language_id": "tms34020:LE:32:default",
+      "language_ids": [
+        "tms34020:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "tms34020.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms34010.cspec",
+        "tms34010.ldefs",
+        "tms34010.pspec",
+        "tms34010.sinc",
+        "tms34010_gfx.sinc",
+        "tms34010_mm.sinc",
+        "tms34010_tic.cspec",
+        "tms34020.pspec",
+        "tms34020.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TMS9900",
+      "entry_spec": "tms9900.slaspec",
+      "entry_id": "tms9900",
+      "language_id": "TMS9900:BE:16:default",
+      "language_ids": [
+        "TMS9900:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "tms9900.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "tms9900.cspec",
+        "tms9900.ldefs",
+        "tms9900.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TeakLite",
+      "entry_spec": "oakdsp.slaspec",
+      "entry_id": "oakdsp",
+      "language_id": null,
+      "language_ids": [
+        "oakdsp:LE:16:default",
+        "oakdsp:LE:16:modulo"
+      ],
+      "endian": "little",
+      "processor_spec": null,
+      "variant_class": "default",
+      "imported_aux_files": [
+        "oakdsp_insts.sinc",
+        "oakdsp_tokens.sinc",
+        "teak.cspec",
+        "teak.ldefs",
+        "teak.pspec",
+        "teak_insts.sinc",
+        "teak_macros.sinc",
+        "teak_modulo.pspec",
+        "teak_tables.sinc",
+        "teak_tokens.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TeakLite",
+      "entry_spec": "teak.slaspec",
+      "entry_id": "teak",
+      "language_id": null,
+      "language_ids": [
+        "teak:LE:16:default",
+        "teak:LE:16:modulo"
+      ],
+      "endian": "little",
+      "processor_spec": null,
+      "variant_class": "default",
+      "imported_aux_files": [
+        "oakdsp_insts.sinc",
+        "oakdsp_tokens.sinc",
+        "teak.cspec",
+        "teak.ldefs",
+        "teak.pspec",
+        "teak_insts.sinc",
+        "teak_macros.sinc",
+        "teak_modulo.pspec",
+        "teak_tables.sinc",
+        "teak_tokens.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "TopSM",
+      "entry_spec": "topsm.slaspec",
+      "entry_id": "topsm",
+      "language_id": "topsm:LE:16:default",
+      "language_ids": [
+        "topsm:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "topsm.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "topsm.cspec",
+        "topsm.ldefs",
+        "topsm.opinion",
+        "topsm.pspec",
+        "topsm.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5450,6 +10330,63 @@
       "language_aliases": []
     },
     {
+      "processor": "Uxn",
+      "entry_spec": "uxn.slaspec",
+      "entry_id": "uxn",
+      "language_id": "Uxn:BE:16:default",
+      "language_ids": [
+        "Uxn:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "uxn.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "uxn.cspec",
+        "uxn.ldefs",
+        "uxn.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "V60",
+      "entry_spec": "v60.slaspec",
+      "entry_id": "v60",
+      "language_id": "V60:LE:32:default",
+      "language_ids": [
+        "V60:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "v60.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "v60.cspec",
+        "v60.ldefs",
+        "v60.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "V810",
+      "entry_spec": "v810.slaspec",
+      "entry_id": "v810",
+      "language_id": "V810:LE:32:default",
+      "language_ids": [
+        "V810:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "v810.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "v810.cspec",
+        "v810.ldefs",
+        "v810.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "V850",
       "entry_spec": "V850.slaspec",
       "entry_id": "V850",
@@ -5497,6 +10434,251 @@
         "V850e3.sinc"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "V8Ignition",
+      "entry_spec": "ignition_v8_13.slaspec",
+      "entry_id": "ignition_v8_13",
+      "language_id": "V8Ignition:LE:32:13.6",
+      "language_ids": [
+        "V8Ignition:LE:32:13.6"
+      ],
+      "endian": "little",
+      "processor_spec": "ignition.pspec",
+      "variant_class": "13.6",
+      "imported_aux_files": [
+        "ignition.cspec",
+        "ignition.ldefs",
+        "ignition.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "VAX",
+      "entry_spec": "vax.slaspec",
+      "entry_id": "vax",
+      "language_id": "VAX:LE:32:default",
+      "language_ids": [
+        "VAX:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "vax.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "vax.cspec",
+        "vax.ldefs",
+        "vax.opinion",
+        "vax.pspec"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "VMU",
+      "entry_spec": "vmu.slaspec",
+      "entry_id": "vmu",
+      "language_id": "LC8670:LE:8:VMU",
+      "language_ids": [
+        "LC8670:LE:8:VMU"
+      ],
+      "endian": "little",
+      "processor_spec": "vmu.pspec",
+      "variant_class": "VMU",
+      "imported_aux_files": [
+        "vmu.cspec",
+        "vmu.ldefs",
+        "vmu.pspec",
+        "vmu.sinc",
+        "vmu_ops.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "VMU",
+      "entry_spec": "vmu_dyn.slaspec",
+      "entry_id": "vmu_dyn",
+      "language_id": "LC8670:LE:8:VMU-dynamic",
+      "language_ids": [
+        "LC8670:LE:8:VMU-dynamic"
+      ],
+      "endian": "little",
+      "processor_spec": "vmu.pspec",
+      "variant_class": "VMU-dynamic",
+      "imported_aux_files": [
+        "vmu.cspec",
+        "vmu.ldefs",
+        "vmu.pspec",
+        "vmu.sinc",
+        "vmu_ops.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "VideoCore4",
+      "entry_spec": "vc4.slaspec",
+      "entry_id": "vc4",
+      "language_id": "vc4:LE:32:default",
+      "language_ids": [
+        "vc4:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "vc4.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "vc4.cspec",
+        "vc4.dwarf",
+        "vc4.ldefs",
+        "vc4.opinion",
+        "vc4.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Visium",
+      "entry_spec": "visium.slaspec",
+      "entry_id": "visium",
+      "language_id": "visium:BE:32:default",
+      "language_ids": [
+        "visium:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "visium.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "visium.cspec",
+        "visium.ldefs",
+        "visium.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "WE32100",
+      "entry_spec": "WE32100.slaspec",
+      "entry_id": "WE32100",
+      "language_id": "WE32100:BE:32:default",
+      "language_ids": [
+        "WE32100:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "WE32100.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "WE32100.cspec",
+        "WE32100.ldefs",
+        "WE32100.opinion",
+        "WE32100.pspec",
+        "WE32100.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Wasm",
+      "entry_spec": "Wasm.slaspec",
+      "entry_id": "Wasm",
+      "language_id": "Wasm:LE:32:default",
+      "language_ids": [
+        "Wasm:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "Wasm.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "Wasm.cspec",
+        "Wasm.ldefs",
+        "Wasm.pspec"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "WonderSwan",
+      "entry_spec": "v30mz.slaspec",
+      "entry_id": "v30mz",
+      "language_id": "V30MZ:LE:16:default",
+      "language_ids": [
+        "V30MZ:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "v30mz.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "v30mz.cspec",
+        "v30mz.ldefs",
+        "v30mz.pspec",
+        "v30mz_hwundef.sinc",
+        "v30mz_insn.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "XA",
+      "entry_spec": "xa.slaspec",
+      "entry_id": "xa",
+      "language_id": "XA:LE:24:default",
+      "language_ids": [
+        "XA:LE:24:default"
+      ],
+      "endian": "little",
+      "processor_spec": "xa.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "xa.cspec",
+        "xa.ldefs",
+        "xa.pspec",
+        "xa.sinc",
+        "xa_gen.sinc",
+        "xa_page0.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "XA",
+      "entry_spec": "xa_page0.slaspec",
+      "entry_id": "xa_page0",
+      "language_id": "XA:LE:24:page0",
+      "language_ids": [
+        "XA:LE:24:page0"
+      ],
+      "endian": "little",
+      "processor_spec": "xa.pspec",
+      "variant_class": "page0",
+      "imported_aux_files": [
+        "xa.cspec",
+        "xa.ldefs",
+        "xa.pspec",
+        "xa.sinc",
+        "xa_gen.sinc",
+        "xa_page0.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "XaviX",
+      "entry_spec": "XaviX.slaspec",
+      "entry_id": "XaviX",
+      "language_id": "XaviX:LE:24:default",
+      "language_ids": [
+        "XaviX:LE:24:default"
+      ],
+      "endian": "little",
+      "processor_spec": "XaviX.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "XaviX.cspec",
+        "XaviX.ldefs",
+        "XaviX.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5554,6 +10736,69 @@
       "language_aliases": []
     },
     {
+      "processor": "Z380",
+      "entry_spec": "z380.slaspec",
+      "entry_id": "z380",
+      "language_id": "Z380:LE:32:default",
+      "language_ids": [
+        "Z380:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "z380.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "z380.cspec",
+        "z380.ldefs",
+        "z380.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Z8",
+      "entry_spec": "z8.slaspec",
+      "entry_id": "z8",
+      "language_id": "Z8:BE:16:default",
+      "language_ids": [
+        "Z8:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "z8.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "z8.cspec",
+        "z8.ldefs",
+        "z8.pspec",
+        "z8.sinc",
+        "z8_extstack.cspec",
+        "z8_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Z8",
+      "entry_spec": "z8_extstack.slaspec",
+      "entry_id": "z8_extstack",
+      "language_id": "Z8:BE:16:extstack",
+      "language_ids": [
+        "Z8:BE:16:extstack"
+      ],
+      "endian": "big",
+      "processor_spec": "z8.pspec",
+      "variant_class": "extstack",
+      "imported_aux_files": [
+        "z8.cspec",
+        "z8.ldefs",
+        "z8.pspec",
+        "z8.sinc",
+        "z8_extstack.cspec",
+        "z8_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
       "processor": "Z80",
       "entry_spec": "z180.slaspec",
       "entry_id": "z180",
@@ -5597,6 +10842,48 @@
         "z8401x.pspec"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "Z8000",
+      "entry_spec": "z8001.slaspec",
+      "entry_id": "z8001",
+      "language_id": "Z8001:BE:32:segmented",
+      "language_ids": [
+        "Z8001:BE:32:segmented"
+      ],
+      "endian": "big",
+      "processor_spec": "z8000.pspec",
+      "variant_class": "segmented",
+      "imported_aux_files": [
+        "z8000.ldefs",
+        "z8000.pspec",
+        "z8000.sinc",
+        "z8001.cspec",
+        "z8002.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "Z8000",
+      "entry_spec": "z8002.slaspec",
+      "entry_id": "z8002",
+      "language_id": "Z8002:BE:16:default",
+      "language_ids": [
+        "Z8002:BE:16:default"
+      ],
+      "endian": "big",
+      "processor_spec": "z8000.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "z8000.ldefs",
+        "z8000.pspec",
+        "z8000.sinc",
+        "z8001.cspec",
+        "z8002.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5644,6 +10931,185 @@
       "language_aliases": []
     },
     {
+      "processor": "eZ80",
+      "entry_spec": "ez80.slaspec",
+      "entry_id": "ez80",
+      "language_id": null,
+      "language_ids": [
+        "eZ80:LE:24:ADL",
+        "eZ80:LE:24:Z80"
+      ],
+      "endian": "little",
+      "processor_spec": null,
+      "variant_class": "default",
+      "imported_aux_files": [
+        "ez80.ldefs",
+        "ez80_adl.cspec",
+        "ez80_adl.pspec",
+        "ez80_adl.sinc",
+        "ez80_common.sinc",
+        "ez80_z80.cspec",
+        "ez80_z80.pspec",
+        "ez80_z80.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "i860",
+      "entry_spec": "i860xp.slaspec",
+      "entry_id": "i860xp",
+      "language_id": "i860:LE:32:XP",
+      "language_ids": [
+        "i860:LE:32:XP"
+      ],
+      "endian": "little",
+      "processor_spec": "i860.pspec",
+      "variant_class": "XP",
+      "imported_aux_files": [
+        "i860.cspec",
+        "i860.dwarf",
+        "i860.ldefs",
+        "i860.opinion",
+        "i860.pspec",
+        "i860.sinc",
+        "i860_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "i860",
+      "entry_spec": "i860xr.slaspec",
+      "entry_id": "i860xr",
+      "language_id": "i860:LE:32:XR",
+      "language_ids": [
+        "i860:LE:32:XR"
+      ],
+      "endian": "little",
+      "processor_spec": "i860.pspec",
+      "variant_class": "XR",
+      "imported_aux_files": [
+        "i860.cspec",
+        "i860.dwarf",
+        "i860.ldefs",
+        "i860.opinion",
+        "i860.pspec",
+        "i860.sinc",
+        "i860_gen.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "nanoMIPS",
+      "entry_spec": "nanomips32be.slaspec",
+      "entry_id": "nanomips32be",
+      "language_id": "nanoMIPS:BE:32:default",
+      "language_ids": [
+        "nanoMIPS:BE:32:default"
+      ],
+      "endian": "big",
+      "processor_spec": "nanomips.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "nanomips.ldefs",
+        "nanomips.pspec",
+        "nanomips.sinc",
+        "nanomips_p32.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "nanoMIPS",
+      "entry_spec": "nanomips32le.slaspec",
+      "entry_id": "nanomips32le",
+      "language_id": "nanoMIPS:LE:32:default",
+      "language_ids": [
+        "nanoMIPS:LE:32:default"
+      ],
+      "endian": "little",
+      "processor_spec": "nanomips.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "nanomips.ldefs",
+        "nanomips.pspec",
+        "nanomips.sinc",
+        "nanomips_p32.cspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "s390x",
+      "entry_spec": "s390x.slaspec",
+      "entry_id": "s390x",
+      "language_id": "s390x:BE:64:default",
+      "language_ids": [
+        "s390x:BE:64:default"
+      ],
+      "endian": "big",
+      "processor_spec": "s390x.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "s390x.cspec",
+        "s390x.ldefs",
+        "s390x.opinion",
+        "s390x.pspec",
+        "s390x_bfp.sinc",
+        "s390x_general.sinc",
+        "s390x_hfpdec.sinc",
+        "s390x_main.sinc",
+        "s390x_multi.sinc",
+        "s390x_vector.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "sBPF",
+      "entry_spec": "sbpf_v1.slaspec",
+      "entry_id": "sbpf_v1",
+      "language_id": "sBPF:LE:64:v1",
+      "language_ids": [
+        "sBPF:LE:64:v1"
+      ],
+      "endian": "little",
+      "processor_spec": "sbpf.pspec",
+      "variant_class": "v1",
+      "imported_aux_files": [
+        "sbpf.cspec",
+        "sbpf.ldefs",
+        "sbpf.opinion",
+        "sbpf.pspec",
+        "sbpf.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "sBPF",
+      "entry_spec": "sbpf_v2.slaspec",
+      "entry_id": "sbpf_v2",
+      "language_id": "sBPF:LE:64:v2",
+      "language_ids": [
+        "sBPF:LE:64:v2"
+      ],
+      "endian": "little",
+      "processor_spec": "sbpf.pspec",
+      "variant_class": "v2",
+      "imported_aux_files": [
+        "sbpf.cspec",
+        "sbpf.ldefs",
+        "sbpf.opinion",
+        "sbpf.pspec",
+        "sbpf.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
       "processor": "tricore",
       "entry_spec": "tricore.slaspec",
       "entry_id": "tricore",
@@ -5670,6 +11136,103 @@
         "tricore.sinc"
       ],
       "runtime_status": "executable_candidate",
+      "language_aliases": []
+    },
+    {
+      "processor": "uPD7725",
+      "entry_spec": "upd7725.slaspec",
+      "entry_id": "upd7725",
+      "language_id": "uPD7725:LE:16:default",
+      "language_ids": [
+        "uPD7725:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "upd7725.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "upd7725.cspec",
+        "upd7725.ldefs",
+        "upd7725.pspec",
+        "upd7725.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "uPD7725",
+      "entry_spec": "upd96050.slaspec",
+      "entry_id": "upd96050",
+      "language_id": "uPD96050:LE:16:default",
+      "language_ids": [
+        "uPD96050:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "upd7725.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "upd7725.cspec",
+        "upd7725.ldefs",
+        "upd7725.pspec",
+        "upd7725.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "uPD7810",
+      "entry_spec": "upd7810.slaspec",
+      "entry_id": "upd7810",
+      "language_id": "uPD7810:LE:16:default",
+      "language_ids": [
+        "uPD7810:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "upd7810.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "upd7810.cspec",
+        "upd7810.ldefs",
+        "upd7810.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "uPD78xx",
+      "entry_spec": "upd78.slaspec",
+      "entry_id": "upd78",
+      "language_id": "upd78:LE:16:default",
+      "language_ids": [
+        "upd78:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "upd78.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "upd78.cspec",
+        "upd78.ldefs",
+        "upd78.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "unSP",
+      "entry_spec": "unsp.slaspec",
+      "entry_id": "unsp",
+      "language_id": "unsp:LE:16:default",
+      "language_ids": [
+        "unsp:LE:16:default"
+      ],
+      "endian": "little",
+      "processor_spec": "unsp.pspec",
+      "variant_class": "default",
+      "imported_aux_files": [
+        "unsp.cspec",
+        "unsp.ldefs",
+        "unsp.pspec"
+      ],
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5869,6 +11432,72 @@
       "language_aliases": [
         "x86"
       ]
+    },
+    {
+      "processor": "xCORE",
+      "entry_spec": "xcore_xs1.slaspec",
+      "entry_id": "xcore_xs1",
+      "language_id": "xCORE:LE:32:XS1",
+      "language_ids": [
+        "xCORE:LE:32:XS1"
+      ],
+      "endian": "little",
+      "processor_spec": "xcore.pspec",
+      "variant_class": "XS1",
+      "imported_aux_files": [
+        "xcore.cspec",
+        "xcore.dwarf",
+        "xcore.ldefs",
+        "xcore.opinion",
+        "xcore.pspec",
+        "xcore_common.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "xCORE",
+      "entry_spec": "xcore_xs2.slaspec",
+      "entry_id": "xcore_xs2",
+      "language_id": "xCORE:LE:32:XS2",
+      "language_ids": [
+        "xCORE:LE:32:XS2"
+      ],
+      "endian": "little",
+      "processor_spec": "xcore.pspec",
+      "variant_class": "XS2",
+      "imported_aux_files": [
+        "xcore.cspec",
+        "xcore.dwarf",
+        "xcore.ldefs",
+        "xcore.opinion",
+        "xcore.pspec",
+        "xcore_common.sinc"
+      ],
+      "runtime_status": "registered_compile_only",
+      "language_aliases": []
+    },
+    {
+      "processor": "xCORE",
+      "entry_spec": "xcore_xs3.slaspec",
+      "entry_id": "xcore_xs3",
+      "language_id": "xCORE:LE:32:XS3",
+      "language_ids": [
+        "xCORE:LE:32:XS3"
+      ],
+      "endian": "little",
+      "processor_spec": "xcore.pspec",
+      "variant_class": "XS3",
+      "imported_aux_files": [
+        "xcore.cspec",
+        "xcore.dwarf",
+        "xcore.ldefs",
+        "xcore.opinion",
+        "xcore.pspec",
+        "xcore_common.sinc"
+      ],
+      "runtime_status": "executable_candidate",
+      "language_aliases": []
     }
   ]
 }

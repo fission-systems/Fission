@@ -562,6 +562,10 @@ impl FunctionFingerprintHasher {
 
     fn write_call_summary(&mut self, summary: &CallSummary) {
         self.write_call_target(&summary.target);
+        self.write_usize(summary.alias_addresses.len());
+        for &alias in &summary.alias_addresses {
+            self.write_u64(alias);
+        }
         let proto = &summary.prototype;
         self.write_usize(proto.min_arity);
         self.write_usize(proto.max_arity);
@@ -671,6 +675,7 @@ fn prehir_function_fingerprint(func: &PreHirFunction) -> (u64, u64) {
         CallingConvention::Mips32 => 8,
         CallingConvention::Mips64 => 9,
         CallingConvention::X86_32 => 10,
+        CallingConvention::Generic => 11,
     });
     h.write_usize(func.int_param_offsets.len());
     for &off in &func.int_param_offsets {

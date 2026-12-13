@@ -510,6 +510,80 @@ mod tests {
     }
 
     #[test]
+    fn direct_ram_self_copy_preserves_its_accesses() {
+        let ram = vn(RUNTIME_RAM_SPACE_ID, 0x40_4000, 4);
+        let reg = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+        let mut func = func_with_ops(vec![
+            op(0, PcodeOpcode::Copy, Some(ram.clone()), vec![ram.clone()]),
+            op(1, PcodeOpcode::Copy, Some(reg.clone()), vec![reg.clone()]),
+            op(2, PcodeOpcode::Return, None, vec![reg]),
+        ]);
+
+        PcodeOptimizer::new(PcodeOptimizerConfig::default()).optimize(&mut func);
+        let ops = &func.blocks[0].ops;
+        assert_eq!(ops.len(), 2, "{ops:?}");
+        assert_eq!(ops[0].output.as_ref(), Some(&ram));
+        assert_eq!(ops[0].inputs, [ram]);
+    }
+
+    #[test]
+    fn repeated_direct_ram_writes_do_not_become_memory_reads_or_disappear() {
+        let ram = vn(RUNTIME_RAM_SPACE_ID, 0x40_4000, 4);
+        let reg = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+        let inputs = vec![reg.clone(), Varnode::constant(1, 4)];
+        let mut func = func_with_ops(vec![
+            op(0, PcodeOpcode::IntAdd, Some(ram.clone()), inputs.clone()),
+            op(1, PcodeOpcode::IntAdd, Some(ram.clone()), inputs.clone()),
+            op(2, PcodeOpcode::Return, None, vec![reg]),
+        ]);
+
+        PcodeOptimizer::new(PcodeOptimizerConfig::default()).optimize(&mut func);
+        let writes: Vec<_> = func.blocks[0]
+            .ops
+            .iter()
+            .filter(|op| op.output.as_ref() == Some(&ram))
+            .collect();
+        assert_eq!(writes.len(), 2, "{writes:?}");
+        assert!(
+            writes
+                .iter()
+                .all(|op| op.opcode == PcodeOpcode::IntAdd && op.inputs == inputs)
+        );
+    }
+
+    #[test]
+    fn a_direct_ram_write_consumes_bits_unused_by_local_reads() {
+        let ram = vn(RUNTIME_RAM_SPACE_ID, 0x40_4000, 4);
+        let reg = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+        let low_bit = vn(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x100, 4);
+        let mut func = func_with_ops(vec![
+            op(
+                0,
+                PcodeOpcode::IntAnd,
+                Some(ram.clone()),
+                vec![reg, Varnode::constant(0x100, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntAnd,
+                Some(low_bit.clone()),
+                vec![ram.clone(), Varnode::constant(1, 4)],
+            ),
+            op(2, PcodeOpcode::Return, None, vec![low_bit]),
+        ]);
+
+        PcodeOptimizer::new(PcodeOptimizerConfig::default()).optimize(&mut func);
+        assert!(
+            func.blocks[0]
+                .ops
+                .iter()
+                .any(|op| { op.output.as_ref() == Some(&ram) && op.opcode == PcodeOpcode::IntAnd }),
+            "{:?}",
+            func.blocks[0].ops
+        );
+    }
+
+    #[test]
     fn live_out_return_register_preserved_under_runtime_numbering_while_temp_dropped() {
         let eax = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
         let ecx = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 8, 4);

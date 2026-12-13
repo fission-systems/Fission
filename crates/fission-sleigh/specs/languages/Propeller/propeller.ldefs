@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<language_definitions>
+  <language processor="Propeller"
+    endian="little"
+    size="16"
+    variant="default"
+    version="1.0"
+    slafile="propeller.sla"
+    processorspec="propeller.pspec"
+    id="propeller:LE:16:default">
+    <description>Parallax Propeller 1 (P8X32A) cog</description>
+    <compiler name="default" spec="propeller.cspec" id="default"/>
+  </language>
+  <language processor="Propeller"
+    endian="little"
+    size="32"
+    variant="P2"
+    version="1.0"
+    slafile="propeller2.sla"
+    processorspec="propeller2.pspec"
+    id="propeller2:LE:32:default">
+    <description>Parallax Propeller 2 (P2X8C4M64P), hub execution</description>
+    <compiler name="default" spec="propeller2.cspec" id="default"/>
+  </language>
+</language_definitions>
