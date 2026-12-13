@@ -3484,6 +3484,8 @@ execution in the emulator, guided by block-edge coverage. Design: <code>docs/pro
 </span><span id="__span-43-2"><a id="__codelineno-43-2" name="__codelineno-43-2" href="#__codelineno-43-2"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--addr<span class="w"> </span>0x401000<span class="w"> </span>--arg<span class="w"> </span>ptr<span class="w"> </span>--arg<span class="w"> </span>len<span class="w"> </span>--seed<span class="w"> </span><span class="m">7</span><span class="w"> </span>--stop-on-crash<span class="w"> </span>--json
 </span><span id="__span-43-3"><a id="__codelineno-43-3" name="__codelineno-43-3" href="#__codelineno-43-3"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--stdin<span class="w"> </span>--execs<span class="w"> </span><span class="m">20000</span><span class="w"> </span>--json
 </span><span id="__span-43-4"><a id="__codelineno-43-4" name="__codelineno-43-4" href="#__codelineno-43-4"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--file<span class="w"> </span>input.bin<span class="w"> </span>--argv<span class="w"> </span>input.bin<span class="w"> </span>--dict<span class="w"> </span>tokens.txt<span class="w"> </span>--json
+</span><span id="__span-43-5"><a id="__codelineno-43-5" name="__codelineno-43-5" href="#__codelineno-43-5"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>--snapshot<span class="w"> </span>parser.snap<span class="w"> </span>--corpus<span class="w"> </span>seeds<span class="w"> </span>--out<span class="w"> </span>fuzz-out<span class="w"> </span>--json
+</span><span id="__span-43-6"><a id="__codelineno-43-6" name="__codelineno-43-6" href="#__codelineno-43-6"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>--snapshot<span class="w"> </span>parser.snap<span class="w"> </span>--target-module<span class="w"> </span>HELPER.DLL<span class="w"> </span>--sibling-dir<span class="w"> </span>beside-the-parser<span class="w"> </span>--json
 </span></code></pre></div>
 <ul>
 <li>With <code>--addr</code> or <code>--name</code>, one function is called per execution. The input
@@ -3500,6 +3502,27 @@ execution in the emulator, guided by block-edge coverage. Design: <code>docs/pro
   <code>CreateFileA</code>/<code>CreateFileW</code> and reads it with <code>ReadFile</code>, or through the
   CRT (<code>fopen</code>); the Windows HLE serves both from the input. A PE without a
   symbol table needs <code>--addr</code>, not <code>--name</code>.</li>
+<li><code>--snapshot FILE</code> (instead of a binary) fuzzes a <strong>Windows process
+  snapshot</strong>: a 32-bit PE process captured just before a parser runs
+  (<code>tools/winsnap/snapimg.c</code> writes the <code>FSNP</code> v1 file; design and
+  measurements in
+  <code>docs/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows.md</code>).
+  Every execution restores the captured pages, binds the input to the file the
+  parser opens, and runs from the captured entry to its return. The target's
+  own code runs as the process had it; an import of a <em>system</em> DLL is answered
+  by a model of the Win32 calls a parser uses (heap, files, the INI and string
+  APIs, a few GDI/USER calls), and <strong>an API nobody modelled stops the run</strong>
+  and is counted in <code>emulator_stops</code> by name: never a crash and never "returns
+  0". The heap is a page heap, so a write past a block or a use after free
+  faults where it happens (<code>memory_fault</code>, <code>access</code>, <code>mapped: false</code>).
+  <code>--target-module NAME</code> (repeatable) adds modules of the snapshot whose
+  mutual imports stay as captured (the module the snapshot enters is always
+  one); <code>--sibling-dir DIR</code> makes its files (by name) readable beside the
+  parser, as its configuration files are on the real machine. <code>--snapshot</code>
+  excludes the binary and the ELF-only flags (<code>--addr</code>, <code>--name</code>, <code>--stdin</code>,
+  <code>--file</code>, <code>--argv</code>, <code>--snapshot-at</code>). Faults are not delivered to the guest:
+  a fault is the crash (first-chance), so a guest that relies on its own SEH
+  handler to continue is not modelled yet.</li>
 <li>Every execution restores one checkpoint of the loaded state (or of the
   state at <code>--snapshot-at</code>), so executions do not see each other.</li>
 <li>A crash is a guest fault: an access to unmapped or protected memory
@@ -3524,7 +3547,11 @@ execution in the emulator, guided by block-edge coverage. Design: <code>docs/pro
 <p>The JSON (<code>schema</code> <code>fission.fuzz.v1</code>) has <code>execs</code>, <code>coverage</code> (<code>edges</code>
 reached), <code>corpus</code>, <code>crashes</code> (each with <code>kind</code>, <code>pc</code>, <code>found_at_exec</code>,
 <code>input</code>, <code>minimized</code>, <code>fault</code>, <code>pc_trace</code>, <code>registers</code>, <code>stack</code>),
-<code>timeouts</code>, <code>emulator_stops</code>, <code>budget</code> and <code>timing</code>. With <code>--out DIR</code> the corpus, every crash's
+<code>timeouts</code>, <code>emulator_stops</code>, <code>budget</code> and <code>timing</code>. <code>binary</code> is the path
+given (the snapshot's, with <code>--snapshot</code>) and <code>harness</code> says what ran:
+<code>{"kind": "program" | "function" | "snapshot", ...}</code>; a <code>snapshot</code> harness
+carries <code>entry</code> (the address entered) and <code>target_modules</code> (those whose own
+code runs, entry module first). With <code>--out DIR</code> the corpus, every crash's
 input and minimized input, and <code>report.json</code> are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.</p>
 <h2 id="quotient-command">Quotient Command<a class="headerlink" href="#quotient-command" title="Permanent link">&para;</a></h2>
