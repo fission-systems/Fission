@@ -3830,6 +3830,30 @@ mod tests {
         ));
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn debug_validator_rejects_stale_dynamic_guard_facts() {
+        let pcode = function(vec![vec![op(
+            0x1000,
+            PcodeOpcode::Call,
+            None,
+            vec![Varnode::constant(0x4000, 8)],
+        )]]);
+        let successors = vec![vec![]];
+        let predecessors = vec![vec![]];
+        let mut ssa = build_scalar_ssa(&pcode, &successors, &predecessors);
+        ssa.dynamic_guards
+            .get_mut(&SsaOpSite { block: 0, op: 0 })
+            .unwrap()
+            .call_target = Some("stale-target".to_string());
+
+        let result = validate_scalar_ssa(&pcode, &successors, &predecessors, &ssa);
+        assert!(
+            matches!(result, Err(ScalarSsaValidationError::DynamicGuardsMismatch)),
+            "unexpected validation result: {result:?}"
+        );
+    }
+
     #[test]
     fn validator_rejects_malformed_high_variable_map() {
         let pcode = function(vec![vec![copy(

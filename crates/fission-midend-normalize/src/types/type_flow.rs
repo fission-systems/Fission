@@ -387,11 +387,6 @@ struct TypeFlowState {
     queued: HashSet<String>,
 }
 
-// One edge relaxation can clone nested types, update the worklist, and revisit
-// neighboring edges; account for that graph work at a higher weight than a
-// single statement visit in the existing normalization budget.
-const TYPE_FLOW_EDGE_WORK_UNITS: u64 = 64;
-
 impl TypeFlowState {
     fn safe_for_backward_refine(graph: &TypeFlowGraph, name: &str) -> bool {
         binding_is_safe_for_backward_refine(name, &graph.definition_counts, &graph.self_referential)
@@ -718,12 +713,6 @@ impl TypeFlowState {
             self.queued.remove(&node);
             if let Some(indices) = graph.incident.get(&node) {
                 for &edge_index in indices {
-                    if fission_core::work_budget::charge(
-                        fission_core::work_budget::WorkStage::Normalize,
-                        TYPE_FLOW_EDGE_WORK_UNITS,
-                    ) {
-                        return self.facts;
-                    }
                     self.propagate_edge(graph, &graph.edges[edge_index]);
                 }
             }
@@ -731,12 +720,6 @@ impl TypeFlowState {
                 && let Some(indices) = extra_incident.get(&node)
             {
                 for &edge_index in indices {
-                    if fission_core::work_budget::charge(
-                        fission_core::work_budget::WorkStage::Normalize,
-                        TYPE_FLOW_EDGE_WORK_UNITS,
-                    ) {
-                        return self.facts;
-                    }
                     self.propagate_edge(graph, &extra_edges[edge_index]);
                 }
             }
@@ -1423,34 +1406,6 @@ mod tests {
             apply_type_flow_pass(&mut nested);
             assert_eq!(nested.params[0].ty, func.params[0].ty);
         }
-    }
-
-    #[test]
-    fn type_flow_stops_when_normalize_work_budget_is_exhausted() {
-        use fission_core::work_budget::{StageWorkLimits, WorkMeter, WorkStage, with_work_scope};
-
-        let func = operation_copy_fixture();
-        let graph = TypeFlowGraph::build(&func);
-        let (state, extra_edges, extra_incident) =
-            TypeFlowState::from_function_and_graph(&func, &graph);
-        let meter = WorkMeter::new(StageWorkLimits {
-            nir_build: u64::MAX,
-            normalize: 0,
-            render: u64::MAX,
-        });
-
-        with_work_scope(meter.clone(), || {
-            state.solve(&graph, &extra_edges, &extra_incident);
-        });
-
-        assert_eq!(
-            meter.exhausted(),
-            Some(fission_core::work_budget::BudgetExhausted {
-                stage: WorkStage::Normalize,
-                limit: 0,
-            })
-        );
-        assert_eq!(meter.usage().normalize, TYPE_FLOW_EDGE_WORK_UNITS);
     }
 
     #[test]
