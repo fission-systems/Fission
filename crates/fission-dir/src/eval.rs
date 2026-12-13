@@ -158,6 +158,9 @@ pub struct CallEvent {
 /// as well; the two only agree because both were given the same world.
 #[derive(Default)]
 pub struct World<'a> {
+    /// Guest address width, when grounded in a machine. None preserves the
+    /// 64-bit default for standalone concrete interpretation.
+    pub address_bits: Option<u32>,
     /// Bytes placed in memory before the body runs (scratch buffers).
     pub image: &'a [(u64, u8)],
     /// Values for names the body reads and nothing declares (registers).

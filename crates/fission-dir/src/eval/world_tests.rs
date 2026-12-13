@@ -10,6 +10,16 @@ fn u32_ty() -> NirType {
     }
 }
 
+fn u32_const(v: i64) -> HirExpr {
+    HirExpr::Const(
+        v,
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+    )
+}
+
 fn local(name: &str) -> NirBinding {
     NirBinding {
         name: name.to_string(),
@@ -18,6 +28,82 @@ fn local(name: &str) -> NirBinding {
         origin: None,
         initializer: None,
     }
+}
+
+#[test]
+fn effective_addresses_and_pointer_values_use_the_guest_width() {
+    let mut p = local("p");
+    p.ty = NirType::Ptr(Box::new(u32_ty()));
+    let at = HirExpr::Index {
+        base: Box::new(HirExpr::Var("p".to_owned())),
+        index: Box::new(u32_const(1)),
+        elem_ty: u32_ty(),
+    };
+    let body = vec![
+        HirStmt::Assign {
+            lhs: HirLValue::Deref {
+                ptr: Box::new(HirExpr::PtrOffset {
+                    base: Box::new(HirExpr::Var("p".to_owned())),
+                    offset: 4,
+                }),
+                ty: u32_ty(),
+            },
+            rhs: u32_const(42),
+            origin: Default::default(),
+        },
+        HirStmt::Return(Some(at), Default::default()),
+    ];
+    for (bits, expected_address) in [(32, 3), (64, 0x1_0000_0003)] {
+        let world = World {
+            address_bits: Some(bits),
+            ..World::default()
+        };
+        let run = run_hir(&body, &[p.clone()], &[], &[0xffff_ffff], &world).unwrap();
+        assert_eq!(run.ret, Some(42));
+        assert_eq!(run.writes.get(&expected_address), Some(&42));
+        assert_eq!(run.writes.len(), 4);
+    }
+
+    // A signed i32 used as an address still denotes the low 32 bits.
+    p.ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let world = World {
+        address_bits: Some(32),
+        ..World::default()
+    };
+    for (input, address) in [(-1, 3), (-0x1000_0000, 0xf000_0004)] {
+        let run = run_hir(&body, &[p.clone()], &[], &[input], &world).unwrap();
+        assert_eq!(run.ret, Some(42));
+        assert_eq!(run.writes.get(&address), Some(&42));
+    }
+}
+
+#[test]
+fn a_32_bit_pointer_load_reads_four_bytes() {
+    let ty = NirType::Ptr(Box::new(u32_ty()));
+    let body = [HirStmt::Return(
+        Some(HirExpr::Load {
+            ptr: Box::new(u32_const(0x1000)),
+            ty,
+        }),
+        Default::default(),
+    )];
+    let world = World {
+        address_bits: Some(32),
+        image: &[
+            (0x1000, 0x78),
+            (0x1001, 0x56),
+            (0x1002, 0x34),
+            (0x1003, 0x12),
+        ],
+        ..World::default()
+    };
+    assert_eq!(
+        run_hir(&body, &[], &[], &[], &world).unwrap().ret,
+        Some(0x12345678)
+    );
 }
 
 /// `g += 1; return g;` where `g` is the global at 0x5000 holding 41 in
