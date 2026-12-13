@@ -66,6 +66,31 @@ class UnrunTestsScan(unittest.TestCase):
                 self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
                 self.assertIn("without an issue number", r.stdout)
 
+    def test_defect_reasons_in_other_shapes_still_need_an_issue(self):
+        # A reason holding `]`, the attribute inside cfg_attr, and defect
+        # wordings beyond the four above all used to pass silently.
+        for attr in [
+            '#[ignore = "fails: a[0] is wrong"]',
+            '#[ignore = "fails: drops [2,1) members"]',
+            '#[cfg_attr(windows, ignore = "fails: on windows")]',
+            '#[ignore = "unsound: the fold drops a carry"]',
+            '#[ignore = "wrong code for the setcc"]',
+            '#[ignore = "regression: the loop is no longer recovered"]',
+            '#[ignore = "fails: C#2 shape"]',
+        ]:
+            with self.subTest(attr=attr):
+                r = self.scan(
+                    "crates/a/src/lib.rs",
+                    "#[cfg(test)]\n"
+                    "mod tests {\n"
+                    "    #[test]\n"
+                    f"    {attr}\n"
+                    "    fn reaches_the_bug() {}\n"
+                    "}\n",
+                )
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("without an issue number", r.stdout)
+
     def test_issue_number_or_precondition_reason_is_accepted(self):
         for reason in [
             "#2124: reaching definitions cross a call without clobbering rax",
@@ -73,6 +98,7 @@ class UnrunTestsScan(unittest.TestCase):
             "needs Lean 4.36 (formal/README.md); runs for minutes",
             "sweeps the local dev corpus (~/fission-benchmark/corpus/dev); run with --ignored",
             "manual developer smoke: regenerates aarch64 generated artifacts",
+            "#2124: fails: a[0] is wrong",
         ]:
             with self.subTest(reason=reason):
                 r = self.scan(

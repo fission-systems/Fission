@@ -35,15 +35,20 @@ import sys
 from pathlib import Path
 
 FN = re.compile(r"^(?P<indent>\s*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<name>\w+)\s*\((?P<args>[^)]*)\)(?P<rest>[^{;]*)")
-ATTR = re.compile(r"^\s*#\[(?P<body>[^\]]*)\]")
+# The body may hold string literals that contain `]` (an ignore reason that
+# mentions `a[0]` or a `[lo, hi)` range), so strings are matched whole.
+ATTR = re.compile(r'^\s*#\[(?P<body>(?:"(?:[^"\\]|\\.)*"|[^\]"])*)\]')
 TEST_ATTRS = ("test", "bench", "ignore", "should_panic", "rstest", "case", "proptest")
-IGNORE_REASON = re.compile(r'^\s*ignore\s*=\s*"(?P<reason>[^"]*)"')
+# `ignore = "..."` on its own or inside `cfg_attr(..., ignore = "...")`.
+IGNORE_REASON = re.compile(r'(?:^|[(,])\s*ignore\s*=\s*"(?P<reason>(?:[^"\\]|\\.)*)"')
 # A reason that describes the test failing, rather than a missing precondition.
 DEFECT_REASON = re.compile(
-    r"\b(fail(?:s|ing|ed)?|pre-existing|known (?:defect|bug)|broken|wrong-code)\b",
+    r"\b(fail(?:s|ing|ed)?|pre-existing|known (?:defect|bug)|broken|wrong[- ]code|unsound"
+    r"|miscompil\w*|regress(?:es|ed|ion)?)\b",
     re.IGNORECASE,
 )
-ISSUE_REF = re.compile(r"#\d+")
+# An issue number on its own, not the tail of a word such as `C#2`.
+ISSUE_REF = re.compile(r"(?<!\w)#\d+")
 
 
 def test_scopes(lines, path):
@@ -106,16 +111,16 @@ def scan(path):
                 findings.append((i + 1, m.group("name"), f"#[{a}] written twice"))
 
             for a in attrs:
-                reason = IGNORE_REASON.match(a)
+                reason = IGNORE_REASON.search(a)
                 if reason is None:
                     continue
-                text = reason.group("reason")
-                if DEFECT_REASON.search(text) and not ISSUE_REF.search(text):
+                why = reason.group("reason")
+                if DEFECT_REASON.search(why) and not ISSUE_REF.search(why):
                     findings.append(
                         (
                             i + 1,
                             m.group("name"),
-                            f'ignore reason names a defect without an issue number: "{text}"',
+                            f'ignore reason names a defect without an issue number: "{why}"',
                         )
                     )
 
