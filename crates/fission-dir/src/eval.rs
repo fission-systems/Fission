@@ -67,6 +67,62 @@ pub fn is_signed(ty: &NirType) -> bool {
     matches!(ty, NirType::Int { signed: true, .. })
 }
 
+/// The value the printer writes for an integer constant (`print_const`): the
+/// negative reading for a signed type, or for the sign bit alone, and the
+/// stored value otherwise.
+fn printed_const(value: i64, ty: &NirType) -> i64 {
+    let NirType::Int { bits, signed } = ty else {
+        return value;
+    };
+    if !(1..=64).contains(bits) {
+        return value;
+    }
+    let mask = u64::MAX >> (64 - bits);
+    let raw = value as u64 & mask;
+    let sign_bit = 1u64 << (bits - 1);
+    let negative = (raw | !mask) as i64;
+    if raw & sign_bit != 0 && negative < 0 && (*signed || raw == sign_bit) {
+        negative
+    } else {
+        value
+    }
+}
+
+/// The C type of an unsuffixed decimal literal: `int` when it fits, else a
+/// signed 64-bit type. A constant's IR type is not what C sees.
+fn printed_const_type(printed: i64) -> NirType {
+    NirType::Int {
+        bits: if printed.unsigned_abs() <= i32::MAX as u64 {
+            32
+        } else {
+            64
+        },
+        signed: true,
+    }
+}
+
+/// C integer promotions and usual arithmetic conversions for division and
+/// remainder. Unknown, nonscalar and >64-bit operands cannot be vouched for
+/// by this concrete interpreter.
+fn divmod_operand_type(lhs: &NirType, rhs: &NirType) -> Option<(u32, bool)> {
+    let promote = |ty: &NirType| match ty {
+        NirType::Bool => Some((32, true)),
+        NirType::Int { bits, .. } if matches!(bits, 8 | 16) => Some((32, true)),
+        NirType::Int { bits, signed } if matches!(bits, 32 | 64) => Some((*bits, *signed)),
+        _ => None,
+    };
+    let (a, sa) = promote(lhs)?;
+    let (b, sb) = promote(rhs)?;
+    let signed = if a > b {
+        sa
+    } else if b > a {
+        sb
+    } else {
+        sa && sb
+    };
+    Some((a.max(b), signed))
+}
+
 /// Mask `raw` to `ty`'s declared width, sign-extending if `ty` is signed.
 pub fn normalize(raw: i64, ty: &NirType) -> i64 {
     let bits = width_of(ty).clamp(1, 64);

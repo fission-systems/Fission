@@ -615,6 +615,108 @@ fn a_call_that_does_not_return_ends_the_run_and_keeps_earlier_stores() {
     assert_eq!(run.ret, Some(5));
 }
 
+/// `uint % 256` is unsigned in C whatever IR type the constant carries: it
+/// prints as a bare `256`, an `int`. Refusing it drops a checkable body.
+#[test]
+fn divmod_types_a_constant_as_the_literal_it_prints_as() {
+    use fission_midend_core::ir::HirBinaryOp::Mod;
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let divisors = [
+        HirExpr::Const(256, i64_ty),
+        HirExpr::Cast {
+            ty: u32_ty(),
+            expr: Box::new(HirExpr::Const(256, u32_ty())),
+        },
+    ];
+    let mut x = local("x");
+    x.ty = u32_ty();
+    for rhs in divisors {
+        let body = vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: Mod,
+                lhs: Box::new(HirExpr::Var("x".to_owned())),
+                rhs: Box::new(rhs),
+                ty: u32_ty(),
+            }),
+            Default::default(),
+        )];
+        let run = run_hir(&body, &[x.clone()], &[], &[0xffff_ff07], &World::default()).unwrap();
+        assert_eq!(run.ret, Some(7));
+    }
+}
+
+#[test]
+fn divmod_rejects_node_signedness_that_disagrees_with_operands() {
+    use fission_midend_core::ir::HirBinaryOp::{Div, Mod};
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    for op in [Div, Mod] {
+        for rhs_ty in [i32_ty.clone(), u32_ty()] {
+            let body = vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op,
+                    lhs: Box::new(HirExpr::Cast {
+                        ty: i32_ty.clone(),
+                        expr: Box::new(HirExpr::Const(-5, i32_ty.clone())),
+                    }),
+                    rhs: Box::new(HirExpr::Const(1048576, rhs_ty)),
+                    ty: u32_ty(),
+                }),
+                Default::default(),
+            )];
+            let err = run_hir(&body, &[], &[], &[], &World::default())
+                .expect_err("must not certify unsigned operation over signed C operands");
+            assert!(err.to_string().contains("signedness disagrees"), "{err}");
+        }
+        let body = vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op,
+                lhs: Box::new(HirExpr::Const(-7, i32_ty.clone())),
+                rhs: Box::new(HirExpr::Const(4, i32_ty.clone())),
+                ty: i32_ty.clone(),
+            }),
+            Default::default(),
+        )];
+        let expected = if op == Div { -1 } else { -3 };
+        assert_eq!(
+            run_hir(&body, &[], &[], &[], &World::default())
+                .unwrap()
+                .ret,
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn divmod_common_type_matches_integer_promotions() {
+    let int = |bits, signed| NirType::Int { bits, signed };
+    assert_eq!(
+        divmod_operand_type(&int(8, false), &int(16, false)),
+        Some((32, true))
+    );
+    assert_eq!(
+        divmod_operand_type(&int(32, true), &int(32, false)),
+        Some((32, false))
+    );
+    assert_eq!(
+        divmod_operand_type(&int(64, true), &int(32, false)),
+        Some((64, true))
+    );
+    assert_eq!(
+        divmod_operand_type(&int(32, true), &int(64, false)),
+        Some((64, false))
+    );
+    assert_eq!(
+        divmod_operand_type(&NirType::Unknown, &int(32, false)),
+        None
+    );
+}
+
 #[test]
 fn signed_sub_64_div_mod_and_mixed_sign_eq_ne_use_operand_width() {
     let i32_ty = || NirType::Int {
@@ -646,8 +748,11 @@ fn signed_sub_64_div_mod_and_mixed_sign_eq_ne_use_operand_width() {
     assert_eq!(
         eval_one(
             fission_midend_core::ir::HirBinaryOp::Div,
-            HirExpr::Const(-6, u32_ty()),
-            HirExpr::Const(2, u32_ty()),
+            HirExpr::Cast {
+                ty: i32_ty(),
+                expr: Box::new(HirExpr::Const(-6, u32_ty()))
+            },
+            HirExpr::Const(2, i32_ty()),
             i32_ty(),
         ),
         Some(-3)
@@ -655,8 +760,11 @@ fn signed_sub_64_div_mod_and_mixed_sign_eq_ne_use_operand_width() {
     assert_eq!(
         eval_one(
             fission_midend_core::ir::HirBinaryOp::Mod,
-            HirExpr::Const(-7, u32_ty()),
-            HirExpr::Const(4, u32_ty()),
+            HirExpr::Cast {
+                ty: i32_ty(),
+                expr: Box::new(HirExpr::Const(-7, u32_ty()))
+            },
+            HirExpr::Const(4, i32_ty()),
             i32_ty(),
         ),
         Some(-3)
