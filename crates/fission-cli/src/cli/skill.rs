@@ -183,13 +183,37 @@ fn install(targets: &[Target], dry_run: bool, force: bool) -> Result<Value> {
     for target in targets {
         let dir = target.skills_dir.join(INSTALL_DIR_NAME);
         let path = dir.join("SKILL.md");
-        let previous = previous_content(&path, &guide)?;
+        let previous = match previous_content(&path, &guide) {
+            Ok(previous) => previous,
+            Err(error) => {
+                rows.push(json!({
+                    "agent": target.agent,
+                    "path": path.to_string_lossy(),
+                    "previous": "unknown",
+                    "status": "failed",
+                    "error": format!("{error:#}"),
+                }));
+                continue;
+            }
+        };
         let status = decide(previous, force);
         if status == Status::Installed && !dry_run {
-            std::fs::create_dir_all(&dir)
-                .with_context(|| format!("cannot create {}", dir.display()))?;
-            std::fs::write(&path, &guide)
-                .with_context(|| format!("cannot write {}", path.display()))?;
+            let result = std::fs::create_dir_all(&dir)
+                .with_context(|| format!("cannot create {}", dir.display()))
+                .and_then(|()| {
+                    std::fs::write(&path, &guide)
+                        .with_context(|| format!("cannot write {}", path.display()))
+                });
+            if let Err(error) = result {
+                rows.push(json!({
+                    "agent": target.agent,
+                    "path": path.to_string_lossy(),
+                    "previous": previous.as_str(),
+                    "status": "failed",
+                    "error": format!("{error:#}"),
+                }));
+                continue;
+            }
         }
         if status == Status::Skipped {
             warnings.push(json!({
@@ -243,8 +267,16 @@ fn run_install(args: &SkillArgs) -> Result<()> {
             .exit();
     }
     let report = install(&targets, args.dry_run, args.force)?;
+    let failed = report["targets"]
+        .as_array()
+        .is_some_and(|rows| rows.iter().any(|row| row["status"] == "failed"));
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
+        // A contract child must deliver its report to the supervisor, even
+        // on partial failure; the supervisor classifies it using the rows.
+        if failed && !crate::cli::contract::is_child() {
+            anyhow::bail!("one or more skill install targets failed");
+        }
         return Ok(());
     }
     let mut out = std::io::stdout().lock();
@@ -260,6 +292,9 @@ fn run_install(args: &SkillArgs) -> Result<()> {
             "{status:<17}  {agent:<11}  {}",
             row["path"].as_str().unwrap_or_default()
         )?;
+        if let Some(error) = row["error"].as_str() {
+            writeln!(out, "  {error}")?;
+        }
     }
     if args.dry_run {
         writeln!(out, "(dry run: nothing was written)")?;
@@ -269,6 +304,9 @@ fn run_install(args: &SkillArgs) -> Result<()> {
         .is_some_and(|warnings| !warnings.is_empty())
     {
         writeln!(out, "pass --force to replace a file that differs")?;
+    }
+    if failed {
+        anyhow::bail!("one or more skill install targets failed");
     }
     Ok(())
 }
