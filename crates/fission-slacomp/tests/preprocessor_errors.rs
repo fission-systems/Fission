@@ -190,3 +190,23 @@ fn a_failed_parse_does_not_leave_active_include_frames_for_reuse() {
         "the second parse should reach its own source after the earlier cycle: {diagnostics}"
     );
 }
+
+fn recursive_macro_reader(_path: &Path) -> std::io::Result<Vec<u8>> {
+    Ok(b"@define A \"$(A)\"\n$(A)\n".to_vec())
+}
+
+#[test]
+fn a_self_expanding_macro_returns_a_compile_error() {
+    let error = compile_slaspec_with_reader(
+        Path::new("/spec/recursive-macro.slaspec"),
+        recursive_macro_reader,
+    )
+    .expect_err("a macro that expands itself must fail");
+
+    assert!(
+        error
+            .to_string()
+            .contains("Preprocessing macro A nests more than"),
+        "the error should name the recursive macro: {error}"
+    );
+}

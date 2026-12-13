@@ -212,6 +212,11 @@ impl Token {
     }
 }
 
+/// Deepest include/macro buffer stack a spec may build. Real specs nest a
+/// handful of includes and macros; the bound turns a self-expanding macro
+/// into a preprocessor error instead of unbounded memory growth.
+const MAX_BUFFER_DEPTH: usize = 256;
+
 /// State of a single open source file in the include stack
 /// (`FileStreamState` / `filebuffers`, slghscan.l:35-44).
 ///
@@ -507,6 +512,17 @@ impl SleighScanner {
                 return true;
             }
         };
+        // A macro whose value expands itself (`@define A "$(A)"`) would push
+        // a new buffer forever; includes are cycle-checked by the host, but
+        // macro values are not. Bound the include/macro stack instead.
+        if self.filebuffers.len() >= MAX_BUFFER_DEPTH {
+            host.preproc_error(&format!(
+                "Preprocessing macro {} nests more than {MAX_BUFFER_DEPTH} buffers deep \
+                 (recursive macro?)",
+                String::from_utf8_lossy(&name)
+            ));
+            return true;
+        }
         self.push_buffer(value, false);
         host.parse_preproc_macro();
         true
