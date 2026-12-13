@@ -37,15 +37,21 @@
 //! * **Control flow** is one unconditional `Branch` into a block that opens
 //!   with a `MultiEqual`. A phi at a block with a single predecessor reads
 //!   `inputs[0]`; a two-input phi is only generated when both inputs are the
-//!   same value, so the edge choice cannot matter.
-//! * Registers and uniques are independent slots, one size each, so aliasing
-//!   between overlapping varnodes is not modeled. Uniques are not compared:
-//!   a temporary holds nothing after the program ends, and dropping a write to
-//!   one is correct.
+//!   same value, so the edge choice cannot matter. A diamond (`CBranch` into
+//!   two arms that meet at a join) is generated too, with the phi's input
+//!   chosen by the edge actually taken; predecessors are ordered by block
+//!   index, which is the order the IR itself implies.
+//! * Registers and uniques are **byte-addressed**, so a 4-byte read of a
+//!   register whose bytes were written one at a time composes the bytes the
+//!   writes left, and vice versa. Composition is little-endian, the order this
+//!   repository's x86/ARM targets use; a transform that merges sub-registers
+//!   in the other order would be reported here, which is the intent (ADR 0009
+//!   wants sub-register logic order-agnostic, not x86-only).
+//! * Uniques are not compared: a temporary holds nothing after the program
+//!   ends, and dropping a write to one is correct.
 //!
-//! Not covered, stated so the file is not read as more than it is: conditional
-//! branches, loops, overlapping varnodes (a 4-byte read of a register written
-//! as bytes), and memory addresses computed rather than constant.
+//! Not covered, stated so the file is not read as more than it is: loops, and
+//! memory addresses computed rather than constant.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -194,13 +200,17 @@ impl Slots {
             uniques: Vec::new(),
             ram: Vec::new(),
         };
-        // Eight register bytes are carved into fixed-size slots, and four
-        // unique bytes into temporaries of their own size.
-        let mut offset = 0;
-        for size in [1u32, 1, 2, 4] {
-            slots.regs.push(vn(REG, offset, size));
-            offset += u64::from(size);
-        }
+        // Overlapping sub-registers of one word: a byte, a half and the whole
+        // 4-byte register share bytes 0..4, which is the shape a lifted x86
+        // `mov al` / `mov ax` / `mov eax` produces. Writes at one width are
+        // read back at another, so the interpreter has to compose bytes.
+        slots.regs.push(vn(REG, 0, 1));
+        slots.regs.push(vn(REG, 0, 2));
+        slots.regs.push(vn(REG, 0, 4));
+        // Two more registers that do not overlap the trio, so an operation can
+        // also touch a pair of independent registers.
+        slots.regs.push(vn(REG, 0x10, 1));
+        slots.regs.push(vn(REG, 0x18, 4));
         slots.regs.push(vn(REG, 0x20, 8));
         slots.ram.push(vn(RAM, 0x404100, 1));
         slots.ram.push(vn(RAM, 0x404104, 4));
@@ -403,11 +413,39 @@ fn random_program(rng: &mut Rng, slots: &Slots, length: u32) -> Vec<PcodeOp> {
     ops
 }
 
-/// The interpreter's whole state: register/unique cells and RAM slots.
+/// The interpreter's whole state: register/unique bytes and RAM slots.
+///
+/// Cells are bytes keyed by `(space, byte offset)` so that a 4-byte read of a
+/// register whose bytes were written one at a time is the composition of those
+/// writes rather than a different cell. Memory is whole slots (see
+/// [`RAM_SLOTS`]), which needs no byte order.
 #[derive(Clone, Default)]
 struct Machine {
-    cells: BTreeMap<(u64, u64, u32), u64>,
+    bytes: BTreeMap<(u64, u64), u8>,
     ram: BTreeMap<(u64, u32), u64>,
+}
+
+/// Little-endian composition of `size` bytes at `offset`.
+fn read_cell(bytes: &BTreeMap<(u64, u64), u8>, space: u64, offset: u64, size: u32) -> u64 {
+    let mut value = 0u64;
+    for index in 0..u64::from(size) {
+        let byte = *bytes.get(&(space, offset + index)).unwrap_or(&0);
+        value |= u64::from(byte) << (8 * index);
+    }
+    value
+}
+
+fn write_cell(
+    bytes: &mut BTreeMap<(u64, u64), u8>,
+    space: u64,
+    offset: u64,
+    size: u32,
+    value: u64,
+) {
+    for index in 0..u64::from(size) {
+        let byte = ((value >> (8 * index)) & 0xff) as u8;
+        bytes.insert((space, offset + index), byte);
+    }
 }
 
 fn ram_slot(address: u64, size: u32) -> Option<(u64, u32)> {
@@ -424,17 +462,19 @@ fn read_operand(machine: &Machine, operand: &Varnode) -> u64 {
     if operand.is_constant {
         return operand.constant_val as u64 & mask(8 * operand.size);
     }
-    *machine
-        .cells
-        .get(&(operand.space_id, operand.offset, operand.size))
-        .unwrap_or(&0)
+    read_cell(
+        &machine.bytes,
+        operand.space_id,
+        operand.offset,
+        operand.size,
+    )
 }
 
 /// Interpret `ops` from `initial`. `None` means the program left the modeled
 /// fragment: an operation the evaluator does not know, or a memory access
 /// whose address/size the generator never created (the optimizer changed an
 /// access's shape, which needs byte-order semantics to judge).
-fn interpret(ops: &[PcodeOp], initial: &Machine) -> Option<Machine> {
+fn interpret(ops: &[PcodeOp], initial: &Machine, edge: Option<usize>) -> Option<Machine> {
     let mut machine = initial.clone();
     for op in ops {
         let output = op.output.as_ref();
@@ -450,9 +490,13 @@ fn interpret(ops: &[PcodeOp], initial: &Machine) -> Option<Machine> {
                 let output = output?;
                 let slot = ram_slot(address, output.size)?;
                 let value = *machine.ram.entry(slot).or_insert(0);
-                machine
-                    .cells
-                    .insert((output.space_id, output.offset, output.size), value);
+                write_cell(
+                    &mut machine.bytes,
+                    output.space_id,
+                    output.offset,
+                    output.size,
+                    value,
+                );
             }
             PcodeOpcode::Store => {
                 let [space, address, value] = op.inputs.as_slice() else {
@@ -466,15 +510,21 @@ fn interpret(ops: &[PcodeOp], initial: &Machine) -> Option<Machine> {
                 let stored = read_operand(&machine, value);
                 machine.ram.insert(slot, stored);
             }
-            // A phi's input from the one predecessor this generator gives the
-            // block. A two-input phi is only generated with equal inputs.
+            // A phi's input is the value its block carried on the edge that
+            // was taken. `edge` is that edge's position in the block's
+            // predecessor list; a straight-line program has no edges, so a phi
+            // there leaves the modeled fragment.
             PcodeOpcode::MultiEqual => {
-                let input = op.inputs.first()?;
+                let input = op.inputs.get(edge?)?;
                 let output = output?;
                 let value = read_operand(&machine, input);
-                machine
-                    .cells
-                    .insert((output.space_id, output.offset, output.size), value);
+                write_cell(
+                    &mut machine.bytes,
+                    output.space_id,
+                    output.offset,
+                    output.size,
+                    value,
+                );
             }
             // Branches are walked by `interpret_function`, not here.
             PcodeOpcode::Branch | PcodeOpcode::CBranch | PcodeOpcode::Return => return None,
@@ -491,49 +541,89 @@ fn interpret(ops: &[PcodeOp], initial: &Machine) -> Option<Machine> {
                     &inputs,
                     output.size,
                 )?;
-                machine
-                    .cells
-                    .insert((output.space_id, output.offset, output.size), value);
+                write_cell(
+                    &mut machine.bytes,
+                    output.space_id,
+                    output.offset,
+                    output.size,
+                    value,
+                );
             }
         }
     }
     Some(machine)
 }
 
-/// Interpret a whole function, following unconditional branches. Only the
-/// shapes the generator produces are accepted: a `Return` ends the walk, a
-/// `Branch` continues at the block whose start address is its target, and
-/// anything else (`CBranch`) is unmodeled.
+/// The predecessors of `block`, ordered by block index: the order a phi's
+/// inputs are read in. The IR records successors, not predecessors, so this is
+/// the only order it implies.
+fn predecessors(function: &PcodeFunction, block: usize) -> Vec<usize> {
+    function
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.successors.contains(&(block as u32)))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Interpret a whole function, following `Branch` (always) and `CBranch`
+/// (when its condition is nonzero). Only the shapes the generator produces are
+/// accepted: `Return` ends the walk, a block without a terminator falls through
+/// into the next one, and a block reached over an edge the CFG does not record
+/// is unmodeled.
 fn interpret_function(function: &PcodeFunction, initial: &Machine) -> Option<Machine> {
     let mut machine = initial.clone();
-    let mut block_index = 0usize;
+    let mut current = 0usize;
+    let mut came_from: Option<usize> = None;
     // One step per block: a program with a cycle is not generated, and a walk
     // that fails to terminate is a harness bug, not an optimizer one.
     for _ in 0..function.blocks.len() + 1 {
-        let block = function.blocks.get(block_index)?;
+        let block = function.blocks.get(current)?;
+        // The position of the edge just taken in this block's predecessor
+        // list; a phi reads its input at that position.
+        let edge = match came_from {
+            Some(from) => predecessors(function, current)
+                .iter()
+                .position(|predecessor| *predecessor == from)?,
+            None => 0,
+        };
         let mut ops = block.ops.clone();
         let tail = ops.pop()?;
-        machine = interpret(&ops, &machine)?;
-        match tail.opcode {
+        machine = interpret(&ops, &machine, Some(edge))?;
+        let next = match tail.opcode {
             PcodeOpcode::Branch => {
                 let target = tail.inputs.first()?.offset;
-                let next = function
+                function
                     .blocks
                     .iter()
-                    .position(|candidate| candidate.start_address == target)?;
-                block_index = next;
+                    .position(|candidate| candidate.start_address == target)?
+            }
+            PcodeOpcode::CBranch => {
+                let [target, condition] = tail.inputs.as_slice() else {
+                    return None;
+                };
+                if read_operand(&machine, condition) != 0 {
+                    function
+                        .blocks
+                        .iter()
+                        .position(|candidate| candidate.start_address == target.offset)?
+                } else {
+                    current + 1
+                }
             }
             PcodeOpcode::Return => return Some(machine),
             _ => {
                 // A block that falls through into the one after it.
-                let next = block_index + 1;
-                if next >= function.blocks.len() {
-                    return None;
-                }
-                machine = interpret(std::slice::from_ref(&tail), &machine)?;
-                block_index = next;
+                machine = interpret(std::slice::from_ref(&tail), &machine, Some(edge))?;
+                current + 1
             }
+        };
+        if next >= function.blocks.len() {
+            return None;
         }
+        came_from = Some(current);
+        current = next;
     }
     None
 }
@@ -542,9 +632,13 @@ fn initial_machine(rng: &mut Rng, slots: &Slots) -> Machine {
     let mut machine = Machine::default();
     for slot in slots.all() {
         let value = *rng.pick(&INTERESTING) & mask(8 * slot.size);
-        machine
-            .cells
-            .insert((slot.space_id, slot.offset, slot.size), value);
+        write_cell(
+            &mut machine.bytes,
+            slot.space_id,
+            slot.offset,
+            slot.size,
+            value,
+        );
     }
     for (address, size) in RAM_SLOTS {
         let value = *rng.pick(&INTERESTING) & mask(8 * size);
@@ -558,14 +652,14 @@ fn initial_machine(rng: &mut Rng, slots: &Slots) -> Machine {
 /// varnode holds nothing after the program ends, so an optimizer is free to
 /// drop a write to one, and comparing it would report that correct drop as a
 /// bug.
-fn observable(machine: &Machine) -> (BTreeMap<(u64, u64, u32), u64>, BTreeMap<(u64, u32), u64>) {
-    let cells = machine
-        .cells
+fn observable(machine: &Machine) -> (BTreeMap<(u64, u64), u8>, BTreeMap<(u64, u32), u64>) {
+    let bytes = machine
+        .bytes
         .iter()
-        .filter(|((space, _, _), _)| crate::space::is_register_space_id(*space) || *space == RAM)
+        .filter(|((space, _), _)| crate::space::is_register_space_id(*space) || *space == RAM)
         .map(|(key, value)| (*key, *value))
         .collect();
-    (cells, machine.ram.clone())
+    (bytes, machine.ram.clone())
 }
 
 fn describe(ops: &[PcodeOp]) -> String {
@@ -627,10 +721,10 @@ fn optimizing_a_straight_line_program_preserves_every_byte() {
             .ops;
         let initial = initial_machine(&mut rng, &slots);
 
-        let Some(expected) = interpret(&before_ops, &initial) else {
+        let Some(expected) = interpret(&before_ops, &initial, None) else {
             continue;
         };
-        let Some(got) = interpret(&after, &initial) else {
+        let Some(got) = interpret(&after, &initial, None) else {
             unmodeled += 1;
             continue;
         };
@@ -789,5 +883,166 @@ fn optimizing_a_phi_join_preserves_every_byte() {
         unmodeled * 10 < compared + unmodeled,
         "{unmodeled} of {} phi programs stopped being modeled after optimization; the comparison is thin",
         compared + unmodeled
+    );
+}
+
+/// A diamond: a `CBranch` into two arms that meet at a join whose phi selects
+/// the arm that ran. The condition is computed from the initial state, so both
+/// outcomes occur across seeds, and the test says so (a diamond that always
+/// takes one edge would not test the join).
+///
+/// The phi's input is chosen by the edge actually taken, with predecessors
+/// ordered by block index — the only order the IR's `successors` imply.
+#[test]
+fn optimizing_a_diamond_branch_preserves_every_byte() {
+    let mut compared = 0u64;
+    let mut rewritten = 0u64;
+    let mut unmodeled = 0u64;
+    let mut took_the_branch = 0u64;
+    let mut fell_through = 0u64;
+    for seed in 0..5_000u64 {
+        let mut rng = Rng::new(seed ^ 0x00dd_1a4d);
+        let slots = Slots::new(&mut rng);
+
+        // Block 0: some work, a flag computed from it, then the branch.
+        let head_length = 1 + rng.below(3) as u32;
+        let mut head = random_program(&mut rng, &slots, head_length);
+        let pair_size = *rng.pick(&[1u32, 2, 4]);
+        let left = operand(&mut rng, &slots, pair_size);
+        let right = operand(&mut rng, &slots, pair_size);
+        let Some(flag) = slots.writable(&mut rng, 1) else {
+            continue;
+        };
+        head.push(op(
+            head_length,
+            PcodeOpcode::IntLess,
+            Some(flag.clone()),
+            vec![left, right],
+        ));
+        head.push(op(
+            head_length + 1,
+            PcodeOpcode::CBranch,
+            None,
+            vec![branch_target(0x1200), flag.clone()],
+        ));
+
+        // Two arms, each ending in a branch to the join.
+        let arm_length = 1 + rng.below(3) as u32;
+        let arm = |rng: &mut Rng, base: u64| {
+            let mut ops = random_program(rng, &slots, arm_length);
+            for (index, op) in ops.iter_mut().enumerate() {
+                op.seq_num = index as u32;
+                op.address = base + index as u64 * 4;
+            }
+            ops.push(op(
+                arm_length,
+                PcodeOpcode::Branch,
+                None,
+                vec![branch_target(0x1300)],
+            ));
+            ops
+        };
+        let first_arm = arm(&mut rng, 0x1100);
+        let second_arm = arm(&mut rng, 0x1200);
+
+        // The join: a phi over the two edges, some work, and the return.
+        let phi_size = *rng.pick(&[1u32, 2, 4, 8]);
+        let from_first = operand(&mut rng, &slots, phi_size);
+        let from_second = operand(&mut rng, &slots, phi_size);
+        let Some(phi_out) = slots.writable(&mut rng, phi_size) else {
+            continue;
+        };
+        let mut join = vec![op(
+            0,
+            PcodeOpcode::MultiEqual,
+            Some(phi_out),
+            vec![from_first, from_second],
+        )];
+        let join_length = 1 + rng.below(3) as u32;
+        let mut body = random_program(&mut rng, &slots, join_length);
+        for (index, op) in body.iter_mut().enumerate() {
+            op.seq_num = index as u32 + 1;
+            op.address = 0x1300 + index as u64 * 4;
+        }
+        join.extend(body);
+        join.push(op(join_length + 1, PcodeOpcode::Return, None, vec![]));
+
+        let program = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![1, 2],
+                    ops: head.clone(),
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1100,
+                    successors: vec![3],
+                    ops: first_arm,
+                },
+                PcodeBasicBlock {
+                    index: 2,
+                    start_address: 0x1200,
+                    successors: vec![3],
+                    ops: second_arm,
+                },
+                PcodeBasicBlock {
+                    index: 3,
+                    start_address: 0x1300,
+                    successors: vec![],
+                    ops: join,
+                },
+            ],
+        };
+        let initial = initial_machine(&mut rng, &slots);
+
+        // Which edge block 0 takes, read from the same interpreter.
+        let head_without_branch = &head[..head.len() - 1];
+        let Some(after_head) = interpret(head_without_branch, &initial, Some(0)) else {
+            continue;
+        };
+        if read_operand(&after_head, &flag) != 0 {
+            took_the_branch += 1;
+        } else {
+            fell_through += 1;
+        }
+
+        let Some(expected) = interpret_function(&program, &initial) else {
+            continue;
+        };
+        let before = describe_function(&program);
+        let optimized = optimize(program);
+        let Some(got) = interpret_function(&optimized, &initial) else {
+            unmodeled += 1;
+            continue;
+        };
+        compared += 1;
+        let after = describe_function(&optimized);
+        if after != before {
+            rewritten += 1;
+        }
+        assert_eq!(
+            observable(&got),
+            observable(&expected),
+            "seed {seed}: optimization changed a diamond's state\nbefore:\n{before}after:\n{after}"
+        );
+    }
+    eprintln!(
+        "diamond equivalence: {compared} programs compared, {rewritten} rewritten, {unmodeled} unmodeled after optimization, edges taken {took_the_branch}/{fell_through}"
+    );
+    assert!(
+        rewritten * 2 > compared,
+        "only {rewritten} of {compared} diamond programs changed at all"
+    );
+    assert!(
+        unmodeled * 10 < compared + unmodeled,
+        "{unmodeled} of {} diamond programs stopped being modeled after optimization",
+        compared + unmodeled
+    );
+    // Both arms must actually run, or the join is never exercised.
+    assert!(
+        took_the_branch * 10 > compared && fell_through * 10 > compared,
+        "the condition is one-sided: {took_the_branch} taken, {fell_through} fall-through of {compared}"
     );
 }
