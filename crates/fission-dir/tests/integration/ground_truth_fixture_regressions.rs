@@ -199,3 +199,19 @@ fn cmov_default_join_does_not_change_the_width_of_the_guarded_value() {
         }
     }
 }
+
+/// `movzx eax, word ptr [..]; sar eax, 8`: the zero extension leaves bit 31
+/// clear, so the arithmetic shift brings in zeros. Once the redundant
+/// `& 0xffff` was dropped, inlining the 16-bit value under the signed view of
+/// the shift lost the zero extension its 32-bit variable held, and the IR
+/// read the cast as a sign extension (#1985).
+#[test]
+fn zero_extension_before_an_arithmetic_shift_is_kept() {
+    for (name, address) in [("zext_load_sar", 0x4010b4), ("zext_reg_sar", 0x4010bd)] {
+        let (outcome, checked, planned) = ground_truth_at("zext_then_sar_fixture.elf", address);
+        assert!(
+            matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
+            "{name}: expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
+        );
+    }
+}
