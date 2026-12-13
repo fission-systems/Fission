@@ -336,3 +336,54 @@ fn load_address_role_exempts_only_the_definition_that_is_not_load_derived() {
         "an unseen Load feeding the movt counts as load-derived"
     );
 }
+
+/// A write behind a same-block skip (a Thumb IT guarded write) holds on the
+/// path that did not take the skip only; the other path still brings the
+/// loaded value above it. Such an input counts as load-derived, so the movt
+/// that reads it is not exempt.
+#[test]
+fn load_address_role_is_not_lifted_for_an_input_written_behind_a_skip() {
+    let options = preview_options();
+    let movt_rhs = PreHirExpr::Var("rd".to_string());
+    for guarded in [false, true] {
+        let mut func = latch_function();
+        let ops = &mut func.blocks[2].ops;
+        ops.insert(
+            0,
+            pcode_op(
+                19,
+                PcodeOpcode::Load,
+                Some(rd()),
+                vec![cst(0, 8), cst(0x7000, 8)],
+            ),
+        );
+        if guarded {
+            // Skips the movw: same instruction address, target the next one.
+            ops.insert(
+                1,
+                pcode_op(
+                    20,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x1000 + 21, 8), uniq(0x990, 1)],
+                ),
+            );
+        }
+        let movt = ops
+            .iter()
+            .position(|op| op.opcode == PcodeOpcode::IntOr)
+            .expect("movt write");
+        let mut builder = PreviewBuilder::new(&func, &options, None);
+        builder.load_address_bindings.insert("rd".to_string());
+        builder.load_value_bindings.insert("rd".to_string());
+        assert_eq!(
+            builder.materialized_lhs_conflicts_with_load_address_role(
+                "rd",
+                &movt_rhs,
+                Some((2, movt))
+            ),
+            guarded,
+            "guarded={guarded}"
+        );
+    }
+}

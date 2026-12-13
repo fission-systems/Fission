@@ -1,4 +1,5 @@
 use super::*;
+use crate::midend::builder::dynamic_guards::GuardedSkips;
 
 impl<'a> PreviewBuilder<'a> {
     pub(in crate::midend::builder) fn collect_var_names_in_expr(
@@ -173,7 +174,8 @@ impl<'a> PreviewBuilder<'a> {
             return true;
         }
         let mut visited = HashSet::default();
-        match self.definition_inputs_load_derived(site, &mut visited) {
+        let mut skips = GuardedSkips::new(self.pcode);
+        match self.definition_inputs_load_derived(site, &mut visited, &mut skips) {
             Some(derived) => derived,
             None => self.rhs_is_load_derived_value(rhs, true),
         }
@@ -185,6 +187,7 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         site: SsaOpSite,
         visited: &mut HashSet<SsaValueId>,
+        skips: &mut GuardedSkips<'_>,
     ) -> Option<bool> {
         let op = self
             .pcode
@@ -203,23 +206,38 @@ impl<'a> PreviewBuilder<'a> {
                 input: u32::try_from(input_idx).ok()?,
             })?;
             for piece in pieces {
-                derived |= self.ssa_value_load_derived(piece.value, visited);
+                derived |= self.ssa_value_load_derived(piece.value, site, visited, skips);
             }
         }
         Some(derived)
     }
 
-    /// A definition that went through the role check is as recorded. One that
+    /// A value written behind a same-block skip (a Thumb IT or cmov guarded
+    /// write) holds at `use_site` on one path only: the other path brings the
+    /// earlier value, which this walk does not see. It counts as load-derived,
+    /// the refusing direction.
+    ///
+    /// Otherwise, a definition that went through the role check is as recorded. One that
     /// did not (inlined into its readers, or not lowered yet) is a load-derived
     /// value if it is a `Load`, and otherwise contributes what its own inputs
     /// contribute.
-    fn ssa_value_load_derived(&self, id: SsaValueId, visited: &mut HashSet<SsaValueId>) -> bool {
-        if !visited.insert(id) {
-            return false;
-        }
+    fn ssa_value_load_derived(
+        &self,
+        id: SsaValueId,
+        use_site: SsaOpSite,
+        visited: &mut HashSet<SsaValueId>,
+        skips: &mut GuardedSkips<'_>,
+    ) -> bool {
         let Some(value) = self.scalar_ssa.value(id) else {
             return false;
         };
+        // Depends on `use_site`, so it comes before the visited check.
+        if skips.reaches_use_on_one_path_only(value, use_site) {
+            return true;
+        }
+        if !visited.insert(id) {
+            return false;
+        }
         match value.definition {
             SsaValueDefinition::Input => false,
             SsaValueDefinition::Phi { block } => self
@@ -228,9 +246,18 @@ impl<'a> PreviewBuilder<'a> {
                 .get(&block)
                 .and_then(|phis| phis.iter().find(|phi| phi.output == id))
                 .is_some_and(|phi| {
-                    phi.operands
-                        .iter()
-                        .any(|operand| self.ssa_value_load_derived(operand.value, visited))
+                    phi.operands.iter().any(|operand| {
+                        // The operand is read at its predecessor's exit.
+                        let exit = SsaOpSite {
+                            block: operand.predecessor,
+                            op: self
+                                .pcode
+                                .blocks
+                                .get(operand.predecessor as usize)
+                                .map_or(0, |block| block.ops.len() as u32),
+                        };
+                        self.ssa_value_load_derived(operand.value, exit, visited, skips)
+                    })
                 }),
             SsaValueDefinition::Operation(site) => {
                 if self.load_derived_defs.contains(&site) {
@@ -248,7 +275,7 @@ impl<'a> PreviewBuilder<'a> {
                     // lowered yet, or lowered in a fork): a load is a load.
                     true
                 } else {
-                    self.definition_inputs_load_derived(site, visited)
+                    self.definition_inputs_load_derived(site, visited, skips)
                         .unwrap_or(false)
                 }
             }
@@ -297,7 +324,8 @@ impl<'a> PreviewBuilder<'a> {
             return false;
         }
         let mut visited = HashSet::default();
-        if self.definition_inputs_load_derived(site, &mut visited) != Some(false) {
+        let mut skips = GuardedSkips::new(self.pcode);
+        if self.definition_inputs_load_derived(site, &mut visited, &mut skips) != Some(false) {
             return false;
         }
         let Some([piece]) = self

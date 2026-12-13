@@ -297,13 +297,13 @@ pub(super) const POINTER_RESOLUTION_BUDGET: usize = 64;
 /// took the skip still holds the earlier value. A pointer or constant proof
 /// that walks through such a write is therefore a fact about one path only.
 /// Only a read inside the same body, after the write, sees it on every path.
-struct GuardedSkips<'a> {
+pub(super) struct GuardedSkips<'a> {
     pcode: &'a PcodeFunction,
     spans: crate::fast_hash::FastMap<u32, std::rc::Rc<Vec<(usize, usize)>>>,
 }
 
 impl<'a> GuardedSkips<'a> {
-    fn new(pcode: &'a PcodeFunction) -> Self {
+    pub(super) fn new(pcode: &'a PcodeFunction) -> Self {
         Self {
             pcode,
             spans: crate::fast_hash::FastMap::default(),
@@ -341,7 +341,11 @@ impl<'a> GuardedSkips<'a> {
     /// True when `value` was written inside a guarded skip body and `use_site`
     /// is not inside that same body: the read may see the value from before
     /// the skip instead.
-    fn reaches_use_on_one_path_only(&mut self, value: &SsaValue, use_site: SsaOpSite) -> bool {
+    pub(super) fn reaches_use_on_one_path_only(
+        &mut self,
+        value: &SsaValue,
+        use_site: SsaOpSite,
+    ) -> bool {
         let SsaValueDefinition::Operation(definition) = value.definition else {
             return false;
         };
