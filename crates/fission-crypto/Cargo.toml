@@ -1,6 +1,6 @@
 [package]
 name = "fission-crypto"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Known cryptographic constants (S-boxes, round constants, CRC tables) and a byte scanner that finds them"
