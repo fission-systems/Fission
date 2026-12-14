@@ -17,6 +17,15 @@ The duplicated attribute is reported too, because it is the shape that
 produces the first defect: a copied function takes the attribute with it and
 leaves the original with two.
 
+An `#[ignore]` whose reason says the test *fails* -- "fails:", "pre-existing",
+"known defect", "wrong-code" -- describes a defect, and a defect with no issue
+number cannot be triaged, fixed, or un-ignored by anyone but its author. Those
+reasons must name the issue (`#[ignore = "#1517: ..."]`). Environment- and
+precondition-gated reasons ("needs a z3 binary; run with --ignored") are not
+defects and are left alone. #1971 found both shapes: two ignores whose reason
+described a bug that #1517 had already fixed (so the check was dead), and two
+that described live bugs no issue tracked.
+
 Usage:  scripts/audit/unrun_tests_scan.py [path ...]      # default: crates/
 Exit:   1 if anything was found.
 """
@@ -26,8 +35,20 @@ import sys
 from pathlib import Path
 
 FN = re.compile(r"^(?P<indent>\s*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?P<name>\w+)\s*\((?P<args>[^)]*)\)(?P<rest>[^{;]*)")
-ATTR = re.compile(r"^\s*#\[(?P<body>[^\]]*)\]")
+# The body may hold string literals that contain `]` (an ignore reason that
+# mentions `a[0]` or a `[lo, hi)` range), so strings are matched whole.
+ATTR = re.compile(r'^\s*#\[(?P<body>(?:"(?:[^"\\]|\\.)*"|[^\]"])*)\]')
 TEST_ATTRS = ("test", "bench", "ignore", "should_panic", "rstest", "case", "proptest")
+# `ignore = "..."` on its own or inside `cfg_attr(..., ignore = "...")`.
+IGNORE_REASON = re.compile(r'(?:^|[(,])\s*ignore\s*=\s*"(?P<reason>(?:[^"\\]|\\.)*)"')
+# A reason that describes the test failing, rather than a missing precondition.
+DEFECT_REASON = re.compile(
+    r"\b(fail(?:s|ing|ed)?|pre-existing|known (?:defect|bug)|broken|wrong[- ]code|unsound"
+    r"|miscompil\w*|regress(?:es|ed|ion)?)\b",
+    re.IGNORECASE,
+)
+# An issue number on its own, not the tail of a word such as `C#2`.
+ISSUE_REF = re.compile(r"(?<!\w)#\d+")
 
 
 def test_scopes(lines, path):
@@ -88,6 +109,20 @@ def scan(path):
             duplicates = [a for a in set(test_like) if test_like.count(a) > 1]
             for a in duplicates:
                 findings.append((i + 1, m.group("name"), f"#[{a}] written twice"))
+
+            for a in attrs:
+                reason = IGNORE_REASON.search(a)
+                if reason is None:
+                    continue
+                why = reason.group("reason")
+                if DEFECT_REASON.search(why) and not ISSUE_REF.search(why):
+                    findings.append(
+                        (
+                            i + 1,
+                            m.group("name"),
+                            f'ignore reason names a defect without an issue number: "{why}"',
+                        )
+                    )
 
             if test_like or attrs:
                 continue

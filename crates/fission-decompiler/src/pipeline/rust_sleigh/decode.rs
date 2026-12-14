@@ -1324,7 +1324,7 @@ mod tests {
     /// function loses the switch entirely. Found when this fixture replaced
     /// the absent benchmark object; kept ignored until the resolver is fixed.
     #[test]
-    #[ignore = "known defect: a jump-table entry that targets a join block is dropped from the BranchInd successors"]
+    #[ignore = "#2343: a jump-table entry that targets a join block is dropped from the BranchInd successors"]
     fn the_jump_table_resolves_an_entry_that_targets_a_join_block() {
         let binary = arm_switch_fixture("armv5_be_switch.o");
         let (pcode, _diag, _userops) = decode_rust_sleigh_pcode(
