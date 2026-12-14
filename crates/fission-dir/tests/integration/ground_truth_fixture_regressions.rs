@@ -258,8 +258,11 @@ fn family_b_rfc_auth_memset_matches_the_machine() {
         0x1001880,
         "memset",
         25_000,
-        RunPlan::default(),
-        9,
+        RunPlan {
+            runs: 48,
+            ..Default::default()
+        },
+        2,
     );
 }
 
@@ -309,8 +312,11 @@ fn family_b_xor_gate_memset_matches_the_machine() {
         0x1001858,
         "memset",
         25_000,
-        RunPlan::default(),
-        9,
+        RunPlan {
+            runs: 48,
+            ..Default::default()
+        },
+        2,
     );
 }
 
