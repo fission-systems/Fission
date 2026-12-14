@@ -347,7 +347,8 @@ mod tests {
             observed_addresses(&[0x10..0x12, 0x11..0x13]).unwrap(),
             BTreeSet::from([0x10, 0x11, 0x12])
         );
-        assert!(observed_addresses(&[0..(MAX_OBSERVED_BYTES as u64 + 1)]).is_err());
+        let too_large = 0..(MAX_OBSERVED_BYTES as u64 + 1);
+        assert!(observed_addresses(std::slice::from_ref(&too_large)).is_err());
     }
 
     #[test]

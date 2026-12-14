@@ -1006,6 +1006,8 @@ impl ObjCClassInfo {
                 .collect(),
             size: 0,
             metadata_address: 0,
+            vtables: Vec::new(),
+            bases: Vec::new(),
         }
     }
 }

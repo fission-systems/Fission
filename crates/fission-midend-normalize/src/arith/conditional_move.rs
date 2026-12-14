@@ -15,7 +15,7 @@ pub fn apply_conditional_move_pass(func: &mut PreHirFunction) -> bool {
     // Whole-function use counts, so Step 3 below can safely tell whether a
     // predicate temp sitting between a default assign and its guarding `if`
     // is read anywhere else before inlining it away.
-    let use_counts = DefUseMap::build(&func.body).use_count;
+    let use_counts = DefUseMap::build_uses(&func.body);
 
     let mut changed = false;
     if rewrite_stmts(&mut func.body, &type_map, &use_counts) {
