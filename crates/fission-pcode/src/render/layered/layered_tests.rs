@@ -420,6 +420,81 @@ fn imported_fixed_api_uses_its_real_prototype_and_types_pointer_globals() {
 }
 
 #[test]
+fn imported_api_pointer_arguments_cast_mismatched_recovered_pointees() {
+    let options = MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        ..MlilPreviewOptions::default()
+    };
+    let mut type_context = NirTypeContext::default();
+    type_context.call_target_refs.insert(
+        0x402000,
+        CallTargetRef {
+            address: Some(0x402000),
+            symbol: "strcmp".into(),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Import,
+            confidence: 255,
+        },
+    );
+    let hir = HirFunction {
+        name: "check".into(),
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "strcmp".into(),
+                args: vec![
+                    HirExpr::Var("address".into()),
+                    HirExpr::AddressOfLocal("buffer".into()),
+                ],
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            },
+            Default::default(),
+        )],
+        locals: vec![
+            NirBinding {
+                name: "address".into(),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: None,
+            },
+            NirBinding {
+                name: "buffer".into(),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: None,
+            },
+        ],
+        ..HirFunction::default()
+    };
+
+    let rendered = render_hir_function_with_provenance(
+        &hir,
+        &options,
+        Some(&type_context),
+        PrintProfile::Hir,
+        &HashMap::new(),
+    )
+    .0;
+
+    assert!(
+        rendered.contains("strcmp((char *)address, (char *)&buffer)"),
+        "{rendered}"
+    );
+}
+
+#[test]
 fn imported_posix_apis_emit_complete_prototypes_and_required_type_headers() {
     let mut options = MlilPreviewOptions {
         is_64bit: true,

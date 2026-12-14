@@ -54,6 +54,265 @@ fn prepare_print_with_context(
     }
 }
 
+fn cast_imported_pointer_arguments(
+    function: &mut HirFunction,
+    signatures: &HashMap<String, &'static ApiSignature>,
+    options: &MlilPreviewOptions,
+    argument_type: &impl Fn(&HirExpr) -> Option<String>,
+) {
+    for local in &mut function.locals {
+        if let Some(initializer) = &mut local.initializer {
+            cast_imported_pointer_arguments_in_expr(
+                initializer,
+                signatures,
+                options,
+                argument_type,
+            );
+        }
+    }
+    cast_imported_pointer_arguments_in_stmts(
+        &mut function.body,
+        signatures,
+        options,
+        argument_type,
+    );
+}
+
+fn cast_imported_pointer_arguments_in_stmts(
+    statements: &mut [HirStmt],
+    signatures: &HashMap<String, &'static ApiSignature>,
+    options: &MlilPreviewOptions,
+    argument_type: &impl Fn(&HirExpr) -> Option<String>,
+) {
+    for statement in statements {
+        match statement {
+            HirStmt::Assign { lhs, rhs, .. } => {
+                match lhs {
+                    HirLValue::Var(_) => {}
+                    HirLValue::Deref { ptr, .. } | HirLValue::FieldAccess { base: ptr, .. } => {
+                        cast_imported_pointer_arguments_in_expr(
+                            ptr,
+                            signatures,
+                            options,
+                            argument_type,
+                        );
+                    }
+                    HirLValue::Index { base, index, .. } => {
+                        cast_imported_pointer_arguments_in_expr(
+                            base,
+                            signatures,
+                            options,
+                            argument_type,
+                        );
+                        cast_imported_pointer_arguments_in_expr(
+                            index,
+                            signatures,
+                            options,
+                            argument_type,
+                        );
+                    }
+                }
+                cast_imported_pointer_arguments_in_expr(rhs, signatures, options, argument_type);
+            }
+            HirStmt::VaStart { va_list, .. }
+            | HirStmt::Expr(va_list, _)
+            | HirStmt::Return(Some(va_list), _) => {
+                cast_imported_pointer_arguments_in_expr(
+                    va_list,
+                    signatures,
+                    options,
+                    argument_type,
+                );
+            }
+            HirStmt::Block(body) => {
+                cast_imported_pointer_arguments_in_stmts(body, signatures, options, argument_type)
+            }
+            HirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                cast_imported_pointer_arguments_in_expr(expr, signatures, options, argument_type);
+                for case in cases {
+                    cast_imported_pointer_arguments_in_stmts(
+                        &mut case.body,
+                        signatures,
+                        options,
+                        argument_type,
+                    );
+                }
+                cast_imported_pointer_arguments_in_stmts(
+                    default,
+                    signatures,
+                    options,
+                    argument_type,
+                );
+            }
+            HirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                cast_imported_pointer_arguments_in_expr(cond, signatures, options, argument_type);
+                cast_imported_pointer_arguments_in_stmts(
+                    then_body,
+                    signatures,
+                    options,
+                    argument_type,
+                );
+                cast_imported_pointer_arguments_in_stmts(
+                    else_body,
+                    signatures,
+                    options,
+                    argument_type,
+                );
+            }
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
+                cast_imported_pointer_arguments_in_expr(cond, signatures, options, argument_type);
+                cast_imported_pointer_arguments_in_stmts(body, signatures, options, argument_type);
+            }
+            HirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init {
+                    cast_imported_pointer_arguments_in_stmts(
+                        std::slice::from_mut(init.as_mut()),
+                        signatures,
+                        options,
+                        argument_type,
+                    );
+                }
+                if let Some(cond) = cond {
+                    cast_imported_pointer_arguments_in_expr(
+                        cond,
+                        signatures,
+                        options,
+                        argument_type,
+                    );
+                }
+                if let Some(update) = update {
+                    cast_imported_pointer_arguments_in_stmts(
+                        std::slice::from_mut(update.as_mut()),
+                        signatures,
+                        options,
+                        argument_type,
+                    );
+                }
+                cast_imported_pointer_arguments_in_stmts(body, signatures, options, argument_type);
+            }
+            HirStmt::Label(_)
+            | HirStmt::Goto(_)
+            | HirStmt::Return(None, _)
+            | HirStmt::Break
+            | HirStmt::Continue => {}
+        }
+    }
+}
+
+fn cast_imported_pointer_arguments_in_expr(
+    expression: &mut HirExpr,
+    signatures: &HashMap<String, &'static ApiSignature>,
+    options: &MlilPreviewOptions,
+    argument_type: &impl Fn(&HirExpr) -> Option<String>,
+) {
+    match expression {
+        HirExpr::Call { target, args, .. } => {
+            if let Some(signature) = signatures.get(target) {
+                for (index, argument) in args.iter_mut().enumerate() {
+                    let Some(parameter) = signature.params.get(index) else {
+                        continue;
+                    };
+                    let surface =
+                        runtime_api_parameter_surface_type(target, index, &parameter.type_name);
+                    let Some(expected_type) = api_pointer_type(&surface, options) else {
+                        continue;
+                    };
+                    let NirType::Ptr(pointee) = &expected_type else {
+                        continue;
+                    };
+                    if **pointee == NirType::Unknown {
+                        continue;
+                    }
+                    let Some(actual_type) = argument_type(argument) else {
+                        continue;
+                    };
+                    if actual_type.contains("void *") {
+                        continue;
+                    }
+                    if actual_type.contains('*')
+                        && normalized_pointer_surface(&actual_type)
+                            == normalized_pointer_surface(&print_type(&expected_type))
+                    {
+                        continue;
+                    }
+                    // The trusted import contract decides how the callee
+                    // interprets this argument. Keep its recovered value
+                    // intact and make a mismatched pointer conversion explicit
+                    // in emitted C, whether inference recovered another
+                    // pointer type or only an integer address.
+                    let original = std::mem::replace(argument, HirExpr::Const(0, NirType::Unknown));
+                    *argument = HirExpr::Cast {
+                        ty: expected_type,
+                        expr: Box::new(original),
+                    };
+                }
+            }
+            for argument in args {
+                cast_imported_pointer_arguments_in_expr(
+                    argument,
+                    signatures,
+                    options,
+                    argument_type,
+                );
+            }
+        }
+        HirExpr::Cast { expr, .. }
+        | HirExpr::Unary { expr, .. }
+        | HirExpr::Load { ptr: expr, .. }
+        | HirExpr::PtrOffset { base: expr, .. }
+        | HirExpr::AggregateCopy { src: expr, .. }
+        | HirExpr::FieldAccess { base: expr, .. } => {
+            cast_imported_pointer_arguments_in_expr(expr, signatures, options, argument_type);
+        }
+        HirExpr::Binary { lhs, rhs, .. }
+        | HirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            cast_imported_pointer_arguments_in_expr(lhs, signatures, options, argument_type);
+            cast_imported_pointer_arguments_in_expr(rhs, signatures, options, argument_type);
+        }
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            cast_imported_pointer_arguments_in_expr(cond, signatures, options, argument_type);
+            cast_imported_pointer_arguments_in_expr(then_expr, signatures, options, argument_type);
+            cast_imported_pointer_arguments_in_expr(else_expr, signatures, options, argument_type);
+        }
+        HirExpr::Var(_)
+        | HirExpr::AddressOfGlobal(_)
+        | HirExpr::AddressOfLocal(_)
+        | HirExpr::Const(_, _) => {}
+    }
+}
+
+fn normalized_pointer_surface(surface: &str) -> String {
+    surface
+        .split_whitespace()
+        .filter(|word| !matches!(*word, "const" | "volatile" | "restrict"))
+        .collect()
+}
+
 /// Run `f` with aggregate names spelled as printing `hir` spells them, so
 /// the type names a consumer reads beside the code (recovered variables,
 /// printed globals) are the ones the code uses.
@@ -88,16 +347,29 @@ pub(crate) fn render_hir_function_with_provenance(
     let _variant_names = AggregateVariantScope::enter(aggregate_typedefs.variants.clone());
     // A call to a name this unit does not define needs a declaration for the
     // result to compile as a project rather than as one loose function.
+    let imported_api_signatures = {
+        let mut calls = collect_called_externs(&printable);
+        declare_internal_sentinels_as_printed(&mut calls, profile);
+        calls
+            .keys()
+            .filter_map(|target| {
+                imported_api_signature(target, options, type_context)
+                    .map(|signature| (target.clone(), signature))
+            })
+            .collect::<HashMap<_, _>>()
+    };
+    if !imported_api_signatures.is_empty() {
+        let argument_type = call_argument_type(hir, &options.global_names, profile);
+        cast_imported_pointer_arguments(
+            &mut printable,
+            &imported_api_signatures,
+            options,
+            &argument_type,
+        );
+    }
     let undefined_types = collect_undefined_surface_types(&printable, options);
     let mut called_externs = collect_called_externs(&printable);
     declare_internal_sentinels_as_printed(&mut called_externs, profile);
-    let imported_api_signatures = called_externs
-        .keys()
-        .filter_map(|target| {
-            imported_api_signature(target, options, type_context)
-                .map(|signature| (target.clone(), signature))
-        })
-        .collect::<HashMap<_, _>>();
     let calls_stdio = called_externs.keys().any(|name| {
         is_stdio_declared_symbol(name)
             || called_api_uses_file_surface(name)

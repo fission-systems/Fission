@@ -186,7 +186,7 @@ fn pointer_to_unknown(ty: &NirType) -> bool {
     matches!(ty, NirType::Ptr(pointee) if **pointee == NirType::Unknown)
 }
 
-fn api_pointer_type(surface: &str, options: &MlilPreviewOptions) -> Option<NirType> {
+pub(super) fn api_pointer_type(surface: &str, options: &MlilPreviewOptions) -> Option<NirType> {
     let pointer_depth = surface.chars().filter(|ch| *ch == '*').count();
     if pointer_depth == 0 {
         return None;

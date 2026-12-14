@@ -227,13 +227,14 @@ pub(super) fn imported_api_signature(
                 && (target_ref.symbol == target
                     || sanitize_c_identifier(&target_ref.symbol) == target)
         })?;
-    SIGNATURE_RESOURCES
+    let signature = SIGNATURE_RESOURCES
         .api_signature_for_bitness(&target_ref.symbol, options.is_64bit)
         .or_else(|| {
             symbol_for_win_api_database_lookup(&target_ref.symbol).and_then(|name| {
                 SIGNATURE_RESOURCES.api_signature_for_bitness(name, options.is_64bit)
             })
-        })
+        });
+    signature
 }
 
 pub(super) fn api_signature_mentions_type(signature: &ApiSignature, type_name: &str) -> bool {

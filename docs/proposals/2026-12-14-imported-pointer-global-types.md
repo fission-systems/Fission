@@ -8,7 +8,7 @@
 - Corpus row or benchmark command: real-binary `fission_cli decomp <binary> --addr <address> --json`, CLI built from `origin/main` at `92fac05643d7bb054776014b969a6f32c72820d1`.
 - Current output summary: `secret` prints as `unsigned long long`; imported `read`, `close`, and `strcmp` get prototypes inferred from machine values. With the source headers prepended, Clang reports 5 conflicting declaration errors and 2 pointer-type diagnostics for `check`.
 - Semantic cases passed / total: not measured; this issue concerns emitted C types and declarations, not execution semantics.
-- Relevant benchmark/static/readability observations: among the first 20 non-empty `/bin/ls` functions, 5 have 9 `-Wint-conversion` or `-Wincompatible-pointer-types` diagnostics in emitted C (Clang 21, `-Wall -Wno-unused -Wno-implicit-function-declaration`).
+- Relevant benchmark/static/readability observations: against an untouched CLI built from the same `origin/main` at `f42d06175`, among the first 20 non-empty `/bin/ls` functions, 7 have 13 pointer/integer diagnostics before this change; 1 unrelated `warnx` diagnostic remains after it (Clang, `-Wall -Wextra -Wconversion`).
 
 ## 2. Owner Proof
 
@@ -39,7 +39,9 @@ Generalized rule:
 ```text
 When an imported callee has a trusted API signature, use its declared return
 and parameter types for the emitted declaration and its pointer parameter
-constraints when recovering a global passed directly at that call site. A
+constraints when recovering a global passed directly at that call site. At a
+trusted imported pointer-parameter boundary, preserve the recovered argument
+value and make a mismatched pointer conversion explicit in emitted C. A
 byte-size-only global type remains a fallback; conflicting use constraints
 must not be silently resolved by iteration order.
 ```
@@ -82,7 +84,12 @@ Comparable coverage:
   - Result: against an untouched CLI built from the same `origin/main` (`f42d06175`), compiling the generated function with its source headers and Fission typedef prelude went from 4 conflicting external prototypes and 1 pointer-to-integer error (plus 1 pointer warning) to no conflicting prototypes, no errors, and 1 remaining incompatible-pointer warning on the recovered stack buffer passed to the second `strcmp` call.
 - [x] Smoke or automation sample:
   - Command: rerun the first-20-functions `/bin/ls` compile probe.
-  - Result: against an untouched CLI built from the same `origin/main` (`f42d06175`), the same first 20 non-empty `/bin/ls` functions had 9 pointer/integer diagnostics across 5 functions both before and after. The `strcoll` mismatch changed from hard pointer-to-integer errors against an inferred integer prototype to pointer warnings against the trusted `const char *` prototype. The separate caller-parameter type loss remains unresolved here, so this is not a corpus-wide improvement claim.
+- Result: against an untouched CLI built from the same `origin/main` (`f42d06175`), the same first 20 non-empty `/bin/ls` functions improved from 13 pointer/integer diagnostics across 7 functions to 1 diagnostic in 1 function. Six functions' `strcoll` argument errors/warnings are removed by explicit casts at trusted import boundaries. The remaining diagnostic is a `warnx` function-pointer/integer mismatch, outside the pointer-parameter cases fixed here.
+- [x] Reproducer compile check:
+  - Command: compile the generated minimal `check` function with its source headers and `clang -fsyntax-only -Wall -Wextra -Wconversion`.
+  - Result: no conflicting declarations and no incompatible pointer or pointer/integer diagnostics. Remaining signedness and unused-value warnings are outside this issue's reported pointer diagnostics.
+- [ ] Known separate limitation:
+  - The static fixture's `undefined16 *` / `struct s16 *` aggregate mismatches still reproduce; their pointer element types come from aggregate layout recovery and are not changed by imported API boundary typing.
 - [x] Optional related checks:
   - Command: `cargo check -p fission-pcode && cargo check -p fission-decompiler`.
   - Result: `cargo check -p fission-pcode` and `cargo check -p fission-decompiler` passed.
@@ -107,5 +114,5 @@ Comparable coverage:
   - [x] Confirmed.
 - Any new metric/pass/helper does not duplicate an existing owner:
   - [x] No new metric or pass planned.
-- Local validation on 2026-12-14: `cargo fmt --all --check`; targeted tests; full nextest for `fission-pcode` (1,854 passed, 3 skipped), `fission-decompiler` (189 passed, 1 skipped), and `fission-signatures` (165 passed, 6 skipped); selected-crate Clippy; CLI quick-release build; pcode/decompiler checks.
-- Remaining gates before PR submission: `cargo xtask preflight`, owner-boundary audit, and final CI on the pushed head.
+- Local validation on 2026-12-14: `cargo fmt --all --check`; full `cargo nextest run -p fission-pcode` (1,855 passed, 3 skipped); selected-crate Clippy; CLI quick-release build; minimal reproducer Clang check; matched first-20 `/bin/ls` probe; negative control confirmed the regression test fails without integer-address casting; `cargo xtask preflight --fast` (9 checks passed). `cargo check -p fission-pcode` passed; the dependent decompiler check and post-merge reruns remain.
+- Remaining gates: merge latest `origin/main`, rerun the affected checks, push the updated PR head, and inspect its CI.
