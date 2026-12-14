@@ -918,7 +918,10 @@ impl OsEnvironment for WindowsEnv {
             "free" => {
                 let addr = emu.read_arg(0)?;
                 if addr != 0 {
-                    self.heap.lock().unwrap().free(addr);
+                    self.heap
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .free(addr);
                 }
                 emu.write_return_val(0)?;
             }
@@ -928,7 +931,13 @@ impl OsEnvironment for WindowsEnv {
                 // The old block's size, which the heap records. This copied
                 // the *new* size out of the old block, so a grown block came
                 // back holding whatever had been allocated after the old one.
-                let old_size = self.heap.lock().unwrap().allocations.get(&old).copied();
+                let old_size = self
+                    .heap
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .allocations
+                    .get(&old)
+                    .copied();
                 let addr = heap_alloc_mapped(emu, self, bytes);
                 if old != 0 && addr != 0 && bytes > 0 {
                     // A pointer this heap did not hand out has no recorded
@@ -942,7 +951,10 @@ impl OsEnvironment for WindowsEnv {
                         let prev = emu.state.read_space(ram, old, keep)?;
                         emu.state.write_space(ram, addr, &prev)?;
                     }
-                    self.heap.lock().unwrap().free(old);
+                    self.heap
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .free(old);
                 }
                 emu.write_return_val(addr)?;
             }
@@ -1743,7 +1755,11 @@ fn guest_block(emu: &mut Emulator, env: &WindowsEnv, bytes: &[u8]) -> Result<u64
 pub(super) fn heap_alloc_mapped(emu: &mut Emulator, env: &WindowsEnv, bytes: usize) -> u64 {
     use crate::pcode::page_map::prot;
     let _ = env.sync_heap_base(emu);
-    let addr = env.heap.lock().unwrap().alloc(bytes);
+    let addr = env
+        .heap
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .alloc(bytes);
     if addr == 0 {
         return 0;
     }
@@ -1824,7 +1840,7 @@ fn handle_initterm(emu: &mut Emulator, env: &WindowsEnv, func_name: &str) -> Res
     let sp = emu.read_register_u64(sp_reg)?;
     let stub = emu.pc;
 
-    let mut stack = env.initterm.lock().unwrap();
+    let mut stack = env.initterm.lock().unwrap_or_else(|e| e.into_inner());
 
     // A re-entry leaves SP one slot above where this call started, because the
     // constructor popped the address we planted. Anything else is a new call --
@@ -1934,7 +1950,11 @@ fn handle_heap_free(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let _h_heap = emu.read_arg(0)?;
     let _flags = emu.read_arg(1)?;
     let addr = emu.read_arg(2)?;
-    let success = env.heap.lock().unwrap().free(addr);
+    let success = env
+        .heap
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .free(addr);
     tracing::info!("HeapFree(0x{:X}) -> {}", addr, success);
     emu.write_return_val(if success { 1 } else { 0 })?;
     Ok(())
@@ -1946,7 +1966,13 @@ fn handle_heap_realloc(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
     let addr = emu.read_arg(2)?;
     let bytes = emu.read_arg(3)? as usize;
     // An address the heap never handed out is an invalid pointer: NULL.
-    let old_size = env.heap.lock().unwrap().allocations.get(&addr).copied();
+    let old_size = env
+        .heap
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .allocations
+        .get(&addr)
+        .copied();
     let Some(old_size) = old_size else {
         emu.write_return_val(0)?;
         return Ok(());
@@ -1970,7 +1996,10 @@ fn handle_heap_realloc(emu: &mut Emulator, env: &WindowsEnv) -> Result<()> {
         emu.state
             .zero_range(new_addr + keep as u64, (bytes - keep) as u64);
     }
-    env.heap.lock().unwrap().free(addr);
+    env.heap
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .free(addr);
     tracing::info!("HeapReAlloc(0x{:X}, {}) -> 0x{:X}", addr, bytes, new_addr);
     emu.write_return_val(new_addr)?;
     Ok(())
@@ -2661,24 +2690,30 @@ fn handle_longjmp(emu: &mut Emulator) -> Result<HleResult> {
     }
     let space = emu.state.ram_space();
     let bytes = emu.state.read_space(space, buf, 256)?;
-    let get = |at: u64| u64::from_le_bytes(bytes[at as usize..at as usize + 8].try_into().unwrap());
+    let get = |at: u64| -> Result<u64> {
+        let off = at as usize;
+        let slice = bytes
+            .get(off..off + 8)
+            .ok_or_else(|| anyhow::anyhow!("longjmp buffer truncated"))?;
+        Ok(u64::from_le_bytes(slice.try_into()?))
+    };
 
     for (at, register) in JMP_GP_SLOTS {
-        emu.write_register_u64(register, get(at))?;
+        emu.write_register_u64(register, get(at)?)?;
     }
-    emu.write_register_u64("RSP", get(JMP_RSP))?;
+    emu.write_register_u64("RSP", get(JMP_RSP)?)?;
     let mxcsr = u32::from_le_bytes(bytes[88..92].try_into()?) as u64;
     let _ = emu.write_register_u64("MXCSR", mxcsr);
     for n in 0..10u64 {
         let at = JMP_XMM_BASE + n * 16;
-        emu.write_register_u64(&format!("XMM{}_Qa", n + 6), get(at))?;
-        emu.write_register_u64(&format!("XMM{}_Qb", n + 6), get(at + 8))?;
+        emu.write_register_u64(&format!("XMM{}_Qa", n + 6), get(at)?)?;
+        emu.write_register_u64(&format!("XMM{}_Qb", n + 6), get(at + 8)?)?;
     }
     emu.write_return_val(if value == 0 { 1 } else { value as u64 })?;
     // No `simulate_return`: the stack pointer was just restored to the one
     // `setjmp`'s caller had, and control goes straight to where `setjmp`
     // returned the first time.
-    Ok(HleResult::JumpTo(get(JMP_RIP)))
+    Ok(HleResult::JumpTo(get(JMP_RIP)?))
 }
 
 fn read_c_bytes(emu: &mut Emulator, at: u64) -> Vec<u8> {

@@ -170,8 +170,8 @@ impl SignalState {
     }
 
     #[inline]
-    fn immutable_mask() -> u64 {
-        Self::bit(sig::SIGKILL).unwrap() | Self::bit(sig::SIGSTOP).unwrap()
+    const fn immutable_mask() -> u64 {
+        (1u64 << (sig::SIGKILL - 1)) | (1u64 << (sig::SIGSTOP - 1))
     }
 
     pub fn set_blocked_mask(&mut self, mask: u64) {
@@ -276,7 +276,9 @@ impl SignalState {
         let Some(sig) = self.peek_deliverable() else {
             return DeliverResult::None;
         };
-        let b = Self::bit(sig).unwrap();
+        let Some(b) = Self::bit(sig) else {
+            return DeliverResult::None;
+        };
         if self.pending & b != 0 {
             self.pending &= !b;
         } else {

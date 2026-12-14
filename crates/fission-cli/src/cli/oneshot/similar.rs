@@ -198,7 +198,10 @@ pub(super) fn run_similar(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<()
 }
 
 fn read_index(path: &Path) -> Result<SimilarityIndex> {
+    // `similar --index` names a file the caller supplies: a missing one is
+    // `input_not_found` under the contract, like any other input path.
     let contents = fs::read_to_string(path)
+        .map_err(crate::cli::contract::mark_input_read_error)
         .with_context(|| format!("read similarity index {}", path.display()))?;
     parse_index(&contents, path)
 }

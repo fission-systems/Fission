@@ -742,11 +742,9 @@ impl MachineState {
     }
 
     pub fn set_theory_array_id(&mut self, space_id: u64, id: u32) {
-        if !self.spaces.contains_key(&space_id) {
-            self.spaces
-                .insert(space_id, AddressSpace::new(format!("space_{}", space_id)));
-        }
-        let space = self.spaces.get_mut(&space_id).unwrap();
+        let space = self
+            .spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
         space.theory_array_id = Some(id);
     }
 
@@ -1173,11 +1171,9 @@ impl MachineState {
                 let _ = space.write(at, &bytes[..]);
             }
         }
-        if !self.spaces.contains_key(&space_id) {
-            self.spaces
-                .insert(space_id, AddressSpace::new(format!("space_{}", space_id)));
-        }
-        let space = self.spaces.get_mut(&space_id).unwrap();
+        let space = self
+            .spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
         let old_node = space.set_shadow(addr, node);
         if self.tracing_memory {
             self.trace_shadow_writes
