@@ -1882,12 +1882,7 @@ fn x86_scalar_conversions_use_mxcsr_rounding_and_sticky_status() {
         (3, 0x4b80_0000, 0x3f80_0000),
     ] {
         let initial = (0x1f80 | (rc << 13)) | 4;
-        let mut emu = setup_machine(
-            X64_FIXTURE,
-            &[0xf3, 0x0f, 0x2a, 0xc0],
-            &[0x90],
-            1,
-        );
+        let mut emu = setup_machine(X64_FIXTURE, &[0xf3, 0x0f, 0x2a, 0xc0], &[0x90], 1);
         emu.write_register_u64("MXCSR", initial).unwrap();
         emu.write_register_u64("EAX", (1 << 24) + 1).unwrap();
         write_xmm_lanes(&mut emu, "XMM0", [0, 11, 22, 33]);
@@ -1895,14 +1890,10 @@ fn x86_scalar_conversions_use_mxcsr_rounding_and_sticky_status() {
         assert_eq!(read_xmm_lanes(&mut emu, "XMM0"), [integer, 11, 22, 33]);
         assert_eq!(emu.read_register_u64("MXCSR").unwrap(), initial | 0x20);
 
-        let mut emu = setup_machine(
-            X64_FIXTURE,
-            &[0xf2, 0x0f, 0x5a, 0xc1],
-            &[0x90],
-            1,
-        );
+        let mut emu = setup_machine(X64_FIXTURE, &[0xf2, 0x0f, 0x5a, 0xc1], &[0x90], 1);
         emu.write_register_u64("MXCSR", initial).unwrap();
-        emu.write_register_u64("XMM1_Qa", 0x3ff0_0000_1000_0000).unwrap();
+        emu.write_register_u64("XMM1_Qa", 0x3ff0_0000_1000_0000)
+            .unwrap();
         write_xmm_lanes(&mut emu, "XMM0", [0, 11, 22, 33]);
         emu.run().expect("cvtsd2ss");
         assert_eq!(read_xmm_lanes(&mut emu, "XMM0"), [narrow, 11, 22, 33]);
