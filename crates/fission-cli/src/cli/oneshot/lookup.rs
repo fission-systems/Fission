@@ -98,6 +98,22 @@ pub(crate) fn types_json(binary: &LoadedBinary, source: Option<&str>, name: Opti
                     "offset": f.offset,
                     "size": f.size,
                 })).collect::<Vec<_>>(),
+                "vtables": ty.vtables.iter().map(|v| json!({
+                    "address": hex(v.address),
+                    "offset": v.offset,
+                    "col_address": hex(v.col_address),
+                    "entries": v.entries.iter().map(|&e| hex(e)).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "bases": ty.bases.iter().map(|b| json!({
+                    "name": b.name,
+                    "type_descriptor": hex(b.type_descriptor),
+                    "direct": b.direct,
+                    "member_displacement": b.member_displacement,
+                    "vbtable_displacement": b.vbtable_displacement,
+                    "vbtable_offset": b.vbtable_offset,
+                    "num_contained_bases": b.num_contained_bases,
+                    "attributes": b.attributes,
+                })).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -112,7 +128,7 @@ fn print_types(types: &Value) {
     println!("Types ({}):", types.len());
     for ty in types {
         println!(
-            "  {:<12} {:<10} {}{}  ({} bytes, {} fields)",
+            "  {:<12} {:<10} {}{}  ({} bytes, {} fields{})",
             ty["source"].as_str().unwrap_or(""),
             ty["kind"].as_str().unwrap_or(""),
             ty["name"].as_str().unwrap_or(""),
@@ -123,6 +139,10 @@ fn print_types(types: &Value) {
             },
             ty["size"],
             ty["fields"].as_array().map_or(0, Vec::len),
+            match ty["vtables"].as_array().map_or(0, Vec::len) {
+                0 => String::new(),
+                n => format!(", {n} vtable{}", if n == 1 { "" } else { "s" }),
+            },
         );
     }
 }
@@ -221,6 +241,8 @@ mod tests {
                 fields: Vec::new(),
                 size: 0,
                 metadata_address: 0,
+                vtables: Vec::new(),
+                bases: Vec::new(),
             })
             .collect();
         binary
@@ -243,6 +265,59 @@ mod tests {
         assert_eq!(verified("GoThing"), Some(json!(true)));
         assert_eq!(verified("SwiftThing"), Some(json!(false)));
         assert_eq!(verified("Cls"), Some(json!(false)));
+    }
+
+    /// `vtables` and `bases` are always present, empty for a type without
+    /// them, and carry hex addresses when the loader recovered some.
+    #[test]
+    fn types_json_carries_vtables_and_bases() {
+        use fission_loader::loader::{InferredBase, InferredVtable};
+        let mut binary = with_types(&[("Plain", "dwarf"), ("Derived", "cpp_rtti")]);
+        let derived = binary
+            .inner_mut()
+            .inferred_types
+            .iter_mut()
+            .find(|t| t.name == "Derived")
+            .unwrap();
+        derived.vtables = vec![InferredVtable {
+            address: 0x1000,
+            offset: 8,
+            col_address: 0x2000,
+            entries: vec![0x3000, 0x3010],
+        }];
+        derived.bases = vec![InferredBase {
+            name: "Base".into(),
+            type_descriptor: 0x4000,
+            member_displacement: 8,
+            vbtable_displacement: -1,
+            vbtable_offset: 0,
+            num_contained_bases: 0,
+            attributes: 0,
+            direct: true,
+        }];
+        let types = types_json(&binary, None, None);
+        let find = |name: &str| {
+            types
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        let plain = find("Plain");
+        assert_eq!(plain["vtables"], json!([]));
+        assert_eq!(plain["bases"], json!([]));
+        let derived = find("Derived");
+        assert_eq!(
+            derived["vtables"],
+            json!([{"address": "0x1000", "offset": 8, "col_address": "0x2000",
+                    "entries": ["0x3000", "0x3010"]}])
+        );
+        assert_eq!(derived["bases"][0]["name"], "Base");
+        assert_eq!(derived["bases"][0]["type_descriptor"], "0x4000");
+        assert_eq!(derived["bases"][0]["vbtable_displacement"], -1);
+        assert_eq!(derived["bases"][0]["direct"], true);
     }
 
     #[test]

@@ -27,6 +27,7 @@ impl<'a> PreviewBuilder<'a> {
         let mut has_unresolved_fixed_frame_memory_access = false;
         let escaped_fixed_frame_addresses = self.escaped_fixed_frame_address_origins();
         let mut fixed_frame_access_ranges = Vec::new();
+        let pcode = self.pcode;
 
         for block_idx in 0..self.pcode.blocks.len() {
             for op_idx in 0..self.pcode.blocks[block_idx].ops.len() {
@@ -78,10 +79,7 @@ impl<'a> PreviewBuilder<'a> {
                                 op_idx,
                                 &op,
                             )
-                            || self.x86_32_store_is_recovered_call_arg(
-                                &self.pcode.blocks[block_idx],
-                                op_idx,
-                            )
+                            || self.store_is_recovered_call_arg(&pcode.blocks[block_idx], op_idx)
                         {
                             continue;
                         }
