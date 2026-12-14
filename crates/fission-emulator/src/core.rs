@@ -689,6 +689,16 @@ impl Emulator {
         let sp_init = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
+        // Architectural reset values for ordinary x86 floating-point state.
+        // Some minimal language variants do not expose these registers.
+        if emu.arch.name.starts_with("x86:") {
+            if emu.register_location("MXCSR").is_ok() {
+                emu.write_register_u64("MXCSR", 0x1f80)?;
+            }
+            if emu.register_location("FPUControlWord").is_ok() {
+                emu.write_register_u64("FPUControlWord", 0x037f)?;
+            }
+        }
         if emu.arch.name.starts_with("AARCH64") {
             crate::arch::aarch64::initialize_cpu_state(&mut emu)?;
         }
@@ -3468,7 +3478,7 @@ impl Emulator {
     /// Callers name registers in the map's own case or in its upper case
     /// (`arch` tables say `rsp`, Sleigh says `RSP`), so both are looked up
     /// directly first; the scan stays for anything else.
-    fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
+    pub(crate) fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
         if let Some(v) = self.register_map.get(name) {
             return Ok(*v);
         }

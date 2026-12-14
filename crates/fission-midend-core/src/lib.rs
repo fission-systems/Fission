@@ -30,6 +30,7 @@ pub mod ir;
 pub mod labels;
 pub mod operand_metatypes;
 pub mod util;
+pub mod vector;
 pub mod wave_stats;
 
 /// Shared structured-IR types and telemetry contract.

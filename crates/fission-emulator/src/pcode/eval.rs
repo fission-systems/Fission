@@ -1,5 +1,7 @@
 use crate::float_ops::{FloatBinOp, FloatUnOp, float_binop_bits, float_unop_bits};
+use crate::fp_environment::{FpEnvironment, is_subnormal};
 use crate::pcode::state::MachineState;
+use crate::softfloat::{self, Format};
 use anyhow::Result;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
@@ -52,6 +54,8 @@ pub struct Evaluator<'a> {
     /// the evaluator reporting it -- and something must, or the run produces a
     /// wrong answer without saying so.
     pub unimplemented: Option<PcodeOpcode>,
+    pub(crate) fp_environment: Option<FpEnvironment>,
+    pub(crate) fp_status: Option<u64>,
     /// Architectural NaN payload propagation rule for binary float ops.
     pub nan_policy: crate::arch::NanPolicy,
     /// The NaN an invalid float operation produces on the guest.
@@ -78,6 +82,8 @@ impl<'a> Evaluator<'a> {
             state,
             solver,
             unimplemented: None,
+            fp_environment: None,
+            fp_status: None,
             nan_policy: crate::arch::NanPolicy::FirstOperand,
             default_nan: crate::arch::DefaultNan::Negative,
             trunc_overflow: crate::arch::TruncOverflow::default(),
@@ -1343,16 +1349,36 @@ impl<'a> Evaluator<'a> {
                 &[(op.inputs[0].size, a), (op.inputs[1].size, b)],
             )?;
         }
-        let Some(res) = float_binop_bits(
-            fop,
-            out.size,
-            op.inputs[0].size,
-            op.inputs[1].size,
-            self.nan_policy,
-            self.default_nan,
-            a,
-            b,
-        ) else {
+        let result = if let Some(env) = self.fp_environment {
+            let fmt = Format::from_size(out.size).expect("validated FP format");
+            let mut ctx = env.context();
+            let bits = softfloat::binop_with_context(
+                fop,
+                fmt,
+                self.nan_policy,
+                self.default_nan,
+                a,
+                b,
+                &mut ctx,
+            );
+            self.fp_status = Some(env.finish(
+                ctx.flags,
+                is_subnormal(out.size, a) || is_subnormal(out.size, b),
+            )?);
+            bits
+        } else {
+            float_binop_bits(
+                fop,
+                out.size,
+                op.inputs[0].size,
+                op.inputs[1].size,
+                self.nan_policy,
+                self.default_nan,
+                a,
+                b,
+            )
+        };
+        let Some(res) = result else {
             anyhow::bail!(
                 "{:?}: no float format for sizes {}, {} -> {}; not computed",
                 op.opcode,
@@ -1389,14 +1415,40 @@ impl<'a> Evaluator<'a> {
         ) {
             self.refuse_an_unverified_nan_propagation(op.opcode, &[(op.inputs[0].size, a)])?;
         }
-        let Some(res) = float_unop_bits(
-            fop,
-            op.inputs[0].size,
-            out.size,
-            self.default_nan,
-            self.trunc_overflow,
-            a,
-        ) else {
+        let result = if let Some(env) = self.fp_environment {
+            let fmt = Format::from_size(out.size).expect("validated FP format");
+            let mut ctx = env.context();
+            let in_size = op.inputs[0].size;
+            let bits = match fop {
+                FloatUnOp::Sqrt => softfloat::sqrt_with_context(fmt, self.default_nan, a, &mut ctx),
+                FloatUnOp::Float2Float => {
+                    let src = Format::from_size(in_size).expect("validated FP source format");
+                    softfloat::convert_with_context(src, fmt, a, &mut ctx)
+                }
+                FloatUnOp::Int2Float => softfloat::int_to_float_with_context(
+                    fmt,
+                    sign_extend(a as u64, in_size),
+                    &mut ctx,
+                ),
+                _ => anyhow::bail!("unsupported FP environment unary operation {fop:?}"),
+            };
+            // A signed integer bit pattern is not a floating-point denormal.
+            self.fp_status = Some(env.finish(
+                ctx.flags,
+                fop != FloatUnOp::Int2Float && is_subnormal(in_size, a),
+            )?);
+            bits
+        } else {
+            float_unop_bits(
+                fop,
+                op.inputs[0].size,
+                out.size,
+                self.default_nan,
+                self.trunc_overflow,
+                a,
+            )
+        };
+        let Some(res) = result else {
             anyhow::bail!(
                 "{:?}: no float format for sizes {} -> {}; not computed",
                 op.opcode,

@@ -175,6 +175,11 @@ impl FunctionFingerprintHasher {
                     self.write_str(&field.name);
                 }
             }
+            NirType::Vector(shape) => {
+                self.write_u8(6);
+                self.write_u8(shape.lane().tag());
+                self.write_usize(shape.lanes());
+            }
             NirType::Float { bits } => {
                 self.write_u8(5);
                 self.write_u32(*bits);

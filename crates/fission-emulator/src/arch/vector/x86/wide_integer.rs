@@ -1,0 +1,488 @@
+//! Integer SIMD userops with explicit SLEIGH signatures. The lifting
+//! template, not this value evaluator, owns the final architectural register
+//! write, upper zeroing and EVEX masking. No FP exception or masked-memory
+//! fault suppression is inferred by this module.
+
+use super::{
+    MulWordKind, PackKind, horiz_add_sub, pabs, pack, pavg, pmaddubsw, pmaddwd, pmul_words, pmuldq,
+    pmulld, psadbw, pshuf_words, pshufb, psign, read_elem_u64, sat_add_sub, sign_extend_esize,
+    write_elem_u64,
+};
+
+// Exact userop names present in avx.sinc, avx2.sinc and avx512.sinc.
+// Operations with a different signature (e.g. mask-output comparisons,
+// horizontal subtract's third operand, cross-128-bit permutes) are excluded.
+const SUPPORTED: &[&str] = &[
+    "vpabsb_avx",
+    "vpabsb_avx2",
+    "vpabsb_avx512bw",
+    "vpabsb_avx512vl",
+    "vpabsd_avx",
+    "vpabsd_avx2",
+    "vpabsd_avx512f",
+    "vpabsd_avx512vl",
+    "vpabsq_avx512f",
+    "vpabsq_avx512vl",
+    "vpabsw_avx",
+    "vpabsw_avx2",
+    "vpabsw_avx512bw",
+    "vpabsw_avx512vl",
+    "vpackssdw_avx",
+    "vpackssdw_avx2",
+    "vpackssdw_avx512bw",
+    "vpackssdw_avx512vl",
+    "vpacksswb_avx",
+    "vpacksswb_avx2",
+    "vpacksswb_avx512bw",
+    "vpacksswb_avx512vl",
+    "vpackusdw_avx",
+    "vpackusdw_avx2",
+    "vpackusdw_avx512bw",
+    "vpackusdw_avx512vl",
+    "vpackuswb_avx",
+    "vpackuswb_avx2",
+    "vpackuswb_avx512bw",
+    "vpackuswb_avx512vl",
+    "vpaddsb_avx",
+    "vpaddsb_avx2",
+    "vpaddsb_avx512bw",
+    "vpaddsb_avx512vl",
+    "vpaddsw_avx",
+    "vpaddsw_avx2",
+    "vpaddsw_avx512bw",
+    "vpaddsw_avx512vl",
+    "vpaddusb_avx",
+    "vpaddusb_avx2",
+    "vpaddusb_avx512bw",
+    "vpaddusb_avx512vl",
+    "vpaddusw_avx",
+    "vpaddusw_avx2",
+    "vpaddusw_avx512bw",
+    "vpaddusw_avx512vl",
+    "vpand_avx",
+    "vpand_avx2",
+    "vpandd_avx512f",
+    "vpandd_avx512vl",
+    "vpandn_avx",
+    "vpandn_avx2",
+    "vpandnd_avx512f",
+    "vpandnd_avx512vl",
+    "vpandnq_avx512f",
+    "vpandnq_avx512vl",
+    "vpandq_avx512f",
+    "vpandq_avx512vl",
+    "vpavgb_avx",
+    "vpavgb_avx2",
+    "vpavgb_avx512bw",
+    "vpavgb_avx512vl",
+    "vpavgw_avx",
+    "vpavgw_avx2",
+    "vpavgw_avx512bw",
+    "vpavgw_avx512vl",
+    "vpcmpeqb_avx",
+    "vpcmpeqb_avx2",
+    "vpcmpeqd_avx",
+    "vpcmpeqd_avx2",
+    "vpcmpeqw_avx",
+    "vpcmpeqw_avx2",
+    "vpcmpgtb_avx",
+    "vpcmpgtb_avx2",
+    "vpcmpgtd_avx",
+    "vpcmpgtd_avx2",
+    "vpcmpgtq_avx",
+    "vpcmpgtq_avx2",
+    "vpcmpgtw_avx",
+    "vpcmpgtw_avx2",
+    "vphaddd_avx",
+    "vphaddd_avx2",
+    "vphaddsw_avx",
+    "vphaddsw_avx2",
+    "vphaddw_avx",
+    "vphaddw_avx2",
+    "vpmaddubsw_avx",
+    "vpmaddubsw_avx2",
+    "vpmaddubsw_avx512bw",
+    "vpmaddubsw_avx512vl",
+    "vpmaddwd_avx",
+    "vpmaddwd_avx2",
+    "vpmaddwd_avx512bw",
+    "vpmaddwd_avx512vl",
+    "vpmaxsb_avx",
+    "vpmaxsb_avx2",
+    "vpmaxsb_avx512bw",
+    "vpmaxsb_avx512vl",
+    "vpmaxsd_avx",
+    "vpmaxsd_avx2",
+    "vpmaxsd_avx512f",
+    "vpmaxsd_avx512vl",
+    "vpmaxsq_avx512f",
+    "vpmaxsq_avx512vl",
+    "vpmaxsw_avx",
+    "vpmaxsw_avx2",
+    "vpmaxsw_avx512bw",
+    "vpmaxsw_avx512vl",
+    "vpmaxub_avx",
+    "vpmaxub_avx2",
+    "vpmaxub_avx512bw",
+    "vpmaxub_avx512vl",
+    "vpmaxud_avx",
+    "vpmaxud_avx2",
+    "vpmaxud_avx512f",
+    "vpmaxud_avx512vl",
+    "vpmaxuq_avx512f",
+    "vpmaxuq_avx512vl",
+    "vpmaxuw_avx",
+    "vpmaxuw_avx2",
+    "vpmaxuw_avx512bw",
+    "vpmaxuw_avx512vl",
+    "vpminsb_avx",
+    "vpminsb_avx2",
+    "vpminsb_avx512bw",
+    "vpminsb_avx512vl",
+    "vpminsd_avx",
+    "vpminsd_avx2",
+    "vpminsd_avx512f",
+    "vpminsd_avx512vl",
+    "vpminsq_avx512f",
+    "vpminsq_avx512vl",
+    "vpminsw_avx",
+    "vpminsw_avx2",
+    "vpminsw_avx512bw",
+    "vpminsw_avx512vl",
+    "vpminub_avx",
+    "vpminub_avx2",
+    "vpminub_avx512bw",
+    "vpminub_avx512vl",
+    "vpminud_avx",
+    "vpminud_avx2",
+    "vpminud_avx512f",
+    "vpminud_avx512vl",
+    "vpminuq_avx512f",
+    "vpminuq_avx512vl",
+    "vpminuw_avx",
+    "vpminuw_avx2",
+    "vpminuw_avx512bw",
+    "vpminuw_avx512vl",
+    "vpmuldq_avx",
+    "vpmuldq_avx2",
+    "vpmuldq_avx512f",
+    "vpmuldq_avx512vl",
+    "vpmulhrsw_avx",
+    "vpmulhrsw_avx2",
+    "vpmulhrsw_avx512bw",
+    "vpmulhrsw_avx512vl",
+    "vpmulhuw_avx",
+    "vpmulhuw_avx2",
+    "vpmulhuw_avx512bw",
+    "vpmulhuw_avx512vl",
+    "vpmulhw_avx",
+    "vpmulhw_avx2",
+    "vpmulhw_avx512bw",
+    "vpmulhw_avx512vl",
+    "vpmulld_avx",
+    "vpmulld_avx2",
+    "vpmulld_avx512f",
+    "vpmulld_avx512vl",
+    "vpor_avx",
+    "vpor_avx2",
+    "vpord_avx512f",
+    "vpord_avx512vl",
+    "vporq_avx512f",
+    "vporq_avx512vl",
+    "vpsadbw_avx",
+    "vpsadbw_avx2",
+    "vpsadbw_avx512bw",
+    "vpsadbw_avx512vl",
+    "vpshufb_avx",
+    "vpshufb_avx2",
+    "vpshufb_avx512bw",
+    "vpshufb_avx512vl",
+    "vpshufd_avx",
+    "vpshufd_avx2",
+    "vpshufd_avx512f",
+    "vpshufd_avx512vl",
+    "vpshufhw_avx",
+    "vpshufhw_avx2",
+    "vpshufhw_avx512bw",
+    "vpshufhw_avx512vl",
+    "vpshuflw_avx",
+    "vpshuflw_avx2",
+    "vpshuflw_avx512bw",
+    "vpshuflw_avx512vl",
+    "vpsignb_avx",
+    "vpsignb_avx2",
+    "vpsignd_avx",
+    "vpsignd_avx2",
+    "vpsignw_avx",
+    "vpsignw_avx2",
+    "vpsubsb_avx",
+    "vpsubsb_avx2",
+    "vpsubsb_avx512bw",
+    "vpsubsb_avx512vl",
+    "vpsubsw_avx",
+    "vpsubsw_avx2",
+    "vpsubsw_avx512bw",
+    "vpsubsw_avx512vl",
+    "vpsubusb_avx",
+    "vpsubusb_avx2",
+    "vpsubusb_avx512bw",
+    "vpsubusb_avx512vl",
+    "vpsubusw_avx",
+    "vpsubusw_avx2",
+    "vpsubusw_avx512bw",
+    "vpsubusw_avx512vl",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Operands {
+    Unary,
+    Binary,
+    Immediate,
+}
+
+pub(super) fn descriptor(name: &str) -> Option<(&'static str, &'static [usize], Operands)> {
+    let name = SUPPORTED[SUPPORTED.binary_search(&name).ok()?];
+    let (base, family) = name.split_once('_')?;
+    let widths: &[usize] = match family {
+        "avx" => &[16],
+        "avx2" => &[32],
+        "avx512vl" => &[16, 32],
+        "avx512f" | "avx512bw" => &[64],
+        _ => return None,
+    };
+    let operands = match base {
+        "vpabsb" | "vpabsw" | "vpabsd" | "vpabsq" => Operands::Unary,
+        "vpshufd" | "vpshufhw" | "vpshuflw" => Operands::Immediate,
+        _ => Operands::Binary,
+    };
+    Some((name, widths, operands))
+}
+
+pub(super) fn evaluate(name: &str, a: &[u8], b: Option<&[u8]>, imm: Option<u8>) -> Option<Vec<u8>> {
+    let (_, widths, operands) = descriptor(name)?;
+    if !widths.contains(&a.len()) {
+        return None;
+    }
+    match operands {
+        Operands::Unary if b.is_none() && imm.is_none() => (),
+        Operands::Binary if b.is_some_and(|b| b.len() == a.len()) && imm.is_none() => (),
+        Operands::Immediate if b.is_none() && imm.is_some() => (),
+        _ => return None,
+    }
+    let op = name.strip_prefix('v')?.split_once('_')?.0;
+    let mut result = Vec::with_capacity(a.len());
+    // All admitted shuffles, horizontal ops and packs are local to each
+    // 128-bit lane, even in 256/512-bit encodings.
+    for (i, a) in a.chunks_exact(16).enumerate() {
+        let b = b.map(|b| &b[i * 16..i * 16 + 16]).unwrap_or(&[]);
+        let lane = match op {
+            "pabsb" | "pabsw" | "pabsd" | "pabsq" => pabs(a, element_width(op)?),
+            "psignb" | "psignw" | "psignd" => psign(a, b, element_width(op)?),
+            "packsswb" => pack(a, b, PackKind::SignedWordToByte),
+            "packssdw" => pack(a, b, PackKind::SignedDwordToWord),
+            "packuswb" => pack(a, b, PackKind::UnsignedWordToByte),
+            "packusdw" => pack(a, b, PackKind::UnsignedDwordToWord),
+            "paddsb" | "paddsw" | "paddusb" | "paddusw" | "psubsb" | "psubsw" | "psubusb"
+            | "psubusw" => sat_add_sub(a, b, op),
+            "pshufb" => pshufb(a, b),
+            "pshufhw" | "pshuflw" => pshuf_words(a, imm?, op == "pshufhw"),
+            "pshufd" => {
+                let imm = imm?;
+                let mut out = Vec::with_capacity(16);
+                for i in 0..4 {
+                    let source = usize::from((imm >> (2 * i)) & 3) * 4;
+                    out.extend_from_slice(&a[source..source + 4]);
+                }
+                Some(out)
+            }
+            "phaddw" | "phaddd" | "phaddsw" => horiz_add_sub(a, b, op),
+            "pmulhw" => pmul_words(a, b, MulWordKind::SignedHigh),
+            "pmulhuw" => pmul_words(a, b, MulWordKind::UnsignedHigh),
+            "pmulhrsw" => pmul_words(a, b, MulWordKind::SignedRoundScale),
+            "pmulld" => pmulld(a, b),
+            "pmuldq" => pmuldq(a, b),
+            "pmaddwd" => pmaddwd(a, b),
+            "pmaddubsw" => pmaddubsw(a, b),
+            "psadbw" => psadbw(a, b),
+            "pavgb" | "pavgw" => {
+                let width = element_width(op)?;
+                let mut out = Vec::with_capacity(16);
+                for (a, b) in a.chunks_exact(width).zip(b.chunks_exact(width)) {
+                    out.extend(pavg(a, b)?);
+                }
+                Some(out)
+            }
+            "pminsb" | "pminsw" | "pminsd" | "pminsq" | "pminub" | "pminuw" | "pminud"
+            | "pminuq" | "pmaxsb" | "pmaxsw" | "pmaxsd" | "pmaxsq" | "pmaxub" | "pmaxuw"
+            | "pmaxud" | "pmaxuq" | "pcmpeqb" | "pcmpeqw" | "pcmpeqd" | "pcmpgtb" | "pcmpgtw"
+            | "pcmpgtd" | "pcmpgtq" => compare_lanes(a, b, op),
+            "pand" | "pandd" | "pandq" => Some(a.iter().zip(b).map(|(&a, &b)| a & b).collect()),
+            "pandn" | "pandnd" | "pandnq" => Some(a.iter().zip(b).map(|(&a, &b)| !a & b).collect()),
+            "por" | "pord" | "porq" => Some(a.iter().zip(b).map(|(&a, &b)| a | b).collect()),
+            _ => None,
+        }?;
+        if lane.len() != 16 {
+            return None;
+        }
+        result.extend(lane);
+    }
+    Some(result)
+}
+
+// A VEX compare writes an all-ones or zero *vector lane*. EVEX compares
+// instead write an opmask and have a distinct signature (not admitted here).
+fn compare_lanes(a: &[u8], b: &[u8], op: &str) -> Option<Vec<u8>> {
+    let width = element_width(op)?;
+    let mut out = vec![0; a.len()];
+    for i in 0..a.len() / width {
+        let lhs = read_elem_u64(a, i, width);
+        let rhs = read_elem_u64(b, i, width);
+        let signed = || sign_extend_esize(lhs, width).cmp(&sign_extend_esize(rhs, width));
+        let value = if op.starts_with("pcmpeq") {
+            if lhs == rhs { u64::MAX } else { 0 }
+        } else if op.starts_with("pcmpgt") {
+            if signed().is_gt() { u64::MAX } else { 0 }
+        } else {
+            let order = if op.as_bytes().get(4) == Some(&b's') {
+                signed()
+            } else {
+                lhs.cmp(&rhs)
+            };
+            if (op.starts_with("pmin") && order.is_le())
+                || (op.starts_with("pmax") && order.is_ge())
+            {
+                lhs
+            } else {
+                rhs
+            }
+        };
+        write_elem_u64(&mut out, i, width, value);
+    }
+    Some(out)
+}
+
+fn element_width(name: &str) -> Option<usize> {
+    Some(match name.as_bytes().last()? {
+        b'b' => 1,
+        b'w' => 2,
+        b'd' => 4,
+        b'q' => 8,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vpshufb_is_lane_local_for_all_four_width_shapes() {
+        for (name, width) in [
+            ("vpshufb_avx", 16),
+            ("vpshufb_avx2", 32),
+            ("vpshufb_avx512vl", 32),
+            ("vpshufb_avx512bw", 64),
+        ] {
+            let data = (0..width as u8).collect::<Vec<_>>();
+            let mut mask = vec![0x0f; width];
+            mask[0] = 0x80;
+            let actual = evaluate(name, &data, Some(&mask), None).unwrap();
+            assert_eq!(actual[0], 0);
+            for i in 1..width {
+                assert_eq!(actual[i], ((i / 16) * 16 + 15) as u8);
+            }
+        }
+    }
+
+    #[test]
+    fn packing_interleaves_inputs_within_each_128_bit_lane() {
+        let a: Vec<u8> = (0..16i16).flat_map(i16::to_le_bytes).collect();
+        let b: Vec<u8> = (100..116i16).flat_map(i16::to_le_bytes).collect();
+        let actual = evaluate("vpacksswb_avx2", &a, Some(&b), None).unwrap();
+        let expected = (0..8)
+            .chain(100..108)
+            .chain(8..16)
+            .chain(108..116)
+            .collect::<Vec<u8>>();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn validates_exact_signatures_and_qword_abs() {
+        assert!(evaluate("vpshufd_avx2", &[0; 32], None, None).is_none());
+        assert!(evaluate("vpshufd_avx2", &[0; 16], None, Some(0)).is_none());
+        assert!(evaluate("vpshufb_avx512bw", &[0; 32], Some(&[0; 32]), None).is_none());
+        assert!(descriptor("vphsubw_avx2").is_none());
+        let data = [i64::MIN, -3]
+            .into_iter()
+            .flat_map(i64::to_le_bytes)
+            .collect::<Vec<_>>();
+        let expected = [1u64 << 63, 3]
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            evaluate("vpabsq_avx512vl", &data, None, None).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn compares_signed_and_unsigned_lanes_without_cross_lane_carry() {
+        let a = [i64::MIN, -1, 0, i64::MAX, -2, 3, 1, -9];
+        let b = [0, -1, -1, i64::MIN, -3, 4, 2, -9];
+        let bytes = |v: &[i64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+        let a_bytes = bytes(&a);
+        let b_bytes = bytes(&b);
+        let signed_min = bytes(&[i64::MIN, -1, -1, i64::MIN, -3, 3, 1, -9]);
+        let unsigned_max = bytes(&[i64::MIN, -1, -1, i64::MIN, -2, 4, 2, -9]);
+        assert_eq!(
+            evaluate("vpminsq_avx512f", &a_bytes, Some(&b_bytes), None),
+            Some(signed_min)
+        );
+        assert_eq!(
+            evaluate("vpmaxuq_avx512f", &a_bytes, Some(&b_bytes), None),
+            Some(unsigned_max)
+        );
+        assert_eq!(
+            evaluate("vpcmpgtq_avx2", &a_bytes[..32], Some(&b_bytes[..32]), None),
+            Some(bytes(&[0, 0, -1, -1]))
+        );
+        assert!(descriptor("vpcmpgtq_avx512f").is_none());
+        assert!(descriptor("vpcmpeqd_avx512vl").is_none());
+        let a = [0x80, 0xff, 0, 0x7f].repeat(4);
+        let b = [0, 0xff, 0x80, 0x7f].repeat(4);
+        assert_eq!(
+            evaluate("vpcmpeqb_avx", &a, Some(&b), None),
+            Some([0, 255, 0, 255].repeat(4))
+        );
+        assert_eq!(
+            evaluate("vpminsb_avx", &a, Some(&b), None),
+            Some([0x80, 0xff, 0x80, 0x7f].repeat(4))
+        );
+        assert_eq!(
+            evaluate("vpminub_avx", &a, Some(&b), None),
+            Some([0, 0xff, 0, 0x7f].repeat(4))
+        );
+    }
+
+    #[test]
+    fn every_admitted_userop_has_a_working_value_path() {
+        for &name in SUPPORTED {
+            let (_, widths, operands) = descriptor(name).unwrap();
+            for &width in widths {
+                let a = vec![0x7f; width];
+                let b = vec![0x81; width];
+                let result = match operands {
+                    Operands::Unary => evaluate(name, &a, None, None),
+                    Operands::Binary => evaluate(name, &a, Some(&b), None),
+                    Operands::Immediate => evaluate(name, &a, None, Some(0x1b)),
+                };
+                assert_eq!(
+                    result.unwrap_or_else(|| panic!("{name}/{width}")).len(),
+                    width
+                );
+            }
+        }
+    }
+}

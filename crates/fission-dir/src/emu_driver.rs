@@ -13,6 +13,7 @@
 
 use anyhow::{Context, Result, bail};
 use fission_emulator::arch::Endianness;
+use fission_emulator::arch::typed_abi::{AbiBytes, AbiType, AbiValue, TypedCallLayout};
 use fission_emulator::pcode::page_map::{AccessKind, PageFault, prot};
 use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
@@ -44,6 +45,22 @@ pub enum CallOutcome {
     ProcessExited,
     /// Execution stopped for a reason that isn't a normal return (fault,
     /// unsupported instruction, symbolic gate, interrupt, etc).
+    Other(RunOutcome),
+}
+
+/// Outcome of executing a real guest call using a trusted fixed prototype.
+/// Unlike the integer call path, the returned value retains its ABI class
+/// and full width. A non-returning run has no value at all.
+#[derive(Debug)]
+pub enum TypedCallOutcome {
+    Returned(Option<AbiValue>),
+    Other(RunOutcome),
+}
+
+/// A byte-exact fixed-prototype machine return, including wide SIMD values.
+#[derive(Debug)]
+pub enum TypedByteCallOutcome {
+    Returned(Option<AbiBytes>),
     Other(RunOutcome),
 }
 
@@ -346,6 +363,10 @@ struct ActiveRunObservers {
     first_undefined_read: Option<u64>,
     writes: Vec<(u64, u32)>,
     read_pages: BTreeMap<u64, u64>,
+    /// Only typed leaf observations collect byte ranges; legacy verify
+    /// keeps its existing low-cost page observer.
+    typed_reads: Option<Vec<(u64, u32)>>,
+    typed_return_slot: Option<std::ops::Range<u64>>,
     /// The seeded zero-initialized ranges of this run (empty when unseeded).
     seeded: Vec<std::ops::Range<u64>>,
     /// Whether the run read any byte of `seeded`.
@@ -384,6 +405,9 @@ impl fission_emulator::observe::Observer for HarnessObserver {
         if write {
             run.writes.push((addr, size));
         } else if size > 0 {
+            if let Some(reads) = &mut run.typed_reads {
+                reads.push((addr, size));
+            }
             if !run.read_seeded && !run.seeded.is_empty() {
                 let end = addr.saturating_add(u64::from(size));
                 run.read_seeded = run.seeded.iter().any(|r| addr < r.end && r.start < end);
@@ -1202,6 +1226,255 @@ impl EmulatorHarness {
         self.finish_outcome(outcome)
     }
 
+    /// Execute a call with an independently known fixed prototype.
+    /// This is a machine-side primitive, not an equivalence judgment: the
+    /// HIR interpreter and machine-derived signature evidence must also
+    /// model the same typed values before ground truth can use it.
+    pub fn call_typed(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        return_type: Option<AbiType>,
+    ) -> Result<TypedCallOutcome> {
+        self.call_typed_with_prefix(address, args, return_type, None)
+    }
+
+    /// Machine-side variadic call with an independently known fixed prefix.
+    /// The unnamed tail must already have been promoted by the caller.
+    pub fn call_typed_variadic(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        fixed_count: usize,
+        return_type: Option<AbiType>,
+    ) -> Result<TypedCallOutcome> {
+        self.call_typed_with_prefix(address, args, return_type, Some(fixed_count))
+    }
+
+    fn call_typed_with_prefix(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        return_type: Option<AbiType>,
+        fixed_count: Option<usize>,
+    ) -> Result<TypedCallOutcome> {
+        self.emu.clear_all_breakpoints();
+        self.restore_baseline();
+        let types: Vec<_> = args.iter().map(|arg| arg.ty).collect();
+        let layout = match fixed_count {
+            Some(count) => self.emu.typed_variadic_call_layout(&types, count)?.frame,
+            None => self.emu.typed_call_layout(&types)?,
+        };
+        if let Some(ty) = return_type {
+            self.emu.typed_call_layout(&[ty])?;
+        }
+        self.reserve_typed_stack(&layout)?;
+        match fixed_count {
+            Some(count) => self
+                .emu
+                .set_typed_variadic_call_frame(args, count, SENTINEL_RET)?,
+            None => self.emu.set_typed_call_frame(args, SENTINEL_RET)?,
+        }
+        let outcome = self.run_typed_machine(address)?;
+        match outcome {
+            RunOutcome::Returned => Ok(TypedCallOutcome::Returned(
+                return_type
+                    .map(|ty| self.emu.read_typed_return(ty))
+                    .transpose()?,
+            )),
+            outcome => Ok(TypedCallOutcome::Other(outcome)),
+        }
+    }
+
+    /// Byte-exact machine-side call for a trusted fixed prototype. This also
+    /// supports the SysV AMD64 wide vector carriers without truncation.
+    pub fn call_typed_bytes(
+        &mut self,
+        address: u64,
+        args: &[AbiBytes],
+        return_type: Option<AbiType>,
+    ) -> Result<TypedByteCallOutcome> {
+        self.emu.clear_all_breakpoints();
+        self.restore_baseline();
+        let types: Vec<_> = args.iter().map(AbiBytes::ty).collect();
+        let layout = self.emu.typed_byte_call_layout(&types)?;
+        if let Some(ty) = return_type {
+            self.emu.typed_byte_call_layout(&[ty])?;
+        }
+        self.reserve_typed_stack(&layout)?;
+        self.emu.set_typed_byte_call_frame(args, SENTINEL_RET)?;
+        match self.run_typed_machine(address)? {
+            RunOutcome::Returned => Ok(TypedByteCallOutcome::Returned(
+                return_type
+                    .map(|ty| self.emu.read_typed_byte_return(ty))
+                    .transpose()?,
+            )),
+            other => Ok(TypedByteCallOutcome::Other(other)),
+        }
+    }
+
+    fn reserve_typed_stack(&mut self, layout: &TypedCallLayout) -> Result<()> {
+        let sp_reg = self.emu.arch.sp_reg;
+        let sp = self.emu.read_register_u64(sp_reg)?;
+        let bias = layout.entry_sp_remainder();
+        let entry = sp
+            .checked_sub(layout.stack_bytes)
+            .and_then(|top| top.checked_sub(bias))
+            .context("typed call stack reservation underflow")?
+            & !(layout.entry_sp_alignment - 1);
+        self.emu.write_register_u64(sp_reg, entry + bias)
+    }
+
+    fn run_typed_machine(&mut self, address: u64) -> Result<RunOutcome> {
+        // The typed harness constructs an ordinary ABI caller. Seed saved
+        // SIMD slices so a callee clearing a previously zero register cannot
+        // accidentally pass the preservation check.
+        // The synthetic x86 return address is caller bookkeeping, not a
+        // tree memory input. Capture its exact slot before the machine runs.
+        let return_slot = if self.emu.arch.cc.return_addr_reg().is_none() {
+            let sp = self.emu.read_register_u64(self.emu.arch.sp_reg)?;
+            Some(
+                sp..sp
+                    .checked_add(u64::from(self.emu.arch.pointer_size))
+                    .context("return slot wraps")?,
+            )
+        } else {
+            None
+        };
+        if let Some(run) = self.harness_observer().run.as_mut() {
+            if run.typed_reads.is_some() {
+                run.typed_return_slot = return_slot;
+            }
+        }
+        self.emu.seed_preserved_simd()?;
+        let fp_entry = self.emu.snapshot_preserved_fp()?;
+        self.emu.pc = address;
+        let before = unanswered_counts(&self.emu.metrics);
+        let unimplemented_before = self.emu.metrics.unimplemented_opcodes.clone();
+        let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
+        let mut unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        for (opcode, count) in unanswered_since(
+            &unimplemented_before,
+            &self.emu.metrics.unimplemented_opcodes,
+        ) {
+            unanswered.insert(format!("{opcode} (unimplemented p-code opcode)"), count);
+        }
+        if !unanswered.is_empty() {
+            bail!("typed call reached unanswered guest operations: {unanswered:?}");
+        }
+        if matches!(outcome, RunOutcome::Returned) {
+            let changed = fp_entry.changed(&self.emu.snapshot_preserved_fp()?)?;
+            if !changed.is_empty() {
+                bail!("typed ordinary call changed preserved FP/SIMD state: {changed:?}");
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Read mapped bytes of the unseeded baseline for a bounded typed
+    /// observation. Clear any seed left by an earlier independent run.
+    pub(crate) fn typed_observation_image(
+        &mut self,
+        addresses: &BTreeSet<u64>,
+    ) -> Result<Vec<(u64, u8)>> {
+        self.restore_baseline();
+        addresses
+            .iter()
+            .map(|&addr| {
+                self.baseline_byte(addr)
+                    .map(|byte| (addr, byte))
+                    .with_context(|| {
+                        format!("typed observation: unreadable initial byte {addr:#x}")
+                    })
+            })
+            .collect()
+    }
+
+    /// Strict leaf-only machine-side observation. No stack-frame exclusion,
+    /// calls, userops or syscalls are admitted by this initial memory tier.
+    /// Any reported write outside the independent address set refuses the
+    /// observation rather than silently ignoring a potential side effect.
+    pub(crate) fn call_typed_observed_leaf(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        return_type: AbiType,
+        addresses: &BTreeSet<u64>,
+    ) -> Result<(TypedCallOutcome, BTreeSet<u64>, BTreeSet<u64>)> {
+        let flow = crate::call_sites::call_sites(&self.emu.binary, address)?;
+        anyhow::ensure!(
+            flow.calls.is_empty() && flow.tail_jumps.is_empty() && !flow.instructions.is_empty(),
+            "typed memory observation requires a decoded leaf function"
+        );
+        self.harness_observer().run = Some(ActiveRunObservers {
+            below_entry: 0..0,
+            frame_written: BTreeSet::new(),
+            first_undefined_read: None,
+            writes: Vec::new(),
+            read_pages: BTreeMap::new(),
+            typed_reads: Some(Vec::new()),
+            typed_return_slot: None,
+            seeded: Vec::new(),
+            read_seeded: false,
+        });
+        self.emu
+            .set_allowed_code_pcs(Some(Arc::new(flow.instructions)));
+        let userops_before = self.emu.metrics.userops.clone();
+        let syscalls_before = self.emu.metrics.syscalls.clone();
+        let result = self.call_typed(address, args, Some(return_type));
+        let observer = self.release_run().expect("typed leaf observer installed");
+        let outcome = result?;
+        anyhow::ensure!(
+            unanswered_since(&userops_before, &self.emu.metrics.userops).is_empty()
+                && self.emu.metrics.syscalls == syscalls_before,
+            "typed memory observation refuses userops or syscalls"
+        );
+        let mut written = BTreeSet::new();
+        let mut read = BTreeSet::new();
+        if matches!(outcome, TypedCallOutcome::Returned(_)) {
+            if let Some(slot) = &observer.typed_return_slot {
+                anyhow::ensure!(
+                    !addresses.iter().any(|addr| slot.contains(addr)),
+                    "typed observation ranges overlap synthetic return address"
+                );
+            }
+            for (start, size) in observer.typed_reads.unwrap_or_default() {
+                let end = start
+                    .checked_add(u64::from(size))
+                    .context("typed observed read wraps address space")?;
+                // Only a complete access inside the exact synthetic slot is
+                // exempt. Stack args/private spills are not silently excluded.
+                if observer
+                    .typed_return_slot
+                    .as_ref()
+                    .is_some_and(|slot| start >= slot.start && end <= slot.end)
+                {
+                    continue;
+                }
+                for addr in start..end {
+                    anyhow::ensure!(
+                        addresses.contains(&addr),
+                        "typed memory observation: read outside declared ranges at {addr:#x}"
+                    );
+                    read.insert(addr);
+                }
+            }
+            for (start, size) in observer.writes {
+                let end = start
+                    .checked_add(u64::from(size))
+                    .context("typed observed write wraps address space")?;
+                for addr in start..end {
+                    anyhow::ensure!(
+                        addresses.contains(&addr),
+                        "typed memory observation: write outside declared ranges at {addr:#x}"
+                    );
+                    written.insert(addr);
+                }
+            }
+        }
+        Ok((outcome, written, read))
+    }
+
     /// Read `len` bytes of RAM as the last [`Self::call`] left them -- the
     /// state a caller sees after the function returns, before the next call
     /// restores the baseline.
@@ -1573,6 +1846,8 @@ impl EmulatorHarness {
                 first_undefined_read: None,
                 writes: Vec::new(),
                 read_pages: BTreeMap::new(),
+                typed_reads: None,
+                typed_return_slot: None,
                 seeded: if self.seeded.is_some() {
                     self.zero_init.clone()
                 } else {

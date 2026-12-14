@@ -2732,6 +2732,7 @@ fn binding_byte_size(ty: &NirType, pointer_size: u32) -> Option<u32> {
         NirType::Int { bits, .. } => Some(bits / 8),
         NirType::Ptr(_) => Some(pointer_size),
         NirType::Aggregate { size, .. } => Some(*size),
+        NirType::Vector(shape) => Some(shape.bytes() as u32),
         NirType::Float { bits } => Some(bits / 8),
         NirType::Unknown => None,
     }

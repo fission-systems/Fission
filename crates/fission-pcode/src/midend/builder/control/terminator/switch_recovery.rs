@@ -901,6 +901,7 @@ impl<'a> PreviewBuilder<'a> {
             NirType::Ptr(_) => None,
             NirType::Aggregate { size, .. } => Some(*size * 8),
             NirType::Float { bits } => Some(*bits),
+            NirType::Vector(_) => None,
             NirType::Unknown => None,
         }
     }
