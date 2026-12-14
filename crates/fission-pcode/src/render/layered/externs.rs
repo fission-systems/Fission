@@ -302,3 +302,116 @@ pub(super) fn render_called_extern(
     };
     print_inferred_extern(&return_type, target, &params)
 }
+
+/// Emit a trusted import declaration from the API database when its surface
+/// types are available without importing a platform-specific typedef corpus.
+pub(super) fn render_imported_api_extern(
+    target: &str,
+    signature: &ApiSignature,
+    options: &MlilPreviewOptions,
+) -> Option<String> {
+    let return_type = render_api_type_name(&signature.return_type, options)?;
+    let mut params = signature
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, param)| {
+            let surface = runtime_api_parameter_surface_type(target, index, &param.type_name);
+            let ty = render_api_type_name(&surface, options)?;
+            let name = sanitize_c_identifier(&param.name);
+            Some(if name.is_empty() || param.name.trim().is_empty() {
+                ty
+            } else {
+                format!("{ty} {name}")
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let variadic = signature.is_variadic || is_known_variadic_runtime_symbol(target);
+    if variadic {
+        params.push("...".to_string());
+    }
+    let params = if params.is_empty() {
+        "void".to_string()
+    } else {
+        params.join(", ")
+    };
+    Some(format!("extern {return_type} {target}({params});\n"))
+}
+
+fn render_api_type_name(surface: &str, options: &MlilPreviewOptions) -> Option<String> {
+    let surface = surface.trim();
+    if surface.is_empty() {
+        return None;
+    }
+    let windows_target = options.format.starts_with("PE");
+    let mut rendered = String::with_capacity(surface.len());
+    let mut token = String::new();
+    let flush = |token: &mut String, rendered: &mut String| -> Option<()> {
+        if token.is_empty() {
+            return Some(());
+        }
+        let replacement = match token.as_str() {
+            "ssize_t" if windows_target => Some(if options.is_64bit { "long long" } else { "int" }),
+            "size_t" if windows_target => Some(if options.is_64bit {
+                "unsigned long long"
+            } else {
+                "unsigned int"
+            }),
+            _ => None,
+        };
+        let valid = replacement.is_some()
+            || matches!(
+                token.as_str(),
+                "void"
+                    | "char"
+                    | "short"
+                    | "int"
+                    | "long"
+                    | "float"
+                    | "double"
+                    | "signed"
+                    | "unsigned"
+                    | "_Bool"
+                    | "bool"
+                    | "const"
+                    | "volatile"
+                    | "restrict"
+                    | "size_t"
+                    | "ssize_t"
+                    | "ptrdiff_t"
+                    | "intptr_t"
+                    | "uintptr_t"
+                    | "uint"
+                    | "schar"
+                    | "uchar"
+                    | "ushort"
+                    | "ulong"
+                    | "int8_t"
+                    | "int16_t"
+                    | "int32_t"
+                    | "int64_t"
+                    | "uint8_t"
+                    | "uint16_t"
+                    | "uint32_t"
+                    | "uint64_t"
+                    | "FILE"
+                    | "__int128"
+            );
+        if !valid {
+            return None;
+        }
+        rendered.push_str(replacement.unwrap_or(token.as_str()));
+        token.clear();
+        Some(())
+    };
+    for ch in surface.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            token.push(ch);
+        } else {
+            flush(&mut token, &mut rendered)?;
+            rendered.push(ch);
+        }
+    }
+    flush(&mut token, &mut rendered)?;
+    Some(rendered)
+}

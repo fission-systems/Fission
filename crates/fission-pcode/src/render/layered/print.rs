@@ -20,6 +20,14 @@ pub(super) struct PreparedPrint {
 }
 
 pub(super) fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> PreparedPrint {
+    prepare_print_with_context(hir, options, None)
+}
+
+fn prepare_print_with_context(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+) -> PreparedPrint {
     let mut printable = hir.clone();
     if has_unknown_arity_declaration(hir) {
         // An unknown-arity thunk is a declaration in C11. Its forwarding
@@ -27,7 +35,8 @@ pub(super) fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> 
         printable.body.clear();
         printable.locals.clear();
     }
-    let (decls, address_spelling) = printed_global_decls(&printable, options);
+    let (decls, address_spelling) =
+        printed_global_decls_with_context(&printable, options, type_context);
     // Address-spelled globals could have acquired a rescue Temp binding in an
     // older/alternate lowering path. Once the mapped address and a referenced
     // global declaration prove the storage class, do not print a shadowing
@@ -70,7 +79,7 @@ pub(crate) fn render_hir_function_with_provenance(
         mut decls,
         address_spelling,
         aggregate_typedefs,
-    } = prepare_print(hir, options);
+    } = prepare_print_with_context(hir, options, type_context);
     adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
     insert_variant_casts(&mut printable, &aggregate_typedefs);
     // Layouts of one size that disagree about a member print under distinct
@@ -82,9 +91,27 @@ pub(crate) fn render_hir_function_with_provenance(
     let undefined_types = collect_undefined_surface_types(&printable, options);
     let mut called_externs = collect_called_externs(&printable);
     declare_internal_sentinels_as_printed(&mut called_externs, profile);
-    let calls_stdio = called_externs
+    let imported_api_signatures = called_externs
         .keys()
-        .any(|name| is_stdio_declared_symbol(name) || called_api_uses_file_surface(name));
+        .filter_map(|target| {
+            imported_api_signature(target, options, type_context)
+                .map(|signature| (target.clone(), signature))
+        })
+        .collect::<HashMap<_, _>>();
+    let calls_stdio = called_externs.keys().any(|name| {
+        is_stdio_declared_symbol(name)
+            || called_api_uses_file_surface(name)
+            || imported_api_signatures
+                .get(name)
+                .is_some_and(|signature| api_signature_mentions_type(signature, "FILE"))
+    });
+    let needs_stddef = imported_api_signatures
+        .values()
+        .any(|signature| api_signature_mentions_type(signature, "size_t"));
+    let needs_sys_types = !options.format.starts_with("PE")
+        && imported_api_signatures
+            .values()
+            .any(|signature| api_signature_mentions_type(signature, "ssize_t"));
     called_externs.retain(|name, _| {
         !decls.contains_key(name)
             && (!is_stdio_declared_symbol(name) || options.declared_signatures.contains_key(name))
@@ -106,6 +133,12 @@ pub(crate) fn render_hir_function_with_provenance(
     }
 
     let mut rendered = String::new();
+    if needs_stddef {
+        rendered.push_str("#include <stddef.h>\n");
+    }
+    if needs_sys_types {
+        rendered.push_str("#include <sys/types.h>\n");
+    }
     if include_stdio {
         rendered.push_str("#include <stdio.h>\n");
     }
@@ -144,6 +177,12 @@ pub(crate) fn render_hir_function_with_provenance(
     }
     let argument_type = call_argument_type(&printable, &options.global_names, profile);
     for (target, call) in &called_externs {
+        if let Some(signature) = imported_api_signatures.get(target)
+            && let Some(declaration) = render_imported_api_extern(target, signature, options)
+        {
+            rendered.push_str(&declaration);
+            continue;
+        }
         let callee = type_context.and_then(|context| context.call_prototype_summaries.get(target));
         rendered.push_str(&render_called_extern(
             target,

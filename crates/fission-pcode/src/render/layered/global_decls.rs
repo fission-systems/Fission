@@ -13,7 +13,18 @@ pub(crate) fn printed_global_decls(
     BTreeMap<String, NirType>,
     super::super::globals::AddressSpelling,
 ) {
-    let mut decls = collect_referenced_global_decls(hir, options);
+    printed_global_decls_with_context(hir, options, None)
+}
+
+pub(super) fn printed_global_decls_with_context(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+) -> (
+    BTreeMap<String, NirType>,
+    super::super::globals::AddressSpelling,
+) {
+    let mut decls = collect_referenced_global_decls_with_context(hir, options, type_context);
     let names = super::super::globals::address_names(hir, options, &decls);
     for (name, ty) in names.values() {
         decls.entry(name.clone()).or_insert_with(|| ty.clone());
@@ -28,6 +39,14 @@ pub(crate) fn printed_global_decls(
 pub(super) fn collect_referenced_global_decls(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
+) -> BTreeMap<String, NirType> {
+    collect_referenced_global_decls_with_context(hir, options, None)
+}
+
+pub(super) fn collect_referenced_global_decls_with_context(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
 ) -> BTreeMap<String, NirType> {
     let candidates = collect_candidate_global_var_names(hir, true);
     let mut global_names = HashSet::new();
@@ -95,7 +114,154 @@ pub(super) fn collect_referenced_global_decls(
             &mut decls,
         );
     }
+    if let Some(type_context) = type_context {
+        refine_pointer_globals_from_imports(hir, options, type_context, &global_names, &mut decls);
+    }
     decls
+}
+
+#[derive(Default)]
+struct ApiGlobalTypeEvidence {
+    pointer_type: Option<NirType>,
+    has_non_pointer_use: bool,
+    conflicts: bool,
+}
+
+fn refine_pointer_globals_from_imports(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+    type_context: &NirTypeContext,
+    global_names: &HashSet<String>,
+    decls: &mut BTreeMap<String, NirType>,
+) {
+    let mut evidence = HashMap::<String, ApiGlobalTypeEvidence>::new();
+    for (target, call) in collect_called_externs(hir) {
+        let Some(signature) = imported_api_signature(&target, options, Some(type_context)) else {
+            continue;
+        };
+        for arguments in call.arguments {
+            for (index, argument) in arguments.iter().enumerate() {
+                let HirExpr::Var(name) = argument else {
+                    continue;
+                };
+                if !global_names.contains(name) {
+                    continue;
+                }
+                let Some(param) = signature.params.get(index) else {
+                    continue;
+                };
+                let surface = runtime_api_parameter_surface_type(&target, index, &param.type_name);
+                let slot = evidence.entry(name.clone()).or_default();
+                let Some(pointer_type) = api_pointer_type(&surface, options) else {
+                    slot.has_non_pointer_use = true;
+                    continue;
+                };
+                if slot.conflicts {
+                    continue;
+                }
+                match slot.pointer_type.as_ref() {
+                    None => slot.pointer_type = Some(pointer_type),
+                    Some(existing) if *existing == pointer_type => {}
+                    Some(NirType::Ptr(pointee)) if **pointee == NirType::Unknown => {
+                        slot.pointer_type = Some(pointer_type);
+                    }
+                    Some(NirType::Ptr(_)) if pointer_to_unknown(&pointer_type) => {}
+                    Some(_) => slot.conflicts = true,
+                }
+            }
+        }
+    }
+
+    for (name, evidence) in evidence {
+        if evidence.has_non_pointer_use || evidence.conflicts {
+            continue;
+        }
+        if let Some(pointer_type) = evidence.pointer_type {
+            decls.insert(name, pointer_type);
+        }
+    }
+}
+
+fn pointer_to_unknown(ty: &NirType) -> bool {
+    matches!(ty, NirType::Ptr(pointee) if **pointee == NirType::Unknown)
+}
+
+fn api_pointer_type(surface: &str, options: &MlilPreviewOptions) -> Option<NirType> {
+    let pointer_depth = surface.chars().filter(|ch| *ch == '*').count();
+    if pointer_depth == 0 {
+        return None;
+    }
+    let base = surface
+        .split('*')
+        .next()?
+        .split_whitespace()
+        .filter(|word| !matches!(*word, "const" | "volatile" | "restrict"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut ty = match base.as_str() {
+        "void" => NirType::Unknown,
+        "char" | "signed char" | "int8_t" => NirType::Int {
+            bits: 8,
+            signed: true,
+        },
+        "unsigned char" | "uint8_t" => NirType::Int {
+            bits: 8,
+            signed: false,
+        },
+        "short" | "signed short" | "int16_t" => NirType::Int {
+            bits: 16,
+            signed: true,
+        },
+        "unsigned short" | "uint16_t" => NirType::Int {
+            bits: 16,
+            signed: false,
+        },
+        "int" | "signed" | "signed int" | "int32_t" => NirType::Int {
+            bits: 32,
+            signed: true,
+        },
+        "unsigned" | "unsigned int" | "uint32_t" => NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+        "long" | "signed long" => NirType::Int {
+            bits: if options.format.starts_with("PE") || !options.is_64bit {
+                32
+            } else {
+                64
+            },
+            signed: true,
+        },
+        "unsigned long" => NirType::Int {
+            bits: if options.format.starts_with("PE") || !options.is_64bit {
+                32
+            } else {
+                64
+            },
+            signed: false,
+        },
+        "size_t" | "uintptr_t" => NirType::Int {
+            bits: options.pointer_size.saturating_mul(8),
+            signed: false,
+        },
+        "ssize_t" => NirType::Int {
+            bits: options.pointer_size.saturating_mul(8),
+            signed: true,
+        },
+        "long long" | "signed long long" | "int64_t" => NirType::Int {
+            bits: 64,
+            signed: true,
+        },
+        "unsigned long long" | "uint64_t" => NirType::Int {
+            bits: 64,
+            signed: false,
+        },
+        _ => NirType::Unknown,
+    };
+    for _ in 0..pointer_depth {
+        ty = NirType::Ptr(Box::new(ty));
+    }
+    Some(ty)
 }
 
 pub(super) fn collect_global_decls_from_stmts(

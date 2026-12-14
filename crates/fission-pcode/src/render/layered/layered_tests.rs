@@ -2,6 +2,7 @@ use super::*;
 use crate::midend::{
     HirExpr, HirStmt, NirBinding, NirBindingOrigin, NirFunctionType, NirType, StructField,
 };
+use fission_midend_core::ir::{CallEdgeKind, CallTargetProvenance, CallTargetRef};
 
 #[test]
 fn definition_provenance_tracks_prefixes_and_each_layer_independently() {
@@ -359,6 +360,155 @@ fn known_variadic_api_extern_uses_its_fixed_prefix_and_file_surface() {
         "extern int fprintf(FILE* __stream, const char* __format, ...);\n"
     );
     assert!(called_api_uses_file_surface("fprintf"));
+}
+
+#[test]
+fn imported_fixed_api_uses_its_real_prototype_and_types_pointer_globals() {
+    let mut options = MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        ..MlilPreviewOptions::default()
+    };
+    options.global_names.insert(0x401000, "secret".into());
+    options.global_sizes.insert(0x401000, 8);
+    let mut type_context = NirTypeContext::default();
+    type_context.call_target_refs.insert(
+        0x402000,
+        CallTargetRef {
+            address: Some(0x402000),
+            symbol: "strcmp".into(),
+            provenance: CallTargetProvenance::Import,
+            edge_kind: CallEdgeKind::Import,
+            confidence: 255,
+        },
+    );
+    let hir = HirFunction {
+        name: "check".into(),
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "strcmp".into(),
+                args: vec![HirExpr::Var("secret".into()), HirExpr::Var("secret".into())],
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            },
+            Default::default(),
+        )],
+        ..HirFunction::default()
+    };
+
+    let rendered = render_hir_function_with_provenance(
+        &hir,
+        &options,
+        Some(&type_context),
+        PrintProfile::Hir,
+        &HashMap::new(),
+    )
+    .0;
+
+    assert!(rendered.contains("char * secret;"), "{rendered}");
+    assert!(
+        rendered.contains("extern int strcmp(const char* __s1, const char* __s2);"),
+        "{rendered}"
+    );
+    assert!(
+        !rendered.contains("unsigned long long secret;"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn imported_posix_apis_emit_complete_prototypes_and_required_type_headers() {
+    let mut options = MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        format: "ELF64".into(),
+        ..MlilPreviewOptions::default()
+    };
+    options.global_names.insert(0x401000, "secret".into());
+    options.global_sizes.insert(0x401000, 8);
+    let mut type_context = NirTypeContext::default();
+    for (address, symbol) in [(0x402000, "open"), (0x403000, "read"), (0x404000, "close")] {
+        type_context.call_target_refs.insert(
+            address,
+            CallTargetRef {
+                address: Some(address),
+                symbol: symbol.into(),
+                provenance: CallTargetProvenance::Import,
+                edge_kind: CallEdgeKind::Import,
+                confidence: 255,
+            },
+        );
+    }
+    let call = |target: &str, args: Vec<HirExpr>| {
+        HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: target.into(),
+                args,
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )
+    };
+    let hir = HirFunction {
+        name: "check".into(),
+        body: vec![
+            call(
+                "open",
+                vec![
+                    HirExpr::Var("secret".into()),
+                    HirExpr::Const(0, NirType::Unknown),
+                ],
+            ),
+            call(
+                "read",
+                vec![
+                    HirExpr::Const(0, NirType::Unknown),
+                    HirExpr::Var("buffer".into()),
+                    HirExpr::Const(8, NirType::Unknown),
+                ],
+            ),
+            call("close", vec![HirExpr::Const(0, NirType::Unknown)]),
+        ],
+        locals: vec![NirBinding {
+            name: "buffer".into(),
+            ty: NirType::Ptr(Box::new(NirType::Int {
+                bits: 8,
+                signed: true,
+            })),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        }],
+        ..HirFunction::default()
+    };
+
+    let rendered = render_hir_function_with_provenance(
+        &hir,
+        &options,
+        Some(&type_context),
+        PrintProfile::Hir,
+        &HashMap::new(),
+    )
+    .0;
+
+    assert!(rendered.contains("#include <stddef.h>"), "{rendered}");
+    assert!(rendered.contains("#include <sys/types.h>"), "{rendered}");
+    assert!(
+        rendered.contains("extern int open(const char* __file, int __oflag, ...);"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("extern ssize_t read(int __fd, void* __buf, size_t __nbytes);"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("extern int close(int __fd);"),
+        "{rendered}"
+    );
 }
 
 #[test]

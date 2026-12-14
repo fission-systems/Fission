@@ -315,7 +315,19 @@ pub fn runtime_api_parameter_surface_type(name: &str, index: usize, type_name: &
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .collect::<String>();
-    if printf_style_format_string_arg_index(name) == Some(index) && compact == "char*" {
+    let canonical = canonical_variadic_runtime_symbol(name);
+    let read_only_char_pointer = match canonical.as_str() {
+        "open" | "fopen" => index == 0,
+        "openat" => index == 1,
+        "freopen" => matches!(index, 0 | 1),
+        "strcmp" | "strcoll" | "strncmp" | "strncasecmp" | "strcasecmp" => {
+            matches!(index, 0 | 1)
+        }
+        _ => false,
+    };
+    if compact == "char*"
+        && (printf_style_format_string_arg_index(name) == Some(index) || read_only_char_pointer)
+    {
         "const char*".to_string()
     } else {
         type_name.to_string()
@@ -888,6 +900,26 @@ mod tests {
         );
         assert_eq!(
             runtime_api_parameter_surface_type("fputs", 0, "char*"),
+            "char*"
+        );
+        assert_eq!(
+            runtime_api_parameter_surface_type("open", 0, "char*"),
+            "const char*"
+        );
+        assert_eq!(
+            runtime_api_parameter_surface_type("openat", 1, "char*"),
+            "const char*"
+        );
+        assert_eq!(
+            runtime_api_parameter_surface_type("strcmp", 1, "char*"),
+            "const char*"
+        );
+        assert_eq!(
+            runtime_api_parameter_surface_type("strcoll", 0, "char*"),
+            "const char*"
+        );
+        assert_eq!(
+            runtime_api_parameter_surface_type("read", 1, "char*"),
             "char*"
         );
     }

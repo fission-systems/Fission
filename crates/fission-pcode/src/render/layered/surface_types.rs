@@ -207,6 +207,48 @@ pub(super) fn known_variadic_api_signature(name: &str) -> Option<ApiSignature> {
         .cloned()
 }
 
+/// The trusted API signature for a call target proven to be an import.
+///
+/// The signature database also contains user-visible API names that a binary
+/// can define itself. Requiring import provenance keeps those local functions
+/// on the ordinary call-site inference path.
+pub(super) fn imported_api_signature(
+    target: &str,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+) -> Option<&'static ApiSignature> {
+    let context = type_context?;
+    let target_ref = context
+        .call_target_refs
+        .values()
+        .chain(context.iat_target_refs.values())
+        .find(|target_ref| {
+            target_ref.provenance == CallTargetProvenance::Import
+                && (target_ref.symbol == target
+                    || sanitize_c_identifier(&target_ref.symbol) == target)
+        })?;
+    SIGNATURE_RESOURCES
+        .api_signature_for_bitness(&target_ref.symbol, options.is_64bit)
+        .or_else(|| {
+            symbol_for_win_api_database_lookup(&target_ref.symbol).and_then(|name| {
+                SIGNATURE_RESOURCES.api_signature_for_bitness(name, options.is_64bit)
+            })
+        })
+}
+
+pub(super) fn api_signature_mentions_type(signature: &ApiSignature, type_name: &str) -> bool {
+    let contains = |surface: &str| {
+        surface
+            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .any(|token| token == type_name)
+    };
+    contains(&signature.return_type)
+        || signature
+            .params
+            .iter()
+            .any(|param| contains(&param.type_name))
+}
+
 pub(super) fn called_api_uses_file_surface(name: &str) -> bool {
     known_variadic_api_signature(name).is_some_and(|signature| {
         signature

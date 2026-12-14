@@ -765,6 +765,27 @@ fn build_nir_import_call_prototype_summaries(
         let is_variadic =
             signature.is_variadic || is_known_variadic_runtime_symbol(&target_ref.symbol);
         let slot_size = if is_64bit { 8 } else { 4 };
+        let param_surface_type_names = signature
+            .params
+            .iter()
+            .enumerate()
+            .map(|(index, param)| {
+                Some(runtime_api_parameter_surface_type(
+                    &target_ref.symbol,
+                    index,
+                    &param.type_name,
+                ))
+            })
+            .collect::<Vec<_>>();
+        let param_pointer_pointees = param_surface_type_names
+            .iter()
+            .map(|surface| {
+                surface
+                    .as_deref()
+                    .filter(|surface| surface.contains('*'))
+                    .map(|_| NirCallPointerPointee::Unknown)
+            })
+            .collect();
         summaries.insert(
             target_ref.symbol.clone(),
             NirCallPrototypeSummary {
@@ -774,8 +795,8 @@ fn build_nir_import_call_prototype_summaries(
                 proven_min_arity: None,
                 variadic_fixed_arity: is_variadic.then_some(arity),
                 returns_void: signature.return_type.trim().eq_ignore_ascii_case("void"),
-                param_pointer_pointees: vec![None; arity],
-                param_surface_type_names: vec![None; arity],
+                param_pointer_pointees,
+                param_surface_type_names,
                 param_exceeds_stack_slot: signature
                     .params
                     .iter()
@@ -3974,6 +3995,26 @@ mod tests {
                     confidence: 255,
                 },
             ),
+            (
+                0x404000,
+                CallTargetRef {
+                    address: Some(0x404000),
+                    symbol: "read".to_string(),
+                    provenance: CallTargetProvenance::Import,
+                    edge_kind: CallEdgeKind::Import,
+                    confidence: 255,
+                },
+            ),
+            (
+                0x405000,
+                CallTargetRef {
+                    address: Some(0x405000),
+                    symbol: "strcmp".to_string(),
+                    provenance: CallTargetProvenance::Import,
+                    edge_kind: CallEdgeKind::Import,
+                    confidence: 255,
+                },
+            ),
         ]);
 
         let summaries = build_nir_import_call_prototype_summaries(&call_targets, true);
@@ -3983,6 +4024,32 @@ mod tests {
         assert_eq!(summaries["printf"].variadic_fixed_arity, Some(1));
         assert_eq!(summaries["open"].locked_exact_arity, None);
         assert_eq!(summaries["open"].variadic_fixed_arity, Some(2));
+        assert_eq!(
+            summaries["read"].param_surface_type_names,
+            [
+                Some("int".to_string()),
+                Some("void*".to_string()),
+                Some("size_t".to_string())
+            ]
+        );
+        assert_eq!(
+            summaries["read"].param_pointer_pointees,
+            [None, Some(NirCallPointerPointee::Unknown), None]
+        );
+        assert_eq!(
+            summaries["strcmp"].param_surface_type_names,
+            [
+                Some("const char*".to_string()),
+                Some("const char*".to_string())
+            ]
+        );
+        assert_eq!(
+            summaries["strcmp"].param_pointer_pointees,
+            [
+                Some(NirCallPointerPointee::Unknown),
+                Some(NirCallPointerPointee::Unknown)
+            ]
+        );
     }
 
     #[test]

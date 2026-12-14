@@ -21,11 +21,13 @@ use super::{
     print_hir_function_with_profile, print_type,
 };
 use fission_midend_core::ir::{
-    NirCallPrototypeSummary, NirTypeContext, StructField, sanitize_c_identifier,
+    CallTargetProvenance, NirCallPrototypeSummary, NirTypeContext, StructField,
+    sanitize_c_identifier,
 };
 use fission_signatures::{
     ApiSignature, SIGNATURE_RESOURCES, canonical_variadic_runtime_symbol,
     is_known_variadic_runtime_symbol, runtime_api_parameter_surface_type,
+    symbol_for_win_api_database_lookup,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
