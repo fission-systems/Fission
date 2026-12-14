@@ -78,6 +78,7 @@ nav:
     - Release: RELEASE.md
     - Distribution channels: DISTRIBUTION.md
   - Release Notes:
+    - Fission 1.2.0: changelog/v1.2.0.md
     - Fission 1.1.0: changelog/v1.1.0.md
     - Fission 1.0.0: changelog/v1.0.0.md
     - Fission 0.8.0: changelog/v0.8.0.md
