@@ -300,7 +300,10 @@ pub(crate) fn select_requested_functions_from_addresses_file(
     binary: &LoadedBinary,
     address_file: &Path,
 ) -> io::Result<Vec<(u64, FunctionInfo)>> {
-    let contents = fs::read_to_string(address_file)?;
+    // Marked at the source so every caller (decomp, verify, inventory)
+    // classifies a missing list as `input_not_found`.
+    let contents =
+        fs::read_to_string(address_file).map_err(crate::cli::contract::mark_input_read_io_error)?;
     let canonical = canonical_functions_sorted(binary);
     let mut selected = Vec::new();
     for (line_number, line) in contents.lines().enumerate() {
