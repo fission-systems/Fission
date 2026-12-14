@@ -93,9 +93,11 @@ pub enum CspecPentry {
         /// Signed byte offset within the stack space.
         offset: i64,
     },
-    /// Register pieces of an output located in the join space.
+    /// `<pentry><addr space="join" piece1=".." piece2=".."/></pentry>` -- an
+    /// output split across registers.
     ///
-    /// The names are taken from the register elements in the `.cspec` file.
+    /// The names are the `piece*` attribute values, sorted by name rather
+    /// than kept in piece order.
     OutputJoin { register_names: Vec<String> },
 }
 
