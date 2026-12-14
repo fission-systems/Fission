@@ -1182,6 +1182,9 @@ impl AigManager {
         // (`push_dag_node` asserts the sort half), so "both operands pure"
         // already says both are well-sorted scalars: only the conditions
         // purity of the operands cannot imply are checked here.
+        let req0 = || c0.expect("operand 0 interned before parent");
+        let req1 = || c1.expect("operand 1 interned before parent");
+        let req2 = || c2.expect("operand 2 interned before parent");
         match expr {
             SymExpr::Add(..)
             | SymExpr::Sub(..)
@@ -1191,7 +1194,7 @@ impl AigManager {
             | SymExpr::And(..)
             | SymExpr::Or(..)
             | SymExpr::Xor(..) => {
-                let (a, b) = (c0.unwrap(), c1.unwrap());
+                let (a, b) = (req0(), req1());
                 let na = &self.dag_nodes[a.0 as usize];
                 let nb = &self.dag_nodes[b.0 as usize];
                 let w = sort_bit_width(&na.sort).max(sort_bit_width(&nb.sort));
@@ -1204,28 +1207,28 @@ impl AigManager {
             | SymExpr::Shl(..)
             | SymExpr::Lshr(..)
             | SymExpr::Ashr(..) => {
-                let (a, b) = (c0.unwrap(), c1.unwrap());
+                let (a, b) = (req0(), req1());
                 let na = &self.dag_nodes[a.0 as usize];
                 let nb = &self.dag_nodes[b.0 as usize];
                 let pure = na.is_pure_bv && nb.is_pure_bv && na.sort == nb.sort;
                 (dag_bin_op(expr, a, b), na.sort.clone(), pure)
             }
             SymExpr::Eq(..) | SymExpr::Neq(..) | SymExpr::Ult(..) | SymExpr::Ule(..) => {
-                let (a, b) = (c0.unwrap(), c1.unwrap());
+                let (a, b) = (req0(), req1());
                 let na = &self.dag_nodes[a.0 as usize];
                 let nb = &self.dag_nodes[b.0 as usize];
                 let pure = na.is_pure_bv && nb.is_pure_bv;
                 (dag_bin_op(expr, a, b), Sort::BitVector(1), pure)
             }
             SymExpr::Slt(..) | SymExpr::Sle(..) | SymExpr::Sgt(..) => {
-                let (a, b) = (c0.unwrap(), c1.unwrap());
+                let (a, b) = (req0(), req1());
                 let na = &self.dag_nodes[a.0 as usize];
                 let nb = &self.dag_nodes[b.0 as usize];
                 let pure = na.is_pure_bv && nb.is_pure_bv && na.sort == nb.sort;
                 (dag_bin_op(expr, a, b), Sort::BitVector(1), pure)
             }
             SymExpr::FAdd(..) | SymExpr::FSub(..) | SymExpr::FMul(..) | SymExpr::FDiv(..) => {
-                let (a, b) = (c0.unwrap(), c1.unwrap());
+                let (a, b) = (req0(), req1());
                 let na = &self.dag_nodes[a.0 as usize];
                 let sort = match &na.sort {
                     Sort::Float(w) | Sort::BitVector(w) => Sort::Float(*w),
@@ -1234,11 +1237,11 @@ impl AigManager {
                 (dag_bin_op(expr, a, b), sort, false)
             }
             SymExpr::FEq(..) | SymExpr::FNeq(..) | SymExpr::FLt(..) | SymExpr::FLe(..) => {
-                let (a, b) = (c0.unwrap(), c1.unwrap());
+                let (a, b) = (req0(), req1());
                 (dag_bin_op(expr, a, b), Sort::BitVector(1), false)
             }
             SymExpr::FNeg(..) | SymExpr::FAbs(..) | SymExpr::FSqrt(..) => {
-                let a = c0.unwrap();
+                let a = req0();
                 let na = &self.dag_nodes[a.0 as usize];
                 let sort = match &na.sort {
                     Sort::Float(w) | Sort::BitVector(w) => Sort::Float(*w),
@@ -1252,7 +1255,7 @@ impl AigManager {
                 (op, sort, false)
             }
             SymExpr::FpEval { op, flags, .. } => {
-                let (mode, a, b) = (c0.unwrap(), c1.unwrap(), c2);
+                let (mode, a, b) = (req0(), req1(), c2);
                 let sort = if *flags {
                     Sort::BitVector(5)
                 } else {
@@ -1271,7 +1274,7 @@ impl AigManager {
                 )
             }
             SymExpr::FpBitcast { to_float, .. } => {
-                let a = c0.unwrap();
+                let a = req0();
                 let w = sort_bit_width(&self.dag_nodes[a.0 as usize].sort);
                 (
                     DagOp::FpBitcast(a, *to_float),
@@ -1284,7 +1287,7 @@ impl AigManager {
                 )
             }
             SymExpr::FConvert { conversion, .. } => {
-                let a = c0.unwrap();
+                let a = req0();
                 (
                     DagOp::FConvert(a, *conversion),
                     conversion.result_sort(),
@@ -1292,11 +1295,11 @@ impl AigManager {
                 )
             }
             SymExpr::FIsNan(..) => {
-                let a = c0.unwrap();
+                let a = req0();
                 (DagOp::FIsNan(a), Sort::BitVector(1), false)
             }
             SymExpr::Ite { .. } => {
-                let (cond, t, f) = (c0.unwrap(), c1.unwrap(), c2.unwrap());
+                let (cond, t, f) = (req0(), req1(), req2());
                 let nc = &self.dag_nodes[cond.0 as usize];
                 let nt = &self.dag_nodes[t.0 as usize];
                 let nf = &self.dag_nodes[f.0 as usize];
@@ -1314,7 +1317,7 @@ impl AigManager {
                 (DagOp::Ite { cond, t, f }, sort, pure)
             }
             SymExpr::Extract { lsb, size, .. } => {
-                let a = c0.unwrap();
+                let a = req0();
                 let na = &self.dag_nodes[a.0 as usize];
                 let pure = na.is_pure_bv
                     && (1..=64).contains(size)
@@ -1332,7 +1335,7 @@ impl AigManager {
                 )
             }
             SymExpr::Concat(..) => {
-                let (a, b) = (c0.unwrap(), c1.unwrap());
+                let (a, b) = (req0(), req1());
                 let na = &self.dag_nodes[a.0 as usize];
                 let nb = &self.dag_nodes[b.0 as usize];
                 let sum = sort_bit_width(&na.sort).saturating_add(sort_bit_width(&nb.sort));
@@ -1340,7 +1343,7 @@ impl AigManager {
                 (DagOp::Concat(a, b), Sort::BitVector(sum), pure)
             }
             SymExpr::ArraySelect { .. } => {
-                let (array, index) = (c0.unwrap(), c1.unwrap());
+                let (array, index) = (req0(), req1());
                 let na = &self.dag_nodes[array.0 as usize];
                 let sort = match &na.sort {
                     Sort::Array { range, .. } => range.as_ref().clone(),
@@ -1349,7 +1352,7 @@ impl AigManager {
                 (DagOp::ArraySelect { array, index }, sort, false)
             }
             SymExpr::ArrayStore { .. } => {
-                let (array, index, value) = (c0.unwrap(), c1.unwrap(), c2.unwrap());
+                let (array, index, value) = (req0(), req1(), req2());
                 let na = &self.dag_nodes[array.0 as usize];
                 (
                     DagOp::ArrayStore {

@@ -1924,6 +1924,99 @@ fn a_one_character_literal_a_prototype_reads_as_utf16_is_wide() {
     assert!(code.contains("GetEnvironmentVariableW(L\";\""), "{code}");
 }
 
+/// A pointer to the tail of a read-only byte string still names a C string.
+/// Compilers can merge a format string with a longer diagnostic literal and
+/// pass a pointer into that literal instead of emitting another copy.
+#[test]
+fn a_pointer_into_a_narrow_literal_recovers_the_nul_terminated_suffix() {
+    let literal = b"s[0]=%llu\n\0";
+    let code = render_import_call_with_rdata_pointer("printf", literal, 5);
+    assert!(code.contains("printf(\"%llu\\n\""), "{code}");
+}
+
+/// The same pointer can be materialized as a base address followed by an
+/// integer addition, as in an x86-64 `lea` plus `add` sequence.
+#[test]
+fn a_derived_pointer_into_a_narrow_literal_recovers_the_suffix() {
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    const RODATA: u64 = 0x2000;
+    const FUNCTION: u64 = 0x401000;
+    const PRINTF: u64 = 0x401100;
+    let rdi = reg(0x38, 8);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: FUNCTION,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: FUNCTION,
+                    output: Some(rdi.clone()),
+                    inputs: vec![cst(RODATA as i64, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: FUNCTION + 4,
+                    output: Some(rdi.clone()),
+                    inputs: vec![rdi, cst(7, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Call,
+                    address: FUNCTION + 8,
+                    output: None,
+                    inputs: vec![cst(PRINTF as i64, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Return,
+                    address: FUNCTION + 12,
+                    output: None,
+                    inputs: vec![cst(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let rdata = b"prefix=%llu\n\0";
+    let binary =
+        LoadedBinaryBuilder::new("strings.elf".to_string(), DataBuffer::Heap(rdata.to_vec()))
+            .format("ELF64")
+            .entry_point(FUNCTION)
+            .image_base(0)
+            .is_64bit(true)
+            .add_section(SectionInfo {
+                name: ".rodata".to_string(),
+                virtual_address: RODATA,
+                virtual_size: rdata.len() as u64,
+                file_offset: 0,
+                file_size: rdata.len() as u64,
+                is_executable: false,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("test binary builds");
+    let context = exact_import_context(PRINTF, "printf", 1);
+    let code = render_mlil_preview_with_binary_and_context(
+        &func,
+        "caller",
+        FUNCTION,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&binary),
+        Some(&context),
+        None,
+    )
+    .expect("preview render should succeed");
+    assert!(code.contains("printf(\"%llu\\n\""), "{code}");
+}
+
 /// Negative controls: the prototype is evidence for the width, never for
 /// bytes that are not there.
 #[test]

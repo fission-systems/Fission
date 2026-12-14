@@ -269,8 +269,9 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
         archive_listing,
         verbose,
     } = *request;
-    let binary_data =
-        fs::read(path).with_context(|| format!("failed to read binary `{}`", path.display()))?;
+    let binary_data = fs::read(path)
+        .map_err(crate::cli::contract::mark_input_read_error)
+        .with_context(|| format!("failed to read binary `{}`", path.display()))?;
 
     // A universal file holds several architectures, and every later command
     // sees only the one taken here. The inventory is read before slicing so
