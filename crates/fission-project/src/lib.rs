@@ -278,7 +278,9 @@ pub struct ProjectLimits {
     pub max_breakpoints: usize,
     /// Maximum number of watchpoints accepted in a project.
     pub max_watchpoints: usize,
-    /// Maximum number of history revisions accepted in a project.
+    /// Maximum number of history revisions a project keeps. Reading a project
+    /// and recording an edit trim the oldest revisions to this count; the
+    /// validator rejects a history longer than it.
     pub max_history_revisions: usize,
     /// Maximum number of changes accepted in a history revision.
     pub max_changes_per_revision: usize,
