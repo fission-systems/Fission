@@ -33,6 +33,7 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | `TraceLog` | `src/trace.rs` | Per-instruction audit trail |
 | Linux HLE | `src/os/linux/mod.rs` | Linux syscall HLE + `image_info` + `signal` delivery |
 | Windows HLE | `src/os/windows/hle.rs` | Win32 HLE; PE `image_info` (stack/PEB/TEB/heap) |
+| Windows legacy API | `src/os/windows/legacy_api.rs` | `Local*`/`Global*`, `_lopen`/`OpenFile`, `GetPrivateProfile*`, `LoadStringA`, `wsprintfA`, `MulDiv`; files are the VFS's, as for `CreateFile` |
 | Windows threads | `src/os/windows/threads.rs` | Cooperative guest threads, events, waits, per-thread TEB/TLS |
 | Bare Metal HLE | `src/os/bare_metal/mod.rs` | Minimal semihosting-style HLE |
 | Arch descriptors | `src/arch/` | Architecture metadata, calling convention traits, register maps |
@@ -58,7 +59,7 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Block cache / SMC invalidation | `src/block_cache.rs`, `interp.rs` (`smc_write`) |
 | Guest page map / mmap / brk | `src/pcode/page_map.rs`, `src/os/linux/syscall.rs` |
 | Add a new syscall handler (Linux) | `src/os/linux/mod.rs` + `syscall.rs` |
-| Add a new syscall handler (Windows) | `src/os/windows/hle.rs` |
+| Add a new syscall handler (Windows) | `src/os/windows/hle.rs`. A 32-bit stdcall API also needs its argument bytes in `win32_stdcall_pop_known` (`src/arch/calling_convention.rs`): an import from a non-C-runtime DLL that has neither stops the run with `UnmodelledStdcall` |
 | Symbolic / taint helpers | `src/pcode/eval.rs`, `src/pcode/state.rs` |
 | Change TTD snapshot interval or format | `src/core.rs` — `run()` loop, `ttd_seek()` |
 | Add a new architecture | `src/arch/` — implement `CallingConvention` trait and register map |
@@ -102,6 +103,7 @@ SymbolicExecutor.explore()
 ## Anti-Patterns
 
 - Do not add a second execution engine (a JIT, or a "fast path" with its own semantics) beside the interpreter.
+  - Accepted exception (2026-12-07, #1783): threaded runs (`interp::Threaded`) are a dispatch technique, not an engine. They are closures over the shared `int_value_op` / `compact_load` / `compact_store`, and `Emulator::compact_path` is the only thing that decides whether an op may skip the general path. Route every new per-op hook through `compact_path`; never restate its conditions.
 - Do not add QEMU, Unicorn, or Capstone as dependencies (vendor QEMU is reference-only).
 - Do not hardcode register offsets or syscall numbers for specific binaries.
 - Do not invent new calling convention or type rules in HLE handlers — consume ABI facts from `arch/`.
