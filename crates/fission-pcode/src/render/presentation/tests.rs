@@ -4305,3 +4305,56 @@ fn loop_retest_walk_sees_a_write_in_every_nested_statement_kind() {
         &globals
     ));
 }
+
+#[test]
+fn inline_keeps_loop_definition_read_after_the_loop() {
+    let ty = int_ty(32, true);
+    let mut func = HirFunction {
+        name: "loop_value".into(),
+        params: vec![param("more")],
+        locals: vec![local("x"), local("sink")],
+        return_type: ty.clone(),
+        body: vec![
+            HirStmt::DoWhile {
+                body: vec![
+                    assign("x", HirExpr::Const(7, ty.clone())),
+                    assign("sink", HirExpr::Var("x".into())),
+                ],
+                cond: HirExpr::Var("more".into()),
+                origin: Default::default(),
+            },
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
+        ],
+        ..Default::default()
+    };
+    let before = func.clone();
+    assert!(!inline_single_use_pure_assigns(&mut func, &HashSet::new()));
+    assert_eq!(func.body, before.body);
+    // Control: a genuinely single use inside the same body still inlines.
+    func.body.pop();
+    assert!(inline_single_use_pure_assigns(&mut func, &HashSet::new()));
+    let HirStmt::DoWhile { body, .. } = &func.body[0] else {
+        panic!("loop")
+    };
+    assert_eq!(body, &vec![assign("sink", HirExpr::Const(7, ty))]);
+}
+
+#[test]
+fn inline_keeps_definition_read_by_enclosing_loop_condition() {
+    let ty = int_ty(32, true);
+    let mut func = HirFunction {
+        locals: vec![local("x"), local("sink")],
+        body: vec![HirStmt::DoWhile {
+            body: vec![
+                assign("x", HirExpr::Const(7, ty)),
+                assign("sink", HirExpr::Var("x".into())),
+            ],
+            cond: HirExpr::Var("x".into()),
+            origin: Default::default(),
+        }],
+        ..Default::default()
+    };
+    let before = func.body.clone();
+    assert!(!inline_single_use_pure_assigns(&mut func, &HashSet::new()));
+    assert_eq!(func.body, before);
+}

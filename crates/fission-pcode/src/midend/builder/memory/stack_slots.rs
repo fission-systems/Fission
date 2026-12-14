@@ -6,6 +6,7 @@ use fission_midend_core::ir::{
 use fission_midend_core::ir::{
     SsaGuardRangePrecision, SsaMemoryRegion, SsaMemoryValueId, SsaOpSite, SsaValueDefinition,
 };
+use fission_pcode_ir::block_cfg::signed_const_displacement;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,37 +14,6 @@ pub(in crate::midend::builder) struct ResolvedGlobalPointer {
     pub name: String,
     pub byte_offset: i64,
     pub global_size: Option<u64>,
-}
-
-/// A constant operand read as the *signed displacement* it is.
-///
-/// `const_offset` hands back `constant_val` as stored, and a 32-bit lifter
-/// stores `add ebp, -168` as `0xffffff58`. Used unchanged that is a stack
-/// offset of 4,294,967,128, which `incoming_stack_argument_index` then divides
-/// into a parameter index of 1,073,741,780 -- and
-/// `ensure_incoming_stack_param_binding` fills every slot from zero up to it.
-/// Measured on `dexter.dll`: four of its 132 functions each reached 3GB in
-/// about two seconds building `param_N` bindings, one 200MB allocation among
-/// them, before anything else in the function was looked at.
-///
-/// Sign-extension is by the varnode's own width, the same rule
-/// `signed_constant_delta` applies in the SSA builder. A four-byte
-/// displacement whose top bit is set is negative in every calling convention
-/// here; read as unsigned it would address four gigabytes up the stack.
-fn signed_const_displacement(vn: &Varnode) -> Option<i64> {
-    let raw = const_offset(vn)?;
-    let bits = vn.size.checked_mul(8)?;
-    if !(1..64).contains(&bits) {
-        return Some(raw);
-    }
-    let mask = (1_u64 << bits) - 1;
-    let value = (raw as u64) & mask;
-    let sign_bit = 1_u64 << (bits - 1);
-    Some(if value & sign_bit == 0 {
-        value as i64
-    } else {
-        (value | !mask) as i64
-    })
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -1338,7 +1308,7 @@ impl<'a> PreviewBuilder<'a> {
                     let offset = self.rsp_frame_coordinate_table.as_ref()?.get(&use_site)?;
                     return Some((StackBase::Rsp, *offset));
                 }
-                "rbp" | "ebp" | "fp" => {
+                "rbp" | "ebp" | "fp" if self.frame_pointer_holds_frame => {
                     return Some((StackBase::Rbp, self.rbp_frame_bias));
                 }
                 _ => {}
@@ -1436,8 +1406,10 @@ impl<'a> PreviewBuilder<'a> {
     /// `rsp_prologue_delta_table` entry for this exact op site -- covers
     /// every access after the prologue, and any function whose prologue
     /// didn't fit the recognized push/sub pattern in the first place),
-    /// falls back to the old hardcoded `0`, matching pre-existing behavior
-    /// exactly.
+    /// takes the block to begin at that steady-state depth (`0`) and adds
+    /// what the block itself has pushed or released before `site`, where
+    /// that is proven (`block_stack_pointer_delta_at`): `push ebx; mov eax,
+    /// [esp+8]` reads the slot `[esp+4]` named before the push.
     ///
     /// Inside the prologue (e.g. a `push reg`'s `Store` half, which reads
     /// `rsp` *after* that same push's own `IntSub` already ran), converts
@@ -1483,8 +1455,65 @@ impl<'a> PreviewBuilder<'a> {
             if site.block_idx != 0 && self.block_writes_rsp_register(site.block_idx) {
                 return None;
             }
+            // A block two predecessors reach at different proven depths, or
+            // one past it before the stack pointer is known again, has no one
+            // coordinate, and its start is not one of them: taken for it, two
+            // pushes there printed as one `local_0`. Such a site has none.
+            if self.options.calling_convention.call_pushes_return_address()
+                && self.stack_pointer_join_conflicts.contains(&site.block_idx)
+                && !self.stack_pointer_coordinate_proven(site)
+            {
+                return None;
+            }
         }
-        Some(0)
+        Some(self.block_stack_pointer_delta_at(site))
+    }
+
+    /// Whether the bare stack pointer's coordinate at `site` is tracked from
+    /// its block's start rather than assumed to be that start: whether two
+    /// `esp`-relative addresses taken at different points of one block name
+    /// their slots consistently. Nowhere in a function where a call whose
+    /// pop is not proven reaches a stack-pointer read
+    /// (`stack_pointer_walk_gated`): every site there keeps the old reading.
+    pub(in crate::midend::builder) fn stack_pointer_coordinate_proven(
+        &self,
+        site: LoweringSite,
+    ) -> bool {
+        if self.stack_pointer_walk_gated {
+            return false;
+        }
+        if self.stack_frame_backing.is_some()
+            && let Some(offsets) = &self.rsp_frame_coordinate_table
+        {
+            return offsets.contains_key(&site);
+        }
+        if site.block_idx == 0 {
+            return self.rsp_prologue_delta_table.contains_key(&site);
+        }
+        !self.block_writes_rsp_register(site.block_idx)
+            && self.block_stack_pointer_deltas.contains_key(&site)
+    }
+
+    /// The bare stack pointer's coordinate at `site` where
+    /// [`Self::stack_pointer_coordinate_proven`] holds, and `None` elsewhere.
+    pub(in crate::midend::builder) fn proven_stack_pointer_coordinate(
+        &self,
+        site: LoweringSite,
+    ) -> Option<i64> {
+        if !self.stack_pointer_coordinate_proven(site) {
+            return None;
+        }
+        self.rsp_register_space_offset_at(Some(site))
+    }
+
+    /// The bare stack pointer's coordinate at `site` as the block walk
+    /// proves it: where its block begins, moved by what the block has pushed
+    /// or released before `site`. Zero -- the post-prologue depth -- where
+    /// the walk has none.
+    fn block_stack_pointer_delta_at(&self, site: Option<LoweringSite>) -> i64 {
+        site.and_then(|site| self.block_stack_pointer_deltas.get(&site))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Whether p-code block `block_idx` (assumed not to be the recognized
@@ -1594,18 +1623,27 @@ impl<'a> PreviewBuilder<'a> {
                     0x20 => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x28 => Some((StackBase::Rbp, self.rbp_frame_bias)),
+                    0x28 if self.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    }
                     0x10 if !self.options.is_64bit => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x14 if !self.options.is_64bit => Some((StackBase::Rbp, self.rbp_frame_bias)),
+                    0x14 if !self.options.is_64bit && self.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    }
                     _ => None,
                 },
                 CallingConvention::X86_32 => match ptr.offset {
                     0x10 => self
                         .rsp_register_space_offset_at(use_site)
                         .map(|off| (StackBase::Rsp, off)),
-                    0x14 => Some((StackBase::Rbp, self.rbp_frame_bias)),
+                    // `ebp` is a frame base only where nothing but the
+                    // frame writes it; elsewhere `[ebp]` reads through an
+                    // ordinary pointer.
+                    0x14 if self.frame_pointer_holds_frame => {
+                        Some((StackBase::Rbp, self.rbp_frame_bias))
+                    }
                     _ => None,
                 },
                 CallingConvention::Generic => self
@@ -1626,8 +1664,10 @@ impl<'a> PreviewBuilder<'a> {
             // score says that costs more than it recovers: perfect 641 -> 605
             // and distance 7,399 -> 7,663 over 1,095 ARM rows. So it is the
             // readable layer's trade, not the scored layer's -- which is what
-            // the two output modes are for. x86 never reaches here: rsp and
-            // rbp are architectural and always hit the whitelist above.
+            // the two output modes are for. On x86 only a register the
+            // whitelist leaves out reaches here: one that is not rsp, and
+            // rbp where the function uses it as an ordinary register
+            // (`frame_pointer_holds_frame`).
             if self.options.selection_axis != SelectionAxis::Jumps {
                 return None;
             }
@@ -1639,7 +1679,7 @@ impl<'a> PreviewBuilder<'a> {
                 "rsp" | "esp" => self
                     .rsp_register_space_offset_at(use_site)
                     .map(|offset| (StackBase::Rsp, offset)),
-                "rbp" | "ebp" => Some((StackBase::Rbp, 0)),
+                "rbp" | "ebp" if self.frame_pointer_holds_frame => Some((StackBase::Rbp, 0)),
                 _ => None,
             };
         }
@@ -2177,6 +2217,7 @@ impl<'a> PreviewBuilder<'a> {
         index: usize,
         ty: NirType,
     ) -> (String, NirType) {
+        debug_assert!(index < crate::midend::abi::MAX_RECOVERED_STACK_PARAMS);
         let placeholder_ty = type_from_size(self.options.pointer_size, false);
         for slot in 0..=index {
             let slot_ty = if slot == index {
@@ -2236,7 +2277,9 @@ impl<'a> PreviewBuilder<'a> {
             return;
         };
         let min_stack_params = (purge as u64 / u64::from(pointer_size)) as usize;
-        if min_stack_params == 0 {
+        if min_stack_params == 0
+            || min_stack_params > crate::midend::abi::MAX_RECOVERED_STACK_PARAMS
+        {
             return;
         }
         let placeholder_ty = type_from_size(pointer_size, false);
@@ -2318,7 +2361,10 @@ impl<'a> PreviewBuilder<'a> {
                 }
             });
         }
-        if let Some(rest) = mem.strip_prefix("RBP") {
+        if let Some(rest) = mem
+            .strip_prefix("RBP")
+            .filter(|_| self.frame_pointer_holds_frame)
+        {
             return parse_stack_displacement(rest).and_then(|disp| {
                 let offset = if self.stack_frame_backing.is_some() {
                     self.rbp_frame_bias.checked_add(disp)?
@@ -2339,7 +2385,10 @@ impl<'a> PreviewBuilder<'a> {
                 }
             });
         }
-        if let Some(rest) = mem.strip_prefix("EBP") {
+        if let Some(rest) = mem
+            .strip_prefix("EBP")
+            .filter(|_| self.frame_pointer_holds_frame)
+        {
             return parse_stack_displacement(rest).and_then(|disp| {
                 let offset = if self.stack_frame_backing.is_some() {
                     self.rbp_frame_bias.checked_add(disp)?
@@ -2703,4 +2752,28 @@ fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<S
         return None;
     }
     String::from_utf16(&units).ok()
+}
+
+#[cfg(test)]
+mod incoming_stack_param_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn large_aligned_frame_access_does_not_allocate_formal_parameter_holes() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            calling_convention: CallingConvention::X86_32,
+            ..Default::default()
+        };
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.entry_frame_pointer_established = true;
+        let ty = type_from_size(4, false);
+        let offset = 0x1_0008;
+        let binding = builder.ensure_stack_slot_binding(StackBase::Rbp, offset, ty);
+        assert!(binding.is_some());
+        assert!(builder.params.is_empty());
+        assert!(builder.locals.contains_key(&offset));
+    }
 }

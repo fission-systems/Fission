@@ -221,16 +221,16 @@ impl Rule for RuleFoldConstants {
                     }
                     // x + 0 -> x
                     (other, PreHirExpr::Const(0, _)) if *op == PreHirBinaryOp::Add => {
-                        *expr = other.clone();
+                        *expr = crate::arith::identity_operand(other, ty);
                         return true;
                     }
                     (PreHirExpr::Const(0, _), other) if *op == PreHirBinaryOp::Add => {
-                        *expr = other.clone();
+                        *expr = crate::arith::identity_operand(other, ty);
                         return true;
                     }
                     // x - 0 -> x
                     (other, PreHirExpr::Const(0, _)) if *op == PreHirBinaryOp::Sub => {
-                        *expr = other.clone();
+                        *expr = crate::arith::identity_operand(other, ty);
                         return true;
                     }
                     // x * 0 -> 0 (only if x is pure), x * 1 -> x
@@ -239,7 +239,7 @@ impl Rule for RuleFoldConstants {
                             *expr = PreHirExpr::Const(0, ty.clone());
                             return true;
                         } else if *c == 1 {
-                            *expr = other.clone();
+                            *expr = crate::arith::identity_operand(other, ty);
                             return true;
                         }
                     }
@@ -248,7 +248,7 @@ impl Rule for RuleFoldConstants {
                             *expr = PreHirExpr::Const(0, ty.clone());
                             return true;
                         } else if *c == 1 {
-                            *expr = other.clone();
+                            *expr = crate::arith::identity_operand(other, ty);
                             return true;
                         }
                     }
@@ -750,6 +750,49 @@ mod tests {
         let changed = rule.apply_expr(&mut select_expr);
         assert!(changed);
         assert_eq!(select_expr, val);
+    }
+
+    /// #2064: gcc's AArch64 `-O0` loop test `n-- > 0` lowers to a signed
+    /// compare over `(uint)n - 0` typed `int`. Folding the `- 0` must keep
+    /// the `int` reading, or the test prints as `(uint)n < 0` and never holds.
+    #[test]
+    fn identity_folds_keep_the_result_signedness_of_their_operand() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let unsigned_view = PreHirExpr::Cast {
+            ty: u32_ty.clone(),
+            expr: Box::new(PreHirExpr::Var("n".to_string())),
+        };
+        let mut sub_zero = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub,
+            lhs: Box::new(unsigned_view.clone()),
+            rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
+            ty: i32_ty.clone(),
+        };
+        assert!(RuleFoldConstants.apply_expr(&mut sub_zero));
+        assert_eq!(
+            sub_zero,
+            PreHirExpr::Cast {
+                ty: i32_ty.clone(),
+                expr: Box::new(unsigned_view.clone()),
+            }
+        );
+
+        // At the operand's own signedness the fold stays a plain operand.
+        let mut same_sign = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(unsigned_view.clone()),
+            rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+            ty: u32_ty,
+        };
+        assert!(RuleFoldConstants.apply_expr(&mut same_sign));
+        assert_eq!(same_sign, unsigned_view);
     }
 
     #[test]
