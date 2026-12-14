@@ -1244,7 +1244,7 @@ impl SimProcedure for SysKill {
         }
         if pid == super::task::GuestProcessIdentity::default().pid {
             if sig != 0 {
-                emu.raise_signal(sig);
+                emu.signals.queue_shared(sig);
             }
             emu.set_syscall_return(0)?;
         } else {

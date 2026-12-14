@@ -6,10 +6,11 @@ pub mod heap;
 pub mod hle;
 pub mod image_info;
 pub mod imports;
+pub mod legacy_api;
 pub mod loader;
 pub mod peb_teb;
 pub mod threads;
 
-pub use hle::WindowsEnv;
+pub use hle::{UnmodelledStdcall, WindowsEnv};
 pub use image_info::{PeImageInfo, PeProcessArgs};
 pub use imports::MAGIC_BASE as WIN_MAGIC_BASE;
