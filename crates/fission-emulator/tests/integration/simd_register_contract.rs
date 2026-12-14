@@ -1051,7 +1051,6 @@ fn avx_variable_shifts_saturate_per_lane_and_preserve_evex_mask() {
     );
 }
 
-
 #[test]
 fn vex_packed_fp_uses_guest_rounding_and_combines_lane_flags() {
     let dwords = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
