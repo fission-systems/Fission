@@ -6,19 +6,11 @@
 //! recorded from a real run can be solved again, by this solver and by an
 //! external one, from the same file.
 //!
-//! The fragment, and nothing else (anything outside it is an error naming
-//! the construct, never a guess):
-//!
-//! * commands `set-logic`, `set-info`, `set-option`, `declare-const`,
-//!   `declare-fun` with no arguments, `assert`, `check-sat`, `exit`;
-//! * sorts `(_ BitVec n)`, `Bool` (declared constants only through `ite`),
-//!   and `(Array (_ BitVec d) (_ BitVec r))`;
-//! * literals `(_ bvN w)` (N below 2^64), `#b...` and `#x...` (at most 64
-//!   bits);
-//! * `bvadd bvsub bvmul bvudiv bvurem bvsdiv bvsrem bvsmod bvand bvor bvxor
-//!   bvshl bvlshr bvashr bvnot`, `concat`, `(_ extract h l)`,
-//!   `(_ zero_extend k)`, `select`, `store`;
-//! * `= bvult bvule bvslt bvsle bvsgt` (Bool), and `ite`.
+//! Supports non-incremental Boolean, bitvector, array read/write, and IEEE
+//! binary16/32/64/128 terms. Unsupported operators and sorts are explicit errors.
+//! FP equality is abstract equality (NaNs equal, signed zeros distinct), not fp.eq.
+//! Nullary sort aliases and nonrecursive, typed function definitions are accepted.
+//! Ground BV-array equality is reduced to bounded read and witness axioms.
 //!
 //! The printer encodes a one-bit result as `(ite C #b1 #b0)` and a condition
 //! as `(= T #b1)`; both read back as the one-bit [`SymExpr`] they came from,
@@ -28,9 +20,11 @@
 //! printer inserted it); anywhere else it becomes a [`SymExpr::Concat`] with
 //! zero.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-use crate::ast::{Sort, SymExpr};
+use crate::ast::{FpConversion, FpOperation, FpRounding, SymExpr};
+use crate::theory::array::{ground_extensionality, GroundArrayEquality};
 
 /// A script read back: its declarations and assertions in order.
 #[derive(Debug, Clone, Default)]
@@ -42,6 +36,9 @@ pub struct Script {
     /// Declared symbols and the variable each reads as. A fresh variable
     /// (a new [`SymExpr::Var`] id) is made for each.
     pub declarations: BTreeMap<String, SymExpr>,
+    /// SMT-LIB scalar sorts that are represented as bitvectors internally.
+    pub bool_symbols: Vec<String>,
+    pub rounding_symbols: Vec<String>,
     /// Asserted one-bit expressions, in script order.
     pub assertions: Vec<SymExpr>,
     /// How many `check-sat` commands the script holds.
@@ -86,6 +83,58 @@ pub fn parse_script(text: &str) -> Result<Script, ReadError> {
     for form in &forms {
         reader.command(form)?;
     }
+    // Undefined FP-to-BV conversions are still functions: identical abstract
+    // inputs must produce identical outputs even when SMT-LIB leaves them unspecified.
+    let conversions = reader.conversions.into_inner();
+    // The number of conversions alone does not bound the quadratic cloning
+    // cost: each operand can be an expanded function or let expression.
+    // Charge an upper bound on each generated axiom before cloning it.
+    const MAX_CONGRUENCE_TREE_NODES: usize = 200_000;
+    let tree_size = |expr: &SymExpr| {
+        let mut count = 0usize;
+        expr.visit_preorder(&mut |_| count = count.saturating_add(1));
+        count
+    };
+    let costs: Vec<_> = conversions
+        .iter()
+        .map(|(_, _, rm, a, out)| {
+            tree_size(a)
+                .saturating_mul(2) // fp_equal reads the source twice
+                .saturating_add(tree_size(rm))
+                .saturating_add(tree_size(out))
+        })
+        .collect();
+    let mut generated_nodes = 0usize;
+    for (i, (c, w, rm, a, out)) in conversions.iter().enumerate() {
+        for (j, (d, v, rm2, b, out2)) in conversions[..i].iter().enumerate() {
+            if (c, w) == (d, v) {
+                generated_nodes = generated_nodes
+                    .saturating_add(costs[i])
+                    .saturating_add(costs[j])
+                    .saturating_add(32); // guard, equality and bitcast wrappers
+                if generated_nodes > MAX_CONGRUENCE_TREE_NODES {
+                    return error(0, "FP conversion congruence tree budget exceeded");
+                }
+                let same = SymExpr::And(
+                    Box::new(fp_equal(a.clone(), b.clone())),
+                    Box::new(SymExpr::Eq(Box::new(rm.clone()), Box::new(rm2.clone()))),
+                );
+                reader.script.assertions.push(SymExpr::Or(
+                    Box::new(SymExpr::new_not(same)),
+                    Box::new(SymExpr::Eq(Box::new(out.clone()), Box::new(out2.clone()))),
+                ));
+            }
+        }
+    }
+    let axioms = ground_extensionality(
+        &reader.script.assertions,
+        &reader.array_equalities.into_inner(),
+    )
+    .map_err(|message| ReadError {
+        offset: 0,
+        message: message.to_owned(),
+    })?;
+    reader.script.assertions.extend(axioms);
     Ok(reader.script)
 }
 
@@ -134,6 +183,9 @@ fn parse_sexprs(text: &str) -> Result<Vec<Sexp>, ReadError> {
                 }
             }
             b'(' => {
+                if stack.len() >= 128 {
+                    return error(i, "S-expression nesting limit exceeded");
+                }
                 stack.push((Vec::new(), i));
                 i += 1;
             }
@@ -148,7 +200,29 @@ fn parse_sexprs(text: &str) -> Result<Vec<Sexp>, ReadError> {
                 }
                 i += 1;
             }
-            b'|' | b'"' => return error(i, "quoted symbols and strings are not supported"),
+            b'|' | b'"' => {
+                let start = i;
+                i += 1;
+                loop {
+                    if i == bytes.len() {
+                        return error(start, "unterminated quoted token");
+                    }
+                    if bytes[i] == c {
+                        i += 1;
+                        if c == b'"' && bytes.get(i) == Some(&c) {
+                            i += 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                let atom = Sexp::Atom(text[start..i].to_string(), start);
+                match stack.last_mut() {
+                    Some((parent, _)) => parent.push(atom),
+                    None => top.push(atom),
+                }
+            }
             c if c.is_ascii_whitespace() => i += 1,
             _ => {
                 let start = i;
@@ -189,6 +263,8 @@ enum Term {
         k: u32,
     },
     Array(SymExpr, u32, u32),
+    Fp(SymExpr, u32),
+    Rm(SymExpr),
 }
 
 impl Term {
@@ -220,9 +296,103 @@ impl Term {
     }
 }
 
+/// Reader-level sort: Bool and rounding mode are distinct from their BV encodings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TermSort {
+    Bool,
+    Rm,
+    Bv(u32),
+    Fp(u32),
+    Array(u32, u32),
+}
+
+impl TermSort {
+    fn of(term: &Term) -> Self {
+        match term {
+            Term::Bool(_) => Self::Bool,
+            Term::Rm(_) => Self::Rm,
+            Term::Fp(_, width) => Self::Fp(*width),
+            Term::Array(_, d, r) => Self::Array(*d, *r),
+            Term::Bv(_, width) => Self::Bv(*width),
+            Term::Extended { inner_width, k, .. } => Self::Bv(inner_width + k),
+        }
+    }
+
+    fn variable(self, name: &str) -> (SymExpr, Term) {
+        match self {
+            Self::Bool => {
+                let v = SymExpr::new_var(name, 1);
+                (v.clone(), Term::Bool(v))
+            }
+            Self::Rm => {
+                let v = SymExpr::new_var(name, 3);
+                (v.clone(), Term::Rm(v))
+            }
+            Self::Bv(width) => {
+                let v = SymExpr::new_var(name, width);
+                (v.clone(), Term::Bv(v, width))
+            }
+            Self::Fp(width) => {
+                let v = SymExpr::new_float_var(name, width);
+                (v.clone(), Term::Fp(v, width))
+            }
+            Self::Array(d, r) => {
+                let v = SymExpr::new_array_var(name, d, r);
+                (v.clone(), Term::Array(v, d, r))
+            }
+        }
+    }
+}
+
+struct Function {
+    params: Vec<(String, TermSort)>,
+    result: TermSort,
+    body: Sexp,
+}
+
 #[derive(Default)]
 struct Reader {
     script: Script,
+    symbols: RefCell<BTreeMap<String, Term>>,
+    locals: RefCell<Vec<BTreeMap<String, Term>>>,
+    sorts: BTreeMap<String, TermSort>,
+    functions: BTreeMap<String, Function>,
+    function_depth: Cell<usize>,
+    function_expansion_steps: Cell<usize>,
+    expanded: Cell<usize>,
+    exited: bool,
+    conversions: RefCell<Vec<(FpConversion, u32, SymExpr, SymExpr, SymExpr)>>,
+    array_equalities: RefCell<Vec<GroundArrayEquality>>,
+}
+
+fn ieee_width(e: u32, m: u32, at: usize) -> Result<u32, ReadError> {
+    match (e, m) {
+        (5, 11) | (8, 24) | (11, 53) | (15, 113) => Ok(e + m),
+        _ => error(at, "unsupported IEEE FP format"),
+    }
+}
+fn fp_width(e: &Sexp, m: &Sexp) -> Result<u32, ReadError> {
+    ieee_width(
+        width_of(e, "exponent width")?,
+        width_of(m, "significand width")?,
+        e.offset(),
+    )
+}
+fn bitcast(a: SymExpr, to_float: bool) -> SymExpr {
+    SymExpr::FpBitcast {
+        expr: Box::new(a),
+        to_float,
+    }
+}
+fn fp_equal(a: SymExpr, b: SymExpr) -> SymExpr {
+    use SymExpr::*;
+    Or(
+        Box::new(And(
+            Box::new(FIsNan(Box::new(a.clone()))),
+            Box::new(FIsNan(Box::new(b.clone()))),
+        )),
+        Box::new(Eq(Box::new(bitcast(a, false)), Box::new(bitcast(b, false)))),
+    )
 }
 
 fn numeral(sexp: &Sexp, what: &str) -> Result<u64, ReadError> {
@@ -235,12 +405,43 @@ fn numeral(sexp: &Sexp, what: &str) -> Result<u64, ReadError> {
 fn width_of(sexp: &Sexp, what: &str) -> Result<u32, ReadError> {
     let n = numeral(sexp, what)?;
     match u32::try_from(n) {
-        Ok(n) if n > 0 => Ok(n),
+        Ok(n) if (1..=512).contains(&n) => Ok(n),
         _ => error(
             sexp.offset(),
             format!("{what} must be between 1 and 2^32-1"),
         ),
     }
+}
+
+/// Parse a bounded unsigned literal without truncating high bits.
+fn literal(digits: &str, radix: u32, width: u32, at: usize) -> Result<Term, ReadError> {
+    if !(1..=crate::ast::MAX_BITVECTOR_WIDTH).contains(&width) || digits.is_empty() {
+        return error(at, "bitvector literal width outside 1..=512");
+    }
+    let mut bytes = vec![0u8; width.div_ceil(8) as usize];
+    for digit in digits.chars() {
+        let Some(mut carry) = digit.to_digit(radix) else {
+            return error(at, "invalid bitvector literal digit");
+        };
+        for byte in &mut bytes {
+            carry += u32::from(*byte) * radix;
+            *byte = carry as u8;
+            carry >>= 8;
+        }
+        if carry != 0 {
+            return error(
+                at,
+                format!("bitvector literal does not fit in {width} bits"),
+            );
+        }
+    }
+    let Some(expr) = SymExpr::new_bv_from_le_bytes(&bytes, width) else {
+        return error(
+            at,
+            format!("bitvector literal does not fit in {width} bits"),
+        );
+    };
+    Ok(Term::Bv(expr, width))
 }
 
 fn is_atom(sexp: &Sexp, text: &str) -> bool {
@@ -284,6 +485,12 @@ impl Reader {
         let Some(head) = items.first().and_then(Sexp::atom) else {
             return error(*at, "expected a command name");
         };
+        if self.exited {
+            return error(*at, "command after exit");
+        }
+        if self.script.check_sats != 0 && head != "exit" {
+            return error(*at, "command after check-sat is not supported");
+        }
         match head {
             "set-logic" => {
                 let [_, logic] = items.as_slice() else {
@@ -303,7 +510,112 @@ impl Reader {
                 };
                 self.script.info.push((key.to_string(), value.to_string()));
             }
-            "set-option" | "exit" => {}
+            "set-option" => {
+                if items.len() != 3 {
+                    return error(*at, "set-option requires attribute and value");
+                }
+            }
+            "exit" => {
+                if items.len() != 1 {
+                    return error(*at, "exit takes no arguments");
+                }
+                self.exited = true;
+            }
+
+            "define-sort" => {
+                let [_, name, Sexp::List(params, _), sort] = items.as_slice() else {
+                    return error(*at, "invalid define-sort");
+                };
+                if !params.is_empty() {
+                    return error(*at, "parameterized define-sort is not supported");
+                }
+                let Some(name) = name.atom() else {
+                    return error(*at, "expected a sort symbol");
+                };
+                if self.sorts.contains_key(name)
+                    || matches!(
+                        name,
+                        "Bool"
+                            | "RoundingMode"
+                            | "BitVec"
+                            | "FloatingPoint"
+                            | "Array"
+                            | "Float16"
+                            | "Float32"
+                            | "Float64"
+                            | "Float128"
+                    )
+                {
+                    return error(*at, "duplicate or builtin sort");
+                }
+                let sort = self.sort(sort)?;
+                self.sorts.insert(name.to_owned(), sort);
+            }
+            "define-fun" => {
+                let [_, name, Sexp::List(params, _), sort, body] = items.as_slice() else {
+                    return error(*at, "invalid define-fun");
+                };
+                let Some(name) = name.atom() else {
+                    return error(*at, "expected a symbol");
+                };
+                if self.symbols.borrow().contains_key(name) || self.functions.contains_key(name) {
+                    return error(*at, "duplicate symbol");
+                }
+                let result = self.sort(sort)?;
+                if params.is_empty() {
+                    let term = self.term(body)?;
+                    if TermSort::of(&term) != result {
+                        return error(*at, "define-fun result sort mismatch");
+                    }
+                    self.symbols.borrow_mut().insert(name.to_owned(), term);
+                } else {
+                    if params.len() > 64 {
+                        return error(*at, "function parameter limit exceeded");
+                    }
+                    let mut typed = Vec::new();
+                    let mut placeholders = BTreeMap::new();
+                    for param in params {
+                        let Sexp::List(pair, _) = param else {
+                            return error(param.offset(), "invalid function parameter");
+                        };
+                        let [symbol, sort] = pair.as_slice() else {
+                            return error(param.offset(), "invalid function parameter");
+                        };
+                        let Some(symbol) = symbol.atom() else {
+                            return error(param.offset(), "expected a parameter symbol");
+                        };
+                        let sort = self.sort(sort)?;
+                        if placeholders
+                            .insert(symbol.to_owned(), sort.variable(symbol).1)
+                            .is_some()
+                        {
+                            return error(param.offset(), "duplicate function parameter");
+                        }
+                        typed.push((symbol.to_owned(), sort));
+                    }
+                    // Type-check the definition in its lexical environment now,
+                    // not only if a caller happens to use it. Placeholder conversions
+                    // are not part of the query; discard their congruence records.
+                    let checkpoint = self.conversions.borrow().len();
+                    let array_checkpoint = self.array_equalities.borrow().len();
+                    let term = self.function_body(placeholders, body);
+                    self.conversions.borrow_mut().truncate(checkpoint);
+                    self.array_equalities
+                        .borrow_mut()
+                        .truncate(array_checkpoint);
+                    if TermSort::of(&term?) != result {
+                        return error(*at, "define-fun result sort mismatch");
+                    }
+                    self.functions.insert(
+                        name.to_owned(),
+                        Function {
+                            params: typed,
+                            result,
+                            body: body.clone(),
+                        },
+                    );
+                }
+            }
             "declare-const" => {
                 let [_, name, sort] = items.as_slice() else {
                     return error(*at, "declare-const takes a name and a sort");
@@ -328,7 +640,12 @@ impl Reader {
                     _ => return error(body.offset(), "an assertion must be Bool"),
                 }
             }
-            "check-sat" => self.script.check_sats += 1,
+            "check-sat" => {
+                if items.len() != 1 || self.script.check_sats != 0 {
+                    return error(*at, "only one non-incremental check-sat is supported");
+                }
+                self.script.check_sats += 1;
+            }
             other => return error(*at, format!("unsupported command {other}")),
         }
         Ok(())
@@ -341,34 +658,98 @@ impl Reader {
         if self.script.declarations.contains_key(name) {
             return error(sort.offset(), format!("{name} is declared twice"));
         }
-        let var = match self.sort(sort)? {
-            Sort::BitVector(width) => SymExpr::new_var(name, width),
-            Sort::Array { domain, range } => {
-                let (Sort::BitVector(d), Sort::BitVector(r)) = (*domain, *range) else {
-                    return error(sort.offset(), "arrays must map bitvectors to bitvectors");
-                };
-                SymExpr::new_array_var(name, d, r)
+        if self.symbols.borrow().contains_key(name) || self.functions.contains_key(name) {
+            return error(sort.offset(), "duplicate symbol");
+        }
+        let sort = self.sort(sort)?;
+        let (var, term) = sort.variable(name);
+        match sort {
+            TermSort::Bool => self.script.bool_symbols.push(name.to_string()),
+            TermSort::Rm => {
+                self.script.rounding_symbols.push(name.to_string());
+                self.script.assertions.push(SymExpr::Ule(
+                    Box::new(var.clone()),
+                    Box::new(FpRounding::Rtz.expr()),
+                ));
             }
-            Sort::Float(_) => return error(sort.offset(), "floating-point sorts"),
-        };
+            _ => {}
+        }
+        self.symbols.borrow_mut().insert(name.to_string(), term);
         self.script.declarations.insert(name.to_string(), var);
         Ok(())
     }
 
-    fn sort(&self, sort: &Sexp) -> Result<Sort, ReadError> {
+    fn sort(&self, sort: &Sexp) -> Result<TermSort, ReadError> {
         match sort {
             Sexp::List(items, at) => match items.as_slice() {
                 [under, bitvec, width] if is_atom(under, "_") && is_atom(bitvec, "BitVec") => {
-                    Ok(Sort::BitVector(width_of(width, "a BitVec width")?))
+                    Ok(TermSort::Bv(width_of(width, "a BitVec width")?))
                 }
-                [array, domain, range] if is_atom(array, "Array") => Ok(Sort::Array {
-                    domain: Box::new(self.sort(domain)?),
-                    range: Box::new(self.sort(range)?),
-                }),
+                [under, fp, e, m] if is_atom(under, "_") && is_atom(fp, "FloatingPoint") => {
+                    Ok(TermSort::Fp(fp_width(e, m)?))
+                }
+                [array, domain, range] if is_atom(array, "Array") => {
+                    let (TermSort::Bv(d), TermSort::Bv(r)) =
+                        (self.sort(domain)?, self.sort(range)?)
+                    else {
+                        return error(*at, "arrays must map bitvectors to bitvectors");
+                    };
+                    Ok(TermSort::Array(d, r))
+                }
                 _ => error(*at, "unsupported sort"),
             },
-            Sexp::Atom(name, at) => error(*at, format!("unsupported sort {name}")),
+            Sexp::Atom(name, at) => match name.as_str() {
+                "Bool" => Ok(TermSort::Bool),
+                "RoundingMode" => Ok(TermSort::Rm),
+                "Float16" => Ok(TermSort::Fp(16)),
+                "Float32" => Ok(TermSort::Fp(32)),
+                "Float64" => Ok(TermSort::Fp(64)),
+                "Float128" => Ok(TermSort::Fp(128)),
+                _ => self.sorts.get(name).copied().ok_or_else(|| ReadError {
+                    offset: *at,
+                    message: format!("unsupported sort {name}"),
+                }),
+            },
         }
+    }
+
+    /// Evaluate a body with only its parameters and global declarations in
+    /// scope, never with caller-local let bindings. Restore the caller even
+    /// when parsing the body fails.
+    fn function_body(
+        &self,
+        bindings: BTreeMap<String, Term>,
+        body: &Sexp,
+    ) -> Result<Term, ReadError> {
+        let depth = self.function_depth.get();
+        if depth >= 64 {
+            return error(body.offset(), "function expansion depth exceeded");
+        }
+        self.function_depth.set(depth + 1);
+        let previous = self.locals.replace(vec![bindings]);
+        let result = self.term(body);
+        let _ = self.locals.replace(previous);
+        self.function_depth.set(depth);
+        result
+    }
+
+    fn call(&self, function: &Function, args: &[Sexp], at: usize) -> Result<Term, ReadError> {
+        if function.params.len() != args.len() {
+            return error(at, "function argument count mismatch");
+        }
+        let mut bindings = BTreeMap::new();
+        for ((name, sort), arg) in function.params.iter().zip(args) {
+            let value = self.term(arg)?;
+            if TermSort::of(&value) != *sort {
+                return error(arg.offset(), "function argument sort mismatch");
+            }
+            bindings.insert(name.clone(), value);
+        }
+        let result = self.function_body(bindings, &function.body)?;
+        if TermSort::of(&result) != function.result {
+            return error(at, "function result sort mismatch");
+        }
+        Ok(result)
     }
 
     fn bv(&self, sexp: &Sexp) -> Result<(SymExpr, u32), ReadError> {
@@ -403,53 +784,95 @@ impl Reader {
     }
 
     fn term(&self, sexp: &Sexp) -> Result<Term, ReadError> {
-        match sexp {
-            Sexp::Atom(text, at) => self.atom_term(text, *at),
-            Sexp::List(items, at) => self.application(items, *at),
+        // Charge every term evaluated inside a function body, including
+        // literals and nested calls that never clone a bound symbol. Keep
+        // this budget across definition checks and calls in the whole script.
+        const MAX_FUNCTION_EXPANSION_STEPS: usize = 200_000;
+        if self.function_depth.get() != 0 {
+            let steps = self.function_expansion_steps.get();
+            if steps >= MAX_FUNCTION_EXPANSION_STEPS {
+                return error(sexp.offset(), "function expansion budget exceeded");
+            }
+            self.function_expansion_steps.set(steps + 1);
         }
+        let result = match sexp {
+            Sexp::Atom(text, at) => self.atom_term(text, *at),
+            Sexp::List(items, at) => {
+                if items.len() > 128 {
+                    return error(*at, "term arity limit exceeded");
+                }
+                self.application(items, *at)
+            }
+        }?;
+        let expr = match &result {
+            Term::Bool(a)
+            | Term::Bv(a, _)
+            | Term::Fp(a, _)
+            | Term::Rm(a)
+            | Term::Array(a, ..)
+            | Term::Extended { inner: a, .. } => a,
+        };
+        let mut count = 0;
+        expr.visit_preorder(&mut |_| count += 1);
+        if count > 50_000 {
+            return error(sexp.offset(), "term tree budget exceeded");
+        }
+        Ok(result)
     }
 
     fn atom_term(&self, text: &str, at: usize) -> Result<Term, ReadError> {
         if let Some(bits) = text.strip_prefix("#b") {
-            let width = bits.len() as u32;
-            if width == 0 || width > 64 || !bits.bytes().all(|b| b == b'0' || b == b'1') {
-                return error(at, format!("bad binary literal {text}"));
-            }
-            let val = u64::from_str_radix(bits, 2).expect("checked digits");
-            return Ok(Term::Bv(SymExpr::Const { val, size: width }, width));
+            return literal(bits, 2, u32::try_from(bits.len()).unwrap_or(u32::MAX), at);
         }
         if let Some(digits) = text.strip_prefix("#x") {
-            let width = digits.len() as u32 * 4;
-            if width == 0 || width > 64 {
-                return error(at, format!("bad hexadecimal literal {text}"));
-            }
-            let Ok(val) = u64::from_str_radix(digits, 16) else {
-                return error(at, format!("bad hexadecimal literal {text}"));
-            };
-            return Ok(Term::Bv(SymExpr::Const { val, size: width }, width));
+            let width = u32::try_from(digits.len())
+                .unwrap_or(u32::MAX)
+                .saturating_mul(4);
+            return literal(digits, 16, width, at);
         }
         match text {
             "true" => return Ok(Term::Bool(SymExpr::Const { val: 1, size: 1 })),
             "false" => return Ok(Term::Bool(SymExpr::Const { val: 0, size: 1 })),
             _ => {}
         }
-        let Some(var) = self.script.declarations.get(text) else {
-            return error(at, format!("undeclared symbol {text}"));
+        let mode = match text {
+            "RNE" | "roundNearestTiesToEven" => Some(FpRounding::Rne),
+            "RNA" | "roundNearestTiesToAway" => Some(FpRounding::Rna),
+            "RTP" | "roundTowardPositive" => Some(FpRounding::Rtp),
+            "RTN" | "roundTowardNegative" => Some(FpRounding::Rtn),
+            "RTZ" | "roundTowardZero" => Some(FpRounding::Rtz),
+            _ => None,
         };
-        Ok(match var {
-            SymExpr::Var {
-                sort: Sort::BitVector(width),
-                ..
-            } => Term::Bv(var.clone(), *width),
-            SymExpr::Var {
-                sort: Sort::Array { domain, range },
-                ..
-            } => match (domain.as_ref(), range.as_ref()) {
-                (Sort::BitVector(d), Sort::BitVector(r)) => Term::Array(var.clone(), *d, *r),
-                _ => return error(at, "unsupported array sort"),
-            },
-            _ => return error(at, format!("unsupported symbol {text}")),
-        })
+        if let Some(mode) = mode {
+            return Ok(Term::Rm(mode.expr()));
+        }
+        let symbols = self.symbols.borrow();
+        let locals = self.locals.borrow();
+        let term = locals
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(text))
+            .or_else(|| symbols.get(text))
+            .ok_or_else(|| ReadError {
+                offset: at,
+                message: format!("undeclared symbol {text}"),
+            })?;
+        let expr = match term {
+            Term::Bool(a)
+            | Term::Bv(a, _)
+            | Term::Array(a, ..)
+            | Term::Fp(a, _)
+            | Term::Rm(a)
+            | Term::Extended { inner: a, .. } => a,
+        };
+        let mut count = 0usize;
+        expr.visit_preorder(&mut |_| count += 1);
+        let total = self.expanded.get().saturating_add(count);
+        if total > 200_000 {
+            return error(at, "term expansion budget exceeded");
+        }
+        self.expanded.set(total);
+        Ok(term.clone())
     }
 
     fn application<'a>(&self, items: &'a [Sexp], at: usize) -> Result<Term, ReadError> {
@@ -464,6 +887,39 @@ impl Reader {
             return self.indexed(items, &[], at);
         }
         let op = head.atom().expect("an atom");
+        if args.len() > 2
+            && matches!(
+                op,
+                "bvadd" | "bvmul" | "bvand" | "bvor" | "bvxor" | "concat"
+            )
+        {
+            let (mut result, mut width) = self.bv(&args[0])?;
+            for arg in &args[1..] {
+                let (b, w) = self.bv(arg)?;
+                if op == "concat" {
+                    width =
+                        width
+                            .checked_add(w)
+                            .filter(|v| *v <= 512)
+                            .ok_or_else(|| ReadError {
+                                offset: at,
+                                message: "concat width exceeds 512".into(),
+                            })?;
+                } else if width != w {
+                    return error(at, "n-ary BV operand width mismatch");
+                }
+                let make = match op {
+                    "bvadd" => SymExpr::Add,
+                    "bvmul" => SymExpr::Mul,
+                    "bvand" => SymExpr::And,
+                    "bvor" => SymExpr::Or,
+                    "bvxor" => SymExpr::Xor,
+                    _ => SymExpr::Concat,
+                };
+                result = make(Box::new(result), Box::new(b));
+            }
+            return Ok(Term::Bv(result, width));
+        }
         let binary = |args: &'a [Sexp]| two(args, at, op);
         use SymExpr::*;
         let unsigned =
@@ -499,6 +955,31 @@ impl Reader {
             Ok(Term::Bool(make(Box::new(a), Box::new(b))))
         };
         match op {
+            "let" => {
+                let [Sexp::List(bindings, _), body] = args else {
+                    return error(at, "invalid let");
+                };
+                let mut values = BTreeMap::new();
+                for binding in bindings {
+                    let Sexp::List(pair, _) = binding else {
+                        return error(at, "invalid let binding");
+                    };
+                    let [name, value] = pair.as_slice() else {
+                        return error(at, "invalid let binding");
+                    };
+                    let Some(name) = name.atom() else {
+                        return error(at, "invalid let symbol");
+                    };
+                    if values.insert(name.to_string(), self.term(value)?).is_some() {
+                        return error(at, "duplicate let binding");
+                    }
+                }
+                self.locals.borrow_mut().push(values);
+                let result = self.term(body);
+                let _ = self.locals.borrow_mut().pop();
+                result
+            }
+            "distinct" => self.relation(args, at, true),
             "bvadd" => unsigned(Add),
             "bvsub" => unsigned(Sub),
             "bvmul" => unsigned(Mul),
@@ -518,7 +999,105 @@ impl Reader {
             "bvslt" => compare(Slt, true),
             "bvsle" => compare(Sle, true),
             "bvsgt" => compare(Sgt, true),
-            "=" => self.equal(args, at),
+            "bvugt" => compare(|a, b| Ult(b, a), false),
+            "bvuge" => compare(|a, b| Ule(b, a), false),
+            "bvsge" => compare(|a, b| Sle(b, a), true),
+            "bvnego" | "bvuaddo" | "bvsaddo" | "bvumulo" | "bvsmulo" | "bvusubo" | "bvssubo"
+            | "bvsdivo" => self.bv_overflow(op, args, at),
+            "bvcomp" => {
+                let (a, b) = binary(args)?;
+                let (a, b, _) = self.aligned(a, b)?;
+                Ok(Term::Bv(Eq(Box::new(a), Box::new(b)), 1))
+            }
+            "bvneg" => {
+                let [a] = args else {
+                    return error(at, "bvneg takes one argument");
+                };
+                let (a, w) = self.bv(a)?;
+                Ok(Term::Bv(
+                    Sub(Box::new(SymExpr::new_const(0, w)), Box::new(a)),
+                    w,
+                ))
+            }
+            "bvnand" | "bvnor" | "bvxnor" => {
+                let make = match op {
+                    "bvnand" => And,
+                    "bvnor" => Or,
+                    _ => Xor,
+                };
+                let (v, w) = unsigned(make)?.into_bv().expect("BV");
+                Ok(Term::Bv(SymExpr::new_not(v), w))
+            }
+            "not" => {
+                let [a] = args else {
+                    return error(at, "not takes one argument");
+                };
+                Ok(Term::Bool(SymExpr::new_not(self.boolean(a)?)))
+            }
+            "and" | "or" | "xor" | "=>" => {
+                if args.len() < 2 {
+                    return error(at, "Boolean connective needs at least two operands");
+                }
+                let mut terms = args
+                    .iter()
+                    .map(|a| self.boolean(a))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if op == "=>" {
+                    let mut result = terms.pop().unwrap();
+                    for a in terms.into_iter().rev() {
+                        result = Or(Box::new(SymExpr::new_not(a)), Box::new(result));
+                    }
+                    Ok(Term::Bool(result))
+                } else {
+                    let make = match op {
+                        "and" => And,
+                        "or" => Or,
+                        _ => Xor,
+                    };
+                    Ok(Term::Bool(
+                        terms
+                            .into_iter()
+                            .reduce(|a, b| make(Box::new(a), Box::new(b)))
+                            .unwrap(),
+                    ))
+                }
+            }
+            "!" => {
+                if args.len() < 2 {
+                    return error(at, "annotation requires attributes");
+                }
+                self.term(&args[0])
+            }
+            "fp" => {
+                let [s, e, m] = args else {
+                    return error(at, "fp takes three arguments");
+                };
+                let (s, sw) = self.bv(s)?;
+                let (e, ew) = self.bv(e)?;
+                let (m, mw) = self.bv(m)?;
+                if sw != 1 {
+                    return error(at, "fp sign must have one bit");
+                }
+                let w = ieee_width(ew, mw + 1, at)?;
+                Ok(Term::Fp(
+                    bitcast(
+                        Concat(Box::new(s), Box::new(Concat(Box::new(e), Box::new(m)))),
+                        true,
+                    ),
+                    w,
+                ))
+            }
+            "fp.add" | "fp.sub" | "fp.mul" | "fp.div" | "fp.sqrt" | "fp.neg" | "fp.abs"
+            | "fp.eq" | "fp.lt" | "fp.leq" | "fp.gt" | "fp.geq" | "fp.isNaN" | "fp.isInfinite"
+            | "fp.isZero" | "fp.isNormal" | "fp.isSubnormal" | "fp.isNegative"
+            | "fp.isPositive" => self.fp_application(op, args, at),
+            "=" => {
+                if args.len() == 2 {
+                    self.equal(args, at)
+                } else {
+                    self.relation(args, at, false)
+                }
+            }
             "bvnot" => {
                 let [a] = args else {
                     return error(at, "bvnot takes one argument");
@@ -528,6 +1107,7 @@ impl Reader {
                     match expr {
                         // The printer's `Neq`: `(bvnot (ite (= a b) #b1 #b0))`.
                         Eq(a, b) => Neq(a, b),
+                        other if width > 64 => SymExpr::new_not(other),
                         other => Xor(
                             Box::new(other),
                             Box::new(SymExpr::Const {
@@ -543,7 +1123,7 @@ impl Reader {
                 let (a, b) = binary(args)?;
                 let (a, a_width) = self.bv(a)?;
                 let (b, b_width) = self.bv(b)?;
-                let Some(width) = a_width.checked_add(b_width) else {
+                let Some(width) = a_width.checked_add(b_width).filter(|w| *w <= 512) else {
                     return error(at, "concat width overflow");
                 };
                 Ok(Term::Bv(Concat(Box::new(a), Box::new(b)), width))
@@ -584,8 +1164,136 @@ impl Reader {
                 ))
             }
             "ite" => self.ite(args, at),
-            other => error(at, format!("unsupported operation {other}")),
+            other => {
+                if self
+                    .locals
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .any(|scope| scope.contains_key(other))
+                {
+                    return error(at, "local binding is not a function");
+                }
+                match self.functions.get(other) {
+                    Some(function) => self.call(function, args, at),
+                    None => error(at, format!("unsupported operation {other}")),
+                }
+            }
         }
+    }
+
+    fn bv_overflow(&self, op: &str, args: &[Sexp], at: usize) -> Result<Term, ReadError> {
+        use SymExpr::*;
+        let eq = |a, b| Eq(Box::new(a), Box::new(b));
+        let neq = |a, b| Neq(Box::new(a), Box::new(b));
+        let and = |a, b| And(Box::new(a), Box::new(b));
+        let or = |a, b| Or(Box::new(a), Box::new(b));
+        let min = |w| {
+            if w == 1 {
+                SymExpr::new_const(1, 1)
+            } else {
+                Concat(
+                    Box::new(SymExpr::new_const(1, 1)),
+                    Box::new(SymExpr::new_const(0, w - 1)),
+                )
+            }
+        };
+        if op == "bvnego" {
+            let [a] = args else {
+                return error(at, "bvnego takes one argument");
+            };
+            let (a, w) = self.bv(a)?;
+            return Ok(Term::Bool(eq(a, min(w))));
+        }
+        let (a, b) = two(args, at, op)?;
+        let (a, w) = self.bv(a)?;
+        let (b, v) = self.bv(b)?;
+        if w != v {
+            return error(at, "overflow operands have different widths");
+        }
+        let sign = |a| Extract {
+            expr: Box::new(a),
+            lsb: w - 1,
+            size: 1,
+        };
+        let negone = SymExpr::new_not(SymExpr::new_const(0, w));
+        let exceptional = || {
+            or(
+                and(eq(a.clone(), min(w)), eq(b.clone(), negone.clone())),
+                and(eq(b.clone(), min(w)), eq(a.clone(), negone.clone())),
+            )
+        };
+        let result = match op {
+            "bvuaddo" => Ult(Box::new(Add(Box::new(a.clone()), Box::new(b))), Box::new(a)),
+            "bvusubo" => Ult(Box::new(a), Box::new(b)),
+            "bvsaddo" | "bvssubo" => {
+                let r = if op == "bvsaddo" {
+                    Add(Box::new(a.clone()), Box::new(b.clone()))
+                } else {
+                    Sub(Box::new(a.clone()), Box::new(b.clone()))
+                };
+                let sa = sign(a);
+                let sb = sign(b);
+                let signs = if op == "bvsaddo" {
+                    eq(sa.clone(), sb)
+                } else {
+                    neq(sa.clone(), sb)
+                };
+                and(signs, neq(sa, sign(r)))
+            }
+            "bvsdivo" => and(eq(a, min(w)), eq(b, negone)),
+            "bvumulo" | "bvsmulo" => {
+                // A non-overflowing product divided by a nonzero multiplicand
+                // reproduces the other operand. Signed min / -1 is exceptional.
+                let prod = Mul(Box::new(a.clone()), Box::new(b.clone()));
+                let div = if op == "bvumulo" {
+                    Udiv(Box::new(prod), Box::new(a.clone()))
+                } else {
+                    Sdiv(Box::new(prod), Box::new(a.clone()))
+                };
+                let wrapped = and(
+                    neq(a.clone(), SymExpr::new_const(0, w)),
+                    neq(div, b.clone()),
+                );
+                if op == "bvumulo" {
+                    wrapped
+                } else {
+                    or(wrapped, exceptional())
+                }
+            }
+            _ => unreachable!(),
+        };
+        Ok(Term::Bool(result))
+    }
+
+    fn relation(&self, args: &[Sexp], at: usize, distinct: bool) -> Result<Term, ReadError> {
+        if args.len() < 2 || args.len() > 64 {
+            return error(at, "relation arity outside 2..=64");
+        }
+        let mut clauses = Vec::new();
+        for i in 1..args.len() {
+            let start = if distinct { 0 } else { i - 1 };
+            for j in start..i {
+                let Term::Bool(eq) = self.equal(&[args[j].clone(), args[i].clone()], at)? else {
+                    unreachable!()
+                };
+                let eq = if distinct { SymExpr::new_not(eq) } else { eq };
+                clauses.push(eq);
+            }
+        }
+        while clauses.len() > 1 {
+            clauses = clauses
+                .chunks(2)
+                .map(|pair| {
+                    if pair.len() == 2 {
+                        SymExpr::And(Box::new(pair[0].clone()), Box::new(pair[1].clone()))
+                    } else {
+                        pair[0].clone()
+                    }
+                })
+                .collect();
+        }
+        Ok(Term::Bool(clauses.pop().unwrap()))
     }
 
     /// `=` between bitvectors is a Bool comparison; `(= T #b1)` with a
@@ -602,7 +1310,10 @@ impl Reader {
         }
         let b_term = self.term(b)?;
         match (a_term, b_term) {
-            (Term::Bool(a), Term::Bool(b)) => Ok(Term::Bool(SymExpr::Eq(Box::new(a), Box::new(b)))),
+            (Term::Fp(a, w), Term::Fp(b, v)) if w == v => Ok(Term::Bool(fp_equal(a, b))),
+            (Term::Rm(a), Term::Rm(b)) | (Term::Bool(a), Term::Bool(b)) => {
+                Ok(Term::Bool(SymExpr::Eq(Box::new(a), Box::new(b))))
+            }
             (
                 a @ (Term::Bv(..) | Term::Extended { .. }),
                 b @ (Term::Bv(..) | Term::Extended { .. }),
@@ -610,7 +1321,19 @@ impl Reader {
                 let (a, b, _) = align(a, b, at)?;
                 Ok(Term::Bool(SymExpr::Eq(Box::new(a), Box::new(b))))
             }
-            _ => error(at, "= of different sorts, or of arrays"),
+            (Term::Array(a, d, r), Term::Array(b, d2, r2)) if (d, r) == (d2, r2) => {
+                if !(1..=64).contains(&d) || !(1..=64).contains(&r) {
+                    return error(at, "array equality requires supported scalar array widths");
+                }
+                let mut equalities = self.array_equalities.borrow_mut();
+                if equalities.len() >= 32 {
+                    return error(at, "array equality count budget exceeded");
+                }
+                let (equality, indicator) = GroundArrayEquality::new(a, b, d, r);
+                equalities.push(equality);
+                Ok(Term::Bool(indicator))
+            }
+            _ => error(at, "= of different sorts"),
         }
     }
 
@@ -651,6 +1374,28 @@ impl Reader {
                     r,
                 ))
             }
+            Term::Fp(t, w) => {
+                let (f, v) = self.fp(f)?;
+                if w != v {
+                    return error(at, "ite FP sort mismatch");
+                }
+                Ok(Term::Fp(
+                    SymExpr::Ite {
+                        cond: Box::new(cond),
+                        t: Box::new(t),
+                        f: Box::new(f),
+                    },
+                    w,
+                ))
+            }
+            Term::Rm(t) => {
+                let f = self.rm(f)?;
+                Ok(Term::Rm(SymExpr::Ite {
+                    cond: Box::new(cond),
+                    t: Box::new(t),
+                    f: Box::new(f),
+                }))
+            }
             Term::Bool(t) => {
                 let f = self.boolean(f)?;
                 Ok(Term::Bool(SymExpr::Ite {
@@ -662,8 +1407,289 @@ impl Reader {
         }
     }
 
+    fn fp(&self, x: &Sexp) -> Result<(SymExpr, u32), ReadError> {
+        match self.term(x)? {
+            Term::Fp(a, w) => Ok((a, w)),
+            _ => error(x.offset(), "expected FP term"),
+        }
+    }
+    fn rm(&self, x: &Sexp) -> Result<SymExpr, ReadError> {
+        match self.term(x)? {
+            Term::Rm(a) => Ok(a),
+            _ => error(x.offset(), "expected rounding mode"),
+        }
+    }
+    fn fp_application(&self, op: &str, args: &[Sexp], at: usize) -> Result<Term, ReadError> {
+        use SymExpr::*;
+        match (op, args) {
+            ("fp.add" | "fp.sub" | "fp.mul" | "fp.div", [rm, a, b]) => {
+                let (a, w) = self.fp(a)?;
+                let (b, v) = self.fp(b)?;
+                if w != v {
+                    return error(at, "FP sort mismatch");
+                }
+                let operation = match op {
+                    "fp.add" => FpOperation::Add,
+                    "fp.sub" => FpOperation::Sub,
+                    "fp.mul" => FpOperation::Mul,
+                    _ => FpOperation::Div,
+                };
+                Ok(Term::Fp(
+                    SymExpr::new_fp_eval(operation, self.rm(rm)?, a, Some(b), false),
+                    w,
+                ))
+            }
+            ("fp.sqrt", [rm, a]) => {
+                let (a, w) = self.fp(a)?;
+                Ok(Term::Fp(
+                    SymExpr::new_fp_eval(FpOperation::Sqrt, self.rm(rm)?, a, None, false),
+                    w,
+                ))
+            }
+            ("fp.neg" | "fp.abs", [a]) => {
+                let (a, w) = self.fp(a)?;
+                Ok(Term::Fp(
+                    if op == "fp.neg" {
+                        FNeg(Box::new(a))
+                    } else {
+                        FAbs(Box::new(a))
+                    },
+                    w,
+                ))
+            }
+            ("fp.eq" | "fp.lt" | "fp.leq" | "fp.gt" | "fp.geq", [a, b]) => {
+                let (a, w) = self.fp(a)?;
+                let (b, v) = self.fp(b)?;
+                if w != v {
+                    return error(at, "FP sort mismatch");
+                }
+                let expr = match op {
+                    "fp.eq" => FEq(Box::new(a), Box::new(b)),
+                    "fp.lt" => FLt(Box::new(a), Box::new(b)),
+                    "fp.leq" => FLe(Box::new(a), Box::new(b)),
+                    "fp.gt" => FLt(Box::new(b), Box::new(a)),
+                    _ => FLe(Box::new(b), Box::new(a)),
+                };
+                Ok(Term::Bool(expr))
+            }
+            (_, [a]) => {
+                let (a, w) = self.fp(a)?;
+                let expr = match op {
+                    "fp.isNaN" => FIsNan(Box::new(a)),
+                    "fp.isInfinite" => SymExpr::new_fisinf(a).unwrap(),
+                    "fp.isZero" => SymExpr::new_fiszero(a).unwrap(),
+                    "fp.isNormal" => SymExpr::new_fisnormal(a).unwrap(),
+                    "fp.isSubnormal" => SymExpr::new_fissubnormal(a).unwrap(),
+                    "fp.isNegative" | "fp.isPositive" => {
+                        let sign = Extract {
+                            expr: Box::new(bitcast(a.clone(), false)),
+                            lsb: w - 1,
+                            size: 1,
+                        };
+                        let sign = if op == "fp.isNegative" {
+                            sign
+                        } else {
+                            SymExpr::new_not(sign)
+                        };
+                        And(
+                            Box::new(sign),
+                            Box::new(SymExpr::new_not(FIsNan(Box::new(a)))),
+                        )
+                    }
+                    _ => return error(at, format!("invalid {op} application")),
+                };
+                Ok(Term::Bool(expr))
+            }
+            _ => error(at, format!("invalid {op} application")),
+        }
+    }
+
     fn indexed(&self, index: &[Sexp], args: &[Sexp], at: usize) -> Result<Term, ReadError> {
+        if let [u, n, e, m] = index {
+            if is_atom(u, "_") {
+                let op = n.atom().unwrap_or("");
+                if matches!(
+                    op,
+                    "to_fp" | "to_fp_unsigned" | "+zero" | "-zero" | "+oo" | "-oo" | "NaN"
+                ) {
+                    let w = fp_width(e, m)?;
+                    match (op, args) {
+                        ("to_fp", [a]) => {
+                            let (a, v) = self.bv(a)?;
+                            if w != v {
+                                return error(at, "to_fp bitcast width mismatch");
+                            }
+                            return Ok(Term::Fp(bitcast(a, true), w));
+                        }
+                        ("to_fp" | "to_fp_unsigned", [rm, a]) => {
+                            let rm = self.rm(rm)?;
+                            let (a, conversion) = match self.term(a)? {
+                                Term::Fp(a, _) if op == "to_fp" => {
+                                    (a, FpConversion::FloatToFloat { width: w })
+                                }
+                                other => {
+                                    let Some((a, _)) = other.into_bv() else {
+                                        return error(at, "unsupported to_fp source sort");
+                                    };
+                                    (
+                                        a,
+                                        FpConversion::IntToFloat {
+                                            width: w,
+                                            signed: op == "to_fp",
+                                        },
+                                    )
+                                }
+                            };
+                            return Ok(Term::Fp(
+                                SymExpr::new_fp_eval(
+                                    FpOperation::Convert(conversion),
+                                    rm,
+                                    a,
+                                    None,
+                                    false,
+                                ),
+                                w,
+                            ));
+                        }
+                        ("+zero" | "-zero" | "+oo" | "-oo" | "NaN", []) => {
+                            let ew = numeral(e, "exponent width")? as u32;
+                            let mw = numeral(m, "significand width")? as u32 - 1;
+                            let sign = SymExpr::new_const(u64::from(op.starts_with('-')), 1);
+                            let exp = SymExpr::new_const(
+                                if op.ends_with("zero") {
+                                    0
+                                } else {
+                                    (1u64 << ew) - 1
+                                },
+                                ew,
+                            );
+                            let frac = if op == "NaN" {
+                                SymExpr::Concat(
+                                    Box::new(SymExpr::new_const(1, 1)),
+                                    Box::new(SymExpr::new_const(0, mw - 1)),
+                                )
+                            } else {
+                                SymExpr::new_const(0, mw)
+                            };
+                            return Ok(Term::Fp(
+                                bitcast(
+                                    SymExpr::Concat(
+                                        Box::new(sign),
+                                        Box::new(SymExpr::Concat(Box::new(exp), Box::new(frac))),
+                                    ),
+                                    true,
+                                ),
+                                w,
+                            ));
+                        }
+                        _ => return error(at, "invalid floating-point indexed application"),
+                    }
+                }
+            }
+        }
         match index {
+            [u, n, k] if is_atom(u, "_") && matches!(n.atom(), Some("fp.to_ubv" | "fp.to_sbv")) => {
+                let [rm, a] = args else {
+                    return error(at, "FP to integer takes rounding mode and FP");
+                };
+                let (a, w) = self.fp(a)?;
+                let rm = self.rm(rm)?;
+                let width = width_of(k, "FP to integer width")?;
+                let c = FpConversion::FloatToInt {
+                    width,
+                    signed: is_atom(n, "fp.to_sbv"),
+                };
+                let out = SymExpr::new_fp_eval(
+                    FpOperation::Convert(c),
+                    rm.clone(),
+                    a.clone(),
+                    None,
+                    false,
+                );
+                let mut conversions = self.conversions.borrow_mut();
+                if conversions.len() >= 32 {
+                    return error(at, "FP conversion congruence budget exceeded");
+                }
+                conversions.push((c, w, rm, a, out.clone()));
+                Ok(Term::Bv(out, width))
+            }
+            [u, n, k]
+                if is_atom(u, "_")
+                    && matches!(
+                        n.atom(),
+                        Some("sign_extend" | "repeat" | "rotate_left" | "rotate_right")
+                    ) =>
+            {
+                let [a] = args else {
+                    return error(at, "indexed BV op takes one argument");
+                };
+                let (a, w) = self.bv(a)?;
+                let k = numeral(k, "indexed BV count")?;
+                let op = n.atom().unwrap();
+                let extract = |a: SymExpr, lsb, size| SymExpr::Extract {
+                    expr: Box::new(a),
+                    lsb,
+                    size,
+                };
+                match op {
+                    "sign_extend" => {
+                        if k > u64::from(512 - w) {
+                            return error(at, "sign_extend width exceeds 512");
+                        }
+                        if k == 0 {
+                            return Ok(Term::Bv(a, w));
+                        }
+                        let k = k as u32;
+                        let sign = extract(a.clone(), w - 1, 1);
+                        let fill = SymExpr::Ite {
+                            cond: Box::new(sign),
+                            t: Box::new(SymExpr::new_not(SymExpr::new_const(0, k))),
+                            f: Box::new(SymExpr::new_const(0, k)),
+                        };
+                        Ok(Term::Bv(
+                            SymExpr::Concat(Box::new(fill), Box::new(a)),
+                            w + k,
+                        ))
+                    }
+                    "repeat" => {
+                        if k == 0 || k > u64::from(512 / w) {
+                            return error(at, "repeat width exceeds limits");
+                        }
+                        let mut copies = vec![a; k as usize];
+                        while copies.len() > 1 {
+                            copies = copies
+                                .chunks(2)
+                                .map(|pair| {
+                                    if pair.len() == 2 {
+                                        SymExpr::Concat(
+                                            Box::new(pair[0].clone()),
+                                            Box::new(pair[1].clone()),
+                                        )
+                                    } else {
+                                        pair[0].clone()
+                                    }
+                                })
+                                .collect();
+                        }
+                        let value = copies.pop().unwrap();
+                        Ok(Term::Bv(value, w * k as u32))
+                    }
+                    _ => {
+                        let k = (k % u64::from(w)) as u32;
+                        let k = if op == "rotate_left" { k } else { (w - k) % w };
+                        if k == 0 {
+                            return Ok(Term::Bv(a, w));
+                        }
+                        Ok(Term::Bv(
+                            SymExpr::Concat(
+                                Box::new(extract(a.clone(), 0, w - k)),
+                                Box::new(extract(a, w - k, k)),
+                            ),
+                            w,
+                        ))
+                    }
+                }
+            }
             [under, name, n] if is_atom(under, "_") && is_atom(name, "zero_extend") => {
                 let k = numeral(n, "a zero_extend count")?;
                 let [inner] = args else {
@@ -674,7 +1700,7 @@ impl Reader {
                     return Ok(Term::Bv(inner, width));
                 }
                 let k = width_of(n, "a zero_extend count")?;
-                if width.checked_add(k).is_none() {
+                if width.checked_add(k).is_none_or(|w| w > 512) {
                     return error(at, "zero_extend width overflow");
                 }
                 Ok(Term::Extended {
@@ -708,16 +1734,7 @@ impl Reader {
                     return error(at, "unsupported indexed constant");
                 };
                 let width = width_of(width, "a constant width")?;
-                let Ok(val) = digits.parse::<u64>() else {
-                    return error(at, format!("constant bv{digits} does not fit in 64 bits"));
-                };
-                if width < 64 && val >> width != 0 {
-                    return error(
-                        at,
-                        format!("constant bv{digits} does not fit in {width} bits"),
-                    );
-                }
-                Ok(Term::Bv(SymExpr::Const { val, size: width }, width))
+                literal(digits, 10, width, at)
             }
             _ => error(at, "unsupported indexed operation"),
         }
@@ -775,15 +1792,156 @@ mod tests {
         assert!(matches!(b.as_ref(), SymExpr::Concat(..)), "{b:?}");
     }
 
+    #[test]
+    fn sort_aliases_and_function_definitions_preserve_lexical_scope() {
+        use crate::{SatResult, Solver};
+
+        for (text, expected) in [
+            (
+                "(define-sort T () (_ BitVec 8))\n\
+                 (define-sort P () Bool)\n\
+                 (declare-const x T)\n\
+                 (define-fun f ((y T)) T (bvadd x y))\n\
+                 (define-fun g ((v T)) P (= (f v) #x03))\n\
+                 (assert (= x #x01))\n\
+                 (assert (let ((x #x09)) (g #x02)))\n\
+                 (assert (let ((x #x09)) (= (f x) #x0a)))",
+                SatResult::Sat,
+            ),
+            (
+                "(define-sort FPN () (_ FloatingPoint 5 11))\n\
+                 (define-fun valid ((v FPN)) Bool (not (fp.isNaN v)))\n\
+                 (declare-const a FPN)\n\
+                 (assert (= a (_ NaN 5 11)))\n\
+                 (assert (valid a))",
+                SatResult::Unsat,
+            ),
+            (
+                "(define-sort I () (_ BitVec 8))\n\
+                 (define-sort A () (Array I I))\n\
+                 (define-fun load ((a A) (i I)) I (select a i))\n\
+                 (declare-const a A)\n\
+                 (assert (not (= (load (store a #x01 #x42) #x01) #x42)))",
+                SatResult::Unsat,
+            ),
+        ] {
+            let script = parse_script(text).expect("typed definition reads");
+            let mut solver = Solver::new();
+            for assertion in script.assertions {
+                solver.assert(assertion);
+            }
+            assert_eq!(solver.check_sat().unwrap(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn constant_function_expansion_has_an_aggregate_budget() {
+        // Each invocation returns a single constant; the per-tree and symbol
+        // clone limits cannot bound the work of repeatedly expanding its body.
+        let mut text = "(define-fun f0 ((x (_ BitVec 8))) (_ BitVec 8) #x00)".to_owned();
+        for n in 1..=17 {
+            let prev = n - 1;
+            text.push_str(&format!(
+                "(define-fun f{n} ((x (_ BitVec 8))) (_ BitVec 8) (f{prev} (f{prev} #x00)))"
+            ));
+        }
+        // Small expansions remain accepted; the cap is not a blanket
+        // rejection of nested definitions.
+        let small = text.split("(define-fun f8 ").next().unwrap();
+        assert!(parse_script(small).is_ok());
+        let err = parse_script(&text).expect_err("constant expansion must be bounded");
+        assert!(err.message.contains("function expansion budget"), "{err}");
+    }
+
+    #[test]
+    fn malformed_function_definitions_fail_closed() {
+        for text in [
+            "(define-sort X () X)",
+            "(define-sort X () Bool)(define-sort X () Bool)",
+            "(define-fun f ((x Bool)) Bool (f x))",
+            "(define-fun f ((x Bool) (x Bool)) Bool true)",
+            "(define-fun f ((x Bool)) (_ BitVec 1) x)",
+            "(define-fun f ((x Bool)) Bool x)(assert (f #b1))",
+            "(define-fun f ((x Bool)) Bool x)(assert (f true false))",
+            "(define-fun f ((x Bool)) Bool (not y))",
+        ] {
+            assert!(parse_script(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn array_equations_and_disequations_are_extensional() {
+        use crate::{SatResult, Solver};
+
+        let declarations = "(declare-const a (Array (_ BitVec 1) (_ BitVec 8)))\n\
+                            (declare-const b (Array (_ BitVec 1) (_ BitVec 8)))\n\
+                            (declare-const c (Array (_ BitVec 1) (_ BitVec 8)))\n\
+                            (declare-const i (_ BitVec 1))\n\
+                            (declare-const p Bool)";
+        for (formula, expected) in [
+            (
+                "(assert (= a b))(assert (distinct (select a i) (select b i)))",
+                SatResult::Unsat,
+            ),
+            (
+                "(assert (= a b))(assert (= b c))(assert (distinct a c))",
+                SatResult::Unsat,
+            ),
+            ("(assert (distinct a b))", SatResult::Sat),
+            (
+                "(assert (= a (store a i #x42)))(assert (distinct (select a i) #x42))",
+                SatResult::Unsat,
+            ),
+            (
+                "(assert (= (select a i) #x42))(assert (distinct (store a i #x42) a))",
+                SatResult::Unsat,
+            ),
+            (
+                "(assert (= (select a #b0) (select b #b0)))\n\
+                 (assert (= (select a #b1) (select b #b1)))\n\
+                 (assert (distinct a b))",
+                SatResult::Unsat,
+            ),
+            (
+                "(assert p)(assert (distinct (ite p a b) a))",
+                SatResult::Unsat,
+            ),
+            (
+                "(define-fun same ((x (Array (_ BitVec 1) (_ BitVec 8)))) Bool (= x a))\n\
+                 (assert (same b))(assert (distinct (select a i) (select b i)))",
+                SatResult::Unsat,
+            ),
+        ] {
+            let script = parse_script(&format!("{declarations}\n{formula}")).unwrap();
+            let mut solver = Solver::new();
+            for assertion in script.assertions {
+                solver.assert(assertion);
+            }
+            assert_eq!(solver.check_sat().unwrap(), expected, "{formula}");
+        }
+    }
+
+    #[test]
+    fn fp_conversion_congruence_rejects_excessive_generated_trees() {
+        let mut source = "x".to_string();
+        for _ in 0..7 {
+            source = format!("(fp.add RNE {source} {source})");
+        }
+        let mut text = format!("(declare-const x Float16)(define-fun large () Float16 {source})");
+        for _ in 0..16 {
+            text.push_str("(assert (= ((_ fp.to_ubv 8) RNE large) #x00))");
+        }
+        let Err(err) = parse_script(&text) else {
+            panic!("congruence tree budget must fail closed");
+        };
+        assert!(err.message.contains("congruence tree budget"), "{err}");
+    }
+
     /// Anything outside the fragment is an error naming it.
     #[test]
     fn what_is_outside_the_fragment_is_refused() {
         let cases = [
             ("(declare-const x Int)", "unsupported sort"),
-            (
-                "(declare-const x (_ BitVec 8))(assert (bvsge x x))",
-                "bvsge",
-            ),
             ("(declare-fun f ((_ BitVec 8)) (_ BitVec 8))", "arguments"),
             (
                 "(declare-const x (_ BitVec 8))(assert (= x (_ bv1 4)))",
@@ -797,7 +1955,6 @@ mod tests {
                 "does not fit in 8 bits",
             ),
             ("(assert true", "unclosed"),
-            ("(declare-const |x y| (_ BitVec 8))", "quoted"),
         ];
         for (text, expected) in cases {
             let err = parse_script(text).expect_err(text);

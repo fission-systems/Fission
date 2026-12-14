@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::ast::{Sort, SymExpr, SymNodeId};
+use crate::ast::{FloatLayout, FpConversion, FpOperation, Sort, SymExpr, SymNodeId};
 
 /// Maximum expression AST and nested array sort recursion depth accepted by
 /// elaboration.
@@ -90,6 +90,15 @@ pub enum DagOp {
     FLt(DagNodeId, DagNodeId),
     FLe(DagNodeId, DagNodeId),
     FIsNan(DagNodeId),
+    FConvert(DagNodeId, FpConversion),
+    FpBitcast(DagNodeId, bool),
+    FpEval {
+        op: FpOperation,
+        mode: DagNodeId,
+        a: DagNodeId,
+        b: Option<DagNodeId>,
+        flags: bool,
+    },
     Ite {
         cond: DagNodeId,
         t: DagNodeId,
@@ -120,6 +129,15 @@ pub struct DagNode {
     pub sort: Sort,
     pub is_pure_bv: bool,
     pub height: usize,
+    /// Const or concatenation exclusively of literal bit patterns.
+    is_raw_literal: bool,
+}
+
+impl DagNode {
+    fn is_float_literal(&self) -> bool {
+        matches!(self.op, DagOp::Const { .. })
+            || (matches!(self.sort, Sort::BitVector(80 | 128)) && self.is_raw_literal)
+    }
 }
 
 /// Explicit resource bounds enforced during iterative validation and DAG
@@ -673,11 +691,17 @@ impl ValidatedDag {
                 })
             }
         };
+        let is_raw_literal = match &op {
+            DagOp::Const { .. } => true,
+            DagOp::Concat(a, b) => self.node(*a).is_raw_literal && self.node(*b).is_raw_literal,
+            _ => false,
+        };
         self.nodes.push(DagNode {
             op: op.clone(),
             sort,
             is_pure_bv,
             height,
+            is_raw_literal,
         });
         self.intern.insert(op, id);
         self.stats.unique_nodes += 1;
@@ -838,6 +862,9 @@ impl ValidatedDag {
                     | SymExpr::FLt(..)
                     | SymExpr::FLe(..)
                     | SymExpr::FIsNan(..)
+                    | SymExpr::FConvert { .. }
+                    | SymExpr::FpEval { .. }
+                    | SymExpr::FpBitcast { .. }
                         if pure_bv_only =>
                     {
                         return Err(ValidationError::FloatOperandInBitVectorOp {
@@ -861,11 +888,16 @@ impl ValidatedDag {
             // Determine child to visit next (or finalize when all children visited),
             // checking left-child sort errors immediately before entering right child.
             let next_child_expr = match (cur, frame.next_child) {
+                (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
+                (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),
+                (SymExpr::FpEval { b: Some(b), .. }, 2) => Some(b.as_ref()),
                 (
                     SymExpr::FNeg(a)
                     | SymExpr::FAbs(a)
                     | SymExpr::FSqrt(a)
                     | SymExpr::FIsNan(a)
+                    | SymExpr::FConvert { expr: a, .. }
+                    | SymExpr::FpBitcast { expr: a, .. }
                     | SymExpr::Extract { expr: a, .. },
                     0,
                 ) => Some(a.as_ref()),
@@ -1238,6 +1270,122 @@ impl ValidatedDag {
                 };
                 (op, Sort::Float(w), false, na.height + 1)
             }
+            SymExpr::FpEval { op, flags, .. } => {
+                let mode = c0.unwrap();
+                let a = c1.unwrap();
+                let b = c2;
+                let nm = self.node(mode);
+                let na = self.node(a);
+                if nm.sort != Sort::BitVector(3) || op.binary() != b.is_some() {
+                    return Err(ValidationError::InvalidFloatOperand {
+                        op: "FpEval mode/arity",
+                        sort: nm.sort.clone(),
+                    });
+                }
+                let w = match op {
+                    FpOperation::Convert(FpConversion::IntToFloat { .. }) => {
+                        expect_bv_sort(&na.sort, "FpEval", false)?
+                    }
+                    _ => expect_float_like_node(na, "FpEval")?,
+                };
+                let source_ok = match op {
+                    FpOperation::Convert(FpConversion::IntToFloat { .. }) => (1..=128).contains(&w),
+                    _ => FloatLayout::from_width(w).is_some(),
+                };
+                let target = op.result_sort(&na.sort);
+                let target_ok = match target {
+                    Sort::Float(w) => FloatLayout::from_width(w).is_some(),
+                    Sort::BitVector(w) => (1..=128).contains(&w),
+                    _ => false,
+                };
+                if !source_ok || !target_ok {
+                    return Err(ValidationError::InvalidFloatOperand {
+                        op: "FpEval width",
+                        sort: na.sort.clone(),
+                    });
+                }
+                let mut h = nm.height.max(na.height);
+                if let Some(b) = b {
+                    let nb = self.node(b);
+                    let wb = expect_float_like_node(nb, "FpEval")?;
+                    if w != wb {
+                        return Err(ValidationError::MismatchedOperandWidths {
+                            op: "FpEval",
+                            lhs_bits: w,
+                            rhs_bits: wb,
+                        });
+                    }
+                    h = h.max(nb.height);
+                }
+                (
+                    DagOp::FpEval {
+                        op: *op,
+                        mode,
+                        a,
+                        b,
+                        flags: *flags,
+                    },
+                    if *flags { Sort::BitVector(5) } else { target },
+                    false,
+                    h + 1,
+                )
+            }
+            SymExpr::FpBitcast { to_float, .. } => {
+                let a = c0.unwrap();
+                let na = self.node(a);
+                let w = match (&na.sort, to_float) {
+                    (Sort::BitVector(w), true) | (Sort::Float(w), false)
+                        if FloatLayout::from_width(*w).is_some() =>
+                    {
+                        *w
+                    }
+                    _ => {
+                        return Err(ValidationError::InvalidFloatOperand {
+                            op: "FpBitcast",
+                            sort: na.sort.clone(),
+                        })
+                    }
+                };
+                (
+                    DagOp::FpBitcast(a, *to_float),
+                    if *to_float {
+                        Sort::Float(w)
+                    } else {
+                        Sort::BitVector(w)
+                    },
+                    false,
+                    na.height + 1,
+                )
+            }
+            SymExpr::FConvert { conversion, .. } => {
+                let a = c0.unwrap();
+                let na = self.node(a);
+                let source_width = match conversion {
+                    FpConversion::IntToFloat { .. } => expect_bv_sort(&na.sort, "FConvert", false)?,
+                    _ => expect_float_like_node(na, "FConvert")?,
+                };
+                let source_ok = match conversion {
+                    FpConversion::IntToFloat { .. } => (1..=128).contains(&source_width),
+                    _ => FloatLayout::from_width(source_width).is_some(),
+                };
+                let sort = conversion.result_sort();
+                let target_ok = match sort {
+                    Sort::Float(w) => FloatLayout::from_width(w).is_some(),
+                    Sort::BitVector(w) => (1..=128).contains(&w),
+                    _ => false,
+                };
+                if !source_ok || !target_ok {
+                    return Err(ValidationError::InvalidFloatOperand {
+                        op: if source_ok {
+                            "FConvert target"
+                        } else {
+                            "FConvert source"
+                        },
+                        sort: if source_ok { sort } else { na.sort.clone() },
+                    });
+                }
+                (DagOp::FConvert(a, *conversion), sort, false, na.height + 1)
+            }
             SymExpr::FIsNan(..) => {
                 let a = c0.unwrap();
                 let na = self.node(a);
@@ -1318,12 +1466,12 @@ impl ValidatedDag {
                         }
                         (Sort::Float(wt), Sort::Float(wf)) if wt == wf => Sort::Float(*wt),
                         (Sort::Float(wt), Sort::BitVector(wf))
-                            if wt == wf && matches!(nf.op, DagOp::Const { .. }) =>
+                            if wt == wf && nf.is_float_literal() =>
                         {
                             Sort::Float(*wt)
                         }
                         (Sort::BitVector(wt), Sort::Float(wf))
-                            if wt == wf && matches!(nt.op, DagOp::Const { .. }) =>
+                            if wt == wf && nt.is_float_literal() =>
                         {
                             Sort::Float(*wf)
                         }
@@ -1502,6 +1650,9 @@ fn op_name(expr: &SymExpr) -> &'static str {
         SymExpr::FLt(..) => "FLt",
         SymExpr::FLe(..) => "FLe",
         SymExpr::FIsNan(..) => "FIsNan",
+        SymExpr::FConvert { .. } => "FConvert",
+        SymExpr::FpEval { .. } => "FpEval",
+        SymExpr::FpBitcast { .. } => "FpBitcast",
         SymExpr::Ite { .. } => "Ite",
         SymExpr::Extract { .. } => "Extract",
         SymExpr::Concat(..) => "Concat",
@@ -1573,7 +1724,7 @@ fn expect_bv_sort(
 fn expect_float_like_node(node: &DagNode, op: &'static str) -> Result<u32, ValidationError> {
     match &node.sort {
         Sort::Float(bits) => Ok(*bits),
-        Sort::BitVector(bits) if matches!(node.op, DagOp::Const { .. }) => Ok(*bits),
+        Sort::BitVector(bits) if node.is_float_literal() => Ok(*bits),
         Sort::BitVector(_) => Err(ValidationError::InvalidFloatOperand {
             op,
             sort: node.sort.clone(),
@@ -1595,16 +1746,8 @@ fn validate_eq_neq_nodes(
     match (sa, sb) {
         (Sort::BitVector(_), Sort::BitVector(_)) => Ok(()),
         (Sort::Float(wa), Sort::Float(wb)) if wa == wb => Ok(()),
-        (Sort::Float(wa), Sort::BitVector(wb))
-            if wa == wb && matches!(nb.op, DagOp::Const { .. }) =>
-        {
-            Ok(())
-        }
-        (Sort::BitVector(wa), Sort::Float(wb))
-            if wa == wb && matches!(na.op, DagOp::Const { .. }) =>
-        {
-            Ok(())
-        }
+        (Sort::Float(wa), Sort::BitVector(wb)) if wa == wb && nb.is_float_literal() => Ok(()),
+        (Sort::BitVector(wa), Sort::Float(wb)) if wa == wb && na.is_float_literal() => Ok(()),
         (Sort::Float(wa), Sort::Float(wb))
         | (Sort::Float(wa), Sort::BitVector(wb))
         | (Sort::BitVector(wa), Sort::Float(wb))

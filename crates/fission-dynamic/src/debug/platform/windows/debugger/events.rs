@@ -477,7 +477,7 @@ impl WindowsDebugger {
         if next.map(|next| next.address) != Some(step.address)
             && self.software_breakpoint_set_at(step.address)
         {
-            let _ = self.write_memory(step.address, &[0xCC]);
+            let _ = self.write_memory(step.address, &[BREAKPOINT_BYTE]);
         }
         match next {
             Some(next) => self.start_queued_step_off(step.thread_id, next),

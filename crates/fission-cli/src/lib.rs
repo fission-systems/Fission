@@ -1,6 +1,6 @@
 //! Fission CLI library.
 
-#![allow(clippy::all)]
+#![allow(clippy::style, clippy::complexity, clippy::perf)]
 #![allow(unused_assignments)]
 
 pub mod cli;

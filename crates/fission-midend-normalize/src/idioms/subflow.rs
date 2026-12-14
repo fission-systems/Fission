@@ -416,7 +416,34 @@ fn optimize_expr_with_context(
                     ) => value_signed == inner_signed,
                     _ => true,
                 };
-                if outer_bits <= inner_bits || (val_bits <= inner_bits && signedness_preserved) {
+                // A widening cast extends by its destination's signedness
+                // (`canonicalize_extension_binding_casts`). Removing an inner
+                // cast that extends with the other signedness changes which
+                // extension the value gets: `(int)(uint)(ushort)x` is a zero
+                // extension, `(int)(ushort)x` read that way a sign extension
+                // (#1985). The outer cast then has to stay a view of the
+                // inner one, unless it does not widen past the value at all.
+                let extension_kept = match (&*outer_ty, &*inner_ty) {
+                    (
+                        NirType::Int {
+                            signed: outer_signed,
+                            ..
+                        },
+                        NirType::Int {
+                            signed: inner_signed,
+                            ..
+                        },
+                    ) => {
+                        outer_signed == inner_signed
+                            || inner_bits <= val_bits
+                            || outer_bits <= val_bits
+                    }
+                    _ => true,
+                };
+                if extension_kept
+                    && (outer_bits <= inner_bits
+                        || (val_bits <= inner_bits && signedness_preserved))
+                {
                     *expr = PreHirExpr::Cast {
                         ty: outer_ty.clone(),
                         expr: Box::new((**val).clone()),
@@ -555,6 +582,47 @@ mod tests {
             expr,
             PreHirExpr::Cast {
                 ty: u64_ty(),
+                expr: Box::new(PreHirExpr::Var("x".to_string())),
+            }
+        );
+    }
+
+    /// #1985: `(int)(uint)x` over a 16-bit unsigned `x` zero-extends in the
+    /// inner cast. Collapsing it to `(int)x` makes the signed cast the
+    /// widening one, which the IR reads as a sign extension.
+    #[test]
+    fn double_cast_keeps_an_inner_extension_of_the_other_signedness() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let mut type_map = HashMap::default();
+        type_map.insert(
+            "x".to_string(),
+            NirType::Int {
+                bits: 16,
+                signed: false,
+            },
+        );
+        let original = PreHirExpr::Cast {
+            ty: i32_ty.clone(),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: u32_ty(),
+                expr: Box::new(PreHirExpr::Var("x".to_string())),
+            }),
+        };
+        let mut expr = original.clone();
+        assert!(!optimize_expr(&mut expr, &type_map, &HashMap::default()));
+        assert_eq!(expr, original);
+
+        // Negative control: when the value already has the full width the
+        // inner cast extends nothing, and the views still collapse.
+        type_map.insert("x".to_string(), u32_ty());
+        assert!(optimize_expr(&mut expr, &type_map, &HashMap::default()));
+        assert_eq!(
+            expr,
+            PreHirExpr::Cast {
+                ty: i32_ty,
                 expr: Box::new(PreHirExpr::Var("x".to_string())),
             }
         );

@@ -855,6 +855,16 @@ fn run_with_functions(
     }
     let batch_accounting = batch_report.accounting;
     let results = batch_report.results;
+    // Match the contract's row-error policy, but let the supervisor consume
+    // its own child's complete JSON and classify all_items_failed itself.
+    // Benchmark mode retains its diagnostic envelope even on failed batches.
+    let all_failed = !results.is_empty()
+        && results.iter().all(|entry| {
+            matches!(
+                &entry.record.outcome,
+                CliRustOutcome::HardError { .. } | CliRustOutcome::WorkerInternalError { .. }
+            )
+        });
 
     let mut all_output = String::new();
     let mut debug_bundle_rows = cli.debug_decomp_bundle.as_ref().map(|_| Vec::new());
@@ -986,6 +996,11 @@ fn run_with_functions(
         }
     }
 
+    if all_failed && !cli.benchmark && !crate::cli::contract::is_child() {
+        return Err(io::Error::other(
+            "every requested function failed to decompile",
+        ));
+    }
     Ok(())
 }
 
