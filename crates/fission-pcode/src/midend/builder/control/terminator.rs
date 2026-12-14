@@ -527,6 +527,16 @@ impl<'a> PreviewBuilder<'a> {
                     .filter(|output| {
                         self.register_namer().is_primary_return_register(output)
                             && !self.is_return_target_copy(op, output)
+                            // A SIMD/float register write (e.g. `movups ..., xmm0`
+                            // in a block copy) whose value is immediately stored
+                            // to memory is a copy scratch, not a scalar float return.
+                            && !(matches!(
+                                self.options.calling_convention,
+                                CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
+                            ) && self.register_namer().is_float_return_register(output)
+                                && self.primary_return_value_flows_to_later_store(
+                                    block, op_idx, term_idx, output,
+                                ))
                     })
                     .map(|output| (op_idx, output.clone()))
             })
@@ -756,6 +766,13 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if matches!(
+            self.options.calling_convention,
+            CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
+        ) && self.primary_return_value_flows_to_later_store(block, ret_op_idx, term_idx, &ret_vn)
+        {
+            return Ok(None);
+        }
         let ret_vn = self
             .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
             .unwrap_or(ret_vn);

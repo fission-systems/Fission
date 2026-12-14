@@ -1944,6 +1944,14 @@ struct ForwardedArityResolver<'a> {
 trait ReceiverFacts {
     /// Names the program the addresses belong to, for the cache.
     fn program_key(&self) -> &str;
+    /// Whether this resolver may cache/read answers in the shared arity cache.
+    fn use_cache(&self) -> bool {
+        true
+    }
+    /// Whether indirect calls/tail-jumps may be treated as staging only what the caller set.
+    fn trust_indirect_calls(&self) -> bool {
+        true
+    }
     /// The receiver's arity from its declaration, or `None` to read its body.
     fn declared_arity(&self, target: u64) -> Option<ConsumedArgumentArity>;
     /// The receiver body's register use: `Ok(None)` when the decode stopped
@@ -2002,7 +2010,14 @@ impl ForwardedArityResolver<'_> {
                 // leaves `rcx` alone with it. This is the one place the count
                 // can still be short: `f(a, b) { a->op(a, b); }` reads `b`
                 // only through the pointer.
-                ArgumentTransfer::Indirect => ConsumedArgumentArity::Exact(0),
+                ArgumentTransfer::Indirect => {
+                    if self.receivers.trust_indirect_calls() {
+                        ConsumedArgumentArity::Exact(0)
+                    } else {
+                        trace_forwarded_arity(self.stack.last().copied().unwrap_or(0), "indirect");
+                        ConsumedArgumentArity::UNKNOWN
+                    }
+                }
                 ArgumentTransfer::Opaque => {
                     trace_forwarded_arity(self.stack.last().copied().unwrap_or(0), "opaque");
                     ConsumedArgumentArity::UNKNOWN
@@ -2062,7 +2077,8 @@ impl ForwardedArityResolver<'_> {
         }
         let depth = self.stack.len();
         let key = (self.receivers.program_key().to_string(), target);
-        if let Some(&(arity, height)) = lock_forwarded_arity_cache().get(&key)
+        if self.receivers.use_cache()
+            && let Some(&(arity, height)) = lock_forwarded_arity_cache().get(&key)
             && depth + height <= FORWARDED_ARITY_DEPTH_LIMIT
         {
             return ArityResolution {
@@ -2095,11 +2111,72 @@ impl ForwardedArityResolver<'_> {
             }
         };
         resolution.height += 1;
-        if !resolution.path_dependent {
+        if self.receivers.use_cache() && !resolution.path_dependent {
             lock_forwarded_arity_cache().put(key, (resolution.arity, resolution.height));
         }
         resolution
     }
+}
+
+fn declared_arity_from_binary(
+    binary: &LoadedBinary,
+    target: u64,
+    import_symbol: Option<&str>,
+    trust_user_signatures: bool,
+) -> Option<ConsumedArgumentArity> {
+    if trust_user_signatures && let Some(signature) = binary.user_signatures.get(&target) {
+        return Some(ConsumedArgumentArity::Exact(signature.param_types.len()));
+    }
+    if let Some(debug) = binary.dwarf_functions.get(&target) {
+        let arity = debug.params.len();
+        if debug.variadic {
+            return Some(ConsumedArgumentArity::AtLeast { min: arity });
+        }
+        // A non-void function with no formals may be an unprototyped
+        // declaration; `build_nir_call_prototype_summaries` skips it too.
+        let returns_void = debug
+            .return_type
+            .as_deref()
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case("void"));
+        if returns_void || arity > 0 {
+            return Some(ConsumedArgumentArity::Exact(arity));
+        }
+    }
+    let function = binary.function_at_exact(target);
+    let import_symbol = import_symbol.or_else(|| {
+        function
+            .filter(|function| function.is_import)
+            .map(|function| function.name.as_str())
+    });
+    if let Some(symbol) = import_symbol {
+        let signature = SIGNATURE_RESOURCES
+            .api_signature_for_bitness(symbol, binary.is_64bit)
+            .or_else(|| {
+                symbol_for_win_api_database_lookup(symbol).and_then(|name| {
+                    SIGNATURE_RESOURCES.api_signature_for_bitness(name, binary.is_64bit)
+                })
+            });
+        return Some(match signature {
+            Some(signature)
+                if !signature.is_variadic && !is_known_variadic_runtime_symbol(symbol) =>
+            {
+                ConsumedArgumentArity::Exact(signature.params.len())
+            }
+            Some(signature) => ConsumedArgumentArity::AtLeast {
+                min: signature.params.len(),
+            },
+            None => {
+                trace_forwarded_arity(target, "import-without-prototype");
+                ConsumedArgumentArity::UNKNOWN
+            }
+        });
+    }
+    // Not a function this binary has a body for: a jump into the middle
+    // of one, or into a split-off cold block.
+    function.is_none().then(|| {
+        trace_forwarded_arity(target, "not-a-function");
+        ConsumedArgumentArity::UNKNOWN
+    })
 }
 
 impl ReceiverFacts for BinaryReceiverFacts<'_> {
@@ -2127,65 +2204,76 @@ impl ReceiverFacts for BinaryReceiverFacts<'_> {
     }
 
     fn declared_arity(&self, target: u64) -> Option<ConsumedArgumentArity> {
-        let binary = self.binary;
-        if let Some(signature) = binary.user_signatures.get(&target) {
-            return Some(ConsumedArgumentArity::Exact(signature.param_types.len()));
-        }
-        if let Some(debug) = binary.dwarf_functions.get(&target) {
-            let arity = debug.params.len();
-            if debug.variadic {
-                return Some(ConsumedArgumentArity::AtLeast { min: arity });
-            }
-            // A non-void function with no formals may be an unprototyped
-            // declaration; `build_nir_call_prototype_summaries` skips it too.
-            let returns_void = debug
-                .return_type
-                .as_deref()
-                .is_some_and(|name| name.trim().eq_ignore_ascii_case("void"));
-            if returns_void || arity > 0 {
-                return Some(ConsumedArgumentArity::Exact(arity));
-            }
-        }
-        let function = binary.function_at_exact(target);
         let import_symbol = self
             .call_target_refs
             .get(&target)
             .filter(|target_ref| target_ref.provenance == CallTargetProvenance::Import)
-            .map(|target_ref| target_ref.symbol.as_str())
-            .or_else(|| {
-                function
-                    .filter(|function| function.is_import)
-                    .map(|function| function.name.as_str())
-            });
-        if let Some(symbol) = import_symbol {
-            let signature = SIGNATURE_RESOURCES
-                .api_signature_for_bitness(symbol, binary.is_64bit)
-                .or_else(|| {
-                    symbol_for_win_api_database_lookup(symbol).and_then(|name| {
-                        SIGNATURE_RESOURCES.api_signature_for_bitness(name, binary.is_64bit)
-                    })
-                });
-            return Some(match signature {
-                Some(signature)
-                    if !signature.is_variadic && !is_known_variadic_runtime_symbol(symbol) =>
-                {
-                    ConsumedArgumentArity::Exact(signature.params.len())
-                }
-                Some(signature) => ConsumedArgumentArity::AtLeast {
-                    min: signature.params.len(),
-                },
-                None => {
-                    trace_forwarded_arity(target, "import-without-prototype");
-                    ConsumedArgumentArity::UNKNOWN
-                }
-            });
-        }
-        // Not a function this binary has a body for: a jump into the middle
-        // of one, or into a split-off cold block.
-        function.is_none().then(|| {
-            trace_forwarded_arity(target, "not-a-function");
-            ConsumedArgumentArity::UNKNOWN
-        })
+            .map(|target_ref| target_ref.symbol.as_str());
+        declared_arity_from_binary(self.binary, target, import_symbol, true)
+    }
+}
+
+struct VerifiedBinaryReceiverFacts<'a> {
+    binary: &'a LoadedBinary,
+    register_namer: &'a RegisterNamer,
+    incoming_stack_argument_base: Option<i64>,
+    userops: Arc<std::collections::HashMap<u32, String>>,
+}
+
+impl ReceiverFacts for VerifiedBinaryReceiverFacts<'_> {
+    fn program_key(&self) -> &str {
+        &self.binary.hash
+    }
+
+    fn use_cache(&self) -> bool {
+        false
+    }
+
+    fn trust_indirect_calls(&self) -> bool {
+        false
+    }
+
+    fn thunk_target(&self, target: u64) -> Option<u64> {
+        self.binary.function_at_exact(target)?.thunk_target
+    }
+
+    fn body_use(&self, target: u64) -> Result<Option<EntryRegisterParamUse>, ()> {
+        let decoded = decode_direct_callee_cached(self.binary, target, &format!("sub_{target:x}"))
+            .ok_or(())?;
+        Ok(decoded.complete_decode.then(|| {
+            infer_entry_register_param_use(
+                &decoded.pcode,
+                self.register_namer,
+                &|op| callother_reads_argument_registers(op, &self.userops),
+                self.incoming_stack_argument_base,
+            )
+        }))
+    }
+
+    fn declared_arity(&self, target: u64) -> Option<ConsumedArgumentArity> {
+        declared_arity_from_binary(self.binary, target, None, false)
+    }
+}
+
+/// Exact non-variadic parameter count proven directly from binary debug metadata,
+/// import ABI tables, or completely decoded raw SLEIGH P-Code — without consulting
+/// user overrides or decompiler-recovered prototypes.
+pub fn resolve_binary_callee_exact_arity(binary: &LoadedBinary, target: u64) -> Option<usize> {
+    let (options, register_namer) = cached_preview_render_options_and_namer(binary);
+    let userops = crate::pipeline::rust_sleigh::language_userops(binary);
+    let receivers = VerifiedBinaryReceiverFacts {
+        binary,
+        register_namer: &register_namer,
+        incoming_stack_argument_base: options.cspec_stack_arg_base,
+        userops,
+    };
+    let mut resolver = ForwardedArityResolver {
+        receivers: &receivers,
+        stack: Vec::new(),
+    };
+    match resolver.transfer_arity(target).arity {
+        ConsumedArgumentArity::Exact(arity) => Some(arity),
+        ConsumedArgumentArity::AtLeast { .. } => None,
     }
 }
 
@@ -2274,6 +2362,7 @@ fn build_preview_callee_summaries(
                 next_function,
                 &decoded.pcode,
                 decoded.complete_decode,
+                decoded.lifted_every_path,
                 decoded.single_pass_instructions,
             )
         });
@@ -2316,6 +2405,7 @@ fn build_preview_callee_summaries_uncached(
     next_function: Option<u64>,
     pcode: &PcodeFunction,
     complete_decode: bool,
+    lifted_every_path: bool,
     single_pass_instructions: Option<usize>,
 ) -> Option<(NirCallEffectSummary, Option<NirCallPrototypeSummary>)> {
     let (options, register_namer) = cached_preview_render_options_and_namer(binary);
@@ -2491,11 +2581,19 @@ fn build_preview_callee_summaries_uncached(
     // of how many arguments the callee takes only when the whole body was
     // decoded. A truncated decode can miss a later read of a further argument
     // register: it is a lower bound, and a lower bound must not delete the
-    // call's extra arguments.
+    // call's extra arguments. An unsized body whose every path was lifted to
+    // its end still proves the argument registers it reads as a lower bound
+    // (`proven_min_arity`), while keeping `locked_exact_arity = None`.
     if !complete_decode && let Some(summary) = prototype.as_mut() {
-        summary.locked_exact_arity = None;
-        summary.proven_min_arity = None;
-        summary.min_arity = 0;
+        let unlocked_exact = summary.locked_exact_arity.take();
+        if lifted_every_path {
+            if summary.proven_min_arity.is_none() && summary.variadic_fixed_arity.is_none() {
+                summary.proven_min_arity = unlocked_exact.filter(|arity| *arity > 0);
+            }
+        } else {
+            summary.proven_min_arity = None;
+            summary.min_arity = 0;
+        }
     }
     let stable_prefix_limit = direct_callee_stable_prefix_instruction_limit(max_bytes);
     if stable_prefix_limit < instruction_limit
@@ -5519,5 +5617,190 @@ mod tests {
             Some(&original_summary)
         );
         assert_eq!(ctx.function_hints, Some(original_hints));
+    }
+
+    #[test]
+    fn unsized_lifted_every_path_callee_keeps_proven_min_arity_without_locking() {
+        let mut ctx = NirTypeContext::default();
+        let binary = LoadedBinaryBuilder::new(
+            "unsized_callee.elf".to_string(),
+            DataBuffer::Heap(vec![0u8; 0x3000]),
+        )
+        .format("ELF")
+        .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+            "ELF",
+            0,
+            "x86:LE:64:default",
+            "gcc",
+            "unit-test",
+        ))
+        .is_64bit(true)
+        .build()
+        .expect("build test binary");
+        let function = fission_loader::loader::types::FunctionInfo {
+            name: "unsized_helper".to_string(),
+            address: 0x401000,
+            size: 0,
+            ..Default::default()
+        };
+        // Read System V arg0 (`rdi`: register offset 0x38, size 8) into `rax` (0x00)
+        // and return it so the entry read of `rdi` is consumed directly.
+        let rdi = Varnode {
+            space_id: 1,
+            offset: 0x38,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let rax = Varnode {
+            space_id: 1,
+            offset: 0x00,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = test_pcode(vec![
+            PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::Copy,
+                address: 0x401000,
+                output: Some(rax.clone()),
+                inputs: vec![rdi],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                seq_num: 1,
+                opcode: PcodeOpcode::Return,
+                address: 0x401003,
+                output: None,
+                inputs: vec![rax],
+                asm_mnemonic: None,
+            },
+        ]);
+
+        let (_, incomplete_proto) = super::build_preview_callee_summaries_uncached(
+            &binary,
+            0x401000,
+            "unsized_helper",
+            &mut ctx,
+            &function,
+            0x400,
+            64,
+            None,
+            &pcode,
+            false,
+            false,
+            None,
+        )
+        .expect("build summaries without lifted_every_path");
+        let incomplete_proto = incomplete_proto.expect("prototype exists");
+        assert_eq!(incomplete_proto.locked_exact_arity, None);
+        assert_eq!(incomplete_proto.proven_min_arity, None);
+        assert_eq!(incomplete_proto.min_arity, 0);
+
+        let (_, complete_paths_proto) = super::build_preview_callee_summaries_uncached(
+            &binary,
+            0x401000,
+            "unsized_helper",
+            &mut ctx,
+            &function,
+            0x400,
+            64,
+            None,
+            &pcode,
+            false,
+            true,
+            None,
+        )
+        .expect("build summaries with lifted_every_path");
+        let complete_paths_proto = complete_paths_proto.expect("prototype exists");
+        assert_eq!(complete_paths_proto.locked_exact_arity, None);
+        assert_eq!(complete_paths_proto.proven_min_arity, Some(1));
+        assert_eq!(complete_paths_proto.min_arity, 1);
+    }
+
+    #[test]
+    fn resolve_binary_callee_exact_arity_ignores_user_signatures_and_variadic_dwarf() {
+        let mut binary = LoadedBinaryBuilder::new(
+            "verified_arity.elf".to_string(),
+            DataBuffer::Heap(vec![0u8; 0x3000]),
+        )
+        .format("ELF")
+        .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+            "ELF",
+            0,
+            "x86:LE:64:default",
+            "gcc",
+            "unit-test",
+        ))
+        .is_64bit(true)
+        .add_function(fission_loader::loader::types::FunctionInfo {
+            name: "import_without_sig".to_string(),
+            address: 0x401000,
+            size: 16,
+            is_import: true,
+            ..Default::default()
+        })
+        .build()
+        .expect("build test binary");
+
+        binary.user_signatures.insert(
+            0x401000,
+            fission_loader::loader::types::UserSignature {
+                return_type: Some("void".to_string()),
+                param_types: vec!["int".to_string(), "long".to_string()],
+                ..Default::default()
+            },
+        );
+        let param = |idx| DwarfParamInfo {
+            byte_size: None,
+            name: format!("p{idx}"),
+            type_name: "unsigned long".to_string(),
+            location: DwarfLocation::Unknown,
+        };
+        binary.dwarf_functions = std::sync::Arc::new(HashMap::from([
+            (
+                0x402000,
+                DwarfFunctionInfo {
+                    address: 0x402000,
+                    name: "fixed_dwarf_callee".to_string(),
+                    return_type: Some("void".to_string()),
+                    params: vec![param(0), param(1), param(2)],
+                    variadic: false,
+                    local_vars: Vec::new(),
+                    frame_base: DwarfFrameBase::Unknown,
+                    size: 0,
+                },
+            ),
+            (
+                0x403000,
+                DwarfFunctionInfo {
+                    address: 0x403000,
+                    name: "variadic_dwarf_callee".to_string(),
+                    return_type: Some("int".to_string()),
+                    params: vec![param(0)],
+                    variadic: true,
+                    local_vars: Vec::new(),
+                    frame_base: DwarfFrameBase::Unknown,
+                    size: 0,
+                },
+            ),
+        ]));
+
+        assert_eq!(
+            super::resolve_binary_callee_exact_arity(&binary, 0x401000),
+            None,
+            "user_signatures must not supply verification arities"
+        );
+        assert_eq!(
+            super::resolve_binary_callee_exact_arity(&binary, 0x402000),
+            Some(3),
+            "non-variadic DWARF callee should report exact arity"
+        );
+        assert_eq!(
+            super::resolve_binary_callee_exact_arity(&binary, 0x403000),
+            None,
+            "variadic DWARF callee must remain uncapped"
+        );
     }
 }

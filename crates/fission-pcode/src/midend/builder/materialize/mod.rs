@@ -1538,7 +1538,15 @@ impl<'a> PreviewBuilder<'a> {
             self.ensure_live_register_binding(&name, binding_size);
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some(proof) = self.prove_same_block_register_join(block, op_idx, output) {
+        } else if let Some(proof) = self
+            .prove_same_block_register_join(block, op_idx, output)
+            .filter(|proof| {
+                !matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt)
+                    || primary_return_live_out_name
+                        .as_ref()
+                        .is_none_or(|ret_name| proof.binding_name == *ret_name)
+            })
+        {
             let name = proof.binding_name;
             guarded_join_widen_to = proof.widen_to_bytes;
             // Reuse the prior same-block binding for register redefs (cmov default

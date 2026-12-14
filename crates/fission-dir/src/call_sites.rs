@@ -35,6 +35,11 @@ pub struct MachineFlow {
     /// else -- a switch case the single decode did not resolve, an indirect
     /// tail jump -- is code the stubs know nothing about.
     pub instructions: BTreeSet<u64>,
+    /// Exact parameter count proven directly from binary debug metadata,
+    /// import ABI tables, or completely decoded callee P-Code, keyed by call or
+    /// tail-jump site address. Used so stub writes do not touch unused ABI
+    /// registers beyond the callee's real parameter count.
+    pub call_arities: BTreeMap<u64, usize>,
 }
 
 /// The calls, tail jumps and instructions of the function at `address`.
@@ -105,6 +110,7 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         .collect();
     let mut calls = BTreeMap::new();
     let mut tail_jumps = BTreeSet::new();
+    let mut call_arities = BTreeMap::new();
     for insn in &decoded.instructions {
         match insn.flow_kind {
             DecodedFlowKind::Call => {
@@ -125,13 +131,23 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                     );
                 };
                 calls.insert(insn.address, continuation);
+                if let Some(target) = insn.direct_target
+                    && let Some(arity) =
+                        fission_decompiler::facts::resolve_binary_callee_exact_arity(binary, target)
+                {
+                    call_arities.insert(insn.address, arity);
+                }
             }
             DecodedFlowKind::Jump => {
-                if insn
-                    .direct_target
-                    .is_some_and(|target| !instructions.contains(&target))
+                if let Some(target) = insn.direct_target
+                    && !instructions.contains(&target)
                 {
                     tail_jumps.insert(insn.address);
+                    if let Some(arity) =
+                        fission_decompiler::facts::resolve_binary_callee_exact_arity(binary, target)
+                    {
+                        call_arities.insert(insn.address, arity);
+                    }
                 }
             }
             _ => {}
@@ -141,5 +157,6 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
         calls,
         tail_jumps,
         instructions,
+        call_arities,
     })
 }

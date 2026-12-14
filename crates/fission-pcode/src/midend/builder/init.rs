@@ -362,7 +362,7 @@ impl<'a> PreviewBuilder<'a> {
             options,
             &heritage_successors,
             stack_frame_size,
-            frame_pointer_holds_frame,
+            entry_frame_pointer_established && frame_pointer_holds_frame,
             rbp_frame_bias,
         );
         let block_stack_pointer_table = entry_analysis::infer_block_stack_pointer_table(

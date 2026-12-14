@@ -514,28 +514,31 @@ impl<'a> PreviewBuilder<'a> {
         // cannot see this block's temporaries. A value consumed only inside
         // the block keeps its own name, so constant folding still composes
         // the two halves (`return 0x64104`, not `0x4104`-then-merge).
-        let current_definition_reads_prior_value = block.ops[op_idx]
-            .inputs
-            .iter()
-            .any(|input| self.varnode_aliases_value(input, output))
-            || (self
-                .first_output_use_site_outside_block_by_index(
-                    self.lowering_block_index(block),
-                    op_idx,
-                    output,
-                )
-                .is_some()
-                // Cross-block lowering can materialize this definition before
-                // its own block is lowered, when the reader in the other
-                // block asks for it. That reader has then already been given
-                // this definition's name; renaming it to the prior
-                // definition's name now would leave the reader naming a
-                // variable nothing assigns. A definition that already carries
-                // a name keeps it.
-                && !self
-                    .materialized_vns
-                    .contains_key(&MaterializedVarnodeKey::new(output, &block.ops[op_idx]))
-                && self.definition_keeps_unwritten_bits_of_prior_value(block, op_idx, output));
+        let self_cancelling_zero =
+            super::super::expr::binary_op_folds_to_constant_zero(&block.ops[op_idx]);
+        let current_definition_reads_prior_value = !self_cancelling_zero
+            && (block.ops[op_idx]
+                .inputs
+                .iter()
+                .any(|input| self.varnode_aliases_value(input, output))
+                || (self
+                    .first_output_use_site_outside_block_by_index(
+                        self.lowering_block_index(block),
+                        op_idx,
+                        output,
+                    )
+                    .is_some()
+                    // Cross-block lowering can materialize this definition before
+                    // its own block is lowered, when the reader in the other
+                    // block asks for it. That reader has then already been given
+                    // this definition's name; renaming it to the prior
+                    // definition's name now would leave the reader naming a
+                    // variable nothing assigns. A definition that already carries
+                    // a name keeps it.
+                    && !self
+                        .materialized_vns
+                        .contains_key(&MaterializedVarnodeKey::new(output, &block.ops[op_idx]))
+                    && self.definition_keeps_unwritten_bits_of_prior_value(block, op_idx, output)));
         // A plain same-block register rewrite is not a value join. In
         // particular, call argument registers are consumed by the ABI even
         // though the P-code CALL itself does not list those registers as
@@ -577,10 +580,12 @@ impl<'a> PreviewBuilder<'a> {
             // names the value it updates, and ending the search at an ISA-mode
             // switch left ARM's `pc = load; setISAMode; pc &= ~1` with two
             // names and `pc` undeclared.
-            if !current_definition_reads_prior_value
-                && prior_op.output.is_none()
-                && (prior_op.opcode == PcodeOpcode::CallOther
-                    || self.call_clobbers_register_varnode(output, prior_op))
+            if prior_op.output.is_none()
+                && ((matches!(prior_op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    && self.call_clobbers_register_varnode(output, prior_op))
+                    || (!current_definition_reads_prior_value
+                        && (prior_op.opcode == PcodeOpcode::CallOther
+                            || self.call_clobbers_register_varnode(output, prior_op))))
             {
                 return None;
             }
@@ -647,12 +652,20 @@ impl<'a> PreviewBuilder<'a> {
                 _ => None,
             };
             if binding_width.is_some_and(|width| width < output.size)
-                || prior_out.size < output.size
+                && !matches!(
+                    block.ops[op_idx].opcode,
+                    PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+                )
             {
                 return None;
             }
             let mut widen_to_bytes = None;
             if require_same_width {
+                if binding_width.is_some_and(|width| width < output.size)
+                    || prior_out.size < output.size
+                {
+                    return None;
+                }
                 // The width that matters is the one the variable is declared
                 // at as well as the writing varnode's: a 64-bit write into a
                 // 32-bit variable truncates it, and a 32-bit write into a

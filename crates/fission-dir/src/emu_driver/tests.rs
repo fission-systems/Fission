@@ -462,3 +462,61 @@ fn elf32_promoted_architectures_build_emulator_harness() {
     );
     assert_eq!(harness.emu.read_register_u64("r5").unwrap(), 0x122d);
 }
+
+#[test]
+fn call_arities_caps_stub_writes_without_truncating_observed_call_registers() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-causal/testdata/x64_rfc_auth_o2.elf"
+    );
+    let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
+        .expect("load x64_rfc_auth_o2");
+    let copy_tls_addr = binary
+        .functions
+        .iter()
+        .find(|f| f.name == "__copy_tls")
+        .expect("__copy_tls in fixture")
+        .address;
+    let flow = crate::call_sites(&binary, copy_tls_addr).expect("decode __copy_tls call_sites");
+    assert_eq!(
+        flow.call_arities.get(&0x100167b),
+        Some(&3),
+        "expected raw P-Code arity of memcpy call site in __copy_tls to be 3"
+    );
+
+    let mut harness =
+        EmulatorHarness::build(std::path::Path::new(path), Some(200_000)).expect("build harness");
+    let state = crate::initial_state::InitialState::new(crate::initial_state::DEFAULT_SEED, 23);
+    let raw_p = state.argument_word(0, &fission_midend_core::ir::NirType::Unknown, 64);
+    harness
+        .begin_run(copy_tls_addr, &[raw_p], &state)
+        .expect("begin_run on __copy_tls");
+
+    let observed_write_arg_lens = std::cell::RefCell::new(Vec::new());
+    let zero_stub = |_: usize| 0u64;
+    let record_writes = |_: usize, stub_args: &[u64]| {
+        observed_write_arg_lens.borrow_mut().push(stub_args.len());
+        Vec::new()
+    };
+    let stub = super::CallStub {
+        result: &zero_stub,
+        clobber: None,
+        writes: &record_writes,
+    };
+    let run = harness
+        .run_prepared(&flow, &stub)
+        .expect("run_prepared on __copy_tls");
+    let lens = observed_write_arg_lens.into_inner();
+    assert!(
+        !lens.is_empty(),
+        "expected __copy_tls run 23 to call memcpy"
+    );
+    assert!(
+        lens.iter().all(|&len| len == 3),
+        "expected stub.writes to receive only 3 memcpy parameters, got {lens:?}"
+    );
+    assert!(
+        run.calls.iter().all(|call| call.args.len() == 6),
+        "expected ObservedCall to retain all 6 SysV argument registers"
+    );
+}

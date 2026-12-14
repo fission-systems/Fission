@@ -155,9 +155,11 @@ impl<'a> PreviewBuilder<'a> {
                         }
                         return Ok(None);
                     }
+                    let def_op_owned = def_op.clone();
+                    let load_ptr = def_op_owned.inputs[1].clone();
                     if let Some((slot_name, _)) = self.try_stack_slot_lvalue_for_memory_op(
-                        def_op,
-                        &def_op.inputs[1],
+                        &def_op_owned,
+                        &load_ptr,
                         type_from_size(current.size, false),
                     ) {
                         if debug {
@@ -168,6 +170,25 @@ impl<'a> PreviewBuilder<'a> {
                             ));
                         }
                         return Ok(Some(PreHirExpr::Var(slot_name)));
+                    }
+                    let load_site = LoweringSite {
+                        block_idx: current_block_idx,
+                        op_idx: def_idx,
+                    };
+                    if let Ok(load_expr) =
+                        self.lower_def_op_at(load_site, &def_op_owned, &mut HashSet::default())
+                    {
+                        if debug {
+                            eprintln!(
+                                "[mlil-preview][agg] resolved general load -> {}",
+                                print_prehir_expr(&load_expr)
+                            );
+                            append_preview_debug_trace(&format!(
+                                "[mlil-preview][agg] resolved general load -> {}",
+                                print_prehir_expr(&load_expr)
+                            ));
+                        }
+                        return Ok(Some(load_expr));
                     }
                     if debug {
                         eprintln!("[mlil-preview][agg] load did not resolve stack slot");

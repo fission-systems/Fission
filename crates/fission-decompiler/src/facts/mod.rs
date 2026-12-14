@@ -7,6 +7,7 @@ pub mod single_flight;
 // Re-export inner module contents at this level so that existing
 // `crate::facts::build_nir_type_context` etc. paths continue to resolve.
 pub use self::facts::callee_summary_single_flight_metrics;
+pub use self::facts::resolve_binary_callee_exact_arity;
 pub(crate) use self::facts::*;
 pub use self::single_flight::{
     ExecutionMode, FlightState, SingleFlightCache, SingleFlightError, SingleFlightMetricsSnapshot,
