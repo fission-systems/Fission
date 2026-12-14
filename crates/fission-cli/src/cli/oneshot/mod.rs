@@ -463,11 +463,12 @@ pub(super) fn verify_function_value(
         Ok(pair) => {
             if run_concrete {
                 let samples = fission_dir::default_samples(pair.hir.params.len());
-                let report = fission_dir::diff_prehir_hir_declared(
+                let report = fission_dir::diff_prehir_hir_with_return_policy(
                     &pair.prehir,
                     &pair.hir,
                     &samples,
                     pair.debug_info_declares_void,
+                    pair.debug_info_overrides_return_signedness(),
                 );
                 tiers.push((
                     "concrete",
@@ -516,7 +517,12 @@ pub(super) fn verify_function_value(
                 let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
                     &pair.prehir,
                     &pair.hir,
-                    symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
+                    symbolic_options_for_pair(
+                        args,
+                        if binary.is_64bit { 64 } else { 32 },
+                        &pair,
+                        &pair.hir,
+                    ),
                 );
                 let assurance = symbolic_assurance_fields(&report);
                 let (category, desc, reason, mut fields) = match report.outcome {
@@ -664,11 +670,12 @@ fn verify_mutation_matrix(
 
     let samples = fission_dir::default_samples(pair.hir.params.len());
     let mut concrete = |hir: &HirFunction| {
-        fission_dir::diff_prehir_hir_declared(
+        fission_dir::diff_prehir_hir_with_return_policy(
             &pair.prehir,
             hir,
             &samples,
             pair.debug_info_declares_void,
+            pair.debug_info_overrides_return_signedness_for(hir),
         )
         .outcome
         .category()
@@ -706,7 +713,7 @@ fn verify_mutation_matrix(
         let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
             &pair.prehir,
             hir,
-            symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
+            symbolic_options_for_pair(args, if binary.is_64bit { 64 } else { 32 }, pair, hir),
         );
         match report.outcome {
             fission_dir::symbolic::SymbolicOutcome::Equivalent => "equivalent",
@@ -918,6 +925,21 @@ fn ground_truth_plan(args: &crate::cli::args::VerifyArgs) -> fission_dir::RunPla
 /// The symbolic tier's options, from the command line.
 /// `pointer_bits`: the binary's pointer width, the width the decompiler
 /// itself reads pointers at (`LoadedBinary::is_64bit`).
+fn symbolic_options_for_pair(
+    args: &crate::cli::args::VerifyArgs,
+    pointer_bits: u32,
+    pair: &fission_dir::PreHirHirPair,
+    hir: &fission_decompiler::HirFunction,
+) -> fission_dir::symbolic::SymbolicVerificationOptions {
+    let mut opts = symbolic_options(args, pointer_bits);
+    if opts.return_mode == fission_dir::symbolic::ReturnComparisonMode::LanguageValue
+        && pair.debug_info_overrides_return_signedness_for(hir)
+    {
+        opts.return_mode = fission_dir::symbolic::ReturnComparisonMode::BitPattern;
+    }
+    opts
+}
+
 fn symbolic_options(
     args: &crate::cli::args::VerifyArgs,
     pointer_bits: u32,
@@ -1264,8 +1286,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
 
     let mut logging_options =
         fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
-    logging_options.level = "debug".to_string(); // Force debug for sandbox
-    logging_options.include_span_events = true;
+    // Keep sandbox stderr quiet by default so `--json` / `--contract` and
+    // plain runs are not buried in loader/emulator DEBUG/INFO trace lines;
+    // `RUST_LOG=debug` still overrides this default.
+    logging_options.level = "warn".to_string();
+    logging_options.include_span_events = false;
     fission_core::logging::init_with_options(logging_options);
 
     tracing::info!("Starting sandbox for {}", binary_path.display());
@@ -1858,6 +1883,25 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         )?);
     }
 
+    // `disasm --name`: the name stands for one entry address, found the same
+    // way `decomp --name` finds it. The result fills the address fields, so the
+    // two branches below run unchanged and return before the `decomp --name`
+    // branch further down can see `function_name`.
+    let disasm_by_name;
+    let cli = match cli.function_name.as_deref() {
+        Some(name) if cli.disasm_by_name => {
+            let address = function_select::select_function_address_by_name(&binary, name)
+                .map_err(crate::cli::contract::FunctionSelectorError)?;
+            disasm_by_name = OneShotArgs {
+                disasm: (!cli.disasm_whole_function).then_some(address),
+                disasm_function: cli.disasm_whole_function.then_some(address),
+                ..cli.clone()
+            };
+            &disasm_by_name
+        }
+        _ => cli,
+    };
+
     if let Some(addr) = cli.disasm {
         return Ok(disassemble(
             &binary,
@@ -2236,6 +2280,7 @@ mod verify_fields_tests {
                     sections: Vec::new(),
                     limit: 10,
                     with_xrefs: false,
+                    crypto: false,
                 }),
                 ..base.clone()
             },
@@ -2308,6 +2353,7 @@ mod verify_fields_tests {
                     sections: Vec::new(),
                     limit: 10,
                     with_xrefs: true,
+                    crypto: false,
                 }),
                 ..base.clone()
             },

@@ -56,15 +56,70 @@ pub fn width_of(ty: &NirType) -> u32 {
         NirType::Bool => 1,
         NirType::Int { bits, .. } => *bits,
         NirType::Ptr(_) => 64,
-        // Not reachable for any supported expression (Aggregate/Float
-        // carriers are all rejected before evaluation reaches here); fall
-        // back to full width rather than panicking if one slips through.
+        // Float values are refused by the interpreter preflight. This helper
+        // also serves external width queries; keep a non-panicking fallback.
         NirType::Aggregate { .. } | NirType::Float { .. } | NirType::Unknown => 64,
     }
 }
 
 pub fn is_signed(ty: &NirType) -> bool {
     matches!(ty, NirType::Int { signed: true, .. })
+}
+
+/// The value the printer writes for an integer constant (`print_const`): the
+/// negative reading for a signed type, or for the sign bit alone, and the
+/// stored value otherwise.
+fn printed_const(value: i64, ty: &NirType) -> i64 {
+    let NirType::Int { bits, signed } = ty else {
+        return value;
+    };
+    if !(1..=64).contains(bits) {
+        return value;
+    }
+    let mask = u64::MAX >> (64 - bits);
+    let raw = value as u64 & mask;
+    let sign_bit = 1u64 << (bits - 1);
+    let negative = (raw | !mask) as i64;
+    if raw & sign_bit != 0 && negative < 0 && (*signed || raw == sign_bit) {
+        negative
+    } else {
+        value
+    }
+}
+
+/// The C type of an unsuffixed decimal literal: `int` when it fits, else a
+/// signed 64-bit type. A constant's IR type is not what C sees.
+fn printed_const_type(printed: i64) -> NirType {
+    NirType::Int {
+        bits: if printed.unsigned_abs() <= i32::MAX as u64 {
+            32
+        } else {
+            64
+        },
+        signed: true,
+    }
+}
+
+/// C integer promotions and usual arithmetic conversions for division and
+/// remainder. Unknown, nonscalar and >64-bit operands cannot be vouched for
+/// by this concrete interpreter.
+fn divmod_operand_type(lhs: &NirType, rhs: &NirType) -> Option<(u32, bool)> {
+    let promote = |ty: &NirType| match ty {
+        NirType::Bool => Some((32, true)),
+        NirType::Int { bits, .. } if matches!(bits, 8 | 16) => Some((32, true)),
+        NirType::Int { bits, signed } if matches!(bits, 32 | 64) => Some((*bits, *signed)),
+        _ => None,
+    };
+    let (a, sa) = promote(lhs)?;
+    let (b, sb) = promote(rhs)?;
+    let signed = if a > b {
+        sa
+    } else if b > a {
+        sb
+    } else {
+        sa && sb
+    };
+    Some((a.max(b), signed))
 }
 
 /// Mask `raw` to `ty`'s declared width, sign-extending if `ty` is signed.
@@ -103,6 +158,9 @@ pub struct CallEvent {
 /// as well; the two only agree because both were given the same world.
 #[derive(Default)]
 pub struct World<'a> {
+    /// Guest address width, when grounded in a machine. None preserves the
+    /// 64-bit default for standalone concrete interpretation.
+    pub address_bits: Option<u32>,
     /// Bytes placed in memory before the body runs (scratch buffers).
     pub image: &'a [(u64, u8)],
     /// Values for names the body reads and nothing declares (registers).

@@ -1,6 +1,7 @@
 use crate::core::Emulator;
 use crate::os::env::HleResult;
 use crate::os::procedure::SimProcedure;
+use crate::os::vfs::VfsOpenAccess;
 use anyhow::Result;
 
 pub struct Malloc;
@@ -369,6 +370,153 @@ impl SimProcedure for Stat {
             .write_space(emu.state.ram_space(), statbuf, &bytes);
         tracing::info!("SimProcedure: stat(\"{}\") -> 0", name);
         emu.write_return_val(0)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// libc `open(path, flags, mode)`, backed by the same guest VFS as `open(2)`.
+pub struct Open;
+impl SimProcedure for Open {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let path = emu.read_arg(0)?;
+        let flags = emu.read_arg(1)?;
+        let name = read_string(emu, path)?;
+        const O_CREAT: u64 = 0o100;
+        if flags & O_CREAT == 0 && !emu.vfs.path_known(&name) {
+            tracing::info!(
+                "SimProcedure: open(\"{}\", flags=0x{:X}) -> -1 (ENOENT)",
+                name,
+                flags
+            );
+            emu.write_return_val(u64::MAX)?;
+            return Ok(HleResult::Continue);
+        }
+        let fd = emu.vfs.open_with_access(
+            &name,
+            Vec::new(),
+            VfsOpenAccess::from_linux_open_flags(flags),
+        );
+        tracing::info!(
+            "SimProcedure: open(\"{}\", flags=0x{:X}) -> {}",
+            name,
+            flags,
+            fd
+        );
+        emu.write_return_val(fd)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// libc `close(fd)`, releasing the descriptor from the guest VFS.
+pub struct Close;
+impl SimProcedure for Close {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let fd = emu.read_arg(0)?;
+        let result = if emu.vfs.close(fd).is_ok() {
+            0
+        } else {
+            u64::MAX
+        };
+        tracing::info!("SimProcedure: close({fd}) -> {}", result as i64);
+        emu.write_return_val(result)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// libc `fstat` / `fstat64` over an open guest VFS descriptor.
+pub(super) enum Fstat {
+    Plain,
+    LargeFile,
+    Versioned,
+    Versioned64,
+}
+impl SimProcedure for Fstat {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        use crate::os::linux::abi::{LibcStatCall, StatLayout, TargetStat};
+
+        let (fd_arg, statbuf_arg, call) = match self {
+            Self::Plain => {
+                let glibc = emu
+                    .binary
+                    .inner()
+                    .symbol_version_names
+                    .get("fstat")
+                    .is_some_and(|version| version.starts_with("GLIBC_"));
+                (0, 1, LibcStatCall::Fstat { glibc })
+            }
+            Self::LargeFile => (0, 1, LibcStatCall::Fstat64),
+            Self::Versioned => (
+                1,
+                2,
+                LibcStatCall::Xstat {
+                    version: emu.read_arg(0)?,
+                },
+            ),
+            Self::Versioned64 => (1, 2, LibcStatCall::Xstat64),
+        };
+        let fd = emu.read_arg(fd_arg)?;
+        let statbuf = emu.read_arg(statbuf_arg)?;
+        let Some(layout) = StatLayout::for_libc(&emu.arch, call) else {
+            emu.write_return_val(u64::MAX)?;
+            return Ok(HleResult::Continue);
+        };
+        let Some(file) = emu.vfs.files.get(&fd) else {
+            emu.write_return_val(u64::MAX)?;
+            return Ok(HleResult::Continue);
+        };
+
+        let mut stat = TargetStat::default();
+        if fd <= 2 {
+            stat.st_mode = 0x2180; // stdio character stream
+        } else {
+            let size = file.content.len();
+            stat.st_size = size as i64;
+            stat.st_mode = 0x81B4; // regular file, 0644
+            stat.st_nlink = 1;
+            stat.st_blksize = 4096;
+            stat.st_blocks = size.div_ceil(512) as i64;
+        }
+        let bytes = stat.to_bytes(layout, emu.state.spaces_layout.big_endian);
+        let ram = emu.state.ram_space();
+        emu.state.write_space(ram, statbuf, &bytes)?;
+        tracing::info!("SimProcedure: fstat({fd}, 0x{statbuf:X}) -> 0");
+        emu.write_return_val(0)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// libc `lseek(fd, offset, whence)` over the guest VFS cursor.
+pub struct Lseek;
+fn libc_lseek_offset(raw: u64, pointer_size: u8) -> i64 {
+    if pointer_size == 4 {
+        raw as u32 as i32 as i64
+    } else {
+        raw as i64
+    }
+}
+
+impl SimProcedure for Lseek {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let fd = emu.read_arg(0)?;
+        let offset = libc_lseek_offset(emu.read_arg(1)?, emu.arch.pointer_size);
+        let whence = emu.read_arg(2)?;
+        let result = if let Some(file) = emu.vfs.files.get_mut(&fd) {
+            if let Some(position) =
+                super::syscall::lseek_target(file.cursor, file.content.len(), offset, whence)
+            {
+                file.seek(position);
+                position as u64
+            } else {
+                u64::MAX
+            }
+        } else {
+            u64::MAX
+        };
+        tracing::info!(
+            "SimProcedure: lseek({fd}, {offset}, {whence}) -> {}",
+            result as i64
+        );
+        emu.write_return_val(result)?;
         Ok(HleResult::Continue)
     }
 }
@@ -878,6 +1026,32 @@ mod tests {
     use fission_loader::loader::LoadedBinary;
     use fission_sleigh::runtime::RuntimeSleighFrontend;
     use std::path::PathBuf;
+
+    #[test]
+    fn libc_lseek_sign_extends_32_bit_offsets() {
+        assert_eq!(libc_lseek_offset(u32::MAX as u64, 4), -1);
+        assert_eq!(libc_lseek_offset(0xffff_fffe, 4), -2);
+        assert_eq!(libc_lseek_offset(u64::MAX, 8), -1);
+    }
+
+    #[test]
+    fn libc_open_rejects_unknown_paths_without_create() {
+        use crate::os::vfs::HostFiles;
+
+        let mut emu = tiny_emu();
+        emu.vfs.host_files = HostFiles::Deny;
+        let path = emu.heap_alloc(32).expect("guest path");
+        emu.state
+            .write_space(emu.state.ram_space(), path, b"missing.txt\0")
+            .expect("write path");
+        emu.write_register_u64("RDI", path).unwrap();
+        emu.write_register_u64("RSI", 0).unwrap(); // O_RDONLY
+
+        Open.run(&mut emu).expect("open");
+
+        assert_eq!(emu.read_register_u64("RAX").unwrap(), u64::MAX);
+        assert!(!emu.vfs.contains_fd(3));
+    }
 
     fn tiny_emu() -> Emulator {
         let path =

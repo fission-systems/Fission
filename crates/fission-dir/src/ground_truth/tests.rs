@@ -326,7 +326,15 @@ fn a_dropped_parameter_leaves_the_rest_in_their_slots() {
 /// difference is a difference.
 fn declared_compare(calls: &[CallEvent], machine: &[ObservedCall]) -> Option<String> {
     let declared = calls.iter().map(|c| c.target.clone()).collect();
-    compare_calls("hir", calls, machine, &declared, &mut None)
+    compare_calls(
+        "hir",
+        calls,
+        machine,
+        &declared,
+        &BTreeSet::new(),
+        &mut None,
+        &mut None,
+    )
 }
 
 /// At a call whose prototype was recovered, a differing argument is a
@@ -343,6 +351,8 @@ fn an_argument_at_a_recovered_prototype_is_a_suspect() {
             &tree,
             &[observed(0x10, &[9]), observed(0x20, &[2])],
             &none,
+            &BTreeSet::new(),
+            &mut None,
             &mut suspect
         ),
         None
@@ -355,10 +365,37 @@ fn an_argument_at_a_recovered_prototype_is_a_suspect() {
             &tree[..1],
             &[observed(0x10, &[9]), observed(0x20, &[2])],
             &none,
+            &BTreeSet::new(),
+            &mut None,
             &mut suspect
         )
         .is_some_and(|d| d.contains("missing from the tree"))
     );
+}
+
+#[test]
+fn an_unmatched_repeat_of_a_tail_jump_is_unknown() {
+    let call = event(0x20, &[2]);
+    let calls = [call];
+    let machine = [observed(0x20, &[2]), observed(0x20, &[2])];
+    let tail_jumps = BTreeSet::from([0x20]);
+    let mut unresolved = None;
+
+    assert_eq!(
+        compare_calls(
+            "hir",
+            &calls,
+            &machine,
+            &BTreeSet::new(),
+            &tail_jumps,
+            &mut unresolved,
+            &mut None,
+        ),
+        None
+    );
+    assert!(unresolved.is_some_and(|reason| {
+        reason.contains("repeated tail jump") && reason.contains("call sequence is unknown")
+    }));
 }
 
 fn event(site: u64, args: &[i64]) -> CallEvent {
@@ -375,6 +412,34 @@ fn observed(site: u64, args: &[u64]) -> ObservedCall {
         site,
         args: args.to_vec(),
     }
+}
+
+#[test]
+fn stack_arguments_are_not_a_successful_register_only_comparison() {
+    // i386: no argument registers, even if the tree dropped every arg.
+    for args in [&[7_i64, 8][..], &[][..]] {
+        let tree = [event(0x10, args)];
+        let machine = [observed(0x10, &[])];
+        assert_eq!(declared_compare(&tree, &machine), None);
+        assert!(
+            unobserved_call_arguments("hir", &tree, &machine)
+                .is_some_and(|reason| reason.contains("unobserved stack arguments"))
+        );
+    }
+
+    // Win64: a fifth tree argument is unresolved despite four matches.
+    let tree = [event(0x10, &[1, 2, 3, 4, 5])];
+    let machine = [observed(0x10, &[1, 2, 3, 4])];
+    assert_eq!(declared_compare(&tree, &machine), None);
+    assert!(unobserved_call_arguments("hir", &tree, &machine).is_some());
+
+    let register_only = [event(0x10, &[1, 2, 3, 4])];
+    assert_eq!(
+        unobserved_call_arguments("hir", &register_only, &machine),
+        None
+    );
+    assert_eq!(unobserved_call_arguments("hir", &[], &[]), None);
+    assert!(declared_compare(&tree, &[observed(0x10, &[9, 2, 3, 4])]).is_some());
 }
 
 #[test]
