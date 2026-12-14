@@ -58,11 +58,12 @@ pub(super) fn map_elf64_segments(
             "module `{module_name}` architecture mismatch: e_machine={machine}, expected {expected_machine}"
         );
     }
-    let e_entry = u64::from_le_bytes(data[24..32].try_into().unwrap());
-    let phoff = usize::try_from(u64::from_le_bytes(data[32..40].try_into().unwrap()))
+    let e_entry = super::elf_read::le_u64(data, 24).context("truncated ELF header")?;
+    let phoff = super::elf_read::le_u64(data, 32)
+        .and_then(|v| usize::try_from(v).ok())
         .context("ELF phoff overflows usize")?;
-    let phentsize = u16::from_le_bytes(data[54..56].try_into().unwrap()) as usize;
-    let phnum = u16::from_le_bytes(data[56..58].try_into().unwrap()) as usize;
+    let phentsize = usize::from(super::elf_read::le_u16(data, 54).context("truncated ELF header")?);
+    let phnum = usize::from(super::elf_read::le_u16(data, 56).context("truncated ELF header")?);
     if phentsize < 56 {
         anyhow::bail!("module `{module_name}` has invalid program-header size {phentsize}");
     }
@@ -80,12 +81,12 @@ pub(super) fn map_elf64_segments(
             .context("program-header bounds overflow")?;
         let ph = data.get(off..end).context("truncated ELF program header")?;
         headers.push((
-            u32::from_le_bytes(ph[0..4].try_into().unwrap()),
-            u32::from_le_bytes(ph[4..8].try_into().unwrap()),
-            u64::from_le_bytes(ph[8..16].try_into().unwrap()),
-            u64::from_le_bytes(ph[16..24].try_into().unwrap()),
-            u64::from_le_bytes(ph[32..40].try_into().unwrap()),
-            u64::from_le_bytes(ph[40..48].try_into().unwrap()),
+            super::elf_read::le_u32(ph, 0).context("truncated ELF program header")?,
+            super::elf_read::le_u32(ph, 4).context("truncated ELF program header")?,
+            super::elf_read::le_u64(ph, 8).context("truncated ELF program header")?,
+            super::elf_read::le_u64(ph, 16).context("truncated ELF program header")?,
+            super::elf_read::le_u64(ph, 32).context("truncated ELF program header")?,
+            super::elf_read::le_u64(ph, 40).context("truncated ELF program header")?,
         ));
     }
 

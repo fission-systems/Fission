@@ -34,6 +34,55 @@ fn missing_input_is_an_input_error_with_exit_3() {
 }
 
 #[test]
+fn fid_build_missing_input_is_an_input_error_with_exit_3() {
+    let root = std::env::temp_dir().join(format!(
+        "fission-contract-fid-missing-input-{}",
+        std::process::id()
+    ));
+    let output_dir = root.join("signatures");
+    let missing_input = root.join("missing-library.a");
+    let _ = std::fs::remove_dir_all(&root);
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "fid",
+        "build",
+        missing_input.to_str().expect("utf-8 input path"),
+        "-o",
+        output_dir.to_str().expect("utf-8 output path"),
+        "--name",
+        "test-library",
+        "--json",
+    ]);
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(output.status.code(), Some(3));
+    let body = envelope(&output);
+    assert_eq!(body["command"], "fid");
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"]["code"], "input_not_found");
+    assert_eq!(body["error"]["kind"], "input");
+}
+
+#[cfg(feature = "fuzz")]
+#[test]
+fn fuzz_missing_binary_is_an_input_error_with_exit_3() {
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "fuzz",
+        "no-such-fuzz-binary.exe",
+        "--stdin",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(3));
+    let body = envelope(&output);
+    assert_eq!(body["command"], "fuzz");
+    assert_eq!(body["ok"], false);
+    assert_eq!(body["error"]["code"], "input_not_found");
+    assert_eq!(body["error"]["kind"], "input");
+}
+
+#[test]
 fn directory_inputs_are_input_errors_with_exit_3() {
     let path = std::env::temp_dir().join(format!(
         "fission-contract-directory-input-{}",
@@ -65,6 +114,52 @@ fn directory_inputs_are_input_errors_with_exit_3() {
     }
 
     std::fs::remove_dir(&path).expect("remove directory input");
+}
+
+/// Output-side filesystem failures do not describe the input binary.
+#[test]
+fn output_path_failures_are_not_reported_as_input_errors() {
+    use std::path::PathBuf;
+
+    let root = std::env::temp_dir().join(format!(
+        "fission-contract-output-path-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(root.join("existing-directory")).expect("output directory");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-dir/testdata/ground_truth_fixture.elf");
+    let fixture = fixture.to_str().expect("utf-8 fixture path");
+    let existing_directory = root.join("existing-directory");
+    let missing_parent = root.join("missing-parent").join("out.c");
+
+    let mut failures = Vec::new();
+    for path in [&existing_directory, &missing_parent] {
+        let output = cli(&[
+            "--contract",
+            "v1",
+            "--no-db",
+            "decomp",
+            fixture,
+            "--all",
+            "--output",
+            path.to_str().expect("utf-8 output path"),
+            "--json",
+        ]);
+        let body = envelope(&output);
+        if output.status.code() != Some(1)
+            || body["ok"] != false
+            || body["error"]["code"] != "unclassified"
+            || body["error"]["kind"] != "failed"
+        {
+            failures.push(format!(
+                "output path {path:?}: exit={:?}, {body}",
+                output.status.code()
+            ));
+        }
+    }
+
+    std::fs::remove_dir_all(root).expect("remove temp directory");
+    assert!(failures.is_empty(), "{}", failures.join("; "));
 }
 
 #[test]
@@ -357,4 +452,30 @@ fn missing_addresses_file_is_input_not_found_under_contract_v1() {
     assert_eq!(body["command"], "decomp");
     assert_eq!(body["error"]["code"], "input_not_found");
     assert_eq!(body["error"]["kind"], "input");
+}
+
+/// `similar --index` reads a file the caller names, so a missing index is an
+/// input that was not found, not an unclassified failure.
+#[test]
+fn missing_similarity_index_is_input_not_found_under_contract_v1() {
+    let fixture = switch_fixture();
+    let missing = std::env::temp_dir().join(format!(
+        "fission-contract-missing-index-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&missing);
+    let output = cli(&[
+        "--contract",
+        "v1",
+        "similar",
+        &fixture,
+        "--index",
+        missing.to_str().expect("utf-8 path"),
+        "--json",
+    ]);
+    let body = envelope(&output);
+    assert_eq!(body["ok"], false, "{body}");
+    assert_eq!(body["error"]["code"], "input_not_found", "{body}");
+    assert_eq!(body["error"]["kind"], "input", "{body}");
+    assert_eq!(output.status.code(), Some(3));
 }
