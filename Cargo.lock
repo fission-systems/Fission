@@ -549,6 +549,7 @@ dependencies = [
  "fission-analysis-kernel",
  "fission-analysis-protocol",
  "fission-core",
+ "fission-crypto",
  "fission-decompiler",
  "fission-dir",
  "fission-dynamic",
@@ -591,6 +592,10 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
 ]
+
+[[package]]
+name = "fission-crypto"
+version = "1.1.0"
 
 [[package]]
 name = "fission-cspec"
