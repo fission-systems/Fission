@@ -298,12 +298,7 @@ class LcovConsistencyTests(unittest.TestCase):
         )
 
     def test_lf_contradicting_da_is_rejected(self) -> None:
-        # LF counts more lines than DA lists (also what a truncated `LF:12`
-        # -> `LF:1` looks like when DA was intact, in the other direction).
-        self.assertMalformed(
-            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,0\nLF:5\nLH:1\nend_of_record\n",
-            "LF:5",
-        )
+        # LF smaller than the distinct DA entries is impossible.
         self.assertMalformed(
             "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,1\nDA:3,0\nLF:1\nend_of_record\n",
             "LF:1",
@@ -332,13 +327,66 @@ class LcovConsistencyTests(unittest.TestCase):
         self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
         self.assertEqual((report.target_hit, report.target_total), (2, 2))
 
-    def test_lf_counting_duplicate_da_entries_is_rejected(self) -> None:
-        # LF/LH describe unique lines; a summary that counted the duplicate
-        # entry disagrees with the line data.
-        self.assertMalformed(
-            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:1,1\nDA:2,0\nLF:3\nLH:2\nend_of_record\n",
-            "LF:3",
+    def test_llvm_summary_counts_overlapping_functions_not_unique_lines(self) -> None:
+        # llvm-cov export: a closure and its enclosing main share line 2.
+        report = self._eval_text(
+            "SF:crates/fission-pcode/src/a.rs\n"
+            "FN:2,2,main_closure\nFN:1,4,main\n"
+            "DA:1,1\nDA:2,4\nDA:3,1\nDA:4,1\nLF:5\nLH:5\nend_of_record\n"
         )
+        self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
+        self.assertEqual((report.target_hit, report.target_total), (4, 4))
+        # An oversized summary must not inflate the unique-line coverage.
+        report = self._eval_text(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,1,g\n"
+            "DA:1,1\nDA:1,1\nDA:2,0\nLF:3\nLH:2\nend_of_record\n"
+        )
+        self.assertEqual((report.target_hit, report.target_total), (1, 2))
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,1,g\nDA:1,1\nDA:2,0\nLF:3\nLH:3\nend_of_record\n",
+            "LH:3",
+        )
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,1,g\nDA:1,1\nDA:2,1\nLF:3\nLH:1\nend_of_record\n",
+            "LH:1",
+        )
+
+    def test_lf_above_da_without_function_overlap_is_rejected(self) -> None:
+        # DA lines cut off while LF stayed intact: no FN records explain the
+        # excess, so the record is truncated evidence, not LLVM overlap.
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nDA:1,1\nDA:2,0\nLF:5\nLH:1\nend_of_record\n",
+            "LF:5",
+        )
+        # FN records exist but, with end lines, cover only two DA lines.
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nDA:1,1\nDA:2,0\nLF:5\nLH:1\n"
+            "end_of_record\n",
+            "LF:5",
+        )
+        # The same FN repeated does not multiply the capacity.
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,2,f\nFN:1,2,f\nFN:1,2,f\n"
+            "DA:1,1\nDA:2,0\nLF:6\nLH:1\nend_of_record\n",
+            "LF:6",
+        )
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:1,f\nDA:1,1\nDA:2,0\nLF:4\nLH:1\n"
+            "end_of_record\n",
+            "LF:4",
+        )
+        # An FN with no end line vouches only for its own start line.
+        self.assertMalformed(
+            "SF:crates/fission-pcode/src/a.rs\nFN:1,f\nFN:2,g\nFN:3,h\n"
+            "DA:1,1\nDA:2,1\nDA:3,1\nLF:6\nLH:3\nend_of_record\n",
+            "LF:6",
+        )
+        # A real overlap with end lines (closure inside its parent) passes.
+        report = self._eval_text(
+            "SF:crates/fission-pcode/src/a.rs\nFN:2,2,closure\nFN:1,4,main\n"
+            "DA:1,1\nDA:2,4\nDA:3,1\nDA:4,1\nLF:5\nLH:5\nend_of_record\n"
+        )
+        self.assertEqual(report.status, cs.EvidenceStatus.MEASURED_PASS, report.detail)
 
     def test_repeated_source_file_records_merge_by_line(self) -> None:
         # Two records for one file (e.g. two TN sections) describe the same

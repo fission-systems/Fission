@@ -174,10 +174,11 @@ pub struct TypedScalarEffects {
 
 #[derive(Debug)]
 pub enum TypedScalarEffectObservation {
+    // Boxed: three byte maps dwarf the non-returning variant.
     Returned {
-        machine: TypedScalarEffects,
-        prehir: TypedScalarEffects,
-        hir: TypedScalarEffects,
+        machine: Box<TypedScalarEffects>,
+        prehir: Box<TypedScalarEffects>,
+        hir: Box<TypedScalarEffects>,
     },
     NonReturning(RunOutcome),
 }
@@ -309,9 +310,9 @@ pub fn observe_typed_scalar_effects(
                 read,
             };
             Ok(TypedScalarEffectObservation::Returned {
-                machine,
-                prehir,
-                hir,
+                machine: Box::new(machine),
+                prehir: Box::new(prehir),
+                hir: Box::new(hir),
             })
         }
         TypedCallOutcome::Returned(None) => anyhow::bail!("typed memory machine returned no value"),
@@ -347,7 +348,8 @@ mod tests {
             observed_addresses(&[0x10..0x12, 0x11..0x13]).unwrap(),
             BTreeSet::from([0x10, 0x11, 0x12])
         );
-        assert!(observed_addresses(&[0..(MAX_OBSERVED_BYTES as u64 + 1)]).is_err());
+        let too_large = 0..(MAX_OBSERVED_BYTES as u64 + 1);
+        assert!(observed_addresses(std::slice::from_ref(&too_large)).is_err());
     }
 
     #[test]

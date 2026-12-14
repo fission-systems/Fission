@@ -42,6 +42,10 @@ pub struct Isa {
     /// A control register both sides hold at a fixed value (MXCSR / FPCR),
     /// with the value. It is set, not compared: see `docs/CI_RELEASE_GATES.md`.
     pub control: (&'static str, u64),
+    /// A separate cumulative FP status register the native side zeroes
+    /// before every case (AArch64 FPSR; x86's MXCSR flags live in `control`).
+    /// Neither side carries status from an earlier case into the next.
+    pub status: Option<&'static str>,
     /// GPRs never compared, by index, with why (e.g. macOS's x18).
     pub ignored_gprs: u32,
 }
@@ -448,6 +452,7 @@ mod tests {
             flags: &[],
             vec: &["q0"],
             control: ("fpcr", 0),
+            status: Some("fpsr"),
             ignored_gprs: 0,
         };
         let input = CpuState::zeroed();

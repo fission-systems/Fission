@@ -806,7 +806,7 @@ fn rewrite_exprs_in_stmts(
     changed
 }
 
-fn rewrite_exprs_in_stmt(
+pub(super) fn rewrite_exprs_in_stmt(
     stmt: &mut PreHirStmt,
     rewrite: &mut dyn FnMut(&mut PreHirExpr) -> bool,
 ) -> bool {
@@ -897,7 +897,10 @@ fn rewrite_exprs_in_stmt(
     changed
 }
 
-fn for_each_child_expr_mut(expr: &mut PreHirExpr, visit: &mut dyn FnMut(&mut PreHirExpr)) {
+pub(super) fn for_each_child_expr_mut(
+    expr: &mut PreHirExpr,
+    visit: &mut dyn FnMut(&mut PreHirExpr),
+) {
     match expr {
         PreHirExpr::Cast { expr: inner, .. }
         | PreHirExpr::Unary { expr: inner, .. }
