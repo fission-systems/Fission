@@ -1037,7 +1037,11 @@ fn avx_variable_shifts_saturate_per_lane_and_preserve_evex_mask() {
     // vpsravq zmm0{k1}{z},zmm1,zmm2
     let mut emu = x64_machine(&[0x62, 0xf2, 0xf5, 0xc9, 0x46, 0xc2], 1);
     write_reg(&mut emu, "zmm0", &[0x5a; 64]);
-    write_reg(&mut emu, "zmm1", &qwords(&[1 << 63, 1, u64::MAX, 0, 16, 8, 1 << 63, 4]));
+    write_reg(
+        &mut emu,
+        "zmm1",
+        &qwords(&[1 << 63, 1, u64::MAX, 0, 16, 8, 1 << 63, 4]),
+    );
     write_reg(&mut emu, "zmm2", &qwords(&[64, 0, u64::MAX, 0, 2, 1, 1, 1]));
     emu.write_register_u64("K1", 0x55).unwrap();
     emu.run().unwrap();

@@ -268,7 +268,12 @@ pub(super) fn descriptor(name: &str) -> Option<(&'static str, &'static [usize], 
     let (base, family) = name.split_once('_')?;
     let widths: &[usize] = match family {
         "avx" => &[16],
-        "avx2" if matches!(base, "vpsllvd" | "vpsllvq" | "vpsrlvd" | "vpsrlvq" | "vpsravd") => {
+        "avx2"
+            if matches!(
+                base,
+                "vpsllvd" | "vpsllvq" | "vpsrlvd" | "vpsrlvq" | "vpsravd"
+            ) =>
+        {
             &[16, 32]
         }
         "avx2" => &[32],
@@ -342,8 +347,8 @@ pub(super) fn evaluate(name: &str, a: &[u8], b: Option<&[u8]>, imm: Option<u8>) 
             | "pminuq" | "pmaxsb" | "pmaxsw" | "pmaxsd" | "pmaxsq" | "pmaxub" | "pmaxuw"
             | "pmaxud" | "pmaxuq" | "pcmpeqb" | "pcmpeqw" | "pcmpeqd" | "pcmpgtb" | "pcmpgtw"
             | "pcmpgtd" | "pcmpgtq" => compare_lanes(a, b, op),
-            "psllvw" | "psllvd" | "psllvq" | "psrlvw" | "psrlvd" | "psrlvq"
-            | "psravw" | "psravd" | "psravq" => variable_shift(a, b, op),
+            "psllvw" | "psllvd" | "psllvq" | "psrlvw" | "psrlvd" | "psrlvq" | "psravw"
+            | "psravd" | "psravq" => variable_shift(a, b, op),
             "pand" | "pandd" | "pandq" => Some(a.iter().zip(b).map(|(&a, &b)| a & b).collect()),
             "pandn" | "pandnd" | "pandnq" => Some(a.iter().zip(b).map(|(&a, &b)| !a & b).collect()),
             "por" | "pord" | "porq" => Some(a.iter().zip(b).map(|(&a, &b)| a | b).collect()),
