@@ -6,7 +6,9 @@ use super::loop_expressions::{
     type_size_bytes, vars_equivalent_after_casts,
 };
 use super::recurrences::{find_iv_update, loop_variant_vars};
-use super::variable_uses::{count_var_uses, count_var_uses_in_stmt, fresh_index_name};
+use super::variable_uses::{
+    count_var_uses_in_stmt, expr_mentions_var, fresh_index_name, stmt_mentions_var,
+};
 use crate::HashSet;
 use crate::prelude::*;
 use fission_midend_prehir::util::expr_type;
@@ -52,7 +54,7 @@ fn find_pointer_end_assignment_before(
                             ..
                         } = &stmts[backtrack]
                         {
-                            if count_var_uses(&expr, v) > 0 {
+                            if expr_mentions_var(&expr, v) {
                                 substitute_var_in_expr(&mut expr, v, val);
                             }
                         } else if matches!(
@@ -165,7 +167,7 @@ fn cursor_used_after_loop(stmts: &[PreHirStmt], loop_idx: usize, cursor: &str) -
     stmts
         .iter()
         .skip(loop_idx + 1)
-        .any(|stmt| count_var_uses_in_stmt(stmt, cursor) > 0)
+        .any(|stmt| stmt_mentions_var(stmt, cursor))
 }
 
 fn is_cursor_increment_by_one(stmt: &PreHirStmt, cursor: &str) -> bool {
