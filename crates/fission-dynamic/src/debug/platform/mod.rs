@@ -60,6 +60,14 @@ pub(crate) mod linux_host;
 )]
 pub(crate) mod windows_layout;
 
+// The Mach thread-state layouts; compiled everywhere so their tests run on
+// every host.
+#[cfg_attr(
+    not(all(feature = "interactive_runtime", target_os = "macos")),
+    allow(dead_code)
+)]
+pub(crate) mod mach_layout;
+
 // Platform-specific modules
 #[cfg(all(feature = "interactive_runtime", target_os = "windows"))]
 pub mod windows;

@@ -14,7 +14,41 @@
 
 #![allow(clippy::all)]
 
-pub use fission_pcode::*;
+pub use fission_pcode::{
+    AdmissionClass, ArgumentTransfer, BackendIntrinsicCapabilities, CallEdgeKind,
+    CallEffectSummarySource, CallSummary, CallTargetProvenance, CallTargetRef, CallingConvention,
+    CheckedIntrinsicCall, CheckedIntrinsicOutcome, ContractViolation, EntryRegisterParamUse,
+    FlatFormatError, FormatFamily, ForwardedArgumentSlots, HirExpr, HirFunction, HirStmt,
+    INFERRED_PROTOTYPE_MARKER, ImplementationAvailability, IndirectControlClassification,
+    IntrinsicControlEffect, IntrinsicDeclaration, IntrinsicEffects, IntrinsicEnvironmentEffect,
+    IntrinsicIdentity, IntrinsicMemoryEffect, IntrinsicOrderingEffect, IntrinsicRegisterEffect,
+    IntrinsicRegistry, IntrinsicScope, IntrinsicSignature, IntrinsicValueKind,
+    IntrinsicWidthConstraint, MlilPreviewError, MlilPreviewOptions, NirAdmissionFacts,
+    NirBindingOrigin, NirBlock, NirBuildStats, NirCallEffectSummary, NirCallParamRule,
+    NirCallPointerPointee, NirCallPrototypeSummary, NirCalleeStackFrame, NirDecompileOutput,
+    NirFunction, NirFunctionHints, NirFunctionType, NirHintStats, NirPointerTypeAlias,
+    NirRenderOptions, NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirTerminator,
+    NirType, NirTypeContext, NirValueId, OperandDecl, OutputLanguage, PcodeBasicBlock,
+    PcodeFunction, PcodeInputContract, PcodeOp, PcodeOpCategory, PcodeOpcode, PcodeOptimizer,
+    PcodeOptimizerConfig, PcodeOutputContract, PcodeShapeContract, PcodeValidationError,
+    PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats, PreviewCallParamRule,
+    PreviewFunctionHints, PreviewHintStats, PreviewTypeContext, PrintProfile, PrintedGlobal,
+    ProcedureSummary, RecoveredLineMapping, RecoveredVariable, RecoveryMode, RegisterNamer,
+    SemanticProvenance, StackSlotId, StructuringBudgetClass, StructuringEngineKind,
+    StructuringFailureKind, StructuringOutcome, StructuringReasonFamily, TargetProfile,
+    UnsupportedOutputLanguage, ValidatedPcodeFunction, Varnode, WrapperClass, aggregate_type_name,
+    arch, build_raw_hir, cfg, graph, infer_entry_register_param_arity,
+    infer_entry_register_param_use, intrinsic, ir, is_aggregate_type_name, language_family, midend,
+    nir_admission_facts_from_pcode, optimizer, output_language_available,
+    parse_call_target_address, pcode_has_indirect_control_flow, prelude, print_inferred_extern,
+    print_prehir_function, print_unknown_arity_extern, recovered_variables,
+    render_contracted_wrapper_summary, render_mlil_preview,
+    render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
+    render_nir_with_binary_and_context, render_nir_with_binary_and_context_output,
+    render_nir_with_context, render_nir_with_context_output, seed_nir_render_options,
+    structuring_cfg_edges, structuring_outcome_for_signature, summarize_callee_stack_frame,
+    summarize_direct_tail_wrapper_from_ops, summarize_direct_tail_wrapper_from_pcode,
+};
 
 /// Prefer midend facades for shared IR and owner entrypoints (ADR 0012).
 pub use fission_midend_core as midend_core;
