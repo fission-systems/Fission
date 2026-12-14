@@ -2562,6 +2562,50 @@ fn a_machine_only_read_of_seeded_bss_is_synthetic() {
 }
 
 #[test]
+fn erased_vector_signature_cannot_validate_as_a_bare_return() {
+    // pxor xmm0, xmm1; ret. Neither tree declares the vector ABI.
+    let elf = build_x86_64_elf("erased_vector", &[0x66, 0x0f, 0xef, 0xc1, 0xc3]);
+    let binary = LoadedBinary::from_file(&elf.path).expect("load vector fixture");
+    let flow = call_sites(&binary, TEST_CODE_VADDR).expect("decode vector fixture");
+    assert_eq!(flow.fp_boundary_site, Some(TEST_CODE_VADDR));
+    let hir = make_hir(
+        "erased_vector",
+        Vec::new(),
+        Vec::new(),
+        NirType::Unknown,
+        vec![HirStmt::Return(None, Default::default())],
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let report = check_admissible_case(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &AdmissibleCase {
+            args: &[],
+            initial_memory: &[],
+        },
+        &Grounding {
+            flow: Some(flow),
+            ..Grounding::default()
+        },
+    );
+    assert!(matches!(report.outcome, VerifyOutcome::Unsupported(_)));
+    assert_eq!(report.denominators.checked_runs, 0);
+    assert!(report.unresolved_effects.iter().any(|effect| {
+        effect
+            .description
+            .contains("floating-point/vector state across the function boundary")
+    }));
+    assert_denominators_consistent(&report);
+
+    let scalar = build_x86_64_elf("scalar_ret", &[0xc3]);
+    let binary = LoadedBinary::from_file(&scalar.path).expect("load scalar fixture");
+    let flow = call_sites(&binary, TEST_CODE_VADDR).expect("decode scalar fixture");
+    assert_eq!(flow.fp_boundary_site, None);
+}
+
+#[test]
 fn typed_machine_call_observes_scalar_fp_and_full_simd_return() {
     use fission_dir::TypedCallOutcome;
     use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
