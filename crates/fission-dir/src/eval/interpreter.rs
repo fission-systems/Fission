@@ -438,6 +438,12 @@ macro_rules! define_interp {
             /// when either side is floating, by the target's width (and the
             /// guest pointer width) otherwise.
             fn eval_as(expr: &$Expr, to: &NirType, env: &Env) -> Result<Value> {
+                // The integer tier rejected every floating tree statically
+                // (`reject_float_tree`); keep its conversion a plain
+                // normalization instead of re-deriving operand types.
+                if env.typed_return.is_none() {
+                    return Ok(env.normalize(eval_expr(expr, env)?, to));
+                }
                 ensure_float_enabled(to, env)?;
                 let value = eval_expr(expr, env)?;
                 match infer_ty(expr, env) {
@@ -450,6 +456,9 @@ macro_rules! define_interp {
 
             fn eval_truth(expr: &$Expr, env: &Env) -> Result<bool> {
                 let value = eval_expr(expr, env)?;
+                if env.typed_return.is_none() {
+                    return Ok(value != 0);
+                }
                 match infer_ty(expr, env) {
                     Ok(ty) => fp::truth(value, ty),
                     Err(_) => Ok(value != 0),
@@ -458,14 +467,19 @@ macro_rules! define_interp {
 
             fn eval_address(expr: &$Expr, env: &Env) -> Result<Value> {
                 anyhow::ensure!(
-                    !infer_ty(expr, env).is_ok_and(fp::is_float),
+                    env.typed_return.is_none() || !infer_ty(expr, env).is_ok_and(fp::is_float),
                     "interp: floating value used as an address or index"
                 );
                 eval_expr(expr, env)
             }
 
             fn eval_expr(expr: &$Expr, env: &Env) -> Result<Value> {
-                if let Ok(ty) = infer_ty(expr, env) {
+                // Per-node type checks belong to the typed tier only: the
+                // integer tier refused floating trees before running, and
+                // re-inferring every node's type doubled its cost.
+                if env.typed_return.is_some()
+                    && let Ok(ty) = infer_ty(expr, env)
+                {
                     ensure_float_enabled(ty, env)?;
                 }
                 match expr {
@@ -474,7 +488,9 @@ macro_rules! define_interp {
                     $Expr::Cast { ty, expr } => eval_as(expr, ty, env),
                     $Expr::Unary { op, expr, ty } => {
                         let v = eval_expr(expr, env)?;
-                        if let Ok(from) = infer_ty(expr, env) {
+                        if env.typed_return.is_some()
+                            && let Ok(from) = infer_ty(expr, env)
+                        {
                             if fp::is_float(from) {
                                 return match op {
                                     $UnaryOp::Neg => fp::negate(v, from, ty),
@@ -561,7 +577,8 @@ macro_rules! define_interp {
                         ty,
                     } => {
                         anyhow::ensure!(
-                            !fp::is_float(ty) && !args.iter().any(|arg| infer_ty(arg, env).is_ok_and(fp::is_float)),
+                            env.typed_return.is_none()
+                                || (!fp::is_float(ty) && !args.iter().any(|arg| infer_ty(arg, env).is_ok_and(fp::is_float))),
                             "interp: typed FP calls require a typed call stub"
                         );
                         if is_modeled_intrinsic(target) {
@@ -691,9 +708,9 @@ macro_rules! define_interp {
                 // C's `&&` and `||` do not evaluate the right operand once
                 // the left decides: it may be a call or a guarded load.
                 if matches!(op, $BinaryOp::LogicalAnd | $BinaryOp::LogicalOr) {
-                    let left = match infer_ty(lhs, env) {
-                        Ok(ty) => fp::truth(l, ty)?,
-                        Err(_) => l != 0,
+                    let left = match env.typed_return.as_ref().map(|_| infer_ty(lhs, env)) {
+                        Some(Ok(ty)) => fp::truth(l, ty)?,
+                        _ => l != 0,
                     };
                     let truth = match op {
                         $BinaryOp::LogicalAnd => left && eval_truth(rhs, env)?,
@@ -704,8 +721,12 @@ macro_rules! define_interp {
                 }
                 let r = eval_expr(rhs, env)?;
                 let lty = infer_ty(lhs, env)?;
-                let rty = infer_ty(rhs, env).ok();
-                if fp::is_float(lty) || rty.is_some_and(fp::is_float) || fp::is_float(ty) {
+                let typed = env.typed_return.is_some();
+                if typed
+                    && (fp::is_float(lty)
+                        || infer_ty(rhs, env).is_ok_and(fp::is_float)
+                        || fp::is_float(ty))
+                {
                     let rty = infer_ty(rhs, env)?;
                     let (fop, reverse) = match op {
                         $BinaryOp::Add => (FloatBinOp::Add, false),
