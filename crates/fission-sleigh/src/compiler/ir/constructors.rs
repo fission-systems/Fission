@@ -56,7 +56,7 @@ pub struct LazyConstructorEntry {
 
 #[derive(Clone)]
 struct Lazy {
-    bytes: Arc<Vec<u8>>,
+    bytes: Arc<[u8]>,
     entries: Arc<[LazyConstructorEntry]>,
     cells: Box<[OnceLock<Arc<CompiledExecutableConstructor>>]>,
 }
@@ -86,7 +86,7 @@ impl From<Vec<Arc<CompiledExecutableConstructor>>> for ExecutableConstructors {
 impl ExecutableConstructors {
     /// A table over `bytes`, one constructor per entry. The caller has
     /// checked every range against `bytes`.
-    pub fn lazy(bytes: Arc<Vec<u8>>, entries: Vec<LazyConstructorEntry>) -> Self {
+    pub fn lazy(bytes: Arc<[u8]>, entries: Vec<LazyConstructorEntry>) -> Self {
         let cells = (0..entries.len()).map(|_| OnceLock::new()).collect();
         Self(Repr::Lazy(Lazy {
             bytes,

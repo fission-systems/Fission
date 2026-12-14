@@ -296,7 +296,9 @@ fn eliminate_pure_dead_in_stmts(
             && !stack_backed.contains(name.as_str())
             && !globals.contains(name.as_str())
             && use_counts.get(name.as_str()).copied().unwrap_or(0) == 0
-            && expr_is_presentation_pure(rhs) =>
+            && expr_is_presentation_pure(rhs)
+            // An unused read of a global is still a load the program does.
+            && !expr_reads_global(rhs, globals) =>
         {
             // Includes flag (zf/sf/…) and pure-intrinsic temps once unused.
             changed = true;
@@ -391,6 +393,24 @@ pub(super) fn drop_unused_presentation_locals(func: &mut HirFunction) {
     collect_used_names_stmts(&func.body, &mut used);
     for p in &func.params {
         used.insert(p.name.clone());
+    }
+    // A kept binding's initializer is printed with its declaration, so the
+    // names it reads are referenced too -- `int x_sub32 = (uint)x;` needs `x`
+    // declared. The body walk alone cannot see them. Only a *kept* binding's
+    // initializer counts (a dropped one is not printed), so grow the set to a
+    // fixpoint over the bindings already in it.
+    loop {
+        let before = used.len();
+        for binding in func.params.iter().chain(func.locals.iter()) {
+            if let Some(init) = &binding.initializer {
+                if used.contains(&binding.name) {
+                    collect_used_names_expr(init, &mut used);
+                }
+            }
+        }
+        if used.len() == before {
+            break;
+        }
     }
     // Drop any never-referenced local for HIR presentation (including home
     // scaffold and temps whose assigns were folded away).

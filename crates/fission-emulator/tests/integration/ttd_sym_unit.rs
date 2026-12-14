@@ -108,18 +108,38 @@ fn ttd_seek_recompute_on_hello_fixture() {
         .with_ttd(2); // snapshot every 2 insns
     emu.apply_linux_image(info).expect("image");
     emu.run().expect("run");
-    assert!(emu.halt_requested || emu.inst_count > 0);
-    // Seek to step 0 (or nearest) then recompute toward mid step if available.
-    if emu.ttd.stats().count > 0 {
-        let target = emu.inst_count.min(4).max(1);
-        // Re-enable recording-off seek
-        let r = emu.ttd_seek(target);
-        assert!(r.is_ok(), "ttd_seek failed: {r:?}");
-        assert!(
-            emu.inst_count <= target + 8,
-            "inst_count={} target={}",
-            emu.inst_count,
-            target
-        );
-    }
+    assert!(emu.halt_requested, "the fixture runs to its exit");
+    // The whole run is one translation block, so the only snapshot is the one
+    // the run takes where it halts. This used to be `if count > 0 { .. }` and
+    // so passed with no snapshot at all, running none of what follows.
+    assert!(
+        emu.ttd.stats().count > 0,
+        "a run that halts records the halted machine"
+    );
+    let target = emu.inst_count.min(4).max(1);
+    let (oldest, _) = emu.ttd.step_range().expect("a snapshot is held");
+    assert!(
+        oldest > target,
+        "the halt snapshot (step {oldest}) is the only one, past step {target}"
+    );
+    // A step before it has nothing to restore from, and the seek says so
+    // rather than guess.
+    let error = emu.ttd_seek(target).expect_err("nothing to restore from");
+    assert!(
+        matches!(
+            error.downcast_ref::<fission_emulator::core::TtdSeekRefused>(),
+            Some(fission_emulator::core::TtdSeekRefused::BeforeRetainedHistory { .. })
+        ),
+        "{error:#}"
+    );
+    // The step the snapshot holds restores.
+    let target = oldest;
+    let r = emu.ttd_seek(target);
+    assert!(r.is_ok(), "ttd_seek failed: {r:?}");
+    assert!(
+        emu.inst_count <= target + 8,
+        "inst_count={} target={}",
+        emu.inst_count,
+        target
+    );
 }

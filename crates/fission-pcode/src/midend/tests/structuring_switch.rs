@@ -526,7 +526,7 @@ fn multiblock_preview_skips_orphan_unreachable_unsupported_block() {
         ],
     };
 
-    let code = render_mlil_preview(&func, "orphan_branchind", 0x6000, &preview_options())
+    let code = render_mechanical_preview(&func, "orphan_branchind", 0x6000, &preview_options())
         .expect("preview render");
     assert!(!code.contains("__fission_branchind("), "{code}");
     assert!(!code.contains("block_6050"), "{code}");
@@ -808,7 +808,8 @@ fn test_direct_switch_dispatcher_with_join() {
 
     // Fission decompiler's FactStore or layout builder will build the direct switch metadata.
     // Let's see: we can mock/assert that it compiles and can be previewed.
-    let code = render_mlil_preview(&func, "direct_switch", 0x6000, &opts).expect("preview render");
+    let code =
+        render_mechanical_preview(&func, "direct_switch", 0x6000, &opts).expect("preview render");
     assert!(code.contains("switch ("));
     assert!(code.contains("case 1:"));
     assert!(code.contains("case 2:"));
@@ -1270,13 +1271,14 @@ fn a_later_compare_that_sets_what_an_arm_returns_is_not_a_switch() {
     let body = &code[code.find("switchy(").expect(&code)..];
     assert!(!body.contains("switch ("), "{code}");
     // The carried write must survive -- returned directly or through the
-    // register the arm returns (`rax = 77; ... return rax;`); which of the
-    // two depends on the order the structurer visits the branches, not on
+    // variable the arm returns (`v = 77; ... return v;`); which of the two
+    // depends on the order the structurer visits the branches, not on
     // whether the chain is a switch.
-    assert!(
-        body.contains("return 77;") || (body.contains("= 77;") && body.contains("return rax;")),
-        "{code}"
-    );
+    let through_a_variable = body
+        .lines()
+        .find_map(|line| line.trim().strip_suffix(" = 77;"))
+        .is_some_and(|name| body.contains(&format!("return {name};")));
+    assert!(body.contains("return 77;") || through_a_variable, "{code}");
     assert!(body.contains("return 55;"), "{code}");
 }
 

@@ -13,15 +13,16 @@ mod workers;
 pub(crate) use selection::collect_target_functions;
 
 use crate::cli::args::OneShotArgs;
-use crate::cli::oneshot::function_select::BatchSelectionAccounting;
+use crate::cli::oneshot::function_select::{BatchSelectionAccounting, NonExecutableAddress};
 use debug_bundle::debug_bundle_for_record;
 use fission_core::FissionError;
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
-use output::{benchmark_envelope_json, capture_process_cpu_snapshot, round_six};
+use output::{build_benchmark_envelope, capture_process_cpu_snapshot, round_six};
 use record::{CliRustDecompileRecord, CliRustOutcome, RenderConfig};
-use serialize::{record_plain_output, record_to_json};
-use std::fs;
-use std::io::{self, Write};
+use serialize::{StreamingRecordJson, record_into_plain_output, record_to_json};
+use std::borrow::Cow;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,9 +44,19 @@ pub(crate) struct FunctionRenderResult {
     pub address: u64,
     pub decomp_sec: f64,
     pub postprocess_sec: f64,
-    pub plain_output: String,
-    pub json_entry: serde_json::Value,
+    pub record: CliRustDecompileRecord,
     pub debug_bundle: Option<serde_json::Value>,
+}
+
+#[cfg(test)]
+impl FunctionRenderResult {
+    pub(crate) fn json_entry(&self) -> serde_json::Value {
+        record_to_json(&self.record, false)
+    }
+
+    pub(crate) fn plain_output(&self) -> String {
+        serialize::record_plain_output(&self.record)
+    }
 }
 
 struct RustSleighRender {
@@ -279,7 +290,7 @@ mod line_mapping_tests {
     }
 }
 
-fn shared_fact_store(
+pub(super) fn shared_fact_store(
     binary: &LoadedBinary,
     scan_signature_matches: bool,
     seed_project_call_arities: bool,
@@ -306,7 +317,7 @@ fn filter_optional(code: Option<String>, config: RenderConfig) -> Option<String>
 fn record_into_function_render_result(
     record: CliRustDecompileRecord,
     debug_bundle: Option<serde_json::Value>,
-    benchmark: bool,
+    _benchmark: bool,
 ) -> FunctionRenderResult {
     let address = record.func.address;
     let outcome_kind = match &record.outcome {
@@ -327,16 +338,13 @@ fn record_into_function_render_result(
         CliRustOutcome::HardError { decomp_sec, .. } => *decomp_sec,
         CliRustOutcome::WorkerInternalError { .. } => 0.0,
     };
-    let json_entry = record_to_json(&record, benchmark);
-    let plain_output = record_plain_output(&record);
     FunctionRenderResult {
         provenance: None,
         outcome_kind,
         address,
         decomp_sec,
         postprocess_sec: 0.0,
-        plain_output,
-        json_entry,
+        record,
         debug_bundle,
     }
 }
@@ -420,6 +428,18 @@ pub(crate) fn make_internal_error_result(
     )
 }
 
+/// Use the same identifier as list and disasm before decompiling HIR.
+pub(super) fn with_render_name(func: &FunctionInfo) -> Cow<'_, FunctionInfo> {
+    if func.name.trim().is_empty() {
+        Cow::Owned(FunctionInfo {
+            name: func.display_name().into_owned(),
+            ..func.clone()
+        })
+    } else {
+        Cow::Borrowed(func)
+    }
+}
+
 pub(crate) fn render_one_function_inner(
     binary: &LoadedBinary,
     facts: &fission_static::analysis::decomp::facts::FactStore,
@@ -427,22 +447,8 @@ pub(crate) fn render_one_function_inner(
     config: RenderConfig,
 ) -> FunctionRenderResult {
     let start = std::time::Instant::now();
-    // `FunctionInfo::name` may legitimately be empty (stripped binary, no
-    // symbol) -- unlike the empty name, an empty rendered signature
-    // (`uint (void) { ... }`) isn't valid C and can't be addressed by
-    // identifier downstream. Use the name `list` and `disasm` show for it
-    // (`FunctionInfo::display_name`), so every surface agrees on one name
-    // for an unnamed function.
-    let named_func;
-    let func: &FunctionInfo = if func.name.trim().is_empty() {
-        named_func = FunctionInfo {
-            name: func.display_name().into_owned(),
-            ..func.clone()
-        };
-        &named_func
-    } else {
-        func
-    };
+    let named_func = with_render_name(func);
+    let func = named_func.as_ref();
 
     // One meter per function: every stage, retry and recovery attempt of
     // this render charges it, and it is read back below to classify the row.
@@ -633,6 +639,98 @@ pub(crate) fn render_one_function_inner(
     }
 }
 
+fn render_config(cli: &OneShotArgs) -> RenderConfig {
+    RenderConfig {
+        benchmark: cli.benchmark,
+        ghidra_compat: cli.ghidra_compat,
+        effective_no_warnings: cli.no_warnings || cli.ghidra_compat,
+        debug_decomp: cli.debug_decomp,
+        debug_decomp_bundle: cli.debug_decomp_bundle.is_some(),
+        requested_address: cli.address,
+        timeout_ms: workers::resolve_render_timeout_ms(cli.timeout_ms),
+        resource_limits: workers::resolve_resource_limits(&cli.work_limits),
+        prehir: cli.prehir,
+        output_language: cli.output_language,
+    }
+}
+
+/// The functions `decomp` renders for `cli`, read against the binary it
+/// renders them from (scan-inferred functions left out). An `--addr` that
+/// names no known function renders a synthetic `sub_<addr>` from there.
+/// Also returns the requested addresses that lie outside every executable
+/// section, which the caller reports.
+fn functions_to_render(
+    cli: &OneShotArgs,
+    binary: &LoadedBinary,
+) -> io::Result<(
+    LoadedBinary,
+    Vec<FunctionInfo>,
+    BatchSelectionAccounting,
+    Vec<NonExecutableAddress>,
+)> {
+    let selected_functions = collect_target_functions(cli, binary)?;
+    let selection_accounting = selected_functions.accounting;
+    let non_executable = selected_functions.non_executable;
+    let mut functions = selected_functions.functions;
+    // Selection above reads the whole inventory; decompilation reads only the
+    // functions something other than a scan vouches for.
+    let binary = binary.without_scan_inferred_functions();
+    if functions.is_empty() {
+        if let Some(addr) = cli.address {
+            functions = vec![FunctionInfo {
+                name: FunctionInfo::generic_name(addr),
+                address: addr,
+                size: 0,
+                is_export: false,
+                is_import: false,
+                ..Default::default()
+            }];
+        }
+    }
+    Ok((binary, functions, selection_accounting, non_executable))
+}
+
+/// Say that each address in `non_executable` was decompiled from bytes no
+/// executable section holds (#2133): one `warning:` line on stderr, and,
+/// under `--contract v1`, an entry in the envelope's `warnings`. The output
+/// itself is unchanged; `--no-warnings` governs the printer's diagnostics in
+/// the code, not this.
+fn report_non_executable_addresses(non_executable: &[NonExecutableAddress]) {
+    for entry in non_executable {
+        let message = entry.message();
+        eprintln!("warning: {message}");
+        crate::cli::contract::emit_child_warning(NonExecutableAddress::CODE, &message);
+    }
+}
+
+/// The `decomp --addr <address> --json` payload, rendered on the calling
+/// thread. The CLI renders on a large-stack worker thread under a wall-clock
+/// watchdog; an embedder without threads (wasm32-wasip1) has neither, so the
+/// deterministic work limits are the only bound here. The rows are the ones
+/// the CLI prints for the same binary and address.
+pub(crate) fn decomp_address_value(
+    binary: &LoadedBinary,
+    address: u64,
+) -> io::Result<serde_json::Value> {
+    let cli = OneShotArgs {
+        address: Some(address),
+        json: true,
+        ..OneShotArgs::default()
+    };
+    let (binary, functions, _, _) = functions_to_render(&cli, binary)?;
+    let config = render_config(&cli);
+    let facts = shared_fact_store(&binary, functions.len() > 1, false);
+    Ok(serde_json::Value::Array(
+        functions
+            .iter()
+            .map(|func| {
+                let res = render_one_function_inner(&binary, &facts, func, config);
+                record_to_json(&res.record, false)
+            })
+            .collect(),
+    ))
+}
+
 pub(crate) fn run_decompilation_rust_sleigh(
     cli: &OneShotArgs,
     binary: &LoadedBinary,
@@ -643,25 +741,10 @@ pub(crate) fn run_decompilation_rust_sleigh(
     }
 
     let init_start = std::time::Instant::now();
-    let selected_functions = collect_target_functions(cli, binary)?;
-    let selection_accounting = selected_functions.accounting;
-    let functions = selected_functions.functions;
-    // Selection above reads the whole inventory; decompilation reads only the
-    // functions something other than a scan vouches for.
-    let binary = &binary.without_scan_inferred_functions();
-    if functions.is_empty() && cli.address.is_some() {
-        let addr = cli.address.unwrap_or_default();
-        let synthetic = vec![FunctionInfo {
-            name: FunctionInfo::generic_name(addr),
-            address: addr,
-            size: 0,
-            is_export: false,
-            is_import: false,
-            ..Default::default()
-        }];
-        return run_with_functions(cli, binary, &synthetic, selection_accounting, init_start);
-    }
-    run_with_functions(cli, binary, &functions, selection_accounting, init_start)
+    let (binary, functions, selection_accounting, non_executable) =
+        functions_to_render(cli, binary)?;
+    report_non_executable_addresses(&non_executable);
+    run_with_functions(cli, &binary, &functions, selection_accounting, init_start)
 }
 
 fn run_with_functions(
@@ -674,15 +757,6 @@ fn run_with_functions(
     let cpu_start = capture_process_cpu_snapshot();
     let effective_no_header = cli.no_header || cli.ghidra_compat;
     let effective_json = cli.json || cli.benchmark;
-    // `--layer` selected between a mechanical and a presented surface. There
-    // is one surface now; the flag is still parsed so existing scripts keep
-    // running, but it no longer selects anything. Say so, rather than let a
-    // script that asked for `nir` believe it got it.
-    if cli.layer.is_some() && !(cli.no_warnings || cli.ghidra_compat) {
-        eprintln!(
-            "warning: --layer is deprecated and ignored; there is a single output surface (HIR)"
-        );
-    }
     // A language this build cannot print, or one the project assembler cannot
     // merge, is refused before any function is decompiled: printing C under
     // another language's name would be worse than no output.
@@ -701,18 +775,7 @@ fn run_with_functions(
             ),
         ));
     }
-    let config = RenderConfig {
-        benchmark: cli.benchmark,
-        ghidra_compat: cli.ghidra_compat,
-        effective_no_warnings: cli.no_warnings || cli.ghidra_compat,
-        debug_decomp: cli.debug_decomp,
-        debug_decomp_bundle: cli.debug_decomp_bundle.is_some(),
-        requested_address: cli.address,
-        timeout_ms: workers::resolve_render_timeout_ms(cli.timeout_ms),
-        resource_limits: workers::resolve_resource_limits(&cli.work_limits),
-        prehir: cli.prehir,
-        output_language: cli.output_language,
-    };
+    let config = render_config(cli);
     let stack_size_bytes = workers::resolve_decomp_stack_size_bytes();
     let available_parallelism = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -792,9 +855,18 @@ fn run_with_functions(
     }
     let batch_accounting = batch_report.accounting;
     let results = batch_report.results;
+    // Match the contract's row-error policy, but let the supervisor consume
+    // its own child's complete JSON and classify all_items_failed itself.
+    // Benchmark mode retains its diagnostic envelope even on failed batches.
+    let all_failed = !results.is_empty()
+        && results.iter().all(|entry| {
+            matches!(
+                &entry.record.outcome,
+                CliRustOutcome::HardError { .. } | CliRustOutcome::WorkerInternalError { .. }
+            )
+        });
 
     let mut all_output = String::new();
-    let mut json_results = Vec::with_capacity(results.len());
     let mut debug_bundle_rows = cli.debug_decomp_bundle.as_ref().map(|_| Vec::new());
     let total_decomp_secs: f64 = results.iter().map(|entry| entry.decomp_sec).sum();
     let total_postprocess_secs: f64 = results.iter().map(|entry| entry.postprocess_sec).sum();
@@ -802,88 +874,119 @@ fn run_with_functions(
     let mut project_renders: Vec<String> = Vec::new();
     let mut project_diagnostics = Vec::new();
     let result_count = results.len();
-    // Consume the rows: each is moved into the output it belongs to rather
-    // than cloned, so a whole-binary run does not hold every row twice.
-    for entry in results {
-        if effective_json {
-            let mut je = entry.json_entry;
-            if cli.debug_decomp {
-                if let Some(ref b) = entry.debug_bundle {
-                    je["debug_decomp"] = b.clone();
+    let wall_clock_sec = round_six(init_start.elapsed().as_secs_f64());
+
+    if effective_json {
+        let streaming_rows: Vec<StreamingRecordJson<'_>> = results
+            .iter()
+            .map(|entry| StreamingRecordJson {
+                record: &entry.record,
+                benchmark: cli.benchmark,
+                debug_decomp: cli
+                    .debug_decomp
+                    .then_some(entry.debug_bundle.as_ref())
+                    .flatten(),
+            })
+            .collect();
+
+        let write_json = |writer: &mut dyn Write| -> io::Result<()> {
+            if cli.benchmark {
+                let envelope = build_benchmark_envelope(
+                    &streaming_rows,
+                    result_count,
+                    worker_count,
+                    use_worker_fanout,
+                    available_parallelism,
+                    &worker_env_requested,
+                    stack_size_bytes,
+                    &selection_accounting,
+                    &batch_accounting,
+                    total_decomp_secs,
+                    total_postprocess_secs,
+                    wall_clock_sec,
+                    cpu_start,
+                );
+                serde_json::to_writer_pretty(&mut *writer, &envelope)
+            } else {
+                serde_json::to_writer_pretty(&mut *writer, &streaming_rows)
+            }
+            .map_err(|e| io::Error::other(format!("JSON serialization failed: {e}")))?;
+            writer.flush()
+        };
+
+        if let Some(ref output_path) = cli.output {
+            let mut writer = BufWriter::new(File::create(output_path)?);
+            write_json(&mut writer)?;
+            if cli.verbose {
+                eprintln!("[✓] Output written to: {}", output_path.display());
+            }
+        } else {
+            let stdout = io::stdout();
+            let mut writer = BufWriter::new(stdout.lock());
+            write_json(&mut writer)?;
+        }
+
+        if let Some(rows) = debug_bundle_rows.as_mut() {
+            for entry in results {
+                if let Some(b) = entry.debug_bundle {
+                    rows.push(b);
                 }
             }
-            json_results.push(je);
-        } else {
+        }
+    } else {
+        // Consume the rows: each is moved into the output it belongs to rather
+        // than cloned, so a whole-binary run does not hold every row twice.
+        for entry in results {
+            let header_name = (!effective_no_header).then(|| entry.record.func.name.clone());
+            let plain_output = record_into_plain_output(entry.record);
             if !effective_no_header {
-                let name = entry
-                    .json_entry
-                    .get("name")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("unknown");
+                let name = header_name.as_deref().unwrap_or("unknown");
                 all_output.push_str("// ============================================\n");
                 all_output.push_str(&format!("// Function: {} @ 0x{:x}\n", name, entry.address));
                 all_output.push_str("// ============================================\n\n");
             }
             if cli.project {
-                project_renders.push(entry.plain_output);
+                project_renders.push(plain_output);
             } else {
-                all_output.push_str(&entry.plain_output);
+                all_output.push_str(&plain_output);
                 all_output.push_str("\n\n");
             }
-        }
-        if let Some(rows) = debug_bundle_rows.as_mut() {
-            if let Some(b) = entry.debug_bundle {
-                rows.push(b);
+            if let Some(rows) = debug_bundle_rows.as_mut() {
+                if let Some(b) = entry.debug_bundle {
+                    rows.push(b);
+                }
             }
         }
-    }
 
-    if cli.project {
-        let assembly = unit::assemble(&project_renders);
-        all_output = assembly.code;
-        project_diagnostics = assembly.diagnostics;
-    }
+        if cli.project {
+            let assembly = unit::assemble(&project_renders);
+            all_output = assembly.code;
+            project_diagnostics = assembly.diagnostics;
+        }
 
-    let wall_clock_sec = round_six(init_start.elapsed().as_secs_f64());
+        // Project assembly diagnostics describe unresolved declaration evidence,
+        // not optional printer warnings. Keep them available even with
+        // `--no-warnings`, and use one JSON object per line so agents can consume
+        // them without mixing metadata into the emitted C translation unit.
+        if !project_diagnostics.is_empty() {
+            let stderr = io::stderr();
+            let mut stderr = stderr.lock();
+            for diagnostic in &project_diagnostics {
+                serde_json::to_writer(&mut stderr, diagnostic).map_err(|error| {
+                    io::Error::other(format!("serialize project diagnostic: {error}"))
+                })?;
+                writeln!(stderr)?;
+            }
+        }
 
-    let final_output = if cli.benchmark {
-        let envelope = benchmark_envelope_json(
-            cli,
-            json_results,
-            result_count,
-            worker_count,
-            use_worker_fanout,
-            available_parallelism,
-            worker_env_requested,
-            stack_size_bytes,
-            &selection_accounting,
-            &batch_accounting,
-            total_decomp_secs,
-            total_postprocess_secs,
-            wall_clock_sec,
-            cpu_start,
-        );
-        serde_json::to_string_pretty(&envelope)
-            .map_err(|e| io::Error::other(format!("JSON serialization failed: {e}")))?
-    } else if effective_json {
-        serde_json::to_string_pretty(&json_results)
-            .map_err(|e| io::Error::other(format!("JSON serialization failed: {e}")))?
-    } else {
-        all_output
-    };
-
-    // Project assembly diagnostics describe unresolved declaration evidence,
-    // not optional printer warnings. Keep them available even with
-    // `--no-warnings`, and use one JSON object per line so agents can consume
-    // them without mixing metadata into the emitted C translation unit.
-    if !project_diagnostics.is_empty() {
-        let stderr = io::stderr();
-        let mut stderr = stderr.lock();
-        for diagnostic in &project_diagnostics {
-            serde_json::to_writer(&mut stderr, diagnostic).map_err(|error| {
-                io::Error::other(format!("serialize project diagnostic: {error}"))
-            })?;
-            writeln!(stderr)?;
+        if let Some(ref output_path) = cli.output {
+            fs::write(output_path, all_output.as_bytes())?;
+            if cli.verbose {
+                eprintln!("[✓] Output written to: {}", output_path.display());
+            }
+        } else {
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(all_output.as_bytes())?;
         }
     }
 
@@ -893,16 +996,11 @@ fn run_with_functions(
         }
     }
 
-    if let Some(ref output_path) = cli.output {
-        fs::write(output_path, final_output.as_bytes())?;
-        if cli.verbose {
-            eprintln!("[✓] Output written to: {}", output_path.display());
-        }
-    } else {
-        let mut stdout = io::stdout().lock();
-        stdout.write_all(final_output.as_bytes())?;
+    if all_failed && !cli.benchmark && !crate::cli::contract::is_child() {
+        return Err(io::Error::other(
+            "every requested function failed to decompile",
+        ));
     }
-
     Ok(())
 }
 

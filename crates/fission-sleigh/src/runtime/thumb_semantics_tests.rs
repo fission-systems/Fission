@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use fission_pcode_ir::space::{is_register_space_id, is_unique_space_id};
 
 use super::*;
-use crate::compiler::{load_construct_templates_from_sla, sleigh_compiled_root};
+use crate::compiler::{load_construct_templates_from_sla, sla_for_language};
 
 /// Registers and memory after one Thumb instruction.
 struct ThumbState {
@@ -48,9 +48,7 @@ fn run_thumb(language: &str, code: &[u8], init: &[(&str, u64)]) -> ThumbState {
         .unwrap_or_else(|error| panic!("{language} Thumb {code:02x?}: {error:#}"));
     assert_eq!(length as usize, code.len(), "{code:02x?} length");
 
-    let sla = sleigh_compiled_root()
-        .join("ARM")
-        .join(format!("{language}.sla"));
+    let sla = sla_for_language("ARM", language).expect("ARM .sla");
     let names: HashMap<String, (u64, u32)> = load_construct_templates_from_sla(&sla)
         .expect("ARM .sla")
         .register_map

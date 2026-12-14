@@ -450,6 +450,77 @@ fn a_part_of_a_named_global_is_accessed_through_its_address() {
     assert!(!code.contains("(&pair) + 4"), "{code}");
 }
 
+/// Regression test for #1980: pointer-based `PcodeOpcode::Store` of 4 bytes at
+/// offset 0 of a 16-byte named global must stay a 4-byte dereference
+/// (`*(uint *)(&g_data) = ...`) rather than assigning the whole 16-byte global
+/// and overwriting trailing bytes 4..15.
+#[test]
+fn sub_object_pointer_store_at_global_base_preserves_store_width() {
+    let page = register(0x4000, 8);
+    let ptr = varnode(0x9000);
+    let val = register(0x0, 4);
+    let render = |global_size: Option<u64>| {
+        let mut options = test_options();
+        options.calling_convention = CallingConvention::AArch64;
+        options.format = "ELF64".to_string();
+        options.pe_x64_only = false;
+        options.global_names.insert(0x2201d4, "g_data".to_string());
+        if let Some(size) = global_size {
+            options.global_sizes.insert(0x2201d4, size);
+        }
+        let pcode = pcode_function(vec![block_at(
+            0x210178,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(page.clone()),
+                    vec![constant(0x220000)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::IntAdd,
+                    Some(ptr.clone()),
+                    vec![page.clone(), constant(0x1d4)],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![constant_sized(3, 8), ptr.clone(), val.clone()],
+                ),
+                op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+            ],
+        )]);
+        render_nir_with_context_output(&pcode, "store_data", 0x210178, &options, None, None)
+            .expect("render sub-object global store")
+            .code
+    };
+
+    let narrow_into_16b = render(Some(16));
+    assert!(
+        narrow_into_16b.contains("*(uint *)(&g_data) = "),
+        "4-byte store into 16-byte global must keep 4-byte pointer cast:\n{narrow_into_16b}"
+    );
+    assert!(
+        !narrow_into_16b.contains("g_data = "),
+        "4-byte store must not assign whole 16-byte global:\n{narrow_into_16b}"
+    );
+
+    // Controls: exact-size (4-byte) and unsized globals still assign directly.
+    let exact_4b = render(Some(4));
+    assert!(
+        exact_4b.contains("g_data = "),
+        "matching 4-byte global should assign directly:\n{exact_4b}"
+    );
+    let unknown_size = render(None);
+    assert!(
+        unknown_size.contains("g_data = "),
+        "unsized global should assign directly:\n{unknown_size}"
+    );
+}
+
 #[test]
 fn opaque_wide_store_does_not_create_integer_lane_projection() {
     let source = Varnode {
@@ -2172,13 +2243,17 @@ fn x64_call_float_return_uses_xmm0_carrier_and_type() {
 
     let code = render_mlil_preview(&pcode, "float_call", 0x1000, &options).expect("render");
     eprintln!("float_call:\n{code}");
+    // The call result is a value of its own and gets its own name; the type
+    // comes from the floating carrier it was returned in.
+    let result = code
+        .lines()
+        .find_map(|line| line.trim().strip_suffix(" = sub_2000();"))
+        .unwrap_or_else(|| {
+            panic!("the call result must be assigned through XMM0 rather than discarded:\n{code}")
+        });
     assert!(
-        code.contains("double xmm0_qa;"),
+        code.contains(&format!("double {result};")),
         "the floating ABI carrier must retain its scalar type:\n{code}"
-    );
-    assert!(
-        code.contains("xmm0_qa = "),
-        "the call result must be assigned through XMM0 rather than discarded:\n{code}"
     );
     assert!(
         code.contains("extern double sub_2000(void);") || code.contains("extern double callee();"),
@@ -3137,7 +3212,7 @@ fn x64_branchind_register_fp_tail_call() {
     ];
     blocks[0].successors = vec![1, 2];
     let pcode = pcode_function(blocks);
-    let code = render_mlil_preview(&pcode, "tail_fp", 0x1000, &options).expect("render");
+    let code = render_mechanical_preview(&pcode, "tail_fp", 0x1000, &options).expect("render");
     eprintln!("tail_fp:\n{code}");
     assert!(
         !code.contains("__fission_branchind"),
@@ -3301,8 +3376,8 @@ fn x86_32_callind_esp_staged_args_and_eax_result() {
         "expected staged stack args 3,4:\n{code}"
     );
     assert!(
-        code.contains("eax =") || code.contains("return ((") || code.contains("return eax"),
-        "expected call result bound into eax or returned:\n{code}"
+        code.contains(" = ((uint (*)())(eax))(3, 4);") || code.contains("return (("),
+        "expected the call result bound to a variable or returned:\n{code}"
     );
     assert!(
         !code.contains("local_0 ="),
@@ -3695,6 +3770,230 @@ fn cdq_piece_int_srem_uses_low_half_only() {
     );
 }
 
+/// `IntSExt` must state its sign extension in the tree: a cast to a wider signed
+/// type extends by the *operand's* signedness, so the operand is viewed at its
+/// own signed width first. A `uint` (or a `u32` constant with bit 31 set) cast
+/// straight to `long long` would zero-extend.
+#[test]
+fn int_sext_views_its_source_as_signed_at_the_input_width() {
+    let eax = register(0x0, 4);
+    let low = unique_sized(0x500, 4);
+    let mut wide = varnode(0x510);
+    wide.size = 8;
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntOr,
+                Some(low.clone()),
+                vec![eax, constant_sized(0x9249_2493, 4)],
+            ),
+            op(1, PcodeOpcode::IntSExt, Some(wide.clone()), vec![low]),
+            op(
+                2,
+                PcodeOpcode::Return,
+                None,
+                vec![constant(0), wide.clone()],
+            ),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    let lowered = builder
+        .lower_varnode(&wide, &mut HashSet::default())
+        .expect("lower the sign-extended value");
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected the widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, i64_ty, "{lowered:?}");
+    assert!(
+        matches!(expr.as_ref(), PreHirExpr::Cast { ty, .. } if *ty == i32_ty),
+        "the operand must be viewed as a signed 32-bit value before widening: {lowered:?}"
+    );
+}
+
+/// A SUBPIECE of a sign extension has the upper sign bits, but INT_ZEXT
+/// must discard anything outside that SUBPIECE's own width.
+#[test]
+fn int_zext_views_signed_subpiece_as_unsigned_at_its_own_width() {
+    let wide = unique_sized(0x500, 8);
+    let high = unique_sized(0x510, 4);
+    let result = unique_sized(0x520, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntSExt,
+                Some(wide.clone()),
+                vec![register(0x38, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::SubPiece,
+                Some(high.clone()),
+                vec![wide, constant_sized(4, 4)],
+            ),
+            op(2, PcodeOpcode::IntZExt, Some(result.clone()), vec![high]),
+            op(
+                3,
+                PcodeOpcode::Return,
+                None,
+                vec![constant(0), result.clone()],
+            ),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 3,
+    });
+    let lowered = builder
+        .lower_varnode(&result, &mut HashSet::default())
+        .expect("lower the zero-extended subpiece");
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, type_from_size(8, false));
+    assert!(
+        matches!(expr.as_ref(), PreHirExpr::Cast { ty, .. } if *ty == type_from_size(4, false)),
+        "zero-extension needs the unsigned source-width view: {lowered:?}"
+    );
+}
+
+/// `rax = zext(eax)` widens a register into itself: the storage already has
+/// the lane's width, and a source-width cast there would hide the idiom from
+/// the register-width merge (a CMOV's untaken path then reads a signed lane
+/// without its zero extension).
+#[test]
+fn int_zext_of_a_register_into_itself_stays_a_plain_widening() {
+    let rax = register(0x0, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntXor,
+                Some(register(0x0, 4)),
+                vec![register(0x38, 4), constant_sized(0x55, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntZExt,
+                Some(rax.clone()),
+                vec![register(0x0, 4)],
+            ),
+            op(2, PcodeOpcode::Return, None, vec![constant(0), rax.clone()]),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    let lowered = builder
+        .lower_varnode(&rax, &mut HashSet::default())
+        .expect("lower the widened register");
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, type_from_size(8, false));
+    assert!(
+        !matches!(expr.as_ref(), PreHirExpr::Cast { .. }),
+        "a register widened into itself needs no source-width cast: {lowered:?}"
+    );
+}
+
+fn render_x64(ops: Vec<PcodeOp>, name: &str) -> String {
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+    render_mlil_preview(&pcode, name, 0x1000, &test_options()).expect("preview")
+}
+
+/// The real `smull` / one-operand `imul r32` shape, end to end: a 32-bit
+/// constant with bit 31 set, sign-extended and multiplied at 64 bits, prints
+/// as the negative constant the p-code extends it to.
+#[test]
+fn signed_widening_multiply_prints_its_sign_extended_constant() {
+    let c = unique_sized(0x500, 4);
+    let a_wide = unique_sized(0x510, 8);
+    let c_wide = unique_sized(0x520, 8);
+    let prod = unique_sized(0x530, 8);
+    let code = render_x64(
+        vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(c.clone()),
+                vec![constant_sized(0x9249_2493, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntSExt,
+                Some(a_wide.clone()),
+                vec![register(0x38, 4)],
+            ),
+            op(2, PcodeOpcode::IntSExt, Some(c_wide.clone()), vec![c]),
+            op(
+                3,
+                PcodeOpcode::IntMult,
+                Some(prod.clone()),
+                vec![a_wide, c_wide],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![constant(0), prod]),
+        ],
+        "smull_shape",
+    );
+    assert!(code.contains("-1840700269"), "{code}");
+    assert!(!code.contains("2454267027"), "{code}");
+}
+
+/// Negative control: `INT_ZEXT` of a folded 32-bit result with bit 31 set stays
+/// the zero-extended value.
+#[test]
+fn zero_extension_of_a_folded_constant_stays_unsigned() {
+    let low = unique_sized(0x500, 4);
+    let wide = unique_sized(0x510, 8);
+    let code = render_x64(
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntAdd,
+                Some(low.clone()),
+                vec![constant_sized(0x7fff_ffff, 4), constant_sized(1, 4)],
+            ),
+            op(1, PcodeOpcode::IntZExt, Some(wide.clone()), vec![low]),
+            op(
+                2,
+                PcodeOpcode::Store,
+                None,
+                vec![constant_sized(3, 4), register(0x08, 8), wide],
+            ),
+            op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+        ],
+        "zext_fold",
+    );
+    assert!(code.contains("= 2147483648"), "{code}");
+    assert!(!code.contains("-2147483648"), "{code}");
+}
+
 /// SLEIGH idiv form: IntSExt → SubPiece(hi) → (ZExt(hi)<<32)|ZExt(lo) → IntSRem.
 #[test]
 fn cdq_sext_subpiece_or_int_srem_uses_low_half_only() {
@@ -3894,7 +4193,7 @@ fn cdq_or_via_copy_of_wide_still_collapses_srem() {
 /// `movq %gs:0x60, %rax` (the classic `TEB.ProcessEnvironmentBlock`
 /// access, the first hop of the `PEB.BeingDebugged` anti-debug check).
 /// `GS_OFFSET` is a real SLEIGH register at register-space offset `0x118`
-/// (`utils/sleigh-specs/languages/x86/ia.sinc`: `FS_OFFSET`/`GS_OFFSET`
+/// (`crates/fission-sleigh/specs/languages/x86/ia.sinc`: `FS_OFFSET`/`GS_OFFSET`
 /// declared as a 2-entry array starting at `0x110`, `GS_OFFSET` = second
 /// entry = `0x110 + 8` on a 64-bit build).
 #[test]
@@ -4234,6 +4533,65 @@ fn narrow_subtraction_reads_integer_view_of_full_register_carrier() {
     }
 }
 
+/// x86 `xor dl,dl; add eax,edx` on an incoming third argument: the `xor`
+/// clears only DL, so the wide read is the entry value of EDX with its low
+/// byte zeroed. Rebuilding the read from the entry parameter alone drops the
+/// clear; dropping the parameter loses the untouched upper bytes.
+#[test]
+fn partial_register_xor_preserves_unwritten_entry_bytes_in_wide_read() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use crate::midend::support::CallingConvention;
+
+    let (edi, esi, eax, dl, edx) = (
+        register(0x38, 4),
+        register(0x30, 4),
+        register(0x00, 4),
+        register(0x10, 1),
+        register(0x10, 4),
+    );
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![edi]),
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), esi],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntXor,
+                Some(dl.clone()),
+                vec![dl.clone(), dl],
+            ),
+            op(
+                3,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), edx],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![eax]),
+        ],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    apply_preview_cspec(&mut options);
+
+    let code = crate::midend::render_mechanical_preview(&pcode, "partial_dl", 0x1000, &options)
+        .expect("render");
+    assert!(
+        code.contains("param_3")
+            && (code.contains("4294967040")
+                || code.contains("0xffffff00")
+                || code.contains("% 16777216 << 8")),
+        "the low-byte clear must retain the incoming upper bytes of EDX:\n{code}"
+    );
+}
+
 /// x86 `xor edx,edx; cmp dil,sil; setz dl; add rax,rdx` -- the standard
 /// branchless "count matches" idiom. `setz dl` writes only the low byte of a
 /// register the `xor` just zeroed, and the add reads all of RDX. Losing the
@@ -4368,7 +4726,7 @@ fn high_byte_update_is_not_rebuilt_from_a_shared_variable() {
 /// (`*rdi = (uchar)(*rdi / 256) & 223`), which predates lane reassembly;
 /// fixing it needs the load's value at the use, not the reused variable.
 #[test]
-#[ignore = "pre-existing: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
+#[ignore = "#2124: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
 fn high_byte_update_keeps_the_other_bytes_of_the_loaded_word() {
     let (pcode, options) = high_byte_update_pcode();
     let code = render_nir_with_context_output(&pcode, "clear_bit", 0x1000, &options, None, None)
@@ -4459,7 +4817,7 @@ fn lane_reassembly_does_not_reach_across_a_call() {
 /// setcc (`return rax & 4608`); reaching definitions do not treat a call as
 /// clobbering caller-saved registers. Predates lane reassembly.
 #[test]
-#[ignore = "pre-existing: reaching definitions cross a call without clobbering caller-saved registers"]
+#[ignore = "#2124: reaching definitions cross a call without clobbering caller-saved registers"]
 fn setcc_after_a_call_reads_the_post_call_register() {
     let (pcode, options) = setcc_after_call_pcode();
     let code = render_nir_with_context_output(&pcode, "after_call", 0x1000, &options, None, None)
@@ -7176,4 +7534,524 @@ fn signedness_view_wraps_signed_computed_operand() {
         ),
         unsigned_sum
     );
+}
+
+#[test]
+fn float_ops_retype_constant_operands_as_float_while_int2float_keeps_int() {
+    use crate::midend::{print_prehir_function, render_mlil_preview};
+
+    let xmm0 = register(0x5000, 8);
+    let xmm1 = register(0x5020, 8);
+    let cmp_out = register(0x200, 1);
+    let bound_bits = (2147483648.0_f64).to_bits() as i64;
+    let rax = register(0x0, 8);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    let pcode = pcode_function(vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::FloatLess,
+                    Some(cmp_out.clone()),
+                    vec![xmm0.clone(), Varnode::constant(bound_bits, 8)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant(0x1020), cmp_out],
+                ),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![
+                op(
+                    2,
+                    PcodeOpcode::Copy,
+                    Some(rax.clone()),
+                    vec![Varnode::constant(0, 8)],
+                ),
+                op(3, PcodeOpcode::Return, None, vec![rax.clone()]),
+            ],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                op(
+                    4,
+                    PcodeOpcode::FloatAdd,
+                    Some(xmm0.clone()),
+                    vec![
+                        xmm0.clone(),
+                        Varnode::constant((1.5_f64).to_bits() as i64, 8),
+                    ],
+                ),
+                op(
+                    5,
+                    PcodeOpcode::FloatInt2Float,
+                    Some(xmm1.clone()),
+                    vec![Varnode::constant(42, 4)],
+                ),
+                op(
+                    6,
+                    PcodeOpcode::FloatAdd,
+                    Some(xmm0.clone()),
+                    vec![xmm0.clone(), xmm1],
+                ),
+                op(7, PcodeOpcode::FloatTrunc, Some(rax.clone()), vec![xmm0]),
+                op(8, PcodeOpcode::Return, None, vec![rax]),
+            ],
+        ),
+    ]);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let func = builder
+        .build_hir("float_const_test", 0x1000)
+        .expect("build prehir");
+    let prehir = print_prehir_function(&func);
+    assert!(
+        prehir.contains("2147483648.0"),
+        "expected float literal 2147483648.0 in PreHIR:\n{prehir}"
+    );
+    assert!(
+        prehir.contains("1.5"),
+        "expected float literal 1.5 in PreHIR:\n{prehir}"
+    );
+    assert!(
+        prehir.contains("(double)42"),
+        "FloatInt2Float input must remain an integer literal in PreHIR:\n{prehir}"
+    );
+    assert!(
+        !prehir.contains("4746794007248502784"),
+        "integer bit pattern leaked into PreHIR:\n{prehir}"
+    );
+
+    let rendered =
+        render_mlil_preview(&pcode, "float_const_test", 0x1000, &options).expect("render");
+    assert!(
+        rendered.contains("2147483648.0") || rendered.contains("1.5"),
+        "expected rendered float literals:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("4746794007248502784"),
+        "integer bit pattern leaked into rendered C:\n{rendered}"
+    );
+}
+
+/// `push rbp; mov rbp, rsp; sub rsp, 0x90; lea rsi, [rbp-0x90]`: a free `rsp`
+/// in the output is the stack pointer on entry -- the value a reader, and the
+/// verifier, bind it to -- so a stack-pointer read past the push is that
+/// value minus 8, not a second, unmarked meaning of the same name. Without
+/// the offset, `rbp - 0x90` lowers to `rsp - 0x90`, eight bytes above the
+/// buffer the machine passes.
+#[test]
+fn a_stack_pointer_read_is_offset_from_its_entry_value() {
+    let rsp = register(0x20, 8);
+    let rbp = register(0x28, 8);
+    let rsi = register(0x30, 8);
+    let rax = register(0x00, 8);
+    let lea = varnode(0x100);
+    let lower_rsi = |adjust: Vec<PcodeOp>| {
+        let mut ops = vec![
+            op(
+                0,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(8)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), rsp.clone(), rbp.clone()],
+            ),
+            op(2, PcodeOpcode::Copy, Some(rbp.clone()), vec![rsp.clone()]),
+        ];
+        ops.extend(adjust);
+        let at = ops.len() as u32;
+        ops.push(op(
+            at,
+            PcodeOpcode::IntAdd,
+            Some(lea.clone()),
+            vec![rbp.clone(), constant(-0x90)],
+        ));
+        ops.push(op(
+            at + 1,
+            PcodeOpcode::Copy,
+            Some(rsi.clone()),
+            vec![lea.clone()],
+        ));
+        let use_site = ops.len();
+        ops.push(op(
+            use_site as u32,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![rsi.clone()],
+        ));
+        let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+        let options = test_options();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 0,
+            op_idx: use_site,
+        });
+        builder
+            .lower_varnode(&rsi, &mut HashSet::default())
+            .expect("lowers")
+    };
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let rbp_at = |entry_depth: Option<i64>| match entry_depth {
+        Some(depth) => PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub,
+            lhs: Box::new(PreHirExpr::Var("rsp".to_string())),
+            rhs: Box::new(PreHirExpr::Const(depth, u64_ty.clone())),
+            ty: u64_ty.clone(),
+        },
+        None => PreHirExpr::Var("rsp".to_string()),
+    };
+    let lea_of = |base: PreHirExpr| PreHirExpr::Binary {
+        op: PreHirBinaryOp::Add,
+        lhs: Box::new(base),
+        rhs: Box::new(PreHirExpr::Const(-0x90, u64_ty.clone())),
+        ty: NirType::Int {
+            bits: 64,
+            signed: true,
+        },
+    };
+
+    // A fixed frame: the read sits 8 + 0x90 bytes below entry.
+    let fixed = lower_rsi(vec![op(
+        3,
+        PcodeOpcode::IntSub,
+        Some(rsp.clone()),
+        vec![rsp.clone(), constant(0x90)],
+    )]);
+    // `rbp` took `rsp` after the push: entry minus 8.
+    assert_eq!(fixed, lea_of(rbp_at(Some(8))));
+
+    // A dynamic adjustment proves no depth: the read keeps the bare name,
+    // exactly as before.
+    let dynamic = lower_rsi(vec![op(
+        3,
+        PcodeOpcode::IntSub,
+        Some(rsp.clone()),
+        vec![rsp.clone(), register(0x10, 8)],
+    )]);
+    assert_eq!(dynamic, lea_of(rbp_at(None)));
+}
+
+/// Lower the stack-pointer read `sp` at `site` of `blocks`.
+fn stack_pointer_read_at(
+    blocks: Vec<crate::pcode::PcodeBasicBlock>,
+    options: &MlilPreviewOptions,
+    sp: &Varnode,
+    site: LoweringSite,
+) -> PreHirExpr {
+    let pcode = pcode_function(blocks);
+    let mut builder = PreviewBuilder::new(&pcode, options, None);
+    builder.current_lowering_site = Some(site);
+    builder
+        .lower_varnode(sp, &mut HashSet::default())
+        .expect("lowers")
+}
+
+/// `name - depth` (or `name + depth` for a negative depth) at `bytes` wide.
+fn entry_relative(name: &str, below_entry: i64, bytes: u32) -> PreHirExpr {
+    let ty = NirType::Int {
+        bits: bytes * 8,
+        signed: false,
+    };
+    PreHirExpr::Binary {
+        op: if below_entry > 0 {
+            PreHirBinaryOp::Sub
+        } else {
+            PreHirBinaryOp::Add
+        },
+        lhs: Box::new(PreHirExpr::Var(name.to_string())),
+        rhs: Box::new(PreHirExpr::Const(below_entry.abs(), ty.clone())),
+        ty,
+    }
+}
+
+/// `push rbp; sub rsp, 0x20` as p-code, from `seq` on.
+fn push_rbp_and_reserve(seq: u32) -> Vec<PcodeOp> {
+    let rsp = register(0x20, 8);
+    vec![
+        op(
+            seq,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp.clone(), constant(8)],
+        ),
+        op(
+            seq + 1,
+            PcodeOpcode::Store,
+            None,
+            vec![constant(3), rsp.clone(), register(0x28, 8)],
+        ),
+        op(
+            seq + 2,
+            PcodeOpcode::IntSub,
+            Some(rsp.clone()),
+            vec![rsp, constant(0x20)],
+        ),
+    ]
+}
+
+/// Two paths reach a join at different depths: no single depth holds there,
+/// so the read keeps the bare name, and so does every other read of the
+/// function (the coordinates fail closed as a whole). At equal depths the
+/// read is `rsp - 0x28`.
+#[test]
+fn a_stack_pointer_read_after_a_join_of_different_depths_keeps_the_bare_name() {
+    let rsp = register(0x20, 8);
+    let read_at_join = |extra_push: bool| {
+        let mut entry = push_rbp_and_reserve(0);
+        entry.push(op(
+            3,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x1020), varnode(0x80)],
+        ));
+        let side = if extra_push {
+            op(
+                4,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(8)],
+            )
+        } else {
+            op(
+                4,
+                PcodeOpcode::Copy,
+                Some(register(0, 8)),
+                vec![constant(0)],
+            )
+        };
+        stack_pointer_read_at(
+            vec![
+                block_at(0x1000, 0, entry),
+                block_at(0x1010, 1, vec![side]),
+                block_at(
+                    0x1020,
+                    2,
+                    vec![
+                        op(
+                            5,
+                            PcodeOpcode::Copy,
+                            Some(register(0, 8)),
+                            vec![rsp.clone()],
+                        ),
+                        op(6, PcodeOpcode::Return, None, vec![constant(0)]),
+                    ],
+                ),
+            ],
+            &test_options(),
+            &rsp,
+            LoweringSite {
+                block_idx: 2,
+                op_idx: 0,
+            },
+        )
+    };
+
+    assert_eq!(read_at_join(false), entry_relative("rsp", 0x28, 8));
+    assert_eq!(read_at_join(true), PreHirExpr::Var("rsp".to_string()));
+}
+
+/// A loop that pushes reaches its header at a new depth on every iteration;
+/// the read after it keeps the bare name. The same loop without the push
+/// keeps `rsp - 0x28`.
+#[test]
+fn a_stack_pointer_read_after_a_loop_that_pushes_keeps_the_bare_name() {
+    let rsp = register(0x20, 8);
+    let read_after_loop = |push_in_loop: bool| {
+        let body = if push_in_loop {
+            op(
+                3,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(8)],
+            )
+        } else {
+            op(
+                3,
+                PcodeOpcode::Copy,
+                Some(register(0, 8)),
+                vec![constant(0)],
+            )
+        };
+        stack_pointer_read_at(
+            vec![
+                block_at(0x1000, 0, push_rbp_and_reserve(0)),
+                block_at(
+                    0x1010,
+                    1,
+                    vec![
+                        body,
+                        op(
+                            4,
+                            PcodeOpcode::CBranch,
+                            None,
+                            vec![constant(0x1010), varnode(0x80)],
+                        ),
+                    ],
+                ),
+                block_at(
+                    0x1020,
+                    2,
+                    vec![
+                        op(
+                            5,
+                            PcodeOpcode::Copy,
+                            Some(register(0, 8)),
+                            vec![rsp.clone()],
+                        ),
+                        op(6, PcodeOpcode::Return, None, vec![constant(0)]),
+                    ],
+                ),
+            ],
+            &test_options(),
+            &rsp,
+            LoweringSite {
+                block_idx: 2,
+                op_idx: 0,
+            },
+        )
+    };
+
+    assert_eq!(read_after_loop(false), entry_relative("rsp", 0x28, 8));
+    assert_eq!(read_after_loop(true), PreHirExpr::Var("rsp".to_string()));
+}
+
+/// A call pushes its return address and, on a caller-clean x86-64 ABI,
+/// returns with the stack pointer where it was. On x86-32 the callee may pop
+/// its arguments (stdcall), and no call-site fact says it does not: the
+/// read after the call keeps the bare name. On x86-64 it is `rsp - 0x28`.
+#[test]
+fn a_stack_pointer_read_after_an_x86_32_call_keeps_the_bare_name() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use crate::midend::support::CallingConvention;
+    let read_after_call = |x86_32: bool| {
+        let (bytes, sp, fp, ret) = if x86_32 {
+            (4, register(0x10, 4), register(0x14, 4), register(0, 4))
+        } else {
+            (8, register(0x20, 8), register(0x28, 8), register(0, 8))
+        };
+        let word = |value: i64| constant_sized(value, bytes);
+        let at = |seq: u32, address: u64, opcode, output, inputs| PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        let ops = vec![
+            // push ebp / push rbp
+            at(
+                0,
+                0x1000,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), word(i64::from(bytes))],
+            ),
+            at(
+                1,
+                0x1000,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), sp.clone(), fp],
+            ),
+            // sub esp, 0x20
+            at(
+                2,
+                0x1001,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), word(0x20)],
+            ),
+            // call 0x1800: push the return address, then transfer
+            at(
+                3,
+                0x1005,
+                PcodeOpcode::IntSub,
+                Some(sp.clone()),
+                vec![sp.clone(), word(i64::from(bytes))],
+            ),
+            at(
+                4,
+                0x1005,
+                PcodeOpcode::Store,
+                None,
+                vec![constant(3), sp.clone(), word(0x100a)],
+            ),
+            at(5, 0x1005, PcodeOpcode::Call, None, vec![word(0x1800)]),
+            at(6, 0x100a, PcodeOpcode::Copy, Some(ret), vec![sp.clone()]),
+            at(7, 0x100c, PcodeOpcode::Return, None, vec![word(0)]),
+        ];
+        let mut options = test_options();
+        if x86_32 {
+            options.pe_x64_only = false;
+            options.is_64bit = false;
+            options.pointer_size = 4;
+            options.format = "PE32".to_string();
+            options.calling_convention = CallingConvention::X86_32;
+        } else {
+            options.calling_convention = CallingConvention::SystemVAmd64;
+        }
+        apply_preview_cspec(&mut options);
+        stack_pointer_read_at(
+            vec![block_at(0x1000, 0, ops)],
+            &options,
+            &sp,
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 6,
+            },
+        )
+    };
+
+    assert_eq!(read_after_call(false), entry_relative("rsp", 0x28, 8));
+    assert_eq!(read_after_call(true), PreHirExpr::Var("esp".to_string()));
+}
+
+/// A read after the stack pointer is raised past its entry value (an
+/// epilogue that also pops the caller's slot, as before a tail jump) sits
+/// above entry: `rsp + 8`, not `rsp - 8` and not the bare name.
+#[test]
+fn a_stack_pointer_read_past_entry_is_offset_upward() {
+    let rsp = register(0x20, 8);
+    let mut ops = push_rbp_and_reserve(0);
+    ops.push(op(
+        3,
+        PcodeOpcode::IntAdd,
+        Some(rsp.clone()),
+        vec![rsp.clone(), constant(0x30)],
+    ));
+    ops.push(op(
+        4,
+        PcodeOpcode::Copy,
+        Some(register(0, 8)),
+        vec![rsp.clone()],
+    ));
+    ops.push(op(5, PcodeOpcode::Return, None, vec![constant(0)]));
+    let read = stack_pointer_read_at(
+        vec![block_at(0x1000, 0, ops)],
+        &test_options(),
+        &rsp,
+        LoweringSite {
+            block_idx: 0,
+            op_idx: 4,
+        },
+    );
+    assert_eq!(read, entry_relative("rsp", -8, 8));
 }

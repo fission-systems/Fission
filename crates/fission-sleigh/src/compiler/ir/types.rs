@@ -93,6 +93,10 @@ pub struct CompiledFrontend {
     /// Address spaces decoded from the `.sla` file (index → space ref).
     #[serde(default)]
     pub sla_spaces: BTreeMap<u64, CompiledSpaceRef>,
+    /// Index of the SLA root `defaultspace` attribute (e.g. `rom` for word-addressed
+    /// Harvard specs like PDK, or `ram` for Von Neumann specs).
+    #[serde(default)]
+    pub sla_default_space_index: Option<u64>,
     /// Index of the unique (temporary) address space derived from `.sla`.
     /// Replaces the hardcoded `UNIQUE_SPACE_ID = 3` constant.
     #[serde(default)]
@@ -106,6 +110,13 @@ pub struct CompiledFrontend {
     /// Ghidra unique allocation mask (`ATTR_UNIQMASK`); used with instruction PC for temp bases.
     #[serde(default = "default_sla_uniqmask")]
     pub sla_uniqmask: u64,
+    /// Instruction alignment in bytes (`define alignment=N;` in the spec,
+    /// `align` on the `.sla` root). A resyncing sweep never steps by less.
+    #[serde(default = "default_sla_alignment")]
+    pub sla_alignment: u64,
+    /// Per-word mask of flowing SLEIGH context bits (`ATTR_FLOW`, true unless `noflow`).
+    #[serde(default)]
+    pub sla_context_flow_mask: Vec<u32>,
     /// User-defined p-code operations (`<userop_head>` index -> name).
     /// `Arc`, not a bare map: this is the whole SLA spec's userop table
     /// (unchanged for the lifetime of a compiled frontend), cloned into
@@ -116,19 +127,54 @@ pub struct CompiledFrontend {
     /// function.
     #[serde(default)]
     pub userops: std::sync::Arc<BTreeMap<u32, String>>,
+    /// Direct lookup cache for low SLA space indices (< 32).
+    #[serde(skip)]
+    pub fast_spaces: DerivedOnce<Vec<Option<CompiledSpaceRef>>>,
 }
 
 fn default_sla_uniqmask() -> u64 {
     0
 }
 
+fn default_sla_alignment() -> u64 {
+    1
+}
+
 impl CompiledFrontend {
+    pub fn sla_space(&self, index: u64) -> Option<&CompiledSpaceRef> {
+        if index < 32 {
+            let fast = self.fast_spaces.get_or_init(|| {
+                let len = self
+                    .sla_spaces
+                    .keys()
+                    .copied()
+                    .filter(|&k| k < 32)
+                    .max()
+                    .map_or(0, |k| k as usize + 1);
+                let mut table = vec![None; len];
+                for (&k, v) in &self.sla_spaces {
+                    if (k as usize) < table.len() {
+                        table[k as usize] = Some(v.clone());
+                    }
+                }
+                table
+            });
+            return fast.get(index as usize).and_then(Option::as_ref);
+        }
+        self.sla_spaces.get(&index)
+    }
     /// Ghidra `ConstTpl.J_CURSPACE` / `ParserWalker.getCurSpace()`: the default
     /// non-const address space for pcode emission (typically `ram`).
     ///
-    /// Algorithm: prefer the SLA space named `ram`; otherwise the first space
-    /// that is not `const`, `unique`, or `register`. No numeric index guess.
+    /// Algorithm: honor `sla_default_space_index` when set in `.sla`; otherwise
+    /// prefer the SLA space named `ram`, then the first space that is not `const`,
+    /// `unique`, or `register`. No numeric index guess.
     pub fn sla_default_cur_space_index(&self) -> anyhow::Result<u64> {
+        if let Some(idx) = self.sla_default_space_index {
+            if self.sla_spaces.contains_key(&idx) {
+                return Ok(idx);
+            }
+        }
         if let Some((idx, _)) = self.sla_spaces.iter().find(|(_, s)| &*s.name == "ram") {
             return Ok(*idx);
         }
@@ -141,6 +187,18 @@ impl CompiledFrontend {
                     "SLA space table has no ram or other default address space for CurSpace"
                 )
             })
+    }
+
+    /// Addressable unit size in bytes of the default space (`1` for byte-addressed
+    /// spaces such as `ram`, `2` for word-addressed code spaces such as `PDK` `rom`).
+    pub fn sla_default_space_word_size(&self) -> u64 {
+        let Ok(idx) = self.sla_default_cur_space_index() else {
+            return 1;
+        };
+        self.sla_spaces
+            .get(&idx)
+            .map(|space| u64::from(space.word_size).max(1))
+            .unwrap_or(1)
     }
 
     /// Pointer size in bytes for [`Self::sla_default_cur_space_index`]'s space.
@@ -386,6 +444,42 @@ pub struct CompiledExecutableConstructor {
     #[serde(skip)]
     #[rkyv(with = rkyv::with::Skip)]
     pub export_handle_spec: DerivedOnce<std::sync::Arc<CompiledOperandSpec>>,
+    /// Cached check for `DescendSubtable { replace_current: true, .. }` in `decode_steps`.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub replace_current_wrapper: DerivedOnce<bool>,
+    /// Cached sum of operand handle `minimum_length` values for root `InstNext` estimation.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub unbound_min_length: DerivedOnce<usize>,
+}
+
+impl CompiledExecutableConstructor {
+    #[inline]
+    pub fn is_replace_current_wrapper(&self) -> bool {
+        *self.replace_current_wrapper.get_or_init(|| {
+            self.constructor_template.decode_steps.iter().any(|step| {
+                matches!(
+                    step,
+                    CompiledOperandDecodeStep::DescendSubtable {
+                        replace_current: true,
+                        ..
+                    }
+                )
+            })
+        })
+    }
+
+    #[inline]
+    pub fn cached_unbound_min_length(&self) -> usize {
+        *self.unbound_min_length.get_or_init(|| {
+            self.constructor_template
+                .handles
+                .iter()
+                .map(|handle| handle.minimum_length as usize)
+                .sum()
+        })
+    }
 }
 
 #[derive(
@@ -1147,11 +1241,15 @@ mod tests {
             pcode_ops: Vec::new(),
             pattern_nodes: Vec::new(),
             sla_spaces: spaces,
+            sla_default_space_index: None,
             sla_unique_space_index: 0,
             sla_register_space_index: 0,
             sla_uniqbase: 0,
             sla_uniqmask: default_sla_uniqmask(),
+            sla_alignment: default_sla_alignment(),
+            sla_context_flow_mask: Vec::new(),
             userops: std::sync::Arc::new(BTreeMap::new()),
+            fast_spaces: Default::default(),
         }
     }
 

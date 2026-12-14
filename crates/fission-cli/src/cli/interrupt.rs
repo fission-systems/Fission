@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 static FLAG: AtomicPtr<AtomicBool> = AtomicPtr::new(std::ptr::null_mut());
 
+// A wasm module has no signals to install a handler for.
+#[cfg_attr(not(any(unix, windows)), allow(dead_code))]
 fn raise_flag() {
     let flag = FLAG.load(Ordering::SeqCst);
     if !flag.is_null() {

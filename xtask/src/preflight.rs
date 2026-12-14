@@ -27,7 +27,7 @@ pub const TEST_ENV_KEYS: [&str; 2] = ["FISSION_REQUIRE_TEST_INPUTS", "RUST_BACKT
 
 /// Optional-feature suites: the selector flag that enables each, the
 /// `scripts/ci/feature_suite.sh` argument, and the test-workflow step.
-pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
+pub const FEATURE_SUITES: [(&str, &str, &str); 4] = [
     (
         "run_interactive_runtime_tests",
         "interactive_runtime",
@@ -44,11 +44,6 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
         "Check optional feature (emulator softfloat)",
     ),
     (
-        "run_plugin_interactive_check",
-        "plugin_interactive",
-        "Check optional feature (plugin interactive_runtime)",
-    ),
-    (
         "run_cli_alt_feature_checks",
         "cli_alt",
         "Check alternate CLI feature configurations",
@@ -58,13 +53,17 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
 /// CI jobs `change_plan.py` can select that preflight does not reproduce,
 /// with the reason. Listed after the table so a green preflight is not read
 /// as a green CI.
-const NOT_LOCAL: [(&str, &str); 14] = [
+const NOT_LOCAL: [(&str, &str); 15] = [
     ("run_doc_checks", "Documentation examples and schemas"),
     ("run_replay_checks", "Native fixture replay and Python port"),
     ("run_security", "Security Check (cargo deny / audit)"),
     ("run_actionlint", "actionlint + zizmor"),
     ("run_debugger_tests", "Native Debugger Tests (Linux)"),
     ("run_cli_smoke", "CLI Smoke (Linux, PE sample)"),
+    (
+        "run_wasm",
+        "WebAssembly module (wasm32-wasip1 build + node smoke)",
+    ),
     ("run_macos_test", "Tests (macOS)"),
     ("run_platform_debugger", "pre-merge native-debugger lane"),
     ("run_solver_diff", "pre-merge solver lane"),
@@ -412,16 +411,13 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
         .in_ci(CI_WORKFLOW, "Owner boundary scan (ADR 0008 / 0011 / 0012)");
         owner.requires = Some("rg");
         checks.push(owner);
-        // AGENTS.md names this as a CI check, but no workflow runs it, and it
-        // fails on main. Report it without failing preflight: preflight's
-        // exit status means "CI would pass".
         let mut literals = Check::new(
             "resource-path-literals",
             "bash",
             &["scripts/test/check_resource_path_literals.sh"],
-        );
+        )
+        .in_ci(CI_WORKFLOW, "Resource path literal guard (ADR 0022)");
         literals.requires = Some("rg");
-        literals.advisory = true;
         checks.push(literals);
     }
 
@@ -1167,15 +1163,18 @@ mod tests {
     #[test]
     fn an_advisory_failure_is_reported_but_does_not_fail_preflight() {
         let sel = selection(&["run_pass_gate"], &[], &[]);
-        let checks = plan(&options(), &ci_config(), &sel, "x");
+        let mut checks = plan(&options(), &ci_config(), &sel, "x");
         let outcome = |c: &Check, passed| Outcome {
             name: c.name,
             passed,
             seconds: 0.0,
             note: String::new(),
         };
+        // No planned check is advisory today; mark one to exercise the path.
         let literal = |c: &Check| c.name == "resource-path-literals";
-        assert!(checks.iter().any(|c| literal(c) && c.advisory));
+        let marked = checks.iter_mut().find(|c| literal(c)).unwrap();
+        assert!(!marked.advisory, "CI runs the resource path literal guard");
+        marked.advisory = true;
         let only_advisory_fails: Vec<Outcome> =
             checks.iter().map(|c| outcome(c, !literal(c))).collect();
         assert!(all_passed(&checks, &only_advisory_fails));
@@ -1224,7 +1223,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 19, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 18, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),

@@ -423,6 +423,23 @@ fn string_literals_are_nul_terminated_go_strings() {
     );
 }
 
+/// A UTF-16 literal is its code units in memory, two bytes each, with a
+/// zero code unit at the end -- not the narrow bytes of its text.
+#[test]
+fn utf16_string_literals_are_their_code_units() {
+    let text = go(vec![HirStmt::Expr(
+        call(
+            "GetEnvironmentVariableW",
+            vec![HirExpr::AddressOfGlobal("L\"p\u{e9}\"".into())],
+        ),
+        Default::default(),
+    )]);
+    assert!(
+        text.contains("unsafe.StringData(\"p\\x00\\xe9\\x00\\x00\\x00\")"),
+        "{text}"
+    );
+}
+
 #[test]
 fn go_keywords_and_spelled_names_are_renamed() {
     assert_eq!(go::ident("type"), "type_");

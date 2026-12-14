@@ -27,6 +27,7 @@
 #[derive(Debug, Clone, Default)]
 pub struct RegisterState {
     entries: Vec<(Box<str>, RegisterValue)>,
+    raw_pc_register: bool,
     /// Program counter, whatever this architecture calls it.
     pub pc: u64,
 }
@@ -34,6 +35,7 @@ pub struct RegisterState {
 impl PartialEq for RegisterState {
     fn eq(&self, other: &Self) -> bool {
         self.pc == other.pc
+            && self.raw_pc_register == other.raw_pc_register
             && self.entries.len() == other.entries.len()
             && self
                 .entries
@@ -109,9 +111,24 @@ impl RegisterState {
     /// An empty state for a machine executing at `pc`.
     pub fn at(pc: u64) -> Self {
         Self {
-            entries: Vec::new(),
             pc,
+            ..Self::default()
         }
+    }
+
+    /// An empty snapshot of raw register storage, with a separate execution PC.
+    /// A named PC register in this snapshot holds the captured bytes. Change
+    /// `pc` to choose the address at which the restored machine resumes.
+    pub fn from_register_storage(pc: u64) -> Self {
+        Self {
+            raw_pc_register: true,
+            ..Self::at(pc)
+        }
+    }
+
+    /// Whether the named PC register holds captured storage bytes.
+    pub fn has_raw_pc_register(&self) -> bool {
+        self.raw_pc_register
     }
 
     /// Builder form of [`Self::set`], for the fixed register lists the

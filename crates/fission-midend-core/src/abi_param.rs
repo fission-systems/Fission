@@ -91,6 +91,7 @@ impl AbiState {
             }
             CallingConvention::Mips32 => &[0x10, 0x14, 0x18, 0x1c],
             CallingConvention::Mips64 => &[0x10, 0x18, 0x20, 0x28],
+            CallingConvention::Generic => &[],
         }
     }
 
@@ -357,6 +358,7 @@ fn hw_names_for_offset(
         CallingConvention::LoongArch64 => LOONG64,
         CallingConvention::Mips32 => MIPS32,
         CallingConvention::Mips64 => MIPS64,
+        CallingConvention::Generic => &[],
     };
     for &(off, names) in table {
         if off == offset {

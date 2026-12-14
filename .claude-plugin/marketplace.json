@@ -1,0 +1,25 @@
+{
+  "name": "fission",
+  "owner": {
+    "name": "Fission Systems"
+  },
+  "metadata": {
+    "description": "Fission, a binary analysis toolkit built for agents"
+  },
+  "plugins": [
+    {
+      "name": "fission",
+      "source": "./packaging/claude-plugin",
+      "description": "Analyse ELF, PE and Mach-O binaries with Fission, a binary analysis toolkit: a usage skill plus an MCP server (27 tools, from info, list_functions, disassemble, xrefs, decompile and verify to strings, call, sandbox, fuzz and patch). Needs fission_cli on PATH.",
+      "category": "development",
+      "homepage": "https://github.com/fission-systems/Fission",
+      "license": "Apache-2.0",
+      "keywords": [
+        "decompiler",
+        "reverse-engineering",
+        "binary-analysis",
+        "mcp"
+      ]
+    }
+  ]
+}

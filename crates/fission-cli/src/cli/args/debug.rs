@@ -9,7 +9,7 @@ use clap::{Args, Subcommand};
 
 #[derive(Clone, Args, Debug, PartialEq, Eq)]
 #[command(
-    long_about = "Debugger commands.\n\nUse `--emulator` for emulated execution. Native debugging uses Linux ptrace on Linux builds; Windows requires `--features windows_native_debugger`; macOS native process control is not implemented. Query `debug capabilities` before selecting operations. Reported support does not guarantee target availability or operating-system permissions.\n",
+    long_about = "Debugger commands.\n\nUse `--emulator` for emulated execution. Native debugging uses Linux ptrace on Linux builds; Windows uses the Win32 debug API (the `windows_native_debugger` feature, on by default) for x86-64 and WOW64 x86 processes; macOS native process control is not implemented. Query `debug capabilities` before selecting operations. Reported support does not guarantee target availability or operating-system permissions.\n",
     after_help = "Examples:\n  fission_cli debug attach 1234\n  fission_cli debug regs\n  fission_cli debug step\n  fission_cli debug bp 0x401000\n  fission_cli debug read 0x401000 --size 32\n  fission_cli debug modules --json\n  fission_cli debug continue\n  fission_cli debug detach"
 )]
 pub struct DebugArgs {

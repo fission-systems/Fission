@@ -7,6 +7,14 @@ static TEMP_FILE_SERIAL: AtomicU64 = AtomicU64::new(0);
 
 /// Write `content` to `path` atomically via a sibling temp file and rename.
 pub fn write_file_atomically(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    // A write to an in-memory tree is already atomic: readers take the same
+    // lock the write does.
+    if crate::core::resource_fs::is_in_memory(path) {
+        if let Some(parent) = path.parent() {
+            crate::core::resource_fs::create_dir_all(parent)?;
+        }
+        return crate::core::resource_fs::write(path, content);
+    }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
@@ -14,7 +22,7 @@ pub fn write_file_atomically(path: &Path, content: &[u8]) -> std::io::Result<()>
     let mut temp_name = path.as_os_str().to_os_string();
     temp_name.push(format!(
         ".{}.{}.tmp",
-        std::process::id(),
+        crate::core::resource_fs::process_tag(),
         TEMP_FILE_SERIAL.fetch_add(1, Ordering::Relaxed)
     ));
     let temp_path = PathBuf::from(temp_name);

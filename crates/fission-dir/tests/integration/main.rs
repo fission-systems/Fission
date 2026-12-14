@@ -11,9 +11,13 @@
 
 mod ground_truth_admissibility;
 mod ground_truth_calls;
+mod ground_truth_fixture_regressions;
 mod ground_truth_initial_state;
 mod ground_truth_memory;
+mod ground_truth_return_pair;
+mod ground_truth_return_width;
 mod ground_truth_undefined;
+mod ground_truth_unhandled_userop;
 mod metamorphic_relations;
 mod mutation_kill_rate;
 mod oracle_calibration;
@@ -24,6 +28,9 @@ mod phase2_corpus_ground_truth;
 mod phase2_ground_truth;
 mod phase3_symbolic;
 mod subword_zext_identity;
+mod symbolic_calls;
+mod symbolic_intrinsics;
+mod symbolic_memory;
 mod symbolic_path_coverage;
 
 #[test]

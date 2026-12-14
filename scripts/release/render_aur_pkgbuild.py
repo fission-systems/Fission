@@ -5,9 +5,8 @@
 
 Reads `fission-<target>.tar.gz.sha256` for the two Linux targets and prints
 the PKGBUILD on stdout. It repackages the release archives (a `-bin` package
-in AUR terms); nothing is compiled. The package installs the archive's prefix
-layout under /usr, which the binary resolves with no configuration:
-`/usr/bin/fission_cli` finds `/usr/share/fission`.
+in AUR terms); nothing is compiled. The package installs the binary, which
+carries its resources (ADR 0022), plus the archive's licence and notices.
 
 `--base-url` replaces `https://github.com/<repo>/releases/download/<tag>` so
 the smoke test can build the package from a local directory (`file://...`);
@@ -72,17 +71,15 @@ license=('Apache-2.0')
 depends=('glibc' 'gcc-libs')
 provides=('fission-cli')
 conflicts=('fission-cli')
-# The release profile already strips the binary; the resources are data.
+# The release profile already strips the binary.
 options=('!strip' '!debug')
 {source_block}
 
 package() {{
   local dir="fission-${{CARCH}}-unknown-linux-gnu"
   install -Dm755 "${{dir}}/bin/fission_cli" "${{pkgdir}}/usr/bin/fission_cli"
-  install -d "${{pkgdir}}/usr/share/fission"
-  cp -R "${{dir}}/share/fission/." "${{pkgdir}}/usr/share/fission/"
   install -Dm644 "${{dir}}/LICENSE" "${{pkgdir}}/usr/share/licenses/${{pkgname}}/LICENSE"
-  install -Dm644 "${{dir}}/README.md" "${{dir}}/NOTICE" -t "${{pkgdir}}/usr/share/doc/${{pkgname}}"
+  install -Dm644 "${{dir}}/README.md" "${{dir}}/NOTICE" "${{dir}}/THIRD_PARTY.md" -t "${{pkgdir}}/usr/share/doc/${{pkgname}}"
 }}
 """
 

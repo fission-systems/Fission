@@ -79,10 +79,6 @@ pub struct TraceDag<'a> {
     node_visit_counts: Vec<usize>,
     /// Accumulated likely unstructured edges (from → to).
     likely_gotos: Vec<(usize, usize)>,
-    /// Reused scratch buffer for the per-step active-trace scan in
-    /// `push_branches`, so the hot loop doesn't allocate a fresh `Vec` on
-    /// every one of its (up to 500) steps.
-    active_list_scratch: Vec<usize>,
     /// `check_retirement` results for the current `push_branches` step, by
     /// branch point. Traces sharing a branch point ask the same question, and
     /// nothing a step's scan reads changes before the scan stops. An entry is
@@ -115,7 +111,6 @@ impl<'a> TraceDag<'a> {
             is_active: Vec::new(),
             node_visit_counts: Vec::new(),
             likely_gotos: Vec::new(),
-            active_list_scratch: Vec::new(),
             retirement_scratch: Vec::new(),
             retirement_step: 0,
             forward_cache: Vec::new(),
@@ -279,13 +274,13 @@ impl<'a> TraceDag<'a> {
     }
 
     fn retire_branch(&mut self, bp_id: usize, exitblock_opt: Option<usize>) {
-        let bp = self.branch_points[bp_id].clone();
-
-        for &trace_id in &bp.paths {
+        let path_len = self.branch_points[bp_id].paths.len();
+        for i in 0..path_len {
+            let trace_id = self.branch_points[bp_id].paths[i];
             self.deactivate(trace_id);
         }
 
-        if let Some(parent_trace_id) = bp.parent_trace {
+        if let Some(parent_trace_id) = self.branch_points[bp_id].parent_trace {
             let parent_trace = &mut self.traces[parent_trace_id];
             if let Some(exitblock) = exitblock_opt {
                 parent_trace.bottom = parent_trace.destnode;
@@ -327,102 +322,88 @@ impl<'a> TraceDag<'a> {
             return None;
         }
 
-        // Sibling edges: same parent BranchPoint → less likely each is *the* bad edge.
-        for i in 0..scores.len() {
-            for j in (i + 1)..scores.len() {
-                let bi = self.traces[scores[i].trace_id].parent_bp;
-                let bj = self.traces[scores[j].trace_id].parent_bp;
-                if bi == bj {
-                    scores[i].siblingedge += 1;
-                    scores[j].siblingedge += 1;
+        // Sibling edges: same parent BranchPoint -> less likely each is *the* bad edge.
+        let mut bp_counts = vec![0usize; self.branch_points.len()];
+        for s in &scores {
+            bp_counts[self.traces[s.trace_id].parent_bp] += 1;
+        }
+        for s in &mut scores {
+            let count = bp_counts[self.traces[s.trace_id].parent_bp];
+            s.siblingedge = count.saturating_sub(1) as i32;
+        }
+
+        // Distance: same exitproto -> min path-depth difference as proxy for ancestor distance.
+        if scores.len() > 1 {
+            let mut order: Vec<usize> = (0..scores.len()).collect();
+            order.sort_unstable_by_key(|&idx| (scores[idx].exitproto, scores[idx].depth));
+            let mut run_start = 0usize;
+            while run_start < order.len() {
+                let ep = scores[order[run_start]].exitproto;
+                let mut run_end = run_start + 1;
+                while run_end < order.len() && scores[order[run_end]].exitproto == ep {
+                    run_end += 1;
                 }
+                if run_end - run_start > 1 {
+                    for pos in run_start..run_end {
+                        let idx = order[pos];
+                        let d = scores[idx].depth as i32;
+                        let mut min_dist = i32::MAX;
+                        if pos > run_start {
+                            let prev_d = scores[order[pos - 1]].depth as i32;
+                            min_dist = min_dist.min(d - prev_d);
+                        }
+                        if pos + 1 < run_end {
+                            let next_d = scores[order[pos + 1]].depth as i32;
+                            min_dist = min_dist.min(next_d - d);
+                        }
+                        scores[idx].distance = min_dist;
+                    }
+                }
+                run_start = run_end;
             }
         }
 
-        // Distance: same exitproto → min path-depth difference as proxy for ancestor distance.
-        for i in 0..scores.len() {
-            for j in (i + 1)..scores.len() {
-                if scores[i].exitproto != scores[j].exitproto {
-                    continue;
+        // Pick the trace that compares greatest under Ghidra compareFinal
+        // ("a < b" means a is LESS likely to be the bad edge than b):
+        // bigger sibling -> LESS likely; smaller terminal/distance/depth -> LESS likely.
+        scores
+            .into_iter()
+            .max_by(|a, b| {
+                if a.siblingedge != b.siblingedge {
+                    return b.siblingedge.cmp(&a.siblingedge);
                 }
-                let di = scores[i].depth as i32;
-                let dj = scores[j].depth as i32;
-                let dist = (di - dj).abs();
-                if scores[i].distance < 0 || dist < scores[i].distance {
-                    scores[i].distance = dist;
+                if a.terminal != b.terminal {
+                    return a.terminal.cmp(&b.terminal);
                 }
-                if scores[j].distance < 0 || dist < scores[j].distance {
-                    scores[j].distance = dist;
+                let da = if a.distance < 0 {
+                    i32::MAX / 4
+                } else {
+                    a.distance
+                };
+                let db = if b.distance < 0 {
+                    i32::MAX / 4
+                } else {
+                    b.distance
+                };
+                if da != db {
+                    return da.cmp(&db);
                 }
-            }
-        }
-
-        // Ghidra compareFinal: prefer removing edge that is MORE likely bad.
-        // Sort so last is most likely unstructured:
-        // higher siblingedge less likely bad; terminal more likely; larger distance more likely;
-        // greater depth more likely.
-        scores.sort_by(|a, b| {
-            // Return Ordering for "a is more likely bad than b" inverted for max-pick.
-            b.siblingedge
-                .cmp(&a.siblingedge) // more siblings → less likely bad → sort earlier
-                .then_with(|| a.terminal.cmp(&b.terminal)) // terminal first when equal siblings? Ghidra: terminal < means less likely if a.terminal < b
-                .then_with(|| {
-                    // Larger distance → more likely bad
-                    let da = if a.distance < 0 { i32::MAX } else { a.distance };
-                    let db = if b.distance < 0 { i32::MAX } else { b.distance };
-                    da.cmp(&db)
-                })
-                .then_with(|| a.depth.cmp(&b.depth))
-                .then_with(|| a.trace_id.cmp(&b.trace_id))
-        });
-
-        // After sort: first is LEAST likely bad, last is MOST likely bad (best to remove).
-        // Re-read Ghidra compareFinal:
-        // "return true if this is LESS likely to be the bad edge than op2"
-        // siblingedge: bigger sibling → LESS likely bad
-        // terminal: smaller terminal → LESS likely bad
-        // distance: smaller distance → LESS likely bad
-        // depth: smaller depth → LESS likely bad
-        //
-        // sort with LESS likely first, pick last as bad edge.
-        scores.sort_by(|a, b| {
-            // a < b means a is LESS likely bad than b
-            if a.siblingedge != b.siblingedge {
-                return b.siblingedge.cmp(&a.siblingedge); // bigger sibling first (less likely)
-            }
-            if a.terminal != b.terminal {
-                return a.terminal.cmp(&b.terminal); // non-terminal first
-            }
-            let da = if a.distance < 0 {
-                i32::MAX / 4
-            } else {
-                a.distance
-            };
-            let db = if b.distance < 0 {
-                i32::MAX / 4
-            } else {
-                b.distance
-            };
-            if da != db {
-                return da.cmp(&db); // smaller distance first (less likely)
-            }
-            if a.depth != b.depth {
-                return a.depth.cmp(&b.depth);
-            }
-            a.trace_id.cmp(&b.trace_id)
-        });
-
-        scores.last().map(|s| s.trace_id)
+                if a.depth != b.depth {
+                    return a.depth.cmp(&b.depth);
+                }
+                a.trace_id.cmp(&b.trace_id)
+            })
+            .map(|s| s.trace_id)
     }
 
     fn remove_trace_as_goto(&mut self, trace_id: usize) {
-        let t = self.traces[trace_id].clone();
-        if !t.terminal {
-            self.likely_gotos.push((t.bottom, t.destnode));
+        let trace = &mut self.traces[trace_id];
+        if !trace.terminal {
+            self.likely_gotos.push((trace.bottom, trace.destnode));
+            // Mark terminal so the branch can still retire without this path joining.
+            trace.terminal = true;
         }
-        // Mark terminal so the branch can still retire without this path joining.
-        self.traces[trace_id].terminal = true;
-        self.traces[trace_id].active = true;
+        trace.active = true;
         // Keep in active_traces as terminal (Ghidra keeps terminal active until retire).
     }
 
@@ -439,10 +420,16 @@ impl<'a> TraceDag<'a> {
         let mut steps = 0usize;
         while !self.active_traces.is_empty() && steps < 500 {
             steps += 1;
+            self.retirement_step += 1;
+            let step = self.retirement_step;
 
             if let Some(exit_opt) = self.check_retirement(root_bp) {
                 return exit_opt;
             }
+            if root_bp >= self.retirement_scratch.len() {
+                self.retirement_scratch.resize(root_bp + 1, (0, None));
+            }
+            self.retirement_scratch[root_bp] = (step, None);
 
             // Every active trace counts: a filtered count can never exceed
             // the list's length, so the larger of the two is the length.
@@ -457,15 +444,10 @@ impl<'a> TraceDag<'a> {
                 break;
             }
 
-            self.active_list_scratch.clear();
-            self.active_list_scratch
-                .extend(self.active_traces.iter().copied());
-            self.retirement_step += 1;
-            let step = self.retirement_step;
             let mut progress = false;
 
-            for i in 0..self.active_list_scratch.len() {
-                let trace_id = self.active_list_scratch[i];
+            for i in 0..self.active_traces.len() {
+                let trace_id = self.active_traces[i];
                 if !self.trace_is_active(trace_id) {
                     continue;
                 }
@@ -524,6 +506,14 @@ impl<'a> TraceDag<'a> {
 
             if !progress {
                 missed += 1;
+                let rem = active_count.saturating_sub(missed);
+                if rem > 0 {
+                    if steps + rem >= 500 {
+                        break;
+                    }
+                    steps += rem;
+                    missed += rem;
+                }
             }
         }
 
@@ -801,5 +791,65 @@ mod tests {
         assert_eq!(dag.expected_visits(3, 0), 2);
         assert_eq!(dag.expected_visits(3, 1), 1);
         assert_eq!(dag.expected_visits(3, 0), 2);
+    }
+
+    #[test]
+    fn fast_forward_stuck_push_branches_matches_reference_on_large_fanout() {
+        // Multi-way branch feeding irreducible/mutually-gating joins forces repeated
+        // stuck scans + bad-edge selections as well as step-cap behavior on huge fanouts.
+        for fanout in [6usize, 24usize] {
+            let mut succs = vec![vec![]; fanout + 2];
+            for i in 1..=fanout {
+                succs[0].push(i);
+                let next_a = if i == fanout { 1 } else { i + 1 };
+                succs[i].push(next_a);
+                succs[i].push(fanout + 1);
+            }
+            let mut preds = vec![vec![]; succs.len()];
+            for (u, out) in succs.iter().enumerate() {
+                for &v in out {
+                    preds[v].push(u);
+                }
+            }
+            let dom = DomTree::analyze(&succs, &preds);
+            let mut fast = TraceDag::new(&succs, &preds, &dom);
+            let mut slow = reference::ReferenceTraceDag::new(&succs, &preds, &dom);
+            assert_eq!(fast.find_follow_block(0), slow.find_follow_block(0));
+            assert_eq!(fast.likely_gotos(), slow.likely_gotos());
+        }
+    }
+
+    #[test]
+    fn select_bad_edge_equal_exitproto_and_siblings_match_reference() {
+        // Build multi-depth graph where several active traces converge on shared exitproto nodes
+        // at differing BranchPoint depths, forcing select_bad_edge_among_active distance+sibling logic.
+        let mut succs = vec![vec![]; 14];
+        succs[0] = vec![1, 2, 3];
+        succs[1] = vec![4, 5];
+        succs[2] = vec![6, 7];
+        succs[3] = vec![8, 9];
+        // Cross edges and back edges causing stuck state + shared exitproto destinations (10, 11)
+        succs[4] = vec![10, 11];
+        succs[5] = vec![10, 12];
+        succs[6] = vec![11, 13];
+        succs[7] = vec![10, 11];
+        succs[8] = vec![12, 13];
+        succs[9] = vec![10, 12];
+        succs[10] = vec![1];
+        succs[11] = vec![2];
+        succs[12] = vec![3];
+        succs[13] = vec![0];
+
+        let mut preds = vec![vec![]; succs.len()];
+        for (u, out) in succs.iter().enumerate() {
+            for &v in out {
+                preds[v].push(u);
+            }
+        }
+        let dom = DomTree::analyze(&succs, &preds);
+        let mut fast = TraceDag::new(&succs, &preds, &dom);
+        let mut slow = reference::ReferenceTraceDag::new(&succs, &preds, &dom);
+        assert_eq!(fast.find_follow_block(0), slow.find_follow_block(0));
+        assert_eq!(fast.likely_gotos(), slow.likely_gotos());
     }
 }

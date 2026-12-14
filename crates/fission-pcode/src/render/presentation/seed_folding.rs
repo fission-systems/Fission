@@ -17,7 +17,7 @@ use super::*;
 ///
 /// Requires exactly one mention of `x` in `f`: substituting into two would
 /// duplicate the seed rather than compress it.
-pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>) -> bool {
+pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>, globals: &HashSet<String>) -> bool {
     let mut changed = false;
     let mut i = 0;
     while i + 1 < stmts.len() {
@@ -25,7 +25,7 @@ pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>) -> bool {
         // `iVar6 = ptr[1]; uVar8 = ..; iVar6 = *(iVar6 + ..)` is the common
         // shape. Scan forward to it, and only across a span that neither
         // reads `x`, redefines what the seed depends on, nor writes memory.
-        let Some(j) = next_redefinition_of_seed(stmts, i) else {
+        let Some(j) = next_redefinition_of_seed(stmts, i, globals) else {
             i += 1;
             continue;
         };
@@ -66,14 +66,18 @@ pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>) -> bool {
         i += 1;
     }
     for stmt in stmts.iter_mut() {
-        changed |= fold_seed_transform_in_children(stmt);
+        changed |= fold_seed_transform_in_children(stmt, globals);
     }
     changed
 }
 
 /// The index of the statement that redefines the variable `stmts[i]` assigns,
 /// if the span between is safe to fold across.
-fn next_redefinition_of_seed(stmts: &[HirStmt], i: usize) -> Option<usize> {
+fn next_redefinition_of_seed(
+    stmts: &[HirStmt],
+    i: usize,
+    globals: &HashSet<String>,
+) -> Option<usize> {
     let HirStmt::Assign {
         lhs: HirLValue::Var(name),
         rhs: seed,
@@ -82,7 +86,9 @@ fn next_redefinition_of_seed(stmts: &[HirStmt], i: usize) -> Option<usize> {
     else {
         return None;
     };
-    let seed_is_pure = expr_is_presentation_pure(seed);
+    // A read of a global is a memory read: a call or a store to that global
+    // in the span changes it, though evaluating it has no effect.
+    let seed_is_pure = expr_is_presentation_pure(seed) && !expr_reads_global(seed, globals);
     for j in i + 1..stmts.len() {
         if let HirStmt::Assign {
             lhs: HirLValue::Var(target),
@@ -93,7 +99,7 @@ fn next_redefinition_of_seed(stmts: &[HirStmt], i: usize) -> Option<usize> {
             if pure_expr_free_var_redefined_before(stmts, i + 1, j, seed) {
                 return None;
             }
-            if !seed_is_pure && memory_clobbered_between(stmts, i + 1, j) {
+            if !seed_is_pure && memory_clobbered_between(stmts, i + 1, j, globals) {
                 return None;
             }
             return Some(j);
@@ -116,23 +122,23 @@ fn next_redefinition_of_seed(stmts: &[HirStmt], i: usize) -> Option<usize> {
     None
 }
 
-fn fold_seed_transform_in_children(stmt: &mut HirStmt) -> bool {
+fn fold_seed_transform_in_children(stmt: &mut HirStmt, globals: &HashSet<String>) -> bool {
     match stmt {
         HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-            fold_seed_transform(body)
+            fold_seed_transform(body, globals)
         }
         HirStmt::If {
             then_body,
             else_body,
             ..
-        } => fold_seed_transform(then_body) | fold_seed_transform(else_body),
-        HirStmt::For { body, .. } => fold_seed_transform(body),
+        } => fold_seed_transform(then_body, globals) | fold_seed_transform(else_body, globals),
+        HirStmt::For { body, .. } => fold_seed_transform(body, globals),
         HirStmt::Switch { cases, default, .. } => {
             let mut changed = false;
             for case in cases.iter_mut() {
-                changed |= fold_seed_transform(&mut case.body);
+                changed |= fold_seed_transform(&mut case.body, globals);
             }
-            changed | fold_seed_transform(default)
+            changed | fold_seed_transform(default, globals)
         }
         _ => false,
     }

@@ -7,10 +7,9 @@
 //! # Resource resolution order
 //!
 //! 1. `FISSION_SLEIGH_SPEC_DIR` env var  
-//!    Set this to the `sleigh-specs/` directory in CI or when building
-//!    `fission-web` (where utils/ is not at the monorepo root).
+//!    Set this to a `sleigh-specs/` directory to embed its manifest instead.
 //!
-//! 2. Workspace root `utils/sleigh-specs/`  
+//! 2. Workspace root `crates/fission-sleigh/specs/`  
 //!    Detected by walking up from `CARGO_MANIFEST_DIR` until a `Cargo.lock`
 //!    is found — the standard Fission monorepo layout.
 //!
@@ -112,7 +111,7 @@ fn main() {
             );
         }
 
-    // ── 2. Workspace root utils/ fallback ────────────────────────────────
+    // ── 2. The spec tree in this workspace ───────────────────────────────
     } else if let Some(ws_root) = find_workspace_root(&manifest_dir) {
         let candidate = ws_root.join(&cfg.workspace_relative);
         if candidate.exists() {
@@ -121,14 +120,10 @@ fn main() {
         } else {
             panic!(
                 "\n\nfission-sleigh build error:\n  \
-                 `{}` not found.\n  \
-                 Either:\n  \
-                   a) Set ${} to the sleigh-specs/ directory, or\n  \
-                   b) Download fission-utils and extract to `{}/utils/`\n  \
-                      from: https://github.com/fission-systems/Fission/releases\n",
+                 `{}` not found (a sparse checkout?).\n  \
+                 Set ${} to a sleigh-specs/ directory to build without it.\n",
                 candidate.display(),
                 cfg.env_var,
-                ws_root.display()
             );
         }
 

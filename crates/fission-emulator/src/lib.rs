@@ -9,6 +9,7 @@ pub mod block_cache;
 mod control_flow;
 pub mod core;
 pub mod float_ops;
+mod fp_environment;
 pub mod interp;
 pub mod loader;
 pub mod metrics;
@@ -22,6 +23,8 @@ pub mod srd;
 pub mod sym;
 pub mod taint;
 pub mod trace;
+mod typed_call;
+pub use typed_call::PreservedFpState;
 
 /// Convert a byte-oriented emulator size to the solver's bit-width unit.
 pub(crate) const fn bit_width_from_byte_size(byte_size: u32) -> u32 {
@@ -29,7 +32,7 @@ pub(crate) const fn bit_width_from_byte_size(byte_size: u32) -> u32 {
 }
 
 pub use arch::{ArchInfo, Endianness};
-pub use core::{Emulator, RunOutcome};
+pub use core::{Emulator, GuestTrap, RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
 pub use metrics::{
     BudgetReport, CoverageReport, EmulatorMetrics, ExploredStateReport, MachineStateReport,
     MemoryReadReport, ReportWarning, SandboxMetricsReport, SolvedInputReport,

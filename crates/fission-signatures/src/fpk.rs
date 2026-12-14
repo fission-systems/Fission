@@ -194,6 +194,9 @@ impl FpkReader {
             fission_core::resources::ResourceFile::Embedded { bytes, .. } => {
                 Self::from_static(bytes)
             }
+            fission_core::resources::ResourceFile::Verified { bytes, .. } => {
+                Self::from_bytes(bytes.to_vec())
+            }
         }
     }
 

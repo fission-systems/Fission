@@ -2,6 +2,9 @@
 //!
 //! This module provides debugging capabilities on Linux using the ptrace system call.
 
+use crate::debug::capabilities::DebugOperation;
+use crate::debug::isa;
+use crate::debug::platform::linux_host::{check_native_control, linux_ptrace_capabilities};
 use crate::debug::platform::proc_identity::{
     LifetimeEvidence, lifetime_evidence, read_proc_start_time,
 };
@@ -30,10 +33,20 @@ use std::time::{Duration, Instant};
 /// compiling with the (default) debugger feature.
 #[cfg(not(target_arch = "x86_64"))]
 fn unsupported_host_registers() -> FissionError {
-    FissionError::debug(format!(
-        "native register access on Linux is implemented for x86-64 hosts only (this host is {})",
-        std::env::consts::ARCH
+    FissionError::debug(crate::debug::platform::linux_host::native_control_refusal(
+        std::env::consts::ARCH,
+        DebugOperation::RegisterRead,
     ))
+}
+
+/// Refuse `operation` up front on a host where the capability report lists it
+/// as `unsupported` (`linux_host::check_native_control`): before a child is
+/// started or the tracee is resumed, read or written. On x86-64 this is
+/// `Ok(())`. A software breakpoint there would be x86 `INT3` (`0xCC`) in the
+/// middle of the tracee's code (on AArch64, over the low byte of a 4-byte
+/// instruction); everything else fails at the register read of the next stop.
+fn ensure_native_control_host(operation: DebugOperation) -> FissionResult<()> {
+    check_native_control(std::env::consts::ARCH, operation).map_err(FissionError::debug)
 }
 
 /// Linux debugger implementation using ptrace
@@ -53,11 +66,20 @@ pub struct LinuxDebugger {
     /// The tracee was last resumed to execute one instruction, so the trap
     /// that follows is that step and not a breakpoint, wherever it lands.
     resumed_by_step: bool,
+    /// The signal of the signal-delivery stop last reported, owed to the
+    /// tracee. ptrace holds a signal back from its target until the tracer
+    /// restarts it with that signal as the request's data; restarting with 0
+    /// discards it. The next continue, step or detach passes it on, once,
+    /// unless [`ExecutionBackend::discard_pending_signal`] withheld it.
+    pending_signal: Option<nix::sys::signal::Signal>,
 }
 
-/// How far past an `INT3` the instruction pointer is when the trap is
-/// reported.
-const PC_ADVANCE_AFTER_BREAKPOINT: u64 = 1;
+/// The one instruction set this backend controls (`linux_host`). Its
+/// breakpoint is one byte, which the word-sized `PTRACE_POKEDATA` patches
+/// below rely on.
+const ISA: &isa::DebugIsa = &isa::X86_64;
+const BREAKPOINT_BYTE: u8 = ISA.breakpoint[0];
+const _: () = assert!(ISA.breakpoint.len() == 1);
 
 impl LinuxDebugger {
     /// Create a new Linux debugger instance
@@ -69,6 +91,7 @@ impl LinuxDebugger {
             pending_events: VecDeque::new(),
             ttd_timeline: None,
             resumed_by_step: false,
+            pending_signal: None,
         }
     }
 
@@ -128,9 +151,14 @@ impl LinuxDebugger {
     /// Without this, resuming from a breakpoint either re-executes the `INT3`
     /// (trapping forever) or, if the PC was left past it, runs from the middle
     /// of the instruction the breakpoint replaced.
+    ///
+    /// `signal` is delivered with the step, as `PTRACE_SINGLESTEP` does: the
+    /// tracee then stops at the first instruction of the handler, the
+    /// breakpoint goes back, and it is hit when the handler returns to it.
     fn step_over_breakpoint(
         &mut self,
         pid: u32,
+        signal: Option<nix::sys::signal::Signal>,
     ) -> FissionResult<Option<nix::sys::wait::WaitStatus>> {
         use nix::sys::ptrace;
         use nix::sys::wait::waitpid;
@@ -147,8 +175,12 @@ impl LinuxDebugger {
             return Ok(None);
         };
 
+        // Only `set_sw_breakpoint` records a software breakpoint, and it
+        // refuses on such a host; the write of `INT3` below is guarded here
+        // as well, before the first byte is touched.
+        ensure_native_control_host(DebugOperation::SoftwareBreakpoints)?;
         Self::poke_byte(pid, pc, original)?;
-        let stepped = ptrace::step(Pid::from_raw(pid as i32), None)
+        let stepped = ptrace::step(Pid::from_raw(pid as i32), signal)
             .map_err(|e| FissionError::debug(format!("Step over breakpoint failed: {}", e)))
             .and_then(|()| {
                 waitpid(Pid::from_raw(pid as i32), None)
@@ -157,9 +189,38 @@ impl LinuxDebugger {
         // Put the breakpoint back whether or not the step worked, unless the
         // process is gone and there is no memory left to write.
         if matches!(stepped, Ok(nix::sys::wait::WaitStatus::Stopped(..))) || stepped.is_err() {
-            let _ = Self::poke_byte(pid, pc, 0xCC);
+            let _ = Self::poke_byte(pid, pc, BREAKPOINT_BYTE);
         }
         stepped.map(Some)
+    }
+
+    /// The tracee stopped for `signal`, which is not one of the debugger's own
+    /// traps: report it, and keep it to deliver on the next resume when the
+    /// stop is the signal on its way to the tracee.
+    ///
+    /// Without `PTRACE_SEIZE` a job-control group stop looks the same to
+    /// `waitpid` as the delivery of the signal that caused it, and
+    /// `PTRACE_GETSIGINFO` is what tells them apart: it fails with `EINVAL`
+    /// in a group stop, where there is nothing left to deliver. `SIGSTOP` is
+    /// reported and not passed on: delivering it would only stop the tracee
+    /// again, and the debugger resuming from the stop is what lifts it.
+    fn note_signal_stop(
+        &mut self,
+        pid: u32,
+        signal: nix::sys::signal::Signal,
+    ) -> FissionResult<DebugEvent> {
+        use nix::sys::ptrace;
+        use nix::sys::signal::Signal;
+        use nix::unistd::Pid;
+
+        let registers = self.note_stop(pid)?;
+        let delivery = ptrace::getsiginfo(Pid::from_raw(pid as i32)).is_ok();
+        self.pending_signal = (delivery && signal != Signal::SIGSTOP).then_some(signal);
+        Ok(DebugEvent::Exception {
+            code: signal as u32,
+            address: registers.pc,
+            first_chance: true,
+        })
     }
 
     /// The process ended while we were stepping it: report it the way
@@ -173,6 +234,7 @@ impl LinuxDebugger {
             _ => return,
         };
         self.target_pid = None;
+        self.pending_signal = None;
         self.state.attached_pid = None;
         self.state.status = DebugStatus::Terminated;
         self.state.event_count = self.state.event_count.saturating_add(1);
@@ -406,41 +468,7 @@ pub fn enumerate_processes() -> Vec<ProcessInfo> {
 
 impl ExecutionBackend for LinuxDebugger {
     fn capabilities(&self) -> crate::debug::capabilities::DebugBackendCapabilities {
-        use crate::debug::capabilities::{
-            BackendAvailability, DebugBackendCapabilities, DebugBackendKind, DebugOperation,
-            RuntimeRequirement,
-        };
-
-        DebugBackendCapabilities::new(
-            DebugBackendKind::LinuxPtrace,
-            BackendAvailability::Available,
-            &[
-                DebugOperation::ProcessEnumeration,
-                DebugOperation::Launch,
-                DebugOperation::Attach,
-                DebugOperation::Detach,
-                DebugOperation::ContinueExecution,
-                DebugOperation::PollEvent,
-                DebugOperation::SingleStep,
-                DebugOperation::SoftwareBreakpoints,
-                DebugOperation::RegisterRead,
-                DebugOperation::MemoryRead,
-                DebugOperation::MemoryWrite,
-                DebugOperation::ModuleList,
-            ],
-        )
-        .conditionally_supporting(
-            DebugOperation::Launch,
-            &[RuntimeRequirement::PtracePolicyAllowsLaunch],
-        )
-        .conditionally_supporting(
-            DebugOperation::Attach,
-            &[RuntimeRequirement::PtracePolicyAllowsAttach],
-        )
-        .conditionally_supporting(
-            DebugOperation::ModuleList,
-            &[RuntimeRequirement::TargetProcessAllowsDebugging],
-        )
+        linux_ptrace_capabilities(std::env::consts::ARCH)
     }
 
     fn list_modules(&mut self) -> FissionResult<ModuleListReport> {
@@ -588,6 +616,8 @@ impl ExecutionBackend for LinuxDebugger {
 
         self.target_pid = Some(pid);
         self.target_start_time = read_proc_start_time(pid);
+        // The attach stop is the debugger's own SIGSTOP: nothing is owed.
+        self.pending_signal = None;
         self.state.attached_pid = Some(pid);
         self.state.status = DebugStatus::Suspended;
         self.state.last_event = Some(format!("Attached to PID {}", pid));
@@ -607,6 +637,10 @@ impl ExecutionBackend for LinuxDebugger {
         use nix::unistd::Pid;
         use std::os::unix::process::CommandExt;
         use std::process::Command;
+
+        // Refused before a child exists: the exec stop is taken by reading
+        // its registers, so there is nothing to kill or detach afterwards.
+        ensure_native_control_host(DebugOperation::Launch)?;
 
         if self.is_attached() {
             return Err(FissionError::debug(
@@ -661,6 +695,7 @@ impl ExecutionBackend for LinuxDebugger {
 
         self.target_pid = Some(pid);
         self.target_start_time = read_proc_start_time(pid);
+        self.pending_signal = None;
         let registers = match self.fetch_registers(pid) {
             Ok(registers) => registers,
             Err(error) => {
@@ -716,12 +751,15 @@ impl ExecutionBackend for LinuxDebugger {
 
         // Leave no breakpoint instruction behind in a process we let go of.
         self.restore_breakpoint_bytes(pid)?;
-        ptrace::detach(Pid::from_raw(pid as i32), None).map_err(|e| {
+        // A signal the tracee stopped for goes with it: let go of, it would
+        // have received it.
+        ptrace::detach(Pid::from_raw(pid as i32), self.pending_signal).map_err(|e| {
             FissionError::debug(format!("Failed to detach from process {}: {}", pid, e))
         })?;
 
         self.state.breakpoints.clear();
         self.resumed_by_step = false;
+        self.pending_signal = None;
         self.target_pid = None;
         self.state.attached_pid = None;
         self.state.status = DebugStatus::Detached;
@@ -769,19 +807,35 @@ impl ExecutionBackend for LinuxDebugger {
         use nix::sys::ptrace;
         use nix::unistd::Pid;
 
+        ensure_native_control_host(DebugOperation::ContinueExecution)?;
+
         let pid = self
             .target_pid
             .ok_or_else(|| FissionError::debug("Not attached"))?;
 
+        // The signal goes with whichever restart comes first: the step off a
+        // breakpoint, or the continue. Taken only once that restart worked.
+        let signal = self.pending_signal;
+
         // Leaving a breakpoint: run its instruction first, with it lifted.
-        match self.step_over_breakpoint(pid)? {
-            Some(nix::sys::wait::WaitStatus::Stopped(_, nix::sys::signal::Signal::SIGTRAP))
-            | None => {}
+        let signal = match self.step_over_breakpoint(pid, signal)? {
+            None => signal,
+            Some(nix::sys::wait::WaitStatus::Stopped(_, nix::sys::signal::Signal::SIGTRAP)) => {
+                self.pending_signal = None;
+                None
+            }
             Some(
                 status @ (nix::sys::wait::WaitStatus::Exited(..)
                 | nix::sys::wait::WaitStatus::Signaled(..)),
             ) => {
                 self.note_process_ended(status);
+                return Ok(());
+            }
+            Some(nix::sys::wait::WaitStatus::Stopped(_, other)) => {
+                // A signal arrived during the step: that is the stop.
+                self.pending_signal = None;
+                let event = self.note_signal_stop(pid, other)?;
+                self.pending_events.push_back(event);
                 return Ok(());
             }
             Some(other) => {
@@ -790,11 +844,12 @@ impl ExecutionBackend for LinuxDebugger {
                     other
                 )));
             }
-        }
+        };
 
-        ptrace::cont(Pid::from_raw(pid as i32), None)
+        ptrace::cont(Pid::from_raw(pid as i32), signal)
             .map_err(|e| FissionError::debug(format!("Continue failed: {}", e)))?;
 
+        self.pending_signal = None;
         self.resumed_by_step = false;
         self.state.status = DebugStatus::Running;
         Ok(())
@@ -804,14 +859,19 @@ impl ExecutionBackend for LinuxDebugger {
         use nix::sys::ptrace;
         use nix::unistd::Pid;
 
+        ensure_native_control_host(DebugOperation::SingleStep)?;
+
         let pid = self
             .target_pid
             .ok_or_else(|| FissionError::debug("Not attached"))?;
 
+        let signal = self.pending_signal;
+
         // On a breakpoint the step is the breakpoint's own instruction, run
         // with it lifted; report it as the single-step event it is.
-        match self.step_over_breakpoint(pid)? {
+        match self.step_over_breakpoint(pid, signal)? {
             Some(nix::sys::wait::WaitStatus::Stopped(_, nix::sys::signal::Signal::SIGTRAP)) => {
+                self.pending_signal = None;
                 // The stop is already here, so its state is taken now: the
                 // registers and the timeline otherwise still describe the
                 // breakpoint that was just left.
@@ -827,6 +887,12 @@ impl ExecutionBackend for LinuxDebugger {
                 self.note_process_ended(status);
                 return Ok(());
             }
+            Some(nix::sys::wait::WaitStatus::Stopped(_, other)) => {
+                self.pending_signal = None;
+                let event = self.note_signal_stop(pid, other)?;
+                self.pending_events.push_back(event);
+                return Ok(());
+            }
             Some(other) => {
                 return Err(FissionError::debug(format!(
                     "Unexpected stop while stepping over a breakpoint: {:?}",
@@ -836,12 +902,24 @@ impl ExecutionBackend for LinuxDebugger {
             None => {}
         }
 
-        ptrace::step(Pid::from_raw(pid as i32), None)
+        ptrace::step(Pid::from_raw(pid as i32), signal)
             .map_err(|e| FissionError::debug(format!("Single step failed: {}", e)))?;
 
+        self.pending_signal = None;
         self.resumed_by_step = true;
         self.state.status = DebugStatus::Running;
         Ok(())
+    }
+
+    fn pending_signal(&self) -> Option<u32> {
+        self.pending_signal.map(|signal| signal as u32)
+    }
+
+    fn discard_pending_signal(&mut self) -> FissionResult<Option<u32>> {
+        if self.target_pid.is_none() {
+            return Err(FissionError::debug("Not attached"));
+        }
+        Ok(self.pending_signal.take().map(|signal| signal as u32))
     }
 
     fn poll_event(
@@ -851,6 +929,8 @@ impl ExecutionBackend for LinuxDebugger {
         use nix::sys::signal::Signal;
         use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
         use nix::unistd::Pid;
+
+        ensure_native_control_host(DebugOperation::PollEvent)?;
 
         if let Some(event) = self.pending_events.pop_front() {
             self.state.event_count = self.state.event_count.saturating_add(1);
@@ -875,6 +955,7 @@ impl ExecutionBackend for LinuxDebugger {
                 }
                 WaitStatus::Exited(_, code) => {
                     self.target_pid = None;
+                    self.pending_signal = None;
                     self.state.attached_pid = None;
                     self.state.status = DebugStatus::Terminated;
                     self.state.event_count = self.state.event_count.saturating_add(1);
@@ -885,6 +966,7 @@ impl ExecutionBackend for LinuxDebugger {
                 }
                 WaitStatus::Signaled(_, signal, _) => {
                     self.target_pid = None;
+                    self.pending_signal = None;
                     self.state.attached_pid = None;
                     self.state.status = DebugStatus::Terminated;
                     self.state.event_count = self.state.event_count.saturating_add(1);
@@ -902,12 +984,10 @@ impl ExecutionBackend for LinuxDebugger {
                     let mut registers = self.fetch_registers(pid)?;
 
                     if signal == Signal::SIGTRAP {
-                        let cause = classify_trap(
-                            registers.pc,
-                            PC_ADVANCE_AFTER_BREAKPOINT,
-                            stepped,
-                            |address| self.state.breakpoints.contains_key(&address),
-                        );
+                        let cause =
+                            classify_trap(registers.pc, ISA.pc_advance, stepped, |address| {
+                                self.state.breakpoints.contains_key(&address)
+                            });
                         if let TrapCause::Breakpoint { address } = cause {
                             if let Some(breakpoint) = self.state.breakpoints.get_mut(&address) {
                                 breakpoint.hits = breakpoint.hits.saturating_add(1);
@@ -935,13 +1015,7 @@ impl ExecutionBackend for LinuxDebugger {
                         }));
                     }
 
-                    self.state.registers = Some(registers.clone());
-                    self.record_ttd_snapshot(pid, registers.clone());
-                    return Ok(Some(crate::debug::types::DebugEvent::Exception {
-                        code: signal as u32,
-                        address: registers.pc,
-                        first_chance: true,
-                    }));
+                    return self.note_signal_stop(pid, signal).map(Some);
                 }
                 _ => {}
             }
@@ -951,6 +1025,8 @@ impl ExecutionBackend for LinuxDebugger {
     fn set_sw_breakpoint(&mut self, address: u64) -> FissionResult<()> {
         use nix::sys::ptrace;
         use nix::unistd::Pid;
+
+        ensure_native_control_host(DebugOperation::SoftwareBreakpoints)?;
 
         let pid = self
             .target_pid
@@ -972,14 +1048,14 @@ impl ExecutionBackend for LinuxDebugger {
                 "A breakpoint already exists at 0x{address:x}"
             )));
         }
-        if original_byte == 0xCC {
+        if original_byte == BREAKPOINT_BYTE {
             return Err(FissionError::debug(format!(
                 "0x{address:x} already holds a breakpoint instruction"
             )));
         }
 
         // Write INT3 (0xCC) using ptrace POKEDATA
-        let new_word = (original_word & !0xFF) | 0xCC;
+        let new_word = (original_word & !0xFF) | i64::from(BREAKPOINT_BYTE);
         unsafe {
             ptrace::write(
                 Pid::from_raw(pid as i32),
@@ -1181,11 +1257,9 @@ impl ExecutionBackend for LinuxDebugger {
 
 #[cfg(all(test, target_os = "linux", feature = "interactive_runtime"))]
 mod tests {
-    #[cfg(target_arch = "x86_64")]
     use super::LinuxDebugger;
     use super::derive_elf_load_bias;
     use crate::debug::platform::linux::memory::LinuxProcessMapping;
-    #[cfg(target_arch = "x86_64")]
     use crate::debug::traits::ExecutionBackend;
     #[cfg(target_arch = "x86_64")]
     use crate::debug::types::ModuleAddressTransform;
@@ -1537,7 +1611,6 @@ mod tests {
 
     /// One byte of the tracee's memory as the kernel has it, without the
     /// debugger's view laid over it.
-    #[cfg(target_arch = "x86_64")]
     fn raw_byte(pid: u32, address: u64) -> Result<u8, String> {
         use std::io::{Read, Seek, SeekFrom};
 
@@ -1728,5 +1801,70 @@ mod tests {
             assert_ne!(registers.pc, 0, "round {round}: a stopped tracee has a PC");
             detached.unwrap_or_else(|e| panic!("round {round}: detach failed: {e}"));
         }
+    }
+
+    /// On a host with no breakpoint instruction in this backend,
+    /// `set_sw_breakpoint` refuses before it writes: the tracee's code keeps
+    /// its bytes and no breakpoint is recorded. It used to write x86 `INT3`
+    /// over the low byte of an AArch64 instruction. Registers cannot be read
+    /// on such a host, so the address is the start of the program's code from
+    /// `/proc/<pid>/maps`.
+    #[cfg(not(target_arch = "x86_64"))]
+    #[test]
+    fn a_host_without_int3_refuses_a_software_breakpoint_without_writing() {
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("spawn a child to attach to");
+        let pid = child.id();
+        let outcome = (|| -> Result<(), String> {
+            let mut debugger = LinuxDebugger::new();
+            debugger.attach(pid).map_err(|e| e.to_string())?;
+            let maps =
+                std::fs::read_to_string(format!("/proc/{pid}/maps")).map_err(|e| e.to_string())?;
+            let code = maps
+                .lines()
+                .find_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    let range = fields.next()?;
+                    let permissions = fields.next()?;
+                    let path = fields.nth(3)?;
+                    (permissions.contains('x') && path.starts_with('/'))
+                        .then(|| u64::from_str_radix(range.split('-').next()?, 16).ok())
+                        .flatten()
+                })
+                .ok_or_else(|| format!("no executable file mapping in:\n{maps}"))?;
+            let before = (0..4)
+                .map(|offset| raw_byte(pid, code + offset))
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let refused = match debugger.set_sw_breakpoint(code) {
+                Ok(()) => return Err(format!("a software breakpoint at {code:#x} was accepted")),
+                Err(error) => error.to_string(),
+            };
+            if !refused.contains("software_breakpoints")
+                || !refused.contains("native_debugger_not_implemented")
+            {
+                return Err(format!("refused for another reason: {refused}"));
+            }
+            let after = (0..4)
+                .map(|offset| raw_byte(pid, code + offset))
+                .collect::<Result<Vec<_>, _>>()?;
+            if after != before {
+                return Err(format!(
+                    "the tracee holds {after:02x?} at {code:#x}, not {before:02x?}"
+                ));
+            }
+            if !debugger.list_breakpoints().is_empty() {
+                return Err("a refused breakpoint is listed".to_string());
+            }
+            Ok(())
+        })();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(outcome.is_ok(), "{}", outcome.unwrap_err());
     }
 }

@@ -1,0 +1,389 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-fuzz-data.v1.schema.json",
+  "title": "fission_cli fuzz data (v1)",
+  "description": "A coverage-guided fuzzing run in the emulator (never natively). Needs a build with `--features fuzz`; other builds fail with no `data`.",
+  "type": "object",
+  "required": [
+    "binary",
+    "budget",
+    "cmplog",
+    "cmplog_execs",
+    "corpus",
+    "coverage",
+    "crashes",
+    "emulator_stops",
+    "execs",
+    "feedback",
+    "first_crash_at_exec",
+    "harness",
+    "instructions",
+    "schema",
+    "seed",
+    "timeouts",
+    "timing"
+  ],
+  "properties": {
+    "binary": {
+      "type": "string"
+    },
+    "budget": {
+      "type": "object",
+      "required": [
+        "max_execs",
+        "max_input_len",
+        "max_inst_per_exec",
+        "minimize_execs"
+      ],
+      "properties": {
+        "max_execs": {
+          "type": "integer"
+        },
+        "max_input_len": {
+          "type": "integer"
+        },
+        "max_inst_per_exec": {
+          "type": "integer"
+        },
+        "minimize_execs": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "cmplog": {
+      "type": "boolean"
+    },
+    "cmplog_execs": {
+      "type": "integer"
+    },
+    "corpus": {
+      "type": "object",
+      "required": [
+        "entries"
+      ],
+      "properties": {
+        "dir": {
+          "description": "The corpus directory, when `--out` was given.",
+          "type": "string"
+        },
+        "entries": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "edges",
+        "map_size"
+      ],
+      "properties": {
+        "edges": {
+          "type": "integer"
+        },
+        "map_size": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "crashes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "fault",
+          "found_at_exec",
+          "id",
+          "input",
+          "kind",
+          "minimize_execs",
+          "minimized",
+          "pc",
+          "pc_trace",
+          "registers",
+          "reproduced",
+          "stack",
+          "stack_pointer"
+        ],
+        "properties": {
+          "fault": {
+            "type": "object",
+            "required": [
+              "access",
+              "address",
+              "mapped",
+              "signal"
+            ],
+            "properties": {
+              "access": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "address": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^0x[0-9a-f]+$"
+              },
+              "mapped": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "signal": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": true
+          },
+          "found_at_exec": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "input": {
+            "type": "object",
+            "required": [
+              "hex",
+              "len"
+            ],
+            "properties": {
+              "file": {
+                "description": "Where it was written, when `--out` was given.",
+                "type": "string"
+              },
+              "hex": {
+                "type": "string",
+                "pattern": "^([0-9a-f]{2})*$"
+              },
+              "len": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "memory_fault",
+              "abort",
+              "fatal_signal",
+              "undecodable_instruction"
+            ]
+          },
+          "minimize_execs": {
+            "type": "integer"
+          },
+          "minimized": {
+            "type": "object",
+            "required": [
+              "hex",
+              "len"
+            ],
+            "properties": {
+              "file": {
+                "description": "Where it was written, when `--out` was given.",
+                "type": "string"
+              },
+              "hex": {
+                "type": "string",
+                "pattern": "^([0-9a-f]{2})*$"
+              },
+              "len": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          },
+          "pc": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]+$"
+          },
+          "pc_trace": {
+            "description": "The last block entry PCs before the crash, oldest first.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]+$"
+            }
+          },
+          "registers": {
+            "description": "Register values at the crash, by name.",
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "reproduced": {
+            "description": "Whether the minimized input still crashed the same way on replay.",
+            "type": "boolean"
+          },
+          "stack": {
+            "description": "Pointer-sized words from the stack pointer up.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]+$"
+            }
+          },
+          "stack_pointer": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]+$"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "emulator_stops": {
+      "description": "Executions the emulator stopped for reasons of its own, by message (not findings about the target).",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    },
+    "execs": {
+      "type": "integer"
+    },
+    "feedback": {
+      "type": "string",
+      "enum": [
+        "coverage",
+        "none",
+        "random"
+      ]
+    },
+    "first_crash_at_exec": {
+      "description": "Search execution at which the first crash was found; null when none was.",
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "harness": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "address",
+            "args"
+          ],
+          "properties": {
+            "kind": {
+              "const": "function"
+            },
+            "address": {
+              "type": "integer"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "int",
+                      "input_ptr",
+                      "input_len"
+                    ]
+                  },
+                  "value": {
+                    "description": "The fixed integer, for `int`.",
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "input",
+            "args"
+          ],
+          "properties": {
+            "kind": {
+              "const": "program"
+            },
+            "input": {
+              "type": "object",
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "stdin",
+                    "file"
+                  ]
+                },
+                "path": {
+                  "description": "The path the guest opens, for `file`.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            },
+            "args": {
+              "description": "`argv[1..]`; `argv[0]` is the binary's path.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "instructions": {
+      "type": "integer"
+    },
+    "schema": {
+      "const": "fission.fuzz.v1"
+    },
+    "seed": {
+      "type": "integer"
+    },
+    "timeouts": {
+      "type": "integer"
+    },
+    "timing": {
+      "type": "object",
+      "required": [
+        "execs_per_second",
+        "wall_seconds"
+      ],
+      "properties": {
+        "execs_per_second": {
+          "description": "Informational: wall time decides nothing.",
+          "type": "number"
+        },
+        "wall_seconds": {
+          "description": "Informational: wall time decides nothing.",
+          "type": "number"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

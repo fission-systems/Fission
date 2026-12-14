@@ -2,11 +2,13 @@
 //!
 //! A release build embeds its tag and commit ([`BuildIdentity`], set by the
 //! binary from `FISSION_BUILD_TAG` / `FISSION_BUILD_SHA` at compile time).
-//! Packaging writes [`RESOURCE_MANIFEST_FILE`] into the bundle root
-//! (`share/fission/`) with the same identity and per-directory content
-//! digests (`scripts/release/resource_manifest.py`). This module compares the
-//! two identities. It never hashes the bundle: the digests are for an
-//! install-time or release-time check, not for every invocation.
+//! Releases before ADR 0022 shipped a resource bundle (`share/fission/`) with
+//! [`RESOURCE_MANIFEST_FILE`] carrying the same identity and per-directory
+//! content digests. This module compares the two identities when a bundle is
+//! resolved (an override, or an older bundle still installed); with none, the
+//! state is [`ManifestState::Embedded`]: the binary reads what is compiled into
+//! it, and the embedded data checks its own digests. It never hashes a
+//! bundle: those digests were for an install-time or release-time check.
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -46,8 +48,12 @@ pub enum ManifestState {
     Match,
     /// The manifest names another version, tag or commit.
     Mismatch,
-    /// No bundle was resolved, or it has no manifest (a source checkout, custom
-    /// resources, or a bundle older than the manifest).
+    /// No bundle was resolved: the resources the default pipeline needs are
+    /// the ones compiled into the binary (ADR 0022), so there is nothing to
+    /// compare.
+    Embedded,
+    /// A bundle was resolved but has no manifest (custom resources, or a
+    /// bundle older than the manifest).
     Missing,
     /// The manifest exists but cannot be read as a schema this binary knows.
     Invalid,
@@ -156,8 +162,8 @@ pub fn manifest_status(
     let Some(root) = bundle_root else {
         return status(
             None,
-            ManifestState::Missing,
-            "no installed resource bundle was resolved (source checkout or custom resources)"
+            ManifestState::Embedded,
+            "no resource bundle was resolved; the resources this binary uses are compiled into it"
                 .to_string(),
         );
     };
@@ -263,7 +269,8 @@ mod tests {
     fn a_bundle_without_a_manifest_is_missing() {
         let dir = fission_util::tempdir::tempdir().unwrap();
         let ours = build(None, None);
-        assert_eq!(manifest_status(None, &ours).state, ManifestState::Missing);
+        // No bundle at all is the normal single-binary case, not a gap.
+        assert_eq!(manifest_status(None, &ours).state, ManifestState::Embedded);
         let s = manifest_status(Some(dir.path()), &ours);
         assert_eq!(s.state, ManifestState::Missing);
         std::fs::write(

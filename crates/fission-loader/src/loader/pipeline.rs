@@ -1,6 +1,6 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, hex, mz_ne, te, uf2},
+    formats::{aout, hex, mz_ne, te, uf2, wasm},
     macho, pe,
 };
 use crate::prelude::*;
@@ -23,6 +23,7 @@ pub enum DetectedFormat {
     UnixAout,
     Te,
     Uf2,
+    Wasm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +89,17 @@ pub struct ExplicitLanguage {
     pub source: String,
 }
 
+/// What a caller can supply to a load beyond the bytes and path.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoadOptions<'a> {
+    /// For a format whose bytes name no processor.
+    pub language: Option<&'a ExplicitLanguage>,
+    /// Directories searched, after the image's own directory and in this order,
+    /// for the DLLs a PE imports from, to name its imports by ordinal from their
+    /// export tables.
+    pub library_dirs: &'a [std::path::PathBuf],
+}
+
 /// Ghidra-style loader pipeline entrypoint.
 ///
 /// The pipeline owns detection and routing. Individual format loaders own
@@ -107,6 +119,23 @@ impl LoaderPipeline {
         path: String,
         language: Option<&ExplicitLanguage>,
     ) -> Result<LoadedBinary> {
+        Self::load_with_options(
+            data,
+            path,
+            &LoadOptions {
+                language,
+                ..LoadOptions::default()
+            },
+        )
+    }
+
+    /// Like [`Self::load_with_language`], with every option a caller can give.
+    pub fn load_with_options(
+        data: DataBuffer,
+        path: String,
+        options: &LoadOptions<'_>,
+    ) -> Result<LoadedBinary> {
+        let language = options.language;
         let format = match Self::route(data.as_slice())? {
             LoaderRoute::Executable(format) => format,
             LoaderRoute::Container(container) => {
@@ -123,7 +152,9 @@ impl LoaderPipeline {
             }
         };
         match format {
-            DetectedFormat::Pe => pe::PeLoader::parse(data, path),
+            DetectedFormat::Pe => {
+                pe::PeLoader::parse_with_library_dirs(data, path, options.library_dirs)
+            }
             DetectedFormat::Coff => coff::CoffLoader::parse(data, path),
             DetectedFormat::Elf => elf::ElfLoader::parse(data, path),
             DetectedFormat::MachO => macho::MachoLoader::parse(data, path),
@@ -138,6 +169,7 @@ impl LoaderPipeline {
             DetectedFormat::UnixAout => aout::UnixAoutLoader::parse(data, path),
             DetectedFormat::Te => te::TeLoader::parse(data, path),
             DetectedFormat::Uf2 => uf2::Uf2Loader::parse_with_language(data, path, language),
+            DetectedFormat::Wasm => wasm::WasmLoader::parse(data, path),
         }
     }
 
@@ -183,6 +215,9 @@ impl LoaderPipeline {
         }
         if uf2::Uf2Loader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Uf2));
+        }
+        if wasm::WasmLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Wasm));
         }
         if hex::IntelHexLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::IntelHex));
@@ -255,11 +290,12 @@ fn looks_like_java_class(bytes: &[u8]) -> bool {
 }
 
 fn known_unsupported_loader_family(bytes: &[u8]) -> Option<KnownUnsupportedLoaderFamily> {
-    // `\0asm`, then a module's 32-bit version 1, or a component's 16-bit
-    // version and 16-bit layer 1 (the component model's preamble).
+    // `\0asm` component-model preamble (16-bit version and 16-bit layer 1);
+    // core modules (`\0asm\x01\0\0\0`) route through `WasmLoader`.
     if bytes.len() >= 8
         && bytes.starts_with(b"\0asm")
-        && (bytes[4..8] == 1u32.to_le_bytes() || bytes[6..8] == 1u16.to_le_bytes())
+        && bytes[4..8] != 1u32.to_le_bytes()
+        && bytes[6..8] == 1u16.to_le_bytes()
     {
         return Some(KnownUnsupportedLoaderFamily::WebAssemblyLoader);
     }
@@ -329,8 +365,10 @@ mod tests {
         );
 
         let wasm = *b"\0asm\x01\0\0\0\x01\x04";
-        let err = LoaderPipeline::detect(&wasm).expect_err("wasm does not load");
-        assert!(format!("{err}").contains("UnsupportedLoaderFamily(WebAssemblyLoader)"));
+        assert_eq!(
+            LoaderPipeline::detect(&wasm).expect("core wasm routes to WasmLoader"),
+            DetectedFormat::Wasm
+        );
         // A component (version 0x0d, layer 1) as `wasm-tools` writes them.
         let component = *b"\0asm\x0d\0\x01\0\x00\x0a";
         let err = LoaderPipeline::detect(&component).expect_err("components do not load");

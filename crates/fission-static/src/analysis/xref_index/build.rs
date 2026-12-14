@@ -93,15 +93,16 @@ impl XrefIndexBuilder {
         });
         self.analysis.sort_by_key(|coverage| coverage.layer);
         let mut refs = Vec::with_capacity(self.pending.len());
-        let mut by_source: FxHashMap<u64, Vec<XrefId>> = FxHashMap::default();
+        let mut by_source: FxHashMap<u64, Vec<XrefId>> =
+            FxHashMap::with_capacity_and_hasher(self.pending.len() / 2, Default::default());
         let mut by_target: BTreeMap<u64, Vec<XrefId>> = BTreeMap::new();
 
         for (idx, draft) in self.pending.into_iter().enumerate() {
             let id = idx as XrefId;
             let rec = XrefRecord {
                 id,
-                source: draft.source.clone(),
-                target: draft.target.clone(),
+                source: draft.source,
+                target: draft.target,
                 kind: draft.kind,
                 confidence: draft.confidence,
                 evidence: draft.evidence,
@@ -208,25 +209,99 @@ impl XrefIndex {
             ..Default::default()
         };
 
+        let mut kind_counts = [0usize; 11];
+        let mut layer_counts = [0usize; 8];
+
         for r in &self.refs {
-            *s.by_kind
-                .entry(xref_kind_snake(r.kind).to_string())
-                .or_insert(0) += 1;
-            *s.by_layer
-                .entry(xref_layer_snake(r.evidence.layer).to_string())
-                .or_insert(0) += 1;
-            match r.kind {
-                XrefKind::ImportRef => s.imports += 1,
-                XrefKind::ExportRef => s.exports += 1,
-                XrefKind::Relocation => s.relocations += 1,
-                XrefKind::StringRef => s.strings += 1,
-                XrefKind::GlobalSymbol => s.globals += 1,
+            let kind_idx = match r.kind {
                 XrefKind::Call => {
                     s.calls += 1;
+                    0
                 }
-                XrefKind::Jump | XrefKind::ConditionalJump => s.jumps += 1,
-                XrefKind::DataRead | XrefKind::DataWrite => s.data += 1,
-                XrefKind::Unknown => {}
+                XrefKind::Jump => {
+                    s.jumps += 1;
+                    1
+                }
+                XrefKind::ConditionalJump => {
+                    s.jumps += 1;
+                    2
+                }
+                XrefKind::DataRead => {
+                    s.data += 1;
+                    3
+                }
+                XrefKind::DataWrite => {
+                    s.data += 1;
+                    4
+                }
+                XrefKind::StringRef => {
+                    s.strings += 1;
+                    5
+                }
+                XrefKind::ImportRef => {
+                    s.imports += 1;
+                    6
+                }
+                XrefKind::ExportRef => {
+                    s.exports += 1;
+                    7
+                }
+                XrefKind::GlobalSymbol => {
+                    s.globals += 1;
+                    8
+                }
+                XrefKind::Relocation => {
+                    s.relocations += 1;
+                    9
+                }
+                XrefKind::Unknown => 10,
+            };
+            kind_counts[kind_idx] += 1;
+
+            let layer_idx = match r.evidence.layer {
+                XrefSourceLayer::Loader => 0,
+                XrefSourceLayer::Relocation => 1,
+                XrefSourceLayer::SymbolTable => 2,
+                XrefSourceLayer::Disassembly => 3,
+                XrefSourceLayer::Pcode => 4,
+                XrefSourceLayer::StaticAnalyzer => 5,
+                XrefSourceLayer::DebugInfo => 6,
+                XrefSourceLayer::Manual => 7,
+            };
+            layer_counts[layer_idx] += 1;
+        }
+
+        const KIND_NAMES: [&str; 11] = [
+            "call",
+            "jump",
+            "conditional_jump",
+            "data_read",
+            "data_write",
+            "string_ref",
+            "import_ref",
+            "export_ref",
+            "global_symbol",
+            "relocation",
+            "unknown",
+        ];
+        const LAYER_NAMES: [&str; 8] = [
+            "loader",
+            "relocation",
+            "symbol_table",
+            "disassembly",
+            "pcode",
+            "static_analyzer",
+            "debug_info",
+            "manual",
+        ];
+        for (name, count) in KIND_NAMES.into_iter().zip(kind_counts) {
+            if count > 0 {
+                s.by_kind.insert(name.to_string(), count);
+            }
+        }
+        for (name, count) in LAYER_NAMES.into_iter().zip(layer_counts) {
+            if count > 0 {
+                s.by_layer.insert(name.to_string(), count);
             }
         }
         s
@@ -239,18 +314,14 @@ impl XrefIndex {
         binary: &LoadedBinary,
         fallback_range: u64,
     ) -> FxHashMap<u64, FunctionXrefsSummary> {
-        let mut funcs: Vec<FunctionInfo> = binary.functions.clone();
-        funcs.sort_by_key(|f| f.address);
-
-        let string_addrs: FxHashSet<u64> = binary.string_map.keys().copied().collect();
-        let iat_addrs: FxHashSet<u64> = binary.iat_symbols.keys().copied().collect();
-
-        let mut map: FxHashMap<u64, FunctionXrefsSummary> = FxHashMap::default();
-        for f in &funcs {
+        let func_ranges = sorted_function_ranges(&binary.functions);
+        let mut map: FxHashMap<u64, FunctionXrefsSummary> =
+            FxHashMap::with_capacity_and_hasher(func_ranges.len(), Default::default());
+        for &(addr, _) in &func_ranges {
             map.insert(
-                f.address,
+                addr,
                 FunctionXrefsSummary {
-                    function_address: f.address,
+                    function_address: addr,
                     ..Default::default()
                 },
             );
@@ -258,14 +329,16 @@ impl XrefIndex {
 
         for rec in &self.refs {
             let src_fn = match rec.source.category {
-                XrefSourceCategory::Instruction { .. } => {
-                    resolve_enclosing_function(&funcs, rec.source.address, fallback_range)
-                }
+                XrefSourceCategory::Instruction { .. } => resolve_enclosing_function_ranges(
+                    &func_ranges,
+                    rec.source.address,
+                    fallback_range,
+                ),
                 _ => None,
             };
             let tgt_va = rec.target.address;
-            let tgt_fn =
-                tgt_va.and_then(|va| resolve_enclosing_function(&funcs, va, fallback_range));
+            let tgt_fn = tgt_va
+                .and_then(|va| resolve_enclosing_function_ranges(&func_ranges, va, fallback_range));
 
             match rec.kind {
                 XrefKind::Call => {
@@ -276,7 +349,7 @@ impl XrefIndex {
                         map.entry(tfa).or_default().callers.push(rec.id);
                     }
                     if let Some(va) = tgt_va {
-                        if iat_addrs.contains(&va) {
+                        if binary.iat_symbols.contains_key(&va) {
                             if let Some(fa) = src_fn {
                                 let v = map.entry(fa).or_default();
                                 if !v.imports_used.contains(&rec.id) {
@@ -291,7 +364,7 @@ impl XrefIndex {
                         map.entry(fa).or_default().jumps_out.push(rec.id);
                     }
                     if let Some(va) = tgt_va {
-                        if iat_addrs.contains(&va) {
+                        if binary.iat_symbols.contains_key(&va) {
                             if let Some(fa) = src_fn {
                                 let v = map.entry(fa).or_default();
                                 if !v.imports_used.contains(&rec.id) {
@@ -304,11 +377,11 @@ impl XrefIndex {
                 XrefKind::DataRead => {
                     if let Some(fa) = src_fn {
                         if let Some(va) = tgt_va {
-                            if string_addrs.contains(&va) {
+                            if binary.string_map.contains_key(&va) {
                                 map.entry(fa).or_default().strings.push(rec.id);
                                 continue;
                             }
-                            if iat_addrs.contains(&va) {
+                            if binary.iat_symbols.contains_key(&va) {
                                 let v = map.entry(fa).or_default();
                                 if !v.imports_used.contains(&rec.id) {
                                     v.imports_used.push(rec.id);
@@ -352,6 +425,48 @@ impl XrefIndex {
     ) -> Option<FunctionXrefsSummary> {
         self.function_summaries(binary, fallback_range)
             .remove(&function_entry)
+    }
+}
+
+pub(crate) fn sorted_function_ranges(functions: &[FunctionInfo]) -> Vec<(u64, u64)> {
+    let mut ranges: Vec<(u64, u64)> = functions.iter().map(|f| (f.address, f.size)).collect();
+    ranges.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+    ranges.dedup_by(|a, b| a.0 == b.0);
+    ranges
+}
+
+pub(crate) fn resolve_enclosing_function_ranges(
+    ranges: &[(u64, u64)],
+    addr: u64,
+    fallback_range: u64,
+) -> Option<u64> {
+    if ranges.is_empty() {
+        return None;
+    }
+    let fallback_range = fallback_range.max(1);
+    let idx = match ranges.binary_search_by_key(&addr, |&(address, _)| address) {
+        Ok(i) => i,
+        Err(i) => i.checked_sub(1)?,
+    };
+
+    let (fn_addr, fn_size) = ranges[idx];
+    const MAX_FUNCTION_EXTENT: u64 = 1024 * 1024; // 1 MB cap
+    let size = if fn_size > 0 {
+        fn_size
+    } else {
+        match ranges.get(idx + 1).map(|&(next, _)| next) {
+            Some(next) => next
+                .saturating_sub(fn_addr)
+                .min(MAX_FUNCTION_EXTENT)
+                .max(fallback_range),
+            None => fallback_range,
+        }
+    };
+    let end = fn_addr.saturating_add(size);
+    if addr >= fn_addr && addr < end {
+        Some(fn_addr)
+    } else {
+        None
     }
 }
 
@@ -426,11 +541,7 @@ fn section_containing_va(binary: &LoadedBinary, va: u64) -> Option<String> {
 
 /// Loader-derived xref seeds (imports/exports/strings/globals).
 pub fn push_loader_seeds(builder: &mut XrefIndexBuilder, binary: &LoadedBinary) {
-    let sorted_funcs = {
-        let mut v = binary.functions.clone();
-        v.sort_by_key(|f| f.address);
-        v
-    };
+    let func_ranges = sorted_function_ranges(&binary.functions);
 
     for (&slot_va, name) in binary.iat_symbols.iter() {
         let section = section_containing_va(binary, slot_va).unwrap_or_else(|| "unknown".into());
@@ -571,7 +682,7 @@ pub fn push_loader_seeds(builder: &mut XrefIndexBuilder, binary: &LoadedBinary) 
         builder.push_record(
             XrefSource {
                 address: relocation.address,
-                category: relocation_source_category(binary, &sorted_funcs, relocation.address),
+                category: relocation_source_category(binary, &func_ranges, relocation.address),
             },
             XrefTarget {
                 address: None,
@@ -607,7 +718,7 @@ pub fn push_loader_seeds(builder: &mut XrefIndexBuilder, binary: &LoadedBinary) 
         builder.push_record(
             XrefSource {
                 address: addr,
-                category: relocation_source_category(binary, &sorted_funcs, addr),
+                category: relocation_source_category(binary, &func_ranges, addr),
             },
             XrefTarget {
                 address: None,
@@ -636,7 +747,7 @@ pub fn push_loader_seeds(builder: &mut XrefIndexBuilder, binary: &LoadedBinary) 
 
 fn source_category_for_address(
     binary: &LoadedBinary,
-    sorted_funcs: &[FunctionInfo],
+    func_ranges: &[(u64, u64)],
     address: u64,
     fallback_range: u64,
 ) -> XrefSourceCategory {
@@ -654,16 +765,16 @@ fn source_category_for_address(
     }
 
     XrefSourceCategory::Instruction {
-        enclosing_function: resolve_enclosing_function(sorted_funcs, address, fallback_range),
+        enclosing_function: resolve_enclosing_function_ranges(func_ranges, address, fallback_range),
     }
 }
 
 fn relocation_source_category(
     binary: &LoadedBinary,
-    sorted_funcs: &[FunctionInfo],
+    func_ranges: &[(u64, u64)],
     address: u64,
 ) -> XrefSourceCategory {
-    source_category_for_address(binary, sorted_funcs, address, 0x40)
+    source_category_for_address(binary, func_ranges, address, 0x40)
 }
 
 /// Maps [`XrefDatabase`] rows into canonical records (`XrefSourceLayer::Disassembly`).
@@ -672,11 +783,10 @@ pub fn push_disassembly_layer(
     binary: &LoadedBinary,
     db: &XrefDatabase,
 ) {
-    let mut sorted: Vec<FunctionInfo> = binary.functions.clone();
-    sorted.sort_by_key(|f| f.address);
+    let func_ranges = sorted_function_ranges(&binary.functions);
 
     for x in db.iter() {
-        let category = source_category_for_address(binary, &sorted, x.from_addr, 0x100);
+        let category = source_category_for_address(binary, &func_ranges, x.from_addr, 0x100);
 
         let (kind, note_suffix) = match x.xref_type {
             XrefType::Call => (XrefKind::Call, "call"),

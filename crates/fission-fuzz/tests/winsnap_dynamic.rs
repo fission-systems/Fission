@@ -12,7 +12,7 @@
 
 mod support;
 
-use fission_fuzz::harness::{CrashKind, ExecStatus};
+use fission_fuzz::harness::{CrashKind, ExecStatus, FuzzTarget};
 use fission_fuzz::winsnap::{SnapImage, WinSnapHarness, WinSnapOptions};
 use support::*;
 
@@ -27,8 +27,7 @@ fn harness(plugin: Option<Vec<u8>>) -> WinSnapHarness {
             .unwrap_or_default(),
         ..WinSnapOptions::default()
     };
-    WinSnapHarness::build(&image, &fixture_path("winsnap_host.exe"), &opts)
-        .expect("the harness builds from the fixture")
+    WinSnapHarness::build(&image, &opts).expect("the harness builds from the fixture")
 }
 
 fn run(h: &mut WinSnapHarness, input: &[u8]) -> (ExecStatus, Option<i32>) {

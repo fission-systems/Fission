@@ -1,0 +1,282 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-evidence-data.v1.schema.json",
+  "title": "fission_cli evidence data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli evidence --json` and `fission_cli --contract v1 evidence`.",
+  "oneOf": [
+    {
+      "description": "`evidence import`: what each trace added to the evidence store.",
+      "type": "object",
+      "required": [
+        "claims",
+        "traces"
+      ],
+      "properties": {
+        "claims": {
+          "description": "Claims in the evidence store afterwards.",
+          "type": "integer"
+        },
+        "traces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "added",
+              "complete",
+              "duplicate",
+              "run",
+              "trace",
+              "unattributed_sites"
+            ],
+            "properties": {
+              "added": {
+                "type": "integer"
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "duplicate": {
+                "type": "integer"
+              },
+              "run": {
+                "description": "Content digest of the recorded run.",
+                "type": "string"
+              },
+              "trace": {
+                "type": "string"
+              },
+              "unattributed_sites": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "description": "`evidence explain`: a function's indirect calls and jumps with every candidate target and where each came from.",
+      "type": "object",
+      "required": [
+        "excluded",
+        "function_address",
+        "function_name",
+        "image",
+        "other_image_claims",
+        "schema",
+        "sites"
+      ],
+      "properties": {
+        "excluded": {
+          "type": "array",
+          "items": {
+            "description": "A claim about this function that does not apply to the image as it is. No checked-in fixture produces one; the properties follow the serde type.",
+            "type": "object",
+            "properties": {
+              "evidence_id": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "site_address": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "function_address": {
+          "type": "integer"
+        },
+        "function_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "image": {
+          "type": "string"
+        },
+        "other_image_claims": {
+          "type": "integer"
+        },
+        "schema": {
+          "const": "fission-indirect-targets-v1"
+        },
+        "sites": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "address",
+              "in_static_lift",
+              "kind",
+              "observed_candidates",
+              "static_candidates",
+              "target_set"
+            ],
+            "properties": {
+              "address": {
+                "type": "integer"
+              },
+              "in_static_lift": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "call",
+                  "jump"
+                ]
+              },
+              "observed_candidates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "address",
+                    "attribution",
+                    "name",
+                    "observations"
+                  ],
+                  "properties": {
+                    "address": {
+                      "type": "integer"
+                    },
+                    "attribution": {
+                      "type": "string",
+                      "enum": [
+                        "image",
+                        "runtime_code",
+                        "other_image",
+                        "unattributed"
+                      ]
+                    },
+                    "detail": {
+                      "description": "Why the target is not image code.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "The function entered at `address`, for `image` targets only.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "observations": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "artifacts",
+                          "assumptions",
+                          "epoch",
+                          "evidence_id",
+                          "process",
+                          "producer",
+                          "producer_version",
+                          "run",
+                          "source",
+                          "thread",
+                          "verification"
+                        ],
+                        "properties": {
+                          "artifacts": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "assumptions": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "epoch": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "evidence_id": {
+                            "type": "string"
+                          },
+                          "process": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "producer": {
+                            "type": "string"
+                          },
+                          "producer_version": {
+                            "type": "string"
+                          },
+                          "run": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "source": {
+                            "type": "string"
+                          },
+                          "thread": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ]
+                          },
+                          "verification": {
+                            "type": "string"
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "static_candidates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "address",
+                    "name"
+                  ],
+                  "properties": {
+                    "address": {
+                      "type": "integer"
+                    },
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "target_set": {
+                "description": "Always `open`: neither a static lift nor observed runs prove that no other target exists.",
+                "type": "string",
+                "enum": [
+                  "open"
+                ]
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

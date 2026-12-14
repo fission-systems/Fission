@@ -1,6 +1,6 @@
 # Fission Agent Guide
 
-Rust-first reverse-engineering/decompilation workspace. Ghidra-native SLEIGH lifting feeds Rust-owned NIR/HIR normalization, structuring and rendering. The product surface is the CLI (`fission_cli`) and its JSON contract; there is no GUI/TUI, by design.
+Rust-first reverse-engineering/decompilation workspace. Ghidra-native SLEIGH lifting feeds Rust-owned NIR/HIR normalization, structuring and rendering. The product surface is the CLI (`fission_cli`) and its JSON contract; there is no native GUI/TUI, by design (the static browser workbench over `fission-wasm`, `web/studio/`, is a client of that contract: ADR 0024).
 
 Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). System design: `docs/architecture/ARCHITECTURE.md`. ADRs: `docs/adr/`. Repeatable agent workflows live in `.claude/skills/` (`land-prs`, `measure-honestly`, `shared-machine`) and `.claude/agents/`.
 
@@ -8,8 +8,8 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 
 - Decompiler semantics are split across `fission-pcode` (`src/midend/`, `src/render/`) **and** the extracted crates `fission-midend-{core,prehir,normalize,structuring}` (ADR 0012). Normalize and structuring sources live in the extracted crates; `fission-pcode/src/midend/structuring/` and `.../builder/` hold only the host (`PreviewBuilder`) residual. Check which crate owns a pass before editing.
 - `fission-pcode-ir` is a leaf (no workspace deps); `fission-pcode` re-exports it. `fission-dir` is the internal verification tool (`verify`, `call`; ADR 0021), not an output surface.
-- Resources (ADR 0022): function-start patterns, typeinfo, ordinals and DIE are compiled into `fission_cli` from `crates/fission-resources/data/`; the FID packs are installed from `fission-systems/fission-data` by `scripts/install-resources.sh` (pinned in `resources.lock`); `utils/` holds `sleigh-specs/` and `ghidra-data/`, and the gitignored `utils/source/` (inputs for regenerating packed data). Resolve everything through `PathConfig` / `PATHS` / `resource_roots` in `fission-core` (override: `--resource-root`, `FISSION_RESOURCE_ROOT`). Never embed repo paths in code (CI: `scripts/test/check_resource_path_literals.sh`).
-- `fission-sleigh` lifts from the checked-in compiled `.sla` under `utils/sleigh-specs/compiled/`; execution is `.sla` ConstructTpl only. No manual per-instruction mappings, no legacy fallbacks. `fission-slacomp` (the in-house SLEIGH compiler) reproduces every checked-in `.sla` and `compiled.sha256` pins each element stream; it is not yet on the production lift path (#1199).
+- Resources (ADR 0022): function-start patterns, typeinfo, ordinals and DIE are compiled into `fission_cli` from `crates/fission-resources/data/`; the FID packs are installed from `fission-systems/fission-data` by `scripts/install-resources.sh` (pinned in `resources.lock`); the SLEIGH spec source lives in `crates/fission-sleigh/specs/` and is compiled in too; so is the Ghidra data (`crates/fission-resources/data/ghidra-data/`); `utils/` holds only `MANIFEST.md` and the gitignored `utils/source/` (inputs for regenerating packed data). Resolve everything through `PathConfig` / `PATHS` / `resource_roots` in `fission-core` (override: `--resource-root`, `FISSION_RESOURCE_ROOT`). Never embed repo paths in code (CI: `scripts/test/check_resource_path_literals.sh`).
+- `fission-sleigh` lifts from `.sla` images that `fission-slacomp` (the in-house SLEIGH compiler) compiles from `crates/fission-sleigh/specs/` on first use and checks against the element-stream digests in `compiled.sha256`; no `.sla` is checked in. Execution is `.sla` ConstructTpl only. No manual per-instruction mappings, no legacy fallbacks. A spec edit updates its digests (`crates/fission-sleigh/specs/README.md`).
 - `vendor/` (Ghidra, RetDec, QEMU...) is a read-only reference corpus. Consult it for invariants; never link, bind, shell out to, or copy from it.
 - Ignore as noise: `target-*/` dirs (untracked scratch builds), `workspace/` and `.claude/worktrees/` (gitignored; worktrees hold stale copies of every AGENTS.md).
 
@@ -31,6 +31,7 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 | Static facts | `crates/fission-static/src/analysis/` (`decomp/` has `FactStore`) |
 | ABI / register model | `crates/fission-cspec/` |
 | Semantic verification | `fission_cli verify` (`crates/fission-dir/`); CI gate `scripts/ci/verify_gate.py` with `.github/verify-gate/{manifest,baseline}.txt` |
+| End-to-end semantic fuzzing (Csmith) | `cargo xtask semantic-fuzz` (`xtask/src/semantic_fuzz/`, `docs/SEMANTIC_FUZZ.md`); a bug finder, external to `verify` and not correctness evidence. Its sandboxed host execution is ADR 0026, still Proposed: until it is accepted, the native-execution rule below stands |
 | Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); `benchmark/patch_validation_pool/` is go/stop evidence only |
 
 ## Commands
@@ -81,7 +82,7 @@ NIR is internal, must be semantically identical to source, owns the structuring 
 ## Correctness first, then measurement (hard rule)
 
 - **Semantic equivalence is the primary target** (ADR 0018, ADR 0021): `fission_cli verify` Equivalent/Diverged decides. A goto is not a failure; do not call a goto increase a regression unless `verify` moves. Report checked runs next to every verdict (an "equivalent" on 2 of 64 runs is thin).
-- **Neither a benchmark nor Ghidra is a correctness oracle** (ADR 0019, ADR 0017). Correctness evidence is native execution (Fission's emulator, never the host), `verify --tier ground-truth`, architecture manuals, DWARF/PDB, call sites counted by instruction address, or the raw before/after hunks. Upstream SLEIGH specs can be wrong; fix them as `utils/sleigh-specs/README.md` records.
+- **Neither a benchmark nor Ghidra is a correctness oracle** (ADR 0019, ADR 0017). Correctness evidence is execution by Fission's emulator, not arbitrary host-native code; ADR 0026 allows only separately sandboxed Csmith E2E checks, `verify --tier ground-truth`, architecture manuals, DWARF/PDB, call sites counted by instruction address, or the raw before/after hunks. Upstream SLEIGH specs can be wrong; fix them as `crates/fission-sleigh/specs/README.md` records.
 - Unit tests, hand-built IR fixtures and "common O0 shape" intuition are **mechanical** evidence only. Do not say "quality/readability improved" without a before/after measurement; no measured baseline -> no quality implementation; ship as labeled mechanical/test-only work.
 - A test must fail without its fix: break the fix, watch the test fail for the stated reason, restore.
 
@@ -90,11 +91,12 @@ NIR is internal, must be semantically identical to source, owns the structuring 
 Order: observe on a real row (a FreshBench row `<build>/<project>/<binary>` at an address, a `verify` divergence, or a real-binary `decomp`) -> record baseline -> generalize to an invariant -> implement at the owner -> remeasure the same path -> report.
 
 ```bash
-freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after --builds gcc-O2  # quick pre-check
-freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after                 # what a claim cites
+freshbench sweep run <sample-m1> --cli target/release/fission_cli --repo "$PWD" --label after  # default check (sample set)
+freshbench sweep run <m1> --cli target/release/fission_cli --repo "$PWD" --label after         # what a claim cites (off the Mac)
 freshbench sweep diff runs/before runs/after
 ```
 
+- Two tiers (owner, 2026-12-08). The **sample set** (27 binaries, 3,252 rows, about 7 minutes locally at load < 30) is the default per-PR check: did output change, did failures appear. It is go/stop evidence only, never a tuning target and never cited as an improvement. The **whole M1 corpus** runs only for a quality claim or before a release, on the Azure VM or a GitHub runner, never on the shared Mac. Correctness is still `verify`'s call in both tiers.
 - A similarity claim cites the **whole M1 corpus** (285,875 rows), not a slice. Compare output hashes (`sweep diff`) before scores; report total or mean distance next to the perfect count, failures, and CPU next to wall time. A correctness fix may land with a worse score when the PR shows the correctness evidence and explains the drop.
 - Local runs are never official rankings; FreshBench publishes them.
 - Before production code for builder/materialize/normalize/structuring/type/HIR-readability quality work, fill `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006): measured row anchor, owner proof, invariant proof, validation matrix.

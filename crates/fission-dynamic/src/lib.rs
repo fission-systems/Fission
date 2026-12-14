@@ -8,13 +8,13 @@
 //!
 //! | Build | Purpose |
 //! |-------|---------|
-//! | `--no-default-features` | Baseline: [`runtime_status()`], examples, unit tests (`default` features remain empty). |
-//! | `--features interactive_runtime` | Full interactive stack (Tokio, plugin facade, OS helpers): **`nix` on Linux**, **`windows` on Windows**. Expect longer builds. |
+//! | `--no-default-features` | Baseline: [`runtime_status()`] and the portable [`debug`] layer -- the emulator backend, traits, types, timeline -- with no live debugger (builds for wasm32-wasip1). |
+//! | `--features interactive_runtime` | Full interactive stack (runtime event bus, app context, OS helpers): **`nix` on Linux**, **`windows` on Windows**. Expect longer builds. |
 //! | `--features windows_native_debugger` | Interactive runtime plus the live Win32 debugger (Windows targets only). |
 //!
 //! Canonical decompiler crates (`fission-pcode`, `fission-decompiler`, `fission-sleigh`) must not depend on this crate.
 
-#![allow(clippy::all)]
+#![allow(clippy::style, clippy::complexity, clippy::perf)]
 
 pub mod decode;
 mod runtime_status;
@@ -22,7 +22,6 @@ mod runtime_status;
 #[cfg(feature = "interactive_runtime")]
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 pub mod app;
-#[cfg(feature = "interactive_runtime")]
 #[allow(
     clippy::too_many_lines,
     clippy::cognitive_complexity,
@@ -30,8 +29,6 @@ pub mod app;
     clippy::cast_sign_loss
 )]
 pub mod debug;
-#[cfg(feature = "interactive_runtime")]
-pub use fission_plugin::plugin;
 pub mod prelude;
 pub use fission_core as core;
 pub use fission_core::{config, constants, errors, logging, prelude as core_prelude};

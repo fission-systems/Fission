@@ -160,18 +160,22 @@ pub(super) fn print_expr_prec_ctx(
             (format!("{inner}{op}{field_name}"), 110)
         }
         HirExpr::AddressOfGlobal(name) => {
-            if name.starts_with('"') {
-                (name.clone(), 120)
+            if fission_midend_core::ir::is_string_literal_name(name) {
+                (print_literal_name(name).into_owned(), 120)
             } else {
                 (format!("&{name}"), 110)
             }
         }
-        HirExpr::Var(name) => (name.clone(), 120),
+        HirExpr::Var(name) => (print_literal_name(name).into_owned(), 120),
         HirExpr::Const(value, ty) => {
-            if let Some(name) = ctx.constant_name(*value) {
-                (name.to_string(), 120)
+            if !matches!(ty, NirType::Float { .. })
+                && let Some(name) = ctx.constant_name(*value)
+            {
+                (print_literal_name(name).into_owned(), 120)
+            } else if let Some(hex) = ctx.address_constant_text(*value, ty) {
+                (hex, 120)
             } else {
-                (print_integer_const(*value, ty), 120)
+                (print_const(*value, ty), 120)
             }
         }
         HirExpr::Cast { ty, expr } => {
@@ -189,8 +193,8 @@ pub(super) fn print_expr_prec_ctx(
                 && source_ty == ty
             {
                 let inner = ctx
-                    .global_names
-                    .and_then(|names| names.get(&(*value as u64)).cloned())
+                    .constant_name(*value)
+                    .map(|name| print_literal_name(name).into_owned())
                     .unwrap_or_else(|| format!("0x{:x}", *value as u64));
                 (format!("({}){inner}", print_type(ty)), 110)
             } else {
@@ -226,9 +230,23 @@ pub(super) fn print_expr_prec_ctx(
         }
         HirExpr::Binary { op, lhs, rhs, .. } => {
             let prec = binary_precedence(*op);
-            let mut lhs_str = print_expr_prec_ctx(lhs, prec, depth + 1, ctx);
             let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
-            let mut rhs_str = print_expr_prec_ctx(rhs, rhs_parent_prec, depth + 1, ctx);
+            let operand_ty = |operand: &HirExpr| {
+                compare_operand_type(operand, |name| ctx.var_types.get(name).copied())
+            };
+            let [lhs_cast, rhs_cast] = signed_compare_operand_casts(
+                *op,
+                [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))],
+            );
+            let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast {
+                Some(cast) => format!(
+                    "({cast}){}",
+                    print_expr_prec_ctx(operand, 110, depth + 1, ctx)
+                ),
+                None => print_expr_prec_ctx(operand, parent_prec, depth + 1, ctx),
+            };
+            let mut lhs_str = print_operand(lhs, lhs_cast, prec);
+            let mut rhs_str = print_operand(rhs, rhs_cast, rhs_parent_prec);
 
             // `if (local_4 == 258)` where local_4 holds WaitForSingleObject's
             // result: name the literal after the group that return carries.
@@ -299,7 +317,9 @@ pub(super) fn print_expr_prec_ctx(
             ..
         } => {
             let prec = 20;
-            let cond = print_expr_prec_ctx(cond, prec, depth + 1, ctx);
+            // The conditional operator is right-associative: its condition
+            // cannot itself be an unparenthesized conditional expression.
+            let cond = print_expr_prec_ctx(cond, prec + 1, depth + 1, ctx);
             let then_expr = print_expr_prec_ctx(then_expr, prec, depth + 1, ctx);
             let else_expr = print_expr_prec_ctx(else_expr, prec, depth + 1, ctx);
             (format!("{cond} ? {then_expr} : {else_expr}"), prec)
@@ -307,7 +327,7 @@ pub(super) fn print_expr_prec_ctx(
         HirExpr::Call {
             target, args, ty, ..
         } => {
-            if target == "__fission_callind_opaque" && !args.is_empty() {
+            if is_printed_as_pointer_call(target, ctx.profile) && !args.is_empty() {
                 let fn_ptr = print_expr_prec_ctx(&args[0], 0, depth + 1, ctx);
                 // `args[0]` is the callee, so the real arguments start at 1 and
                 // their parameter positions are shifted by one.
@@ -358,10 +378,12 @@ pub(super) fn print_expr_prec_ctx(
             }
         }
         HirExpr::Load { ptr, ty } => {
-            if ctx.simple_deref_target_matches_access(ptr, ty)
+            if let Some(name) = ctx.address_access_name(ptr, ty) {
+                (name.to_string(), 120)
+            } else if ctx.simple_deref_target_matches_access(ptr, ty)
                 && let Some(target) = peel_simple_deref_target(ptr)
             {
-                (format!("*{target}"), 110)
+                (format!("*{}", print_literal_name(target)), 110)
             } else {
                 let inner = print_expr_prec_ctx(ptr, 0, depth + 1, ctx);
                 (format!("*({} *)({inner})", print_type(ty)), 110)
@@ -388,9 +410,11 @@ pub(super) fn print_expr_prec_ctx(
                         if !ctx.direct_var_has_aggregate_access_mismatch(name, elem_ty)
                             && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty) =>
                     {
-                        format!("{name}[{index}]")
+                        format!("{}[{index}]", print_literal_name(name))
                     }
-                    HirExpr::AddressOfGlobal(name) => format!("{name}[{index}]"),
+                    HirExpr::AddressOfGlobal(name) => {
+                        format!("{}[{index}]", print_literal_name(name))
+                    }
                     _ => format!("(({} *)({inner}))[{index}]", print_type(elem_ty)),
                 }
             };
@@ -462,10 +486,12 @@ pub(super) fn print_lvalue_ctx(lhs: &HirLValue, depth: usize, ctx: &PrintCtx<'_>
             format!("{inner}{op}{field_name}")
         }
         HirLValue::Deref { ptr, ty } => {
-            if ctx.simple_deref_target_matches_access(ptr, ty)
+            if let Some(name) = ctx.address_access_name(ptr, ty) {
+                name.to_string()
+            } else if ctx.simple_deref_target_matches_access(ptr, ty)
                 && let Some(target) = peel_simple_deref_target(ptr)
             {
-                format!("*{target}")
+                format!("*{}", print_literal_name(target))
             } else {
                 format!(
                     "*({} *)({})",
@@ -489,9 +515,11 @@ pub(super) fn print_lvalue_ctx(lhs: &HirLValue, depth: usize, ctx: &PrintCtx<'_>
                         if !ctx.direct_var_has_aggregate_access_mismatch(name, elem_ty)
                             && !ctx.direct_var_has_scalar_access_width_mismatch(name, elem_ty) =>
                     {
-                        format!("{name}[{index}]")
+                        format!("{}[{index}]", print_literal_name(name))
                     }
-                    HirExpr::AddressOfGlobal(name) => format!("{name}[{index}]"),
+                    HirExpr::AddressOfGlobal(name) => {
+                        format!("{}[{index}]", print_literal_name(name))
+                    }
                     _ => format!("(({} *)({inner}))[{index}]", print_type(elem_ty)),
                 }
             }

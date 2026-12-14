@@ -700,8 +700,8 @@ fn unresolved_tail_jump_does_not_fall_into_next_block() {
     // that shows the defect.
     let mut options = preview_options_x86();
     options.force_linear_structuring = true;
-    let code =
-        render_mlil_preview(&func, "tail_jump_exit", 0x6000, &options).expect("preview render");
+    let code = render_mechanical_preview(&func, "tail_jump_exit", 0x6000, &options)
+        .expect("preview render");
     let lines: Vec<&str> = code.lines().map(str::trim).collect();
     let jump_line = lines
         .iter()

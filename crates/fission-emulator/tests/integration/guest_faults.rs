@@ -145,6 +145,40 @@ fn a_faulting_push_does_not_retire() {
     assert_eq!(end.inst_count, counted.inst_count);
 }
 
+/// The same push, with `rsp` tainted when it starts: undoing the push puts
+/// the taint back with the value. The interpreter skips saving register
+/// shadow while nothing has ever put one on register space, so this is the
+/// case where something has.
+#[test]
+fn a_faulting_push_keeps_the_taint_its_register_had() {
+    let code = [
+        0x48, 0xBC, 0, 0, 0, 0x20, 0, 0, 0, 0,    // movabs rsp, 0x20000000
+        0x50, // push rax
+    ];
+    let push = CODE + 10;
+    let mut emu = build(&code);
+    emu.set_breakpoint(push);
+    assert_eq!(
+        format!("{:?}", emu.resume().unwrap()),
+        format!("HitBreakpoint({push})")
+    );
+    // A taint set, then on every byte of `rsp`.
+    emu.taint_range(0x1000, 1, "test");
+    let ram = emu.state.ram_space();
+    let set = emu
+        .state
+        .get_shadow_memory(ram, 0x1000)
+        .expect("a taint set");
+    let (space, offset, _) = emu.register_map["RSP"];
+    for i in 0..8 {
+        emu.state.set_shadow_memory(space, offset + i, set);
+    }
+    let end = run(&mut emu);
+    assert_eq!(end.exit_signal, Some(sig::SIGSEGV));
+    assert_eq!((end.pc, end.rsp), (push, 0x2000_0000));
+    assert_eq!(emu.register_taint("RSP"), Some(set), "rsp's taint restored");
+}
+
 /// An `SA_SIGINFO` handler runs with the fault's `siginfo_t`. It checks
 /// `signo`, `si_signo`, `si_code`, `si_addr` and a null `ucontext_t *`, and
 /// exits 42 if all hold, 7 if not.

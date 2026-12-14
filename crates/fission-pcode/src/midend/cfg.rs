@@ -316,6 +316,268 @@ pub(super) fn simplify_logical_expr(expr: PreHirExpr) -> PreHirExpr {
     }
 }
 
+use std::collections::BTreeSet;
+
+/// Resolve a forward relative p-code branch inside `block`, returning `Some(Some(idx))`
+/// when it lands inside `block`, `Some(None)` when it targets past the end of `block`,
+/// or `None` when the op is not a forward relative branch (e.g. a backward loop or
+/// an ordinary inter-block address branch).
+fn relative_forward_branch_in_block(
+    block: &crate::pcode::PcodeBasicBlock,
+    op_idx: usize,
+    op: &crate::pcode::PcodeOp,
+) -> Option<Option<usize>> {
+    if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+        return None;
+    }
+    let target_vn = op.inputs.first()?;
+    let target_seq = instruction_local_branch_target_seq(op, target_vn)?;
+    if target_seq <= op.seq_num {
+        return None;
+    }
+    let search = &block.ops[op_idx + 1..];
+    if let Some(pos) = search
+        .iter()
+        .position(|candidate| candidate.address == op.address && candidate.seq_num == target_seq)
+    {
+        return Some(Some(op_idx + 1 + pos));
+    }
+    if let Some(pos) = search
+        .iter()
+        .position(|candidate| candidate.seq_num == target_seq)
+    {
+        return Some(Some(op_idx + 1 + pos));
+    }
+    Some(None)
+}
+
+/// Instructions in `block` whose intra-instruction control flow cannot be lowered as
+/// non-overlapping single-`CBranch` linear skips (for example AArch64 `fmax` / `FMADD`
+/// `FPProcessNaNs3` NaN-select ladders with unconditional forward `Branch`es or
+/// overlapping/crossing forward `CBranch`es).
+fn split_qualifying_addresses(block: &crate::pcode::PcodeBasicBlock) -> HashSet<u64> {
+    #[derive(Clone, Copy)]
+    struct RelForward {
+        src_idx: usize,
+        dst_end: usize,
+        unconditional: bool,
+    }
+
+    let mut backward_addrs: HashSet<u64> = HashSet::default();
+    let mut by_addr: HashMap<u64, Vec<RelForward>> = HashMap::default();
+    for (op_idx, op) in block.ops.iter().enumerate() {
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            continue;
+        }
+        let Some(target) = op.inputs.first() else {
+            continue;
+        };
+        if same_block_backward_branch_target_op_idx(block, op_idx, op, target).is_some() {
+            backward_addrs.insert(op.address);
+            continue;
+        }
+        if let Some(dst_opt) = relative_forward_branch_in_block(block, op_idx, op) {
+            by_addr.entry(op.address).or_default().push(RelForward {
+                src_idx: op_idx,
+                dst_end: dst_opt.unwrap_or(block.ops.len()),
+                unconditional: op.opcode == PcodeOpcode::Branch,
+            });
+        }
+    }
+
+    by_addr
+        .into_iter()
+        .filter(|(addr, edges)| {
+            if backward_addrs.contains(addr) {
+                return false;
+            }
+            if edges
+                .iter()
+                .any(|edge| edge.unconditional && edge.src_idx + 1 < block.ops.len())
+            {
+                return true;
+            }
+            edges.iter().enumerate().any(|(i, a)| {
+                edges[i + 1..].iter().any(|b| {
+                    let (first, second) = if a.src_idx <= b.src_idx {
+                        (a, b)
+                    } else {
+                        (b, a)
+                    };
+                    first.src_idx < second.src_idx && second.src_idx < first.dst_end
+                })
+            })
+        })
+        .map(|(addr, _)| addr)
+        .collect()
+}
+
+/// Split basic blocks that embed multi-arm / crossing intra-instruction branches into
+/// explicit P-code basic blocks so CFG construction and SSA materialization treat each
+/// arm and join faithfully instead of falling through unconditional instruction-local
+/// `Branch`es.
+///
+/// Simple single-`CBranch` skips (`cmov`-style) and intra-instruction backward loops
+/// (`BSR`/`BSF`/`TZCNT`/`LZCNT`) are left untouched; functions without complex
+/// intra-instruction control flow return `None` with zero allocation.
+pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Option<PcodeFunction> {
+    let mut qualifying_per_block: Vec<HashSet<u64>> = Vec::with_capacity(pcode.blocks.len());
+    let mut any_qualifying = false;
+    for block in &pcode.blocks {
+        let qualifying = split_qualifying_addresses(block);
+        if !qualifying.is_empty() {
+            any_qualifying = true;
+        }
+        qualifying_per_block.push(qualifying);
+    }
+    if !any_qualifying {
+        return None;
+    }
+
+    // Seq numbers are global, unique and increase with address, so a relative target
+    // names exactly one op of the function. Resolve against that op, never against a
+    // block (the block holding the branch would match itself) or the vector layout.
+    let seq_location: HashMap<u32, (usize, usize)> = pcode
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(block_idx, block)| {
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .map(move |(op_idx, op)| (op.seq_num, (block_idx, op_idx)))
+        })
+        .collect();
+    let op_at = |(block_idx, op_idx): (usize, usize)| &pcode.blocks[block_idx].ops[op_idx];
+    // Where the taken edge of a qualifying relative forward branch lands: the target
+    // op's location, plus the target instruction's address when the branch leaves its
+    // own instruction (an end-of-instruction label is a jump to the next instruction).
+    // `None` when no op carries the target seq, or the target is the middle of another
+    // instruction, which no block edge can express.
+    let exact_target = |op: &crate::pcode::PcodeOp| -> Option<((usize, usize), Option<u64>)> {
+        let target_seq = instruction_local_branch_target_seq(op, op.inputs.first()?)?;
+        let location = *seq_location.get(&target_seq)?;
+        let target = op_at(location);
+        if target.address == op.address {
+            return Some((location, None));
+        }
+        let instruction_entry = target_seq
+            .checked_sub(1)
+            .and_then(|prev_seq| seq_location.get(&prev_seq))
+            .is_none_or(|&prev| op_at(prev).address != target.address);
+        instruction_entry.then_some((location, Some(target.address)))
+    };
+
+    // An instruction is split only if every one of its relative forward branches has
+    // an exact target; otherwise it stays as lifted.
+    for (block, qualifying) in pcode.blocks.iter().zip(qualifying_per_block.iter_mut()) {
+        qualifying.retain(|&address| {
+            block.ops.iter().enumerate().all(|(op_idx, op)| {
+                op.address != address
+                    || relative_forward_branch_in_block(block, op_idx, op).is_none()
+                    || exact_target(op).is_some()
+            })
+        });
+    }
+    if qualifying_per_block.iter().all(HashSet::is_empty) {
+        return None;
+    }
+
+    let mut leaders: Vec<BTreeSet<usize>> = vec![BTreeSet::from([0]); pcode.blocks.len()];
+    // Branches that leave their instruction, rewritten to the target instruction's
+    // address, keyed by (block, op) position in `pcode`.
+    let mut cross_addr_rewrite: HashMap<(usize, usize), u64> = HashMap::default();
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        let qualifying = &qualifying_per_block[block_idx];
+        for (op_idx, op) in block.ops.iter().enumerate() {
+            if !qualifying.contains(&op.address)
+                || relative_forward_branch_in_block(block, op_idx, op).is_none()
+            {
+                continue;
+            }
+            let Some(((target_block, target_op), exit_address)) = exact_target(op) else {
+                continue;
+            };
+            if op_idx + 1 < block.ops.len() {
+                leaders[block_idx].insert(op_idx + 1);
+            }
+            leaders[target_block].insert(target_op);
+            if let Some(address) = exit_address {
+                cross_addr_rewrite.insert((block_idx, op_idx), address);
+            }
+        }
+    }
+
+    let mut new_blocks: Vec<crate::pcode::PcodeBasicBlock> = Vec::with_capacity(pcode.blocks.len());
+    let mut old_index_to_first_new: HashMap<u32, u32> = HashMap::default();
+    let mut last_subblock_flags: Vec<(usize, Vec<u32>)> = Vec::new();
+
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        let first_new_index = new_blocks.len() as u32;
+        old_index_to_first_new.insert(block.index, first_new_index);
+
+        if leaders[block_idx].len() == 1 || block.ops.is_empty() {
+            let new_idx = new_blocks.len();
+            let orig_succs = block.successors.clone();
+            let mut cloned = block.clone();
+            cloned.index = new_idx as u32;
+            new_blocks.push(cloned);
+            if !orig_succs.is_empty() {
+                last_subblock_flags.push((new_idx, orig_succs));
+            }
+            continue;
+        }
+
+        let leader_vec: Vec<usize> = leaders[block_idx].iter().copied().collect();
+        for (slice_pos, &start) in leader_vec.iter().enumerate() {
+            let end = leader_vec
+                .get(slice_pos + 1)
+                .copied()
+                .unwrap_or(block.ops.len());
+            let mut sub_ops = block.ops[start..end].to_vec();
+            if let Some(target_addr) = end.checked_sub(1).and_then(|last_orig_idx| {
+                cross_addr_rewrite.get(&(block_idx, last_orig_idx)).copied()
+            }) && let Some(last_op) = sub_ops.last_mut()
+                && !last_op.inputs.is_empty()
+            {
+                last_op.inputs[0] = crate::pcode::Varnode {
+                    space_id: 3,
+                    offset: target_addr,
+                    size: 8,
+                    is_constant: false,
+                    constant_val: 0,
+                };
+            }
+            let start_address = if slice_pos == 0 {
+                block.start_address
+            } else {
+                sub_ops[0].address
+            };
+            let new_idx = new_blocks.len();
+            let is_last_slice = slice_pos + 1 == leader_vec.len();
+            if is_last_slice && !block.successors.is_empty() {
+                last_subblock_flags.push((new_idx, block.successors.clone()));
+            }
+            new_blocks.push(crate::pcode::PcodeBasicBlock {
+                index: new_idx as u32,
+                start_address,
+                successors: Vec::new(),
+                ops: sub_ops,
+            });
+        }
+    }
+
+    for (new_idx, orig_succs) in last_subblock_flags {
+        new_blocks[new_idx].successors = orig_succs
+            .into_iter()
+            .filter_map(|old_succ| old_index_to_first_new.get(&old_succ).copied())
+            .collect();
+    }
+
+    Some(PcodeFunction { blocks: new_blocks })
+}
+
 #[cfg(test)]
 mod lsda_extra_edges_tests {
     use super::*;
@@ -630,5 +892,170 @@ mod lsda_extra_edges_tests {
         let mut options = eh_options();
         options.sla_register_map = None;
         assert!(with_landing_pad_entry_definitions(&pcode, Some(&binary), &options).is_none());
+    }
+
+    #[test]
+    fn split_preserves_relative_edges_to_existing_nonadjacent_block() {
+        use crate::pcode::{PcodeOp, Varnode};
+
+        let op = |address, seq_num, opcode, inputs| PcodeOp {
+            address,
+            seq_num,
+            opcode,
+            inputs,
+            output: None,
+            asm_mnemonic: None,
+        };
+        let block = |index, start_address, ops| PcodeBasicBlock {
+            index,
+            start_address,
+            ops,
+            successors: vec![],
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![
+                block(
+                    0,
+                    0x1000,
+                    vec![
+                        op(
+                            0x1000,
+                            0,
+                            PcodeOpcode::CBranch,
+                            vec![Varnode::constant(3, 8), Varnode::constant(1, 1)],
+                        ),
+                        op(
+                            0x1000,
+                            1,
+                            PcodeOpcode::Branch,
+                            vec![Varnode::constant(2, 8)],
+                        ),
+                    ],
+                ),
+                block(
+                    1,
+                    0x2000,
+                    vec![op(
+                        0x2000,
+                        2,
+                        PcodeOpcode::Return,
+                        vec![Varnode::constant(0, 8)],
+                    )],
+                ),
+                block(
+                    2,
+                    0x1000,
+                    vec![op(
+                        0x1000,
+                        3,
+                        PcodeOpcode::Return,
+                        vec![Varnode::constant(0, 8)],
+                    )],
+                ),
+            ],
+        };
+        let target = |function: &PcodeFunction, block_idx, op: &PcodeOp| {
+            let addresses = build_address_to_index_map(function);
+            let idx =
+                resolve_branch_target_index(function, &addresses, block_idx, op, &op.inputs[0])?;
+            let first = function.blocks[idx].ops.first()?;
+            Some((first.address, first.seq_num))
+        };
+        for branch in &pcode.blocks[0].ops {
+            assert_eq!(target(&pcode, 0, branch), Some((0x1000, 3)));
+        }
+
+        let split = split_complex_instruction_local_cfg(&pcode).expect("crossing forward branches");
+        assert_eq!(split.blocks.len(), 4);
+        for block_idx in 0..2 {
+            let branch = &split.blocks[block_idx].ops[0];
+            assert_eq!(target(&split, block_idx, branch), Some((0x1000, 3)));
+        }
+    }
+
+    #[test]
+    fn simple_single_cbranch_and_backward_loop_are_not_split() {
+        use crate::pcode::Varnode;
+
+        let op = |seq_num: u32, opcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+            crate::pcode::PcodeOp {
+                seq_num,
+                opcode,
+                address: 0x1000,
+                output,
+                inputs,
+                asm_mnemonic: None,
+            }
+        };
+        let cond = Varnode {
+            space_id: 2,
+            offset: 0x10,
+            size: 1,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let reg = Varnode {
+            space_id: 4,
+            offset: 0,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+
+        // Simple single-CBranch forward skip (cmov-style) returns None.
+        let cmov_only = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![Varnode::constant(2, 4), cond.clone()],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::Copy,
+                        Some(reg.clone()),
+                        vec![Varnode::constant(1, 4)],
+                    ),
+                    op(2, PcodeOpcode::Return, None, vec![Varnode::constant(0, 8)]),
+                ],
+            }],
+        };
+        assert!(split_complex_instruction_local_cfg(&cmov_only).is_none());
+
+        // Instruction with a backward loop (BSR/TZCNT shape) is left untouched.
+        let backward_loop = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![Varnode::constant(3, 4), cond.clone()],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::Copy,
+                        Some(reg.clone()),
+                        vec![Varnode::constant(1, 4)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(-2i64, 4)],
+                    ),
+                    op(3, PcodeOpcode::Return, None, vec![Varnode::constant(0, 8)]),
+                ],
+            }],
+        };
+        assert!(split_complex_instruction_local_cfg(&backward_loop).is_none());
     }
 }

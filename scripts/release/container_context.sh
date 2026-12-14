@@ -3,9 +3,11 @@
 #
 #   container_context.sh <dist_dir> <context_dir> [amd64|arm64 ...]
 #
-# Writes <context_dir>/<arch>/{bin/fission_cli,share/fission/...,
-# share/doc/fission-cli/...}: the archive's prefix layout, which the
-# Dockerfile copies to /usr/local. Default: both architectures.
+# Writes <context_dir>/<arch>/{bin/fission_cli,share/doc/fission-cli/...}:
+# the binary, which carries its resources (ADR 0022), and its paperwork. The
+# Dockerfile copies it to /usr/local. The FID installer and its lock stay out:
+# an image that wants FID databases mounts them (--signature-path).
+# Default: both architectures.
 
 set -euo pipefail
 
@@ -33,9 +35,11 @@ for arch in "${arches[@]}"; do
   mkdir -p "$ctx/$arch"
   tar -C "$ctx/$arch" --strip-components=1 -xzf "$archive"
   mkdir -p "$ctx/$arch/share/doc/fission-cli"
-  mv "$ctx/$arch/LICENSE" "$ctx/$arch/NOTICE" "$ctx/$arch/README.md" "$ctx/$arch/share/doc/fission-cli/"
+  mv "$ctx/$arch/LICENSE" "$ctx/$arch/NOTICE" "$ctx/$arch/README.md" "$ctx/$arch/THIRD_PARTY.md" \
+    "$ctx/$arch/share/doc/fission-cli/"
+  rm -f "$ctx/$arch/resources.lock" "$ctx/$arch/bin/fission-install-resources"
   [ -x "$ctx/$arch/bin/fission_cli" ] || die "$archive has no bin/fission_cli"
-  [ -d "$ctx/$arch/share/fission/sleigh-specs" ] || die "$archive has no share/fission"
+  [ ! -e "$ctx/$arch/share/fission" ] || die "$archive still ships share/fission"
   # Readable by the image's unprivileged user whatever the runner's umask.
   chmod -R a+rX "$ctx/$arch"
 done

@@ -14,7 +14,7 @@
 //! A stale or damaged entry is never an error: every failure path returns
 //! `None` and the caller re-parses.
 
-use std::fs;
+use fission_core::resource_fs as fs;
 use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 
@@ -114,7 +114,7 @@ pub(crate) fn store(path: &Path, sources: &[(PathBuf, u64)], registers: &[Parsed
     }
     // Write beside the target and rename, so a concurrent reader sees either
     // the previous complete entry or this one, never a prefix.
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let tmp = path.with_extension(format!("tmp{}", fs::process_tag()));
     if fs::write(&tmp, bytes).is_err() || fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -177,6 +177,7 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
     use crate::slaspec_parse::parse_registers_cached;
+    use std::fs;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn scratch_dir(tag: &str) -> PathBuf {

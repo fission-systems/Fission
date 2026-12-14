@@ -6,17 +6,11 @@
 //! accident. This measures that rather than arguing it.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use fission_sleigh::compiler::sla::load_construct_templates_from_sla;
 
 fn main() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../utils/sleigh-specs/compiled")
-        .canonicalize()
-        .expect("compiled sla root");
-
-    let mut files: Vec<_> = walk(&root);
+    let mut files: Vec<_> = compiled_slas();
     files.sort();
 
     let mut ok = 0usize;
@@ -120,18 +114,15 @@ fn main() {
     }
 }
 
-fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            out.extend(walk(&p));
-        } else if p.extension().and_then(|x| x.to_str()) == Some("sla") {
-            out.push(p);
-        }
-    }
-    out
+/// Every compiled language's `.sla`, as the runtime resolves it (compiled
+/// from the spec source on first use).
+fn compiled_slas() -> Vec<std::path::PathBuf> {
+    fission_sleigh::compiler::compiled_language_entries()
+        .expect("compiled entries")
+        .into_iter()
+        .map(|(arch, id)| {
+            fission_sleigh::compiler::sla_for_language(&arch, &id)
+                .unwrap_or_else(|e| panic!("{arch}/{id}: {e:#}"))
+        })
+        .collect()
 }

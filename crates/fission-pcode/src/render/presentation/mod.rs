@@ -70,7 +70,7 @@ pub(crate) fn apply_hir_presentation_with_globals(
 ) {
     let before = func.clone();
     apply_hir_presentation_passes(func, globals);
-    if let Err(_violations) = check_hir_presentation_invariants(&before, func) {
+    if let Err(_violations) = check_hir_presentation_invariants(&before, func, globals) {
         // Prefer mechanical NIR-shaped tree over observationally broken HIR polish.
         *func = before;
         #[cfg(debug_assertions)]
@@ -89,14 +89,15 @@ fn apply_hir_presentation_passes(func: &mut HirFunction, globals: &HashSet<Strin
         changed |= flatten_redundant_blocks(&mut func.body);
         changed |= propagate_pure_var_aliases(func, globals);
         changed |= fold_self_update_after_seed(&mut func.body);
-        changed |= fold_seed_transform(&mut func.body);
+        changed |= fold_seed_transform(&mut func.body, globals);
         // Shared `goto L; ... L: return e` → direct returns (enables if-else recovery).
         changed |= goto_recovery::expand_goto_shared_returns(&mut func.body);
         changed |= collapse_trivial_assign_returns(&mut func.body, globals);
         // O0-style `if (c) goto L; body; L:` → structured if/else for readability.
         let mut global_goto_refs = HashMap::new();
         goto_recovery::collect_goto_ref_counts(&func.body, &mut global_goto_refs);
-        changed |= goto_recovery::recover_if_else_from_gotos(&mut func.body, &global_goto_refs);
+        changed |=
+            goto_recovery::recover_if_else_from_gotos(&mut func.body, &global_goto_refs, globals);
         // O0 while: `goto Lcond; Lbody: …; Lcond: if (c) goto Lbody;`
         changed |= goto_recovery::recover_while_from_gotos(&mut func.body);
         // Structuring often emits `while (1) { if (!c) break; body }` → `while (c)`.
@@ -110,7 +111,7 @@ fn apply_hir_presentation_passes(func: &mut HirFunction, globals: &HashSet<Strin
         // 2-arm `if`/`else` shape a 3+-arm chain also matches one level at
         // a time -- letting them go first would eat the chain into nested
         // ternaries before this pass ever sees it as a chain.
-        changed |= switch_recovery::recover_switch_from_lowered_if_chain(&mut func.body);
+        changed |= switch_recovery::recover_switch_from_lowered_if_chain(&mut func.body, globals);
         // `if (c) { x = a; } else { x = b; }` → `x = c ? a : b` (pure values only).
         changed |= fold_if_else_pure_same_var_assign(&mut func.body);
         // `if (c) { return a; } else { return b; }` is deliberately NOT folded to
@@ -125,19 +126,20 @@ fn apply_hir_presentation_passes(func: &mut HirFunction, globals: &HashSet<Strin
         // fold just above), companion to the linear if-chain recovery
         // earlier in this loop. Must run after that fold settles the tree
         // shape, not before.
-        changed |= switch_recovery::recover_switch_from_select_decision_tree(&mut func.body);
+        changed |=
+            switch_recovery::recover_switch_from_select_decision_tree(&mut func.body, globals);
         // `if (c) { return a; } return b;` → `return c ? a : b` (pure values).
         let mut fallthrough_goto_targets = HashSet::new();
         goto_recovery::collect_goto_targets(&func.body, &mut fallthrough_goto_targets);
         changed |= fold_if_return_fallthrough_return(&mut func.body, &fallthrough_goto_targets);
         // `x = seed; if (c) { x = a; }` → `x = c ? a : seed` (pure; empty else).
-        changed |= fold_seed_if_overwrite_assign(&mut func.body);
+        changed |= fold_seed_if_overwrite_assign(&mut func.body, globals);
         // Drop empty `else {}` arms after other folds.
         changed |= strip_empty_else_arms(&mut func.body);
         // `if (c) {} else { body }` → `if (!c) { body }`.
         changed |= fold_empty_then_invert_else(&mut func.body);
         // Prefer `x op k` over `k op x` in comparisons (and peel `!(eq/ne)` etc.).
-        changed |= canonicalize_presentation_conditions(func);
+        changed |= canonicalize_presentation_conditions(func, globals);
         // `x = c ? a : b; return ~c ? x : a` (null-check join) → `return x` / fold.
         changed |= fold_redundant_select_return_join(&mut func.body, globals);
         let mut goto_targets = HashSet::new();

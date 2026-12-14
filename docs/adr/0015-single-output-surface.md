@@ -67,6 +67,8 @@ others (`same_var_assign`, `seed_if_overwrite`) are net positive.
    surface. `fission_cli decomp --layer` is accepted, hidden and ignored (with a
    warning unless `--no-warnings`), so existing scripts keep running instead of
    failing — but a script that asked for `nir` no longer gets it.
+   *Update 2026-12-05:* `--layer` was removed before 1.0 and is now a usage
+   error (`docs/CLI.md`, "Removed before 1.0").
 4. NIR remains the **internal** representation and the owner of semantics
    (ADR 0008). `PrintProfile::Nir` survives as the mechanical print that unit
    tests compare the final surface against.

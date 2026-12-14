@@ -23,9 +23,10 @@ members = [
     "crates/fission-static",
     "crates/fission-dynamic",
     "crates/fission-ttd",
-    "crates/fission-plugin",
     "crates/fission-cli",
+    "crates/fission-mcp",
     "crates/fission-sleigh",
+    "crates/fission-sleigh/specs",
     "crates/fission-slacomp",
     "crates/fission-emulator",
     "crates/fission-fuzz",
@@ -33,6 +34,8 @@ members = [
     "crates/fission-dir",
     "crates/fission-causal",
     "crates/fission-quotient",
+    "crates/fission-crypto",
+    "crates/fission-wasm",
     "xtask",
 ]
 
@@ -41,6 +44,11 @@ members = [
 # a config file overrides Cargo.toml key by key: release said `lto = true`
 # here while every release since at least 2026-09-24 was built with thin LTO.
 # docs/BUILD_PERFORMANCE.md has the measurements behind each setting.
+
+# Opt-in policy: crates inherit this with [lints] workspace = true.
+[workspace.lints.clippy]
+correctness = "deny"
+suspicious = "warn"
 
 # Thin, not fat, LTO. On one hosted runner (2 builds each) fat LTO took 19%
 # longer (316 s vs 266 s wall), 12% less CPU, 1.75x the peak memory, and gave

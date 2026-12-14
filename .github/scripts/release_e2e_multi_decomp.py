@@ -54,8 +54,6 @@ def main() -> int:
             args.binary,
             "--addr",
             addr,
-            "--profile",
-            "speed",
             "--timeout-ms",
             str(args.timeout_ms),
             "--json",

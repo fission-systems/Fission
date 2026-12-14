@@ -20,11 +20,12 @@
 //! a *signed* op distance, so reading it as an unsigned index would send a
 //! backward branch off the end.
 
+use crate::fp_environment::{FpEnvironment, FpRegisters};
 use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 use crate::block::{GuestInsn, remap_relative_branches};
-use crate::core::Emulator;
+use crate::core::{Emulator, GuestTrap};
 use crate::pcode::eval::{Evaluator, StepResult};
 
 /// How a block stopped.
@@ -62,6 +63,9 @@ pub struct PreparedBlock {
     facts: Vec<OpFacts>,
     /// Per op, its compact form when it has one (see [`CompactOp`]).
     compact: Vec<Option<CompactOp>>,
+    /// The compact ops again, as runs of pre-resolved closures (see
+    /// [`Threaded`]).
+    threaded: Threaded,
     /// One instruction whose only op is an unconditional branch to itself:
     /// x86 `hlt` (which SLEIGH lifts as `goto inst_start`) or `jmp .`. It
     /// changes nothing but the instruction count, so only a budget or an
@@ -154,25 +158,35 @@ impl CompactOp {
 impl crate::pcode::state::MachineState {
     #[inline(always)]
     fn compact_load(&self, slot: Slot, size: u8) -> u64 {
+        let be = self.spaces_layout.big_endian;
         match slot {
             Slot::Const(value) => value,
-            Slot::Reg(off) => crate::pcode::state::le_load(
-                &self.host_reg_file[off as usize..off as usize + usize::from(size)],
-            ),
-            Slot::Uniq(off) => self.unique_file.load(u64::from(off), usize::from(size)),
+            Slot::Reg(off) => {
+                let slice = &self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                crate::pcode::state::decode_u64(slice, be)
+            }
+            Slot::Uniq(off) => self
+                .unique_file
+                .load_endian(u64::from(off), usize::from(size), be),
         }
     }
 
     #[inline(always)]
     fn compact_store(&mut self, slot: Slot, size: u8, value: u64) {
+        let be = self.spaces_layout.big_endian;
         match slot {
-            Slot::Reg(off) => crate::pcode::state::le_store(
-                &mut self.host_reg_file[off as usize..off as usize + usize::from(size)],
-                value,
-            ),
-            Slot::Uniq(off) => self
-                .unique_file
-                .store(u64::from(off), usize::from(size), value),
+            Slot::Reg(off) => {
+                let slice = &mut self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                if be {
+                    crate::pcode::state::be_store(slice, value);
+                } else {
+                    crate::pcode::state::le_store(slice, value);
+                }
+            }
+            Slot::Uniq(off) => {
+                self.unique_file
+                    .store_endian(u64::from(off), usize::from(size), value, be)
+            }
             Slot::Const(_) => unreachable!("CompactOp::of rejects a constant output"),
         }
     }
@@ -209,6 +223,250 @@ struct OpFacts {
     memory_varnode: bool,
 }
 
+/// A compact op resolved for the threaded path: exactly what
+/// [`crate::pcode::state::MachineState::run_compact`] does for it, with the
+/// opcode and the kind of each operand fixed when the block is cached
+/// rather than matched every time the op runs. The value still comes from
+/// [`crate::pcode::eval::int_value_op`], called with the opcode as a
+/// literal.
+type Thread = Box<dyn Fn(&mut crate::pcode::state::MachineState) + Send + Sync>;
+
+/// Operand kinds, as const parameters of [`thread`].
+const KIND_CONST: u8 = 0;
+const KIND_REG: u8 = 1;
+const KIND_UNIQ: u8 = 2;
+
+fn slot_parts(slot: Slot) -> (u8, u64) {
+    match slot {
+        Slot::Const(value) => (KIND_CONST, value),
+        Slot::Reg(offset) => (KIND_REG, u64::from(offset)),
+        Slot::Uniq(offset) => (KIND_UNIQ, u64::from(offset)),
+    }
+}
+
+impl crate::pcode::state::MachineState {
+    /// [`Self::compact_load`] for an operand whose kind is known. The slot
+    /// is rebuilt and handed to `compact_load`, so byte order and every
+    /// other rule stay defined there once; with `KIND` a constant the
+    /// match folds away.
+    #[inline(always)]
+    fn threaded_load<const KIND: u8>(&self, at: u64, size: u8) -> u64 {
+        let slot = match KIND {
+            KIND_CONST => Slot::Const(at),
+            KIND_REG => Slot::Reg(at as u32),
+            _ => Slot::Uniq(at as u32),
+        };
+        self.compact_load(slot, size)
+    }
+
+    /// [`Self::compact_store`] for an output whose kind is known.
+    #[inline(always)]
+    fn threaded_store<const KIND: u8>(&mut self, at: u64, size: u8, value: u64) {
+        let slot = match KIND {
+            KIND_REG => Slot::Reg(at as u32),
+            _ => Slot::Uniq(at as u32),
+        };
+        self.compact_store(slot, size, value)
+    }
+}
+
+/// The closure for `op` with these operand kinds and this value function.
+fn thread<const A: u8, const B: u8, const OUT: u8, F>(op: &CompactOp, value: F) -> Thread
+where
+    F: Fn(u64, u32, u64, u32) -> u64 + Send + Sync + 'static,
+{
+    let (a, b, out) = (slot_parts(op.a).1, slot_parts(op.b).1, slot_parts(op.out).1);
+    let (a_size, b_size, out_size) = (op.a_size, op.b_size, op.out_size);
+    Box::new(move |state| {
+        let x = state.threaded_load::<A>(a, a_size);
+        let y = state.threaded_load::<B>(b, b_size);
+        let result = value(x, u32::from(a_size), y, u32::from(b_size));
+        state.threaded_store::<OUT>(out, out_size, result);
+    })
+}
+
+/// [`thread`], picking the instance for `op`'s operand kinds.
+fn thread_for_kinds<F>(op: &CompactOp, value: F) -> Thread
+where
+    F: Fn(u64, u32, u64, u32) -> u64 + Send + Sync + 'static,
+{
+    macro_rules! by_kinds {
+        ($(($a:ident, $b:ident, $out:ident)),* $(,)?) => {
+            match (slot_parts(op.a).0, slot_parts(op.b).0, slot_parts(op.out).0) {
+                $(($a, $b, $out) => thread::<$a, $b, $out, F>(op, value),)*
+                _ => unreachable!("`CompactOp::of` rejects a constant output"),
+            }
+        };
+    }
+    by_kinds!(
+        (KIND_CONST, KIND_CONST, KIND_REG),
+        (KIND_CONST, KIND_CONST, KIND_UNIQ),
+        (KIND_CONST, KIND_REG, KIND_REG),
+        (KIND_CONST, KIND_REG, KIND_UNIQ),
+        (KIND_CONST, KIND_UNIQ, KIND_REG),
+        (KIND_CONST, KIND_UNIQ, KIND_UNIQ),
+        (KIND_REG, KIND_CONST, KIND_REG),
+        (KIND_REG, KIND_CONST, KIND_UNIQ),
+        (KIND_REG, KIND_REG, KIND_REG),
+        (KIND_REG, KIND_REG, KIND_UNIQ),
+        (KIND_REG, KIND_UNIQ, KIND_REG),
+        (KIND_REG, KIND_UNIQ, KIND_UNIQ),
+        (KIND_UNIQ, KIND_CONST, KIND_REG),
+        (KIND_UNIQ, KIND_CONST, KIND_UNIQ),
+        (KIND_UNIQ, KIND_REG, KIND_REG),
+        (KIND_UNIQ, KIND_REG, KIND_UNIQ),
+        (KIND_UNIQ, KIND_UNIQ, KIND_REG),
+        (KIND_UNIQ, KIND_UNIQ, KIND_UNIQ),
+    )
+}
+
+/// What a compact op may skip at a given point of a block: see
+/// `Emulator::compact_path`, the only thing that picks one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CompactPath {
+    /// Every op goes through the general path.
+    Closed,
+    /// A compact op may run on its own (`run_compact`), after any per-op
+    /// hook.
+    OpByOp,
+    /// As `OpByOp`, and nothing is called between ops, so a whole run of
+    /// them may go at once.
+    Runs,
+}
+
+/// The threaded form of a compact op, or `None` for an opcode with no
+/// closure here: that op is left out of every run and goes op by op.
+fn thread_of(op: &CompactOp) -> Option<Thread> {
+    macro_rules! by_opcode {
+        ($($name:ident),* $(,)?) => {
+            match op.opcode {
+                PcodeOpcode::Copy | PcodeOpcode::Cast => Some(thread_for_kinds(op, |a, _, _, _| a)),
+                $(PcodeOpcode::$name => Some(thread_for_kinds(op, |a, a_size, b, b_size| {
+                    crate::pcode::eval::int_value_op(PcodeOpcode::$name, a, a_size, b, b_size)
+                        .expect("CompactOp::of admits only value ops")
+                })),)*
+                _ => None,
+            }
+        };
+    }
+    by_opcode!(
+        IntAdd,
+        IntSub,
+        IntMult,
+        IntAnd,
+        IntOr,
+        IntXor,
+        IntLeft,
+        IntRight,
+        IntSRight,
+        IntNegate,
+        Int2Comp,
+        IntEqual,
+        IntNotEqual,
+        IntLess,
+        IntLessEqual,
+        IntSLess,
+        IntSLessEqual,
+        IntCarry,
+        IntSCarry,
+        IntSBorrow,
+        IntZExt,
+        IntSExt,
+        SubPiece,
+        Piece,
+        PopCount,
+        LzCount,
+        BoolNegate,
+        BoolAnd,
+        BoolOr,
+        BoolXor,
+    )
+}
+
+/// A block's compact ops as runs of closures: closure-threaded execution.
+///
+/// A *run* is a stretch of ops that are each compact or dead, with no
+/// instruction starting inside it (one may start at its first op). From any
+/// op of a run, the interpreter can run the rest of it in one go instead of
+/// op by op:
+///
+/// - every op in it would take the compact path or be skipped;
+/// - none can branch, fault or stop;
+/// - no instruction boundary falls inside, with its count, budget check,
+///   observers and fault checkpoint.
+///
+/// Counting the ops in bulk is exact for the same reasons, so long as the
+/// p-code fuse cannot trip inside the run. When it could, the run is left
+/// to the op-by-op path.
+#[derive(Default)]
+struct Threaded {
+    /// Per op index, plus one past the last: the index one past the end of
+    /// the run the op is in, or 0 when it is in none.
+    run_end: Vec<u32>,
+    /// The non-dead ops of every run, in op order.
+    steps: Vec<Thread>,
+    /// Per op index, plus one past the last: how many of `steps` come
+    /// before it.
+    steps_at: Vec<u32>,
+}
+
+impl Threaded {
+    fn of(dead: &[bool], compact: &[Option<CompactOp>], starts_at: &[Vec<(u64, u32)>]) -> Self {
+        let n = compact.len();
+        // A live op joins a run only with a closure; one without stays
+        // where the op-by-op path runs it.
+        let mut threads: Vec<Option<Thread>> = compact
+            .iter()
+            .zip(dead)
+            .map(|(op, &dead)| {
+                if dead {
+                    None
+                } else {
+                    op.as_ref().and_then(thread_of)
+                }
+            })
+            .collect();
+        let mut run_end = vec![0u32; n + 1];
+        {
+            let in_run = |i: usize| dead[i] || threads[i].is_some();
+            for i in (0..n).rev() {
+                if !in_run(i) {
+                    continue;
+                }
+                let continues = i + 1 < n && in_run(i + 1) && starts_at[i + 1].is_empty();
+                run_end[i] = if continues {
+                    run_end[i + 1]
+                } else {
+                    (i + 1) as u32
+                };
+            }
+        }
+        let mut steps = Vec::new();
+        let mut steps_at = Vec::with_capacity(n + 1);
+        for thread in &mut threads {
+            steps_at.push(steps.len() as u32);
+            steps.extend(thread.take());
+        }
+        steps_at.push(steps.len() as u32);
+        Self {
+            run_end,
+            steps,
+            steps_at,
+        }
+    }
+
+    /// The ops of the run from `idx` to its end, if `idx` is in one: the
+    /// index after it, how many ops it spans, and its steps.
+    #[inline]
+    fn run_from(&self, idx: usize) -> Option<(usize, u64, &[Thread])> {
+        let end = self.run_end[idx] as usize;
+        (end != 0).then(|| {
+            let steps = &self.steps[self.steps_at[idx] as usize..self.steps_at[end] as usize];
+            (end, (end - idx) as u64, steps)
+        })
+    }
+}
+
 impl PreparedBlock {
     pub fn new(insns: Vec<GuestInsn>, register: u64, unique: u64) -> Result<Self> {
         if insns.is_empty() {
@@ -236,6 +494,10 @@ impl PreparedBlock {
         // op indices.
         let mut flat: Vec<PcodeOp> = Vec::new();
         let mut starts_at: Vec<Vec<(u64, u32)>> = Vec::new();
+        // Flat indices where an instruction that holds a userop ends: the
+        // block can exit there (a signal made deliverable), so no op before
+        // it may be dropped for a write after it.
+        let mut userop_insn_ends: Vec<usize> = Vec::new();
         for insn in &insns {
             let base = flat.len();
             while starts_at.len() <= base {
@@ -247,18 +509,26 @@ impl PreparedBlock {
                 remap_relative_branches(&mut op, base, local_i, insn.ops.len());
                 flat.push(op);
             }
+            if insn
+                .ops
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::CallOther)
+            {
+                userop_insn_ends.push(flat.len());
+            }
         }
         while starts_at.len() <= flat.len() {
             starts_at.push(Vec::new());
         }
-        let dead = dead_value_ops(&flat, register, unique);
+        let dead = dead_value_ops(&flat, register, unique, &userop_insn_ends);
         let memory = |vn: &Varnode| {
             !vn.is_constant && vn.space_id != 0 && vn.space_id != register && vn.space_id != unique
         };
-        let compact = flat
+        let compact: Vec<Option<CompactOp>> = flat
             .iter()
             .map(|op| CompactOp::of(op, register, unique))
             .collect();
+        let threaded = Threaded::of(&dead, &compact, &starts_at);
         let self_loop = insns.len() == 1
             && flat.len() == 1
             && flat[0].opcode == PcodeOpcode::Branch
@@ -287,6 +557,7 @@ impl PreparedBlock {
             dead,
             facts,
             compact,
+            threaded,
             self_loop,
         })
     }
@@ -313,10 +584,20 @@ impl PreparedBlock {
 ///   pending `EAX` write.
 /// - **Only pure value ops are ever dropped**: never a barrier, and never
 ///   one whose output is memory.
+/// - **The end of an instruction that holds a userop is a barrier** (the flat
+///   indices in `userop_insn_ends`). A userop can leave a signal deliverable,
+///   and the block then exits at that instruction boundary, before the next
+///   instruction overwrites what this one computed after the userop. The
+///   write the exit leaves behind has to have been made.
 ///
 /// A block is also cut short by the instruction budget, but only the budget's
 /// last few instructions run as a block slice, which this never sees whole.
-pub(crate) fn dead_value_ops(flat: &[PcodeOp], register: u64, unique: u64) -> Vec<bool> {
+pub(crate) fn dead_value_ops(
+    flat: &[PcodeOp],
+    register: u64,
+    unique: u64,
+    userop_insn_ends: &[usize],
+) -> Vec<bool> {
     use std::collections::HashSet;
 
     let memory = |vn: &Varnode| {
@@ -335,6 +616,13 @@ pub(crate) fn dead_value_ops(flat: &[PcodeOp], register: u64, unique: u64) -> Ve
                 | PcodeOpcode::Load
                 | PcodeOpcode::Store
                 | PcodeOpcode::Unknown
+                | PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv
+                | PcodeOpcode::FloatSqrt
+                | PcodeOpcode::FloatInt2Float
+                | PcodeOpcode::FloatFloat2Float
         ) || op.output.iter().any(memory)
             || op.inputs.iter().any(memory)
     };
@@ -344,6 +632,12 @@ pub(crate) fn dead_value_ops(flat: &[PcodeOp], register: u64, unique: u64) -> Ve
     let mut pending: HashSet<(u64, u64, u32)> = HashSet::new();
 
     for (index, op) in flat.iter().enumerate().rev() {
+        // The boundary right after this op: a block exit there sees the
+        // registers as they are, so nothing later may kill what is written
+        // up to it.
+        if userop_insn_ends.contains(&(index + 1)) {
+            pending.clear();
+        }
         if barrier(op) {
             // Not even its own output counts as a later write: a load that
             // faults never writes it, and what it would have overwritten is
@@ -381,6 +675,78 @@ pub(crate) fn pcode_budget(max_inst: u64) -> u64 {
 }
 
 impl Emulator {
+    fn ieee_fp_environment(&mut self, op: &PcodeOp) -> anyhow::Result<Option<FpEnvironment>> {
+        let Some(out) = &op.output else {
+            return Ok(None);
+        };
+        let x86 = self.arch.name.starts_with("x86:");
+        let arm = self.arch.name.starts_with("AARCH64");
+        // Extended-width arithmetic and narrowing conversions belong to
+        // x87, independently of the SSE MXCSR control/status register.
+        let x87_domain = match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::FloatFloat2Float, [a]) if matches!(out.size, 4 | 8) && a.size == 10 => {
+                Some(FpRegisters::X87Store)
+            }
+            (
+                PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv,
+                [a, b],
+            ) if out.size == 10 && a.size == 10 && b.size == 10 => Some(FpRegisters::X87Arithmetic),
+            (PcodeOpcode::FloatSqrt, [a]) if out.size == 10 && a.size == 10 => {
+                Some(FpRegisters::X87Arithmetic)
+            }
+            _ => None,
+        };
+        if x86 && let Some(domain) = x87_domain {
+            anyhow::ensure!(
+                !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
+                "symbolic x87 dynamic rounding not implemented"
+            );
+            let control = self.read_register_u64("FPUControlWord")?;
+            let status = self.read_register_u64("FPUStatusWord")?;
+            self.read_register_u64("C1")?;
+            return Ok(Some(FpEnvironment::new(domain, control, status)?));
+        }
+        let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
+        if !(x86 || arm) || !ieee_size(out.size) {
+            return Ok(None);
+        }
+        let admitted = match (op.opcode, op.inputs.as_slice()) {
+            (
+                PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv,
+                [a, b],
+            ) => a.size == out.size && b.size == out.size,
+            (PcodeOpcode::FloatSqrt, [a]) => a.size == out.size,
+            (PcodeOpcode::FloatFloat2Float, [a]) => ieee_size(a.size),
+            (PcodeOpcode::FloatInt2Float, [a]) => matches!(a.size, 1 | 2 | 4 | 8),
+            _ => false,
+        };
+        if !admitted {
+            return Ok(None);
+        }
+        let env = if x86 {
+            let mxcsr = self.read_register_u64("MXCSR")?;
+            FpEnvironment::new(FpRegisters::Mxcsr, mxcsr, mxcsr)?
+        } else {
+            let fpcr = self.read_register_u64("FPCR")?;
+            let fpsr = self.read_register_u64("FPSR")?;
+            FpEnvironment::new(FpRegisters::Arm, fpcr, fpsr)?
+        };
+        // The existing symbolic arithmetic uses nearest-even. Never claim
+        // a result from it under a different dynamic rounding direction.
+        anyhow::ensure!(
+            !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic)
+                || env.rounding == crate::softfloat::RoundingMode::NearestEven,
+            "symbolic FP dynamic rounding not implemented"
+        );
+        Ok(Some(env))
+    }
+
     /// Run one translation block by interpreting its p-code.
     ///
     /// Advances `inst_count` at each guest-instruction boundary and notifies
@@ -393,6 +759,25 @@ impl Emulator {
     fn varnode_value(&mut self, vn: &Varnode) -> u64 {
         let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver);
         evaluator.read_varnode_u64(vn).unwrap_or(0)
+    }
+
+    /// Which shortcuts a compact op may take at this point of a block. The
+    /// one place that decides it: the op-by-op path and threaded runs both
+    /// read it, so neither restates the other's conditions.
+    #[inline(always)]
+    fn compact_path(&self, shadow_off: bool) -> CompactPath {
+        // A shadow on registers or temporaries carries taint through every
+        // op, and the compact path does none of that bookkeeping.
+        if !shadow_off || self.state.register_shadowed || self.state.unique_shadowed {
+            return CompactPath::Closed;
+        }
+        // Something is called per op: the comparison observer hears every
+        // comparison op, dead or not, and a run has no per-op hook. Any hook
+        // the op-by-op path gains between ops belongs here too.
+        if self.observe.cmp || !self.thread_blocks {
+            return CompactPath::OpByOp;
+        }
+        CompactPath::Runs
     }
 
     pub fn interpret_translation_block(&mut self, insns: &[GuestInsn]) -> Result<InterpExit> {
@@ -427,7 +812,21 @@ impl Emulator {
         let mut ops_run: u64 = 0;
         let op_ceiling = self.max_inst.map(pcode_budget).unwrap_or(u64::MAX);
 
+        // The instruction whose execution left a signal deliverable: the block
+        // ends at the boundary right after it. See the CALLOTHER arm.
+        let mut signal_after: Option<u64> = None;
+
         while idx < flat.len() {
+            // Exit at the first instruction that starts here unless the raising
+            // instruction itself starts here (a relative branch back into it,
+            // where a zero-op instruction can be listed ahead of it).
+            if let Some(raised_at) = signal_after
+                && let Some(&(next_pc, _)) = starts_at[idx].first()
+                && starts_at[idx].iter().all(|&(pc, _)| pc != raised_at)
+            {
+                self.pc = next_pc;
+                return Ok(InterpExit::FallThrough(next_pc));
+            }
             for &(pc, len) in &starts_at[idx] {
                 self.pc = pc;
                 // Before counting it: a budget of N runs N instructions. This
@@ -449,6 +848,26 @@ impl Emulator {
                 if enforce_page_faults && let Some(writes) = block.checkpoints.get(&pc) {
                     self.checkpoint_instruction(writes);
                 }
+            }
+
+            // Read here, per op: a shadow can land mid-block, and turning
+            // `cmp` on does not flush the decoded blocks.
+            let path = self.compact_path(shadow_off);
+
+            // A run of compact ops, all at once (see `Threaded`): what the
+            // op-by-op path below would do for each, with the counting done
+            // in bulk. Not where the p-code fuse could trip inside it.
+            if path == CompactPath::Runs
+                && let Some((end, len, steps)) = block.threaded.run_from(idx)
+                && ops_run.saturating_add(len) < op_ceiling
+            {
+                ops_run += len;
+                self.pcode_ops = self.pcode_ops.saturating_add(len);
+                for step in steps {
+                    step(&mut self.state);
+                }
+                idx = end;
+                continue;
             }
 
             ops_run = ops_run.saturating_add(1);
@@ -499,13 +918,11 @@ impl Emulator {
                 continue;
             }
 
-            // Nothing shadows registers or temporaries: a compact op needs
-            // none of the bookkeeping below (it touches no memory, can fault
-            // nowhere and carries no taint).
+            // A compact op needs none of the bookkeeping below (it touches
+            // no memory and can fault nowhere), unless `compact_path` says a
+            // shadow needs it.
             if let Some(compact) = &block.compact[idx]
-                && shadow_off
-                && !self.state.register_shadowed
-                && !self.state.unique_shadowed
+                && path != CompactPath::Closed
             {
                 self.state.run_compact(compact);
                 idx += 1;
@@ -545,18 +962,18 @@ impl Emulator {
 
             // Memory named directly by a varnode -- a RIP-relative or absolute
             // address SLEIGH folded into a constant, so `mov byte [g], 1` is a
-            // COPY into RAM, never a STORE. The JIT reported every access of
-            // eight bytes or less from its space callbacks, whichever op made
-            // it; reporting only LOAD/STORE here hid those writes from
-            // `verify`'s harness, which then saw the machine leave a global
-            // untouched. Reads are reported now, with the values the op is
+            // COPY into RAM, never a STORE. Every width is reported, a 16- or
+            // 32-byte vector operand included (the value is its low eight
+            // bytes): reporting only LOAD/STORE, or only eight bytes or
+            // less, hid those accesses from `verify`'s harness, which then
+            // saw the machine leave a global untouched. Reads are reported now, with the values the op is
             // about to read; the write after the op.
             let direct_mem = if self.observe.mem
                 && facts.memory_varnode
                 && !matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
             {
                 let ram = self.state.ram_space();
-                let direct = |vn: &Varnode| !vn.is_constant && vn.space_id == ram && vn.size <= 8;
+                let direct = |vn: &Varnode| !vn.is_constant && vn.space_id == ram;
                 // A branch or call names its target by a RAM varnode; that is
                 // an address, not an access.
                 let skip = usize::from(matches!(
@@ -606,21 +1023,65 @@ impl Emulator {
                 None
             };
 
-            let (step, unimplemented) = {
+            // IEEE arithmetic on x86 SSE and AArch64 reads live guest
+            // control/status registers, including generic signed-integer and
+            // IEEE format conversions. Explicit rounding is separate.
+            // x87 arithmetic and narrowing stores use FCW instead of MXCSR;
+            // physical x87 stack management remains separate.
+            let fp_env = self.ieee_fp_environment(op)?;
+            // The x87 status writes are interpreter-side effects rather than
+            // explicit p-code outputs. Save them before a potentially faulting
+            // direct memory conversion or the following STORE.
+            if enforce_page_faults
+                && fp_env.is_some_and(|env| {
+                    matches!(
+                        env.registers,
+                        FpRegisters::X87Store | FpRegisters::X87Arithmetic
+                    )
+                })
+            {
+                let (_, status_offset, status_size) = self.register_location("FPUStatusWord")?;
+                let (_, c1_offset, c1_size) = self.register_location("C1")?;
+                self.extend_instruction_checkpoint(&[
+                    (status_offset, status_size),
+                    (c1_offset, c1_size),
+                ]);
+            }
+            let (step, unimplemented, fp_status) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
-                    .with_nan_policy(self.arch.nan_policy);
+                    .with_nan_policy(self.arch.nan_policy)
+                    .with_default_nan(self.arch.default_nan)
+                    .with_trunc_overflow(self.arch.trunc_overflow)
+                    .with_float_arithmetic(self.arch.float_arithmetic);
+                evaluator.fp_environment = fp_env;
                 let step = if facts.wide {
                     evaluator.step(op)?
                 } else {
                     evaluator.step_narrow(op)?
                 };
-                (step, evaluator.unimplemented)
+                (step, evaluator.unimplemented, evaluator.fp_status)
             };
+            if let (Some(env), Some(status)) = (fp_env, fp_status) {
+                if status != env.status {
+                    let name = match env.registers {
+                        FpRegisters::Mxcsr => "MXCSR",
+                        FpRegisters::Arm => "FPSR",
+                        FpRegisters::X87Store | FpRegisters::X87Arithmetic => "FPUStatusWord",
+                    };
+                    self.write_register_u64(name, status)?;
+                }
+                if matches!(
+                    env.registers,
+                    FpRegisters::X87Store | FpRegisters::X87Arithmetic
+                ) {
+                    self.write_register_u64("C1", (status >> 9) & 1)?;
+                }
+            }
             if let Some(opcode) = unimplemented {
                 self.metrics.note_unimplemented(opcode);
             }
             if let Some((addr, size)) = smc_write {
-                for page in self.state.page_map.exec_pages_in_range(addr, size as usize) {
+                for page in self.state.exec_pages_written(addr, size as usize) {
                     let page = page & !0xFFF;
                     self.block_cache.note_exec_write(page);
                 }
@@ -769,7 +1230,7 @@ impl Emulator {
                 } => {
                     if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
                         let op = flat[idx].clone();
-                        if !crate::arch::vector::answer_vector_userop(self, &op) {
+                        if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
                             let name = self
                                 .userop_map
                                 .get(&userop_id)
@@ -780,7 +1241,8 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
-                    self.call_other(userop_id, &input_vals, output_size);
+                    let site = self.pc;
+                    self.call_other(userop_id, &input_vals, output_size)?;
                     if let Some(out) = flat[idx].output.clone() {
                         // The userop's data result, not its control result
                         // (halt, jump, continue): AArch64's
@@ -798,13 +1260,34 @@ impl Emulator {
                         self.task_switch_requested = false;
                         return Ok(InterpExit::Branch(pc));
                     }
+                    // A userop (a syscall: `kill`, `tgkill`, `rt_sigprocmask`
+                    // unblocking, a scheduler hand-over) that leaves a signal
+                    // deliverable. Linux delivers it on the way back to user
+                    // mode, before the next instruction, wherever this
+                    // instruction sits in a translation block. Block ends move
+                    // with breakpoints, single steps, instruction budgets and
+                    // what the cache already holds, so the block ends at the
+                    // instruction boundary instead and the run loop delivers
+                    // there on every path. The rest of this instruction's own
+                    // p-code still runs.
+                    if signal_after.is_none() && self.signals.peek_deliverable().is_some() {
+                        signal_after = Some(site);
+                    }
                     idx += 1;
                 }
             }
         }
 
         // Trailing instructions that lifted to nothing: reached only by
-        // falling out of the block.
+        // falling out of the block. Past an instruction that left a signal
+        // deliverable they are the next block's.
+        if let Some(raised_at) = signal_after
+            && let Some(&(next_pc, _)) = starts_at[flat.len()].first()
+            && starts_at[flat.len()].iter().all(|&(pc, _)| pc != raised_at)
+        {
+            self.pc = next_pc;
+            return Ok(InterpExit::FallThrough(next_pc));
+        }
         for &(pc, len) in &starts_at[flat.len()] {
             self.pc = pc;
             self.note_guest_instruction(pc, len);
@@ -821,7 +1304,12 @@ impl Emulator {
     /// named userop the environment answers. Its data result is left in
     /// `callother_result`; the control result is applied to the emulator
     /// (`halt_requested`, `pc_override`, `task_switch_requested`).
-    pub(crate) fn call_other(&mut self, userop_id: u32, input_vals: &[u64], output_size: u32) {
+    pub(crate) fn call_other(
+        &mut self,
+        userop_id: u32,
+        input_vals: &[u64],
+        output_size: u32,
+    ) -> Result<()> {
         use crate::os::env::HleResult;
         let userop_name = self
             .userop_map
@@ -831,17 +1319,32 @@ impl Emulator {
         tracing::debug!("CallOther: {} (id={})", userop_name, userop_id);
         self.metrics.note_userop(&userop_name);
 
+        // The in-process emulator has no guest handler for this exception.
+        // Stop before the lifted indirect branch consumes a userop result.
+        if userop_name == "invalidInstructionException" {
+            return Err(GuestTrap::InvalidInstruction {
+                pc: self.current_instruction_pc(),
+            }
+            .into());
+        }
         self.callother_result = 0;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
                 tracing::warn!("syscall dispatch error: {:?}", e);
+                // The run goes on as if the call had returned, so the value
+                // after it is one nothing answered. Say so.
+                self.metrics.note_hle_miss("syscall (dispatch error)");
                 HleResult::Continue
             })
         } else {
             os.dispatch_userop(self, &userop_name, input_vals, output_size)
                 .unwrap_or_else(|e| {
                     tracing::warn!("CallOther dispatch error: {:?}", e);
+                    // A failed dispatch is swallowed into a no-op: the output
+                    // keeps whatever it held, which nothing answered.
+                    self.metrics
+                        .note_unhandled_userop(&format!("{userop_name} (dispatch error)"));
                     HleResult::Continue
                 })
         };
@@ -858,6 +1361,7 @@ impl Emulator {
             HleResult::JumpTo(pc) => self.pc_override = Some(pc),
             HleResult::Continue => {}
         }
+        Ok(())
     }
 
     /// The inputs of `op` as they were before it ran: concrete values and
@@ -1288,6 +1792,248 @@ mod tests {
         assert_eq!(u64::from_le_bytes(value.try_into().unwrap()), 0);
     }
 
+    /// A userop that raises a signal and says nothing else.
+    struct RaiseEnv;
+
+    impl OsEnvironment for RaiseEnv {
+        fn patch_imports(&self, _state: &mut MachineState, _binary: &LoadedBinary) -> Result<()> {
+            Ok(())
+        }
+
+        fn resolve_stub(&self, _binary: &LoadedBinary, _magic_addr: u64) -> Option<String> {
+            None
+        }
+
+        fn dispatch_hle(&self, _emu: &mut Emulator, _func_name: &str) -> Result<HleResult> {
+            Ok(HleResult::Continue)
+        }
+
+        fn dispatch_userop(
+            &self,
+            emu: &mut Emulator,
+            _userop_name: &str,
+            _input_vals: &[u64],
+            _output_size: u32,
+        ) -> Result<HleResult> {
+            emu.raise_signal(crate::os::linux::signal::sig::SIGUSR1);
+            Ok(HleResult::Continue)
+        }
+    }
+
+    fn copy_const(pc: u64, out: Varnode, value: i64) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::Copy,
+            address: pc,
+            output: Some(out),
+            inputs: vec![constant(value, 1)],
+            asm_mnemonic: None,
+        }
+    }
+
+    /// An instruction `A` that raises a signal with a userop and then writes a
+    /// flag, followed by `B` that overwrites the flag. The block exits between
+    /// them (the signal is delivered at that boundary), so `A`'s flag write
+    /// is the machine's value there and must have been made: liveness may not
+    /// call it dead because `B` would overwrite it.
+    #[test]
+    fn a_write_after_a_userop_survives_the_block_exit_at_the_instruction_end() {
+        let mut emu = test_emulator();
+        let userop_id = 0xD00F;
+        emu.os = std::sync::Arc::new(RaiseEnv);
+        emu.userop_map.insert(userop_id, "raise_test".to_string());
+        let flag = || register(0x200, 1);
+
+        let insns = [
+            GuestInsn {
+                pc: 0x1000,
+                len: 4,
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::CallOther,
+                        address: 0x1000,
+                        output: None,
+                        inputs: vec![constant(userop_id as i64, 4)],
+                        asm_mnemonic: None,
+                    },
+                    copy_const(0x1000, flag(), 1),
+                ],
+            },
+            GuestInsn {
+                pc: 0x1004,
+                len: 4,
+                ops: vec![copy_const(0x1004, flag(), 2)],
+            },
+        ];
+        let exit = emu
+            .interpret_translation_block(&insns)
+            .expect("interpret raise block");
+        assert!(
+            matches!(exit, InterpExit::FallThrough(0x1004)),
+            "the block ends at the boundary after the raising instruction"
+        );
+        assert_eq!(emu.inst_count, 1, "only the raising instruction ran");
+        let value = emu
+            .state
+            .read_space(emu.state.register_space(), 0x200, 1)
+            .expect("read flag");
+        assert_eq!(
+            value,
+            vec![1],
+            "the raising instruction's own write after the userop was made"
+        );
+    }
+
+    /// The raising instruction loops back to its own first op with a zero-op
+    /// instruction listed ahead of it at that index. Re-entering the raising
+    /// instruction is not reaching the next one: the block runs the loop out
+    /// and exits at the boundary after it, not at the zero-op instruction
+    /// that merely shares the index.
+    #[test]
+    fn re_entering_the_raising_instruction_is_not_the_next_instruction() {
+        let mut emu = test_emulator();
+        let userop_id = 0xD010;
+        emu.os = std::sync::Arc::new(RaiseEnv);
+        emu.userop_map.insert(userop_id, "raise_test".to_string());
+        let op = |opcode, out, inputs| PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0x1000,
+            output: Some(out),
+            inputs,
+            asm_mnemonic: None,
+        };
+        let back = Varnode {
+            space_id: 0,
+            offset: u64::from(-3i32 as u32),
+            size: 4,
+            is_constant: true,
+            constant_val: -3,
+        };
+        let insns = [
+            GuestInsn {
+                pc: 0xFFC,
+                len: 4,
+                ops: vec![],
+            },
+            GuestInsn {
+                pc: 0x1000,
+                len: 4,
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::CallOther,
+                        address: 0x1000,
+                        output: None,
+                        inputs: vec![constant(userop_id as i64, 4)],
+                        asm_mnemonic: None,
+                    },
+                    op(
+                        PcodeOpcode::IntAdd,
+                        register(0x210, 1),
+                        vec![register(0x210, 1), constant(1, 1)],
+                    ),
+                    op(
+                        PcodeOpcode::IntNotEqual,
+                        register(0x218, 1),
+                        vec![register(0x210, 1), constant(2, 1)],
+                    ),
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::CBranch,
+                        address: 0x1000,
+                        output: None,
+                        inputs: vec![back, register(0x218, 1)],
+                        asm_mnemonic: None,
+                    },
+                ],
+            },
+            GuestInsn {
+                pc: 0x1004,
+                len: 4,
+                ops: vec![copy_const(0x1004, register(0x200, 1), 2)],
+            },
+        ];
+        let exit = emu
+            .interpret_translation_block(&insns)
+            .expect("interpret loop block");
+        assert!(
+            matches!(exit, InterpExit::FallThrough(0x1004)),
+            "the loop ran out and the block ended after the raising instruction"
+        );
+        let counter = emu
+            .state
+            .read_space(emu.state.register_space(), 0x210, 1)
+            .expect("read counter");
+        assert_eq!(counter, vec![2], "the loop ran to its end");
+    }
+
+    #[test]
+    fn floating_arithmetic_is_not_dead_when_its_value_is_overwritten() {
+        let output = Varnode {
+            space_id: REG,
+            offset: 0x200,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let arithmetic = value_op(
+            PcodeOpcode::FloatAdd,
+            output.clone(),
+            vec![constant(0x3f800000, 4), constant(1, 4)],
+        );
+        let overwrite = value_op(PcodeOpcode::Copy, output, vec![constant(0, 4)]);
+        assert_eq!(
+            dead_value_ops(&[arithmetic, overwrite], REG, UNIQ, &[]),
+            [false, false]
+        );
+    }
+
+    #[test]
+    fn floating_conversions_are_status_barriers_even_when_overwritten() {
+        let output = Varnode {
+            space_id: REG,
+            offset: 0x200,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        for opcode in [PcodeOpcode::FloatInt2Float, PcodeOpcode::FloatFloat2Float] {
+            let conversion = value_op(opcode, output.clone(), vec![constant(0, 8)]);
+            let overwrite = value_op(PcodeOpcode::Copy, output.clone(), vec![constant(0, 4)]);
+            assert_eq!(
+                dead_value_ops(&[conversion, overwrite], REG, UNIQ, &[]),
+                [false, false],
+                "{opcode:?}"
+            );
+        }
+    }
+
+    /// The liveness pass itself: a userop instruction's end is a barrier.
+    #[test]
+    fn the_end_of_a_userop_instruction_is_a_dead_value_barrier() {
+        // [userop, flag = 1 | flag = 2]: the first instruction ends at index 2.
+        let userop = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::CallOther,
+            address: 0,
+            output: None,
+            inputs: vec![constant(1, 4)],
+            asm_mnemonic: None,
+        };
+        let flat = [userop, set_flag(1), set_flag(2)];
+        assert_eq!(
+            dead_value_ops(&flat, REG, UNIQ, &[]),
+            [false, true, false],
+            "without the boundary the write is dead"
+        );
+        assert_eq!(
+            dead_value_ops(&flat, REG, UNIQ, &[2]),
+            [false, false, false]
+        );
+    }
+
     // ── dead_value_ops ───────────────────────────────────────────────────
     //
     // Spaces as the liveness pass sees them: 4 = register, 1 = unique,
@@ -1328,7 +2074,7 @@ mod tests {
     #[test]
     fn a_value_overwritten_before_any_read_is_dead() {
         let flat = [set_flag(1), set_flag(2)];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [true, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [true, false]);
     }
 
     #[test]
@@ -1339,7 +2085,7 @@ mod tests {
             value_op(PcodeOpcode::Copy, register(0x18, 8), vec![register(0, 8)]),
             value_op(PcodeOpcode::Copy, register(0, 4), vec![constant(2, 4)]),
         ];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false, false]);
     }
 
     #[test]
@@ -1349,7 +2095,7 @@ mod tests {
             value_op(PcodeOpcode::Copy, register(0, 4), vec![constant(1, 4)]),
             value_op(PcodeOpcode::Copy, register(0, 8), vec![constant(2, 8)]),
         ];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false]);
     }
 
     #[test]
@@ -1362,12 +2108,12 @@ mod tests {
             vec![constant(3, 8), register(0x18, 8)],
         );
         let flat = [set_flag(1), load, set_flag(2)];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false, false]);
 
         // The same with memory named directly by a varnode.
         let direct = value_op(PcodeOpcode::Copy, register(0, 8), vec![ram(0x1000, 8)]);
         let flat = [set_flag(1), direct, set_flag(2)];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false, false]);
     }
 
     #[test]
@@ -1381,7 +2127,7 @@ mod tests {
                 vec![constant(3, 8), register(0x18, 8)],
             ),
         ];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false]);
     }
 
     #[test]
@@ -1390,7 +2136,7 @@ mod tests {
             value_op(PcodeOpcode::Copy, ram(0x1000, 8), vec![constant(1, 8)]),
             value_op(PcodeOpcode::Copy, ram(0x1000, 8), vec![constant(2, 8)]),
         ];
-        assert_eq!(dead_value_ops(&flat, REG, UNIQ), [false, false]);
+        assert_eq!(dead_value_ops(&flat, REG, UNIQ, &[]), [false, false]);
     }
 
     // ── Symbolic shadow coverage ─────────────────────────────────────────
@@ -1515,13 +2261,60 @@ mod tests {
         }
     }
 
+    /// Every opcode `CompactOp::of` accepts has a closure, so no compact op
+    /// is left out of a run for want of one. Walks every opcode there is
+    /// (`to_flat_u32` numbers each one), not a list kept by hand.
+    #[test]
+    fn every_compact_opcode_has_a_threaded_closure() {
+        let layout = MachineState::new();
+        let (reg, uniq) = (layout.register_space(), layout.unique_space());
+        let operand = |offset| Varnode {
+            space_id: reg,
+            offset,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut compact = 0;
+        for n in 0..=u8::MAX {
+            let opcode = PcodeOpcode::from_flat_u32(u32::from(n));
+            if !seen.insert(opcode) {
+                continue;
+            }
+            // One input or two, whichever the opcode takes.
+            let accepted: Vec<CompactOp> = [vec![operand(8)], vec![operand(8), operand(16)]]
+                .into_iter()
+                .filter_map(|inputs| {
+                    let op = PcodeOp {
+                        seq_num: 0,
+                        opcode,
+                        address: 0,
+                        output: Some(operand(0)),
+                        inputs,
+                        asm_mnemonic: None,
+                    };
+                    CompactOp::of(&op, reg, uniq)
+                })
+                .collect();
+            if !accepted.is_empty() {
+                compact += 1;
+            }
+            for op in &accepted {
+                assert!(thread_of(op).is_some(), "no closure for {opcode:?}");
+            }
+        }
+        // Copy, Cast and the thirty integer and boolean value ops.
+        assert_eq!(compact, 32);
+    }
+
     /// The compact path and the evaluator give every value op the same
     /// result, over random operand sizes, slots and values. Both compute the
     /// value with `int_value_op`; what this checks is the compact path's
     /// operand reads and result stores (widths, constant masking, the unique
     /// table across a page edge) against the evaluator's.
     #[test]
-    fn compact_ops_agree_with_the_evaluator() {
+    fn compact_and_threaded_ops_agree_with_the_evaluator() {
         use crate::pcode::eval::Evaluator;
         use PcodeOpcode as Op;
         let opcodes = [
@@ -1580,7 +2373,12 @@ mod tests {
             seed
         };
         let sizes = [1u32, 2, 3, 4, 8];
-        for opcode in opcodes {
+        // Both byte orders: register and unique values are kept in the
+        // guest's, so a closure that assumed one would reverse them.
+        for (big_endian, opcode) in [false, true]
+            .into_iter()
+            .flat_map(|be| opcodes.iter().map(move |&op| (be, op)))
+        {
             for _ in 0..300 {
                 let varnode = |allow_const: bool, next: &mut dyn FnMut() -> u64| {
                     let size = sizes[(next() % sizes.len() as u64) as usize];
@@ -1628,6 +2426,7 @@ mod tests {
                 let compact = CompactOp::of(&op, reg, uniq).expect("all operands are compact");
 
                 let mut by_evaluator = MachineState::new();
+                by_evaluator.spaces_layout.big_endian = big_endian;
                 for vn in inputs.iter().filter(|vn| !vn.is_constant) {
                     let bytes: Vec<u8> = (0..vn.size).map(|_| next() as u8).collect();
                     by_evaluator
@@ -1635,11 +2434,13 @@ mod tests {
                         .unwrap();
                 }
                 let mut by_compact = by_evaluator.clone();
+                let mut by_thread = by_evaluator.clone();
                 let mut solver = fission_solver::Solver::new();
                 Evaluator::concrete(&mut by_evaluator, &mut solver)
                     .step(&op)
                     .expect("evaluator step");
                 by_compact.run_compact(&compact);
+                thread_of(&compact).expect("a closure for every compact opcode")(&mut by_thread);
 
                 let want = by_evaluator
                     .read_space(out.space_id, out.offset, out.size as usize)
@@ -1647,8 +2448,25 @@ mod tests {
                 let got = by_compact
                     .read_space(out.space_id, out.offset, out.size as usize)
                     .unwrap();
-                assert_eq!(got, want, "{opcode:?} out={out:?} inputs={inputs:?}");
+                assert_eq!(
+                    got, want,
+                    "{opcode:?} be={big_endian} out={out:?} inputs={inputs:?}"
+                );
                 assert_eq!(by_compact.host_reg_file, by_evaluator.host_reg_file);
+                // The threaded closure, the same as the compact op, unique
+                // table included.
+                let threaded = by_thread
+                    .read_space(out.space_id, out.offset, out.size as usize)
+                    .unwrap();
+                assert_eq!(
+                    threaded, want,
+                    "threaded {opcode:?} be={big_endian} out={out:?} inputs={inputs:?}"
+                );
+                assert_eq!(by_thread.host_reg_file, by_compact.host_reg_file);
+                assert_eq!(
+                    by_thread.read_space_readonly(uniq, 0, 0x3000).unwrap(),
+                    by_compact.read_space_readonly(uniq, 0, 0x3000).unwrap(),
+                );
             }
         }
     }
@@ -1680,5 +2498,147 @@ mod tests {
         assert_eq!(state.get_shadow_memory(reg, 0x40), None);
         assert_eq!(state.read_space(reg, 0x40, 1).unwrap(), [5]);
         assert_eq!(state.read_space(reg, 0x10, 2).unwrap(), [9, 8]);
+    }
+
+    // ── Threaded runs ────────────────────────────────────────────────────
+
+    fn op_with(opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0x1000,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    fn space_varnode(space_id: u64, offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    /// One instruction that loops forever inside itself: a compact op, then
+    /// `body` compact ops and a branch back to the first of them. The
+    /// p-code fuse ends it. Wherever the fuse falls -- inside a run or on
+    /// the branch -- the threaded path stops at the same op as the op-by-op
+    /// one, with the same count and the same registers.
+    #[test]
+    fn the_p_code_fuse_trips_at_the_same_op_in_a_threaded_run() {
+        for body in 1..=6u64 {
+            let run = |threaded: bool| {
+                let mut emu = test_emulator();
+                emu.thread_blocks = threaded;
+                emu.max_inst = Some(1);
+                let reg = emu.state.register_space();
+                let counter = || space_varnode(reg, 0x300, 4);
+                let mut ops = vec![op_with(
+                    PcodeOpcode::Copy,
+                    Some(space_varnode(reg, 0x308, 4)),
+                    vec![constant(1, 4)],
+                )];
+                for _ in 0..body {
+                    ops.push(op_with(
+                        PcodeOpcode::IntAdd,
+                        Some(counter()),
+                        vec![counter(), constant(1, 4)],
+                    ));
+                }
+                // Back to op 1, as a relative delta the block resolves.
+                let back = -(body as i32);
+                ops.push(op_with(
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![
+                        Varnode {
+                            space_id: 0,
+                            offset: u64::from(back as u32),
+                            size: 4,
+                            is_constant: true,
+                            constant_val: i64::from(back),
+                        },
+                        constant(1, 1),
+                    ],
+                ));
+                let insns = [GuestInsn {
+                    pc: 0x1000,
+                    len: 4,
+                    ops,
+                }];
+                let error = emu
+                    .interpret_translation_block(&insns)
+                    .err()
+                    .map(|e| e.to_string());
+                (
+                    error,
+                    emu.pcode_ops,
+                    emu.state.read_space(reg, 0x300, 4).unwrap(),
+                )
+            };
+            let threaded = run(true);
+            assert!(
+                threaded
+                    .0
+                    .as_deref()
+                    .is_some_and(|e| e.contains("p-code budget")),
+                "{threaded:?}"
+            );
+            assert_eq!(threaded, run(false), "a loop body of {body}");
+        }
+    }
+
+    /// A shadow put on registers or temporaries while shadow mode is off
+    /// moves temporaries to the space map, and the next concrete write
+    /// clears it. A threaded run, which neither reads nor clears a shadow,
+    /// must not run then.
+    #[test]
+    fn a_threaded_run_steps_aside_while_anything_is_shadowed() {
+        let run = |threaded: bool| {
+            let mut emu = test_emulator();
+            emu.thread_blocks = threaded;
+            let (reg, uniq) = (emu.state.register_space(), emu.state.unique_space());
+            emu.state.set_shadow_memory(uniq, 0x2000, 7);
+            emu.state.set_shadow_memory(reg, 0x40, 7);
+            let insns = [GuestInsn {
+                pc: 0x1000,
+                len: 4,
+                ops: vec![
+                    op_with(
+                        PcodeOpcode::Copy,
+                        Some(space_varnode(uniq, 0x2008, 4)),
+                        vec![constant(5, 4)],
+                    ),
+                    op_with(
+                        PcodeOpcode::Copy,
+                        Some(space_varnode(reg, 0x300, 4)),
+                        vec![space_varnode(uniq, 0x2008, 4)],
+                    ),
+                    op_with(
+                        PcodeOpcode::Copy,
+                        Some(space_varnode(reg, 0x40, 1)),
+                        vec![constant(1, 1)],
+                    ),
+                    op_with(
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![space_varnode(emu.state.ram_space(), 0x2000, 8)],
+                    ),
+                ],
+            }];
+            emu.interpret_translation_block(&insns).expect("block");
+            (
+                emu.state.read_space(uniq, 0x2008, 4).unwrap(),
+                emu.state.read_space(reg, 0x300, 4).unwrap(),
+                emu.state.get_shadow_memory(reg, 0x40),
+            )
+        };
+        let threaded = run(true);
+        assert_eq!(threaded, (vec![5, 0, 0, 0], vec![5, 0, 0, 0], None));
+        assert_eq!(threaded, run(false));
     }
 }

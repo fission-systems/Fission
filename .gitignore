@@ -66,6 +66,13 @@ Desktop.ini
 # Emulator CI PE fixtures (magic-detected; checked-in for nextest without zig/msvc)
 !crates/fission-emulator/testdata/win_x64_exit.exe
 !crates/fission-emulator/testdata/win_x64_write.exe
+# MSVC RTTI fixtures; the build command is in msvc_rtti_vtables.cpp
+!crates/fission-loader/testdata/x86_msvc_rtti_vtables.exe
+!crates/fission-loader/testdata/x86_msvc_rtti_vtables.pdb
+!crates/fission-loader/testdata/x64_msvc_rtti_vtables.exe
+!crates/fission-loader/testdata/x64_msvc_rtti_vtables.pdb
+# fission-fuzz run-time DLL loading fixture; built by crates/fission-fuzz/testdata/src/build_winsnap.sh
+!crates/fission-fuzz/testdata/winsnap_host.exe
 # Local sample corpora and scratch projects
 samples/
 # Script run outputs (result dirs, benchmarks, temp comparison runs)

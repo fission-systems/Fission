@@ -2,7 +2,8 @@ name: Distribution channels
 
 # Installs fission_cli through the channels that do not go through cd.yml's
 # release candidate, then runs scripts/release/smoke_installed.sh on the
-# result: resources resolve to the channel's own share/fission and `decomp`
+# result: the binary runs on the resources compiled into it (ADR 0022; a
+# release from before that, on the channel's own share/fission) and `decomp`
 # runs, from an unrelated directory with no FISSION_* environment.
 #
 # * cargo binstall: the [package.metadata.binstall] in crates/fission-cli
@@ -137,7 +138,10 @@ jobs:
             --bin fission_cli --no-confirm --no-track --disable-telemetry
           test -x "${RUNNER_TEMP}/binstall-git-root/bin/fission_cli"
 
-      - name: Resources and install smoke
+      # A release since ADR 0022 is the binary alone. One from before it
+      # published fission-resources.tar.gz, which a binstall user unpacked
+      # into <root>/share/fission; that is what is smoked for those.
+      - name: Install smoke
         if: steps.release.outputs.published == 'true'
         shell: bash
         env:
@@ -145,12 +149,14 @@ jobs:
           FISSION_BUILD_TAG: ${{ steps.release.outputs.tag }}
         run: |
           set -euo pipefail
-          mkdir -p "${BINSTALL_ROOT}/share/fission"
-          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/fission-resources.tar.gz" \
-            | tar -xz -C "${BINSTALL_ROOT}/share/fission"
-          sh scripts/release/smoke_installed.sh "${BINSTALL_ROOT}/bin/fission_cli" \
-            "${FIXTURE}" "${BINSTALL_ROOT}/share/fission"
+          share="${BINSTALL_ROOT}/share/fission"
+          bundle="${RUNNER_TEMP}/fission-resources.tar.gz"
+          if curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 -o "${bundle}" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/fission-resources.tar.gz"; then
+            mkdir -p "${share}"
+            tar -xzf "${bundle}" -C "${share}"
+          fi
+          sh scripts/release/smoke_installed.sh "${BINSTALL_ROOT}/bin/fission_cli" "${FIXTURE}" "${share}"
 
   nix:
     name: Nix flake (x86_64-linux)
@@ -179,5 +185,7 @@ jobs:
         run: |
           set -euo pipefail
           out=$(readlink -f result)
-          ls "${out}/bin" "${out}/share/fission"
+          ls "${out}/bin"
+          # ADR 0022: the package is the binary and its licences; the smoke
+          # fails if a share/fission tree is installed beside it.
           sh scripts/release/smoke_installed.sh "${out}/bin/fission_cli" "${FIXTURE}" "${out}/share/fission"

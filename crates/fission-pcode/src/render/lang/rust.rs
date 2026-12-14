@@ -27,7 +27,7 @@
 //! `unsafe extern "C"` block above it.
 
 use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
-use super::common::{self, OPAQUE_INDIRECT_CALL, Prepared, decode_string_literal};
+use super::common::{self, Prepared, decode_string_literal};
 use super::flatten::{Exit, Machine, flatten, has_goto};
 use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
 use super::walk::{Case, LoopKind, Out, ScopeId, Stmt, for_each_stmt, lower};
@@ -796,7 +796,7 @@ impl<'a> RustEmitter<'a> {
         match expr {
             // A string literal the global recovery spelled as a name reads
             // as its address, as in the C print.
-            HirExpr::Var(name) if name.starts_with('"') => {
+            HirExpr::Var(name) if fission_midend_core::ir::is_string_literal_name(name) => {
                 self.expr(&HirExpr::AddressOfGlobal(name.clone()))
             }
             HirExpr::Var(name) => R::new(ident(name), self.env.of(expr), true),
@@ -1067,7 +1067,7 @@ impl<'a> RustEmitter<'a> {
             NirType::Unknown => Scalar::U64,
             other => self.env.scalar(other),
         };
-        if target == OPAQUE_INDIRECT_CALL && !args.is_empty() {
+        if fission_midend_core::labels::is_transfer_through_pointer(target) && !args.is_empty() {
             // A call through a pointer with no prototype: C's default
             // argument promotions decide what each argument is passed as.
             let callee = self.expr(&args[0]);
@@ -1542,10 +1542,10 @@ pub(crate) fn ident(name: &str) -> String {
     }
 }
 
-/// A Rust byte-string literal for `bytes`, with the C terminator.
+/// A Rust byte-string literal for `bytes`, which carry their own terminator.
 fn rust_bytes(bytes: &[u8]) -> String {
     let mut out = String::from("b\"");
-    for byte in bytes.iter().copied().chain(std::iter::once(0)) {
+    for byte in bytes.iter().copied() {
         match byte {
             b'"' => out.push_str("\\\""),
             b'\\' => out.push_str("\\\\"),

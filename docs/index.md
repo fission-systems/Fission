@@ -13,3 +13,6 @@ backends, and solver-assisted verification.
   for benchmark and release evidence.
 - [GitHub releases](https://github.com/fission-systems/Fission/releases/latest)
   for binaries and resource packages.
+
+Questions go to [GitHub Discussions](https://github.com/fission-systems/Fission/discussions)
+or the [Discord server](https://discord.gg/grDMvFfDRx).

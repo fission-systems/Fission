@@ -22,6 +22,7 @@ mod procedure;
 mod resource_usage;
 mod ssa;
 mod stats_merge;
+mod string_literal;
 mod validation;
 
 pub use build_stats::*;
@@ -31,4 +32,5 @@ pub use options::*;
 pub use procedure::*;
 pub use resource_usage::*;
 pub use ssa::*;
+pub use string_literal::*;
 pub use validation::*;

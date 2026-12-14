@@ -372,7 +372,12 @@ fn pointer_rename_rewrites_local_slot_initializers() {
         })
     );
     assert!(
-        super::super::invariants::check_hir_presentation_invariants(&func, &func).is_ok(),
+        super::super::invariants::check_hir_presentation_invariants(
+            &func,
+            &func,
+            &std::collections::HashSet::new()
+        )
+        .is_ok(),
         "renamed slot_1 initializer should pass presentation invariants cleanly"
     );
 }

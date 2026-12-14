@@ -18,11 +18,18 @@
 //!   `store` and an array-sorted `ite`, and switch the logic to `QF_ABV`. An
 //!   index or stored value whose width differs from the array's sort is
 //!   refused: SMT-LIB has no such term, so there is nothing to compare with.
-//! * Shift amounts of a different width than the value and floats are refused
-//!   rather than approximated.
+//! * Shift amounts of a different width than the value and unsupported
+//!   FP arithmetic are refused rather than approximated. Supported IEEE/x87 value
+//!   predicates and raw sign operations print as exact bitvector terms.
+//!
+//! [`parse_script`] reads this fragment back, so a printed query can be
+//! solved again from its file.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+
+mod read;
+pub use read::{parse_script, ReadError, Script};
 
 use crate::ast::{Sort, SymExpr};
 use crate::validate::{validate_assertions, ValidationError};
@@ -57,6 +64,80 @@ impl std::fmt::Display for SmtLibError {
 }
 
 impl std::error::Error for SmtLibError {}
+
+/// Export the exact lowered scalar circuit, including symbolic FP arithmetic,
+/// conversions, rounding modes, and exception bits, as standard SMT-LIB.
+/// Arrays are refused: their extensional theory is not encoded by the AIG.
+/// Gate variables are query-local; raw input variables are retained as v<ID>.
+pub fn circuit_script(assertions: &[SymExpr]) -> Result<String, SmtLibError> {
+    use crate::aig::{AigLit, AigManager, AigNode};
+    let checked = validate_assertions(assertions).map_err(SmtLibError::Invalid)?;
+    if checked.has_arrays {
+        return Err(SmtLibError::Unsupported(
+            "array axioms are not a scalar circuit".into(),
+        ));
+    }
+    let mut aig = AigManager::new();
+    let mut roots = Vec::new();
+    let mut vars = BTreeMap::new();
+    for assertion in assertions {
+        assertion.visit_preorder(&mut |e| {
+            if let SymExpr::Var { id, sort, .. } = e {
+                if let Sort::BitVector(w) | Sort::Float(w) = sort {
+                    vars.insert(*id, *w);
+                }
+            }
+        });
+        let bits = aig.lower_expr(assertion);
+        if !aig.unsupported().is_empty() || bits.len() != 1 {
+            return Err(SmtLibError::Unsupported(format!(
+                "incomplete circuit: {:?}",
+                aig.unsupported()
+            )));
+        }
+        roots.push(bits[0]);
+    }
+    let lit = |x: AigLit| {
+        if x.index() == 0 {
+            return if x.is_inverted() {
+                "true".into()
+            } else {
+                "false".into()
+            };
+        }
+        let symbol = format!("g{}", x.index());
+        if x.is_inverted() {
+            format!("(not {symbol})")
+        } else {
+            symbol
+        }
+    };
+    let mut out = String::from("(set-logic QF_BV)\n");
+    for (i, node) in aig.smt_nodes().iter().enumerate() {
+        let id = i + 1;
+        let _ = writeln!(out, "(declare-const g{id} Bool)");
+        if let AigNode::And(a, b) = node {
+            let _ = writeln!(out, "(assert (= g{id} (and {} {})))", lit(*a), lit(*b));
+        }
+    }
+    for (id, w) in vars {
+        let _ = writeln!(out, "(declare-const v{id} (_ BitVec {w}))");
+        if let Some(bits) = aig.get_var_bits(id) {
+            for (i, bit) in bits.iter().enumerate() {
+                let _ = writeln!(
+                    out,
+                    "(assert (= {} (= ((_ extract {i} {i}) v{id}) #b1)))",
+                    lit(*bit)
+                );
+            }
+        }
+    }
+    for root in roots {
+        let _ = writeln!(out, "(assert {})", lit(root));
+    }
+    out.push_str("(check-sat)\n");
+    Ok(out)
+}
 
 /// Elaborate `assertions` via the shared sort/identity validator, then emit an
 /// SMT-LIB 2 script (`QF_BV`, or `QF_ABV` when arrays appear).
@@ -136,8 +217,12 @@ impl Printer {
                 (format!("(_ bv{masked} {width})"), width)
             }
             Var { sort, .. } => {
-                let Sort::BitVector(width) = sort else {
-                    return Err(Unsupported(format!("a variable of sort {sort:?}")));
+                let width = match sort {
+                    Sort::BitVector(width) => width,
+                    Sort::Float(width) if crate::ast::FloatLayout::from_width(*width).is_some() => {
+                        width
+                    }
+                    _ => return Err(Unsupported(format!("a variable of sort {sort:?}"))),
                 };
                 if *width == 0 {
                     return Err(Unsupported("zero-width variable".to_string()));
@@ -186,6 +271,74 @@ impl Printer {
             Sle(a, b) => self.comparison("bvsle", a, b, true)?,
             Sgt(a, b) => self.comparison("bvsgt", a, b, true)?,
 
+            FpBitcast { expr, .. } => self.bitvector(expr)?,
+            FIsNan(a) => {
+                let (a, w) = self.bitvector(a)?;
+                (float_nan_term(&a, w)?, 1)
+            }
+            FNeg(a) | FAbs(a) => {
+                let (a, w) = self.bitvector(a)?;
+                let sign = float_sign_mask(w)?;
+                let t = if matches!(expr, FNeg(..)) {
+                    format!("(bvxor {a} (_ bv{sign} {w}))")
+                } else {
+                    format!("(bvand {a} (_ bv{} {w}))", sign - 1)
+                };
+                (t, w)
+            }
+            FEq(a, b) | FNeq(a, b) | FLt(a, b) | FLe(a, b) => {
+                let (a, w) = self.bitvector(a)?;
+                let (b, bw) = self.bitvector(b)?;
+                if w != bw {
+                    return Err(Unsupported("mismatched FP widths".into()));
+                }
+                // Predicate encodings repeat operands. Refuse excessive
+                // expansion before building intermediate strings.
+                if a.len().saturating_add(b.len()) > MAX_FP_EXPORT_OPERAND_BYTES {
+                    return Err(Unsupported("FP predicate export operand budget".into()));
+                }
+                let nan_a = float_nan_term(&a, w)?;
+                let nan_b = float_nan_term(&b, w)?;
+                let mut unordered = format!("(bvor {nan_a} {nan_b})");
+                if w == 80 {
+                    unordered = format!(
+                        "(bvor {unordered} (bvor {} {}))",
+                        float_invalid_term(&a),
+                        float_invalid_term(&b)
+                    );
+                }
+                let ordered = format!("(bvnot {unordered})");
+                let (a, b, w) = if w == 80 {
+                    (float80_numeric_term(&a), float80_numeric_term(&b), 79)
+                } else {
+                    (a, b, w)
+                };
+                let sign = 1u128 << (w - 1);
+                let zero = |v: &str| {
+                    format!(
+                        "(ite (= (bvand {v} (_ bv{} {w})) (_ bv0 {w})) #b1 #b0)",
+                        sign - 1
+                    )
+                };
+                let both_zero = format!("(bvand {} {})", zero(&a), zero(&b));
+                let eq = format!("(bvand {ordered} (bvor (ite (= {a} {b}) #b1 #b0) {both_zero}))");
+                let term = match expr {
+                    FEq(..) => eq,
+                    FNeq(..) => format!("(bvnot {eq})"),
+                    _ => {
+                        let key = |v: &str| {
+                            format!("(ite (= ((_ extract {} {}) {v}) #b1) (bvnot {v}) (bvxor {v} (_ bv{sign} {w})))", w-1, w-1)
+                        };
+                        let lt = format!("(bvand {ordered} (bvand (bvnot {both_zero}) (ite (bvult {} {}) #b1 #b0)))", key(&a), key(&b));
+                        if matches!(expr, FLe(..)) {
+                            format!("(bvor {eq} {lt})")
+                        } else {
+                            lt
+                        }
+                    }
+                };
+                (term, 1)
+            }
             Ite { cond, t, f } => {
                 let (c, c_width) = self.bitvector(cond)?;
                 if c_width != 1 {
@@ -389,6 +542,43 @@ impl Printer {
     }
 }
 
+const MAX_FP_EXPORT_OPERAND_BYTES: usize = 64 * 1024;
+
+/// Raw sign mask, without reducing binary128 to a u64 payload.
+fn float_sign_mask(width: u32) -> Result<u128, Unsupported> {
+    crate::ast::FloatLayout::from_width(width)
+        .map(|_| 1u128 << (width - 1))
+        .ok_or_else(|| Unsupported(format!("unsupported FP width {width}")))
+}
+
+fn float_nan_term(value: &str, width: u32) -> Result<String, Unsupported> {
+    let layout = crate::ast::FloatLayout::from_width(width)
+        .ok_or_else(|| Unsupported(format!("unsupported FP width {width}")))?;
+    if value.len() > MAX_FP_EXPORT_OPERAND_BYTES {
+        return Err(Unsupported("FP predicate export operand budget".into()));
+    }
+    let exp = ((1u128 << layout.exponent_bits) - 1) << layout.exponent_lsb();
+    let fraction = (1u128 << layout.fraction_bits) - 1;
+    let nan = format!("(bvand (ite (= (bvand {value} (_ bv{exp} {width})) (_ bv{exp} {width})) #b1 #b0) (bvnot (ite (= (bvand {value} (_ bv{fraction} {width})) (_ bv0 {width})) #b1 #b0)))");
+    Ok(if layout.explicit_integer_bit {
+        format!("(bvand {nan} ((_ extract 63 63) {value}))")
+    } else {
+        nan
+    })
+}
+
+fn float_invalid_term(value: &str) -> String {
+    format!("(bvand (bvnot ((_ extract 63 63) {value})) (bvnot (ite (= ((_ extract 78 64) {value}) (_ bv0 15)) #b1 #b0)))")
+}
+
+/// Map a raw x87 encoding to a 79-bit implicit-integer value. Unsupported
+/// encodings are excluded by the unordered predicate above.
+fn float80_numeric_term(value: &str) -> String {
+    let exp = format!("((_ extract 78 64) {value})");
+    let pseudo = format!("(bvand (ite (= {exp} (_ bv0 15)) #b1 #b0) ((_ extract 63 63) {value}))");
+    format!("(concat ((_ extract 79 79) {value}) (concat (ite (= {pseudo} #b1) (_ bv1 15) {exp}) ((_ extract 62 0) {value})))")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,5 +726,244 @@ mod tests {
         let float = SymExpr::FAdd(Box::new(wide.clone()), Box::new(wide));
         let eq = SymExpr::Eq(Box::new(float), Box::new(SymExpr::new_const(0, 8)));
         assert!(script(&[eq]).is_err(), "float arithmetic");
+    }
+
+    fn var(id: u32, sort: Sort) -> SymExpr {
+        SymExpr::Var {
+            id,
+            name: format!("v{id}"),
+            sort,
+        }
+    }
+
+    fn arr(domain: u32, range: u32) -> Sort {
+        Sort::Array {
+            domain: Box::new(Sort::BitVector(domain)),
+            range: Box::new(Sort::BitVector(range)),
+        }
+    }
+
+    fn bx(e: SymExpr) -> Box<SymExpr> {
+        Box::new(e)
+    }
+
+    /// Every operator under its SMT-LIB 2 name (the QF_BV logic's), with the
+    /// width the printer reports for it.
+    #[test]
+    fn every_operator_prints_under_its_smtlib_name() {
+        let (x, y, n) = (
+            var(1, Sort::BitVector(8)),
+            var(2, Sort::BitVector(8)),
+            var(3, Sort::BitVector(4)),
+        );
+        let two = |f: fn(Box<SymExpr>, Box<SymExpr>) -> SymExpr| f(bx(x.clone()), bx(y.clone()));
+        let cases: Vec<(SymExpr, &str, u32)> = vec![
+            (two(SymExpr::Sub), "(bvsub v1 v2)", 8),
+            (two(SymExpr::Mul), "(bvmul v1 v2)", 8),
+            (two(SymExpr::Udiv), "(bvudiv v1 v2)", 8),
+            (two(SymExpr::Urem), "(bvurem v1 v2)", 8),
+            (two(SymExpr::Sdiv), "(bvsdiv v1 v2)", 8),
+            (two(SymExpr::Srem), "(bvsrem v1 v2)", 8),
+            (two(SymExpr::Smod), "(bvsmod v1 v2)", 8),
+            (two(SymExpr::And), "(bvand v1 v2)", 8),
+            (two(SymExpr::Or), "(bvor v1 v2)", 8),
+            (two(SymExpr::Xor), "(bvxor v1 v2)", 8),
+            (two(SymExpr::Shl), "(bvshl v1 v2)", 8),
+            (two(SymExpr::Lshr), "(bvlshr v1 v2)", 8),
+            (two(SymExpr::Ashr), "(bvashr v1 v2)", 8),
+            (two(SymExpr::Eq), "(ite (= v1 v2) #b1 #b0)", 1),
+            (two(SymExpr::Neq), "(bvnot (ite (= v1 v2) #b1 #b0))", 1),
+            (two(SymExpr::Ule), "(ite (bvule v1 v2) #b1 #b0)", 1),
+            (two(SymExpr::Slt), "(ite (bvslt v1 v2) #b1 #b0)", 1),
+            (two(SymExpr::Sle), "(ite (bvsle v1 v2) #b1 #b0)", 1),
+            (two(SymExpr::Sgt), "(ite (bvsgt v1 v2) #b1 #b0)", 1),
+            (
+                SymExpr::Extract {
+                    expr: bx(x.clone()),
+                    lsb: 4,
+                    size: 4,
+                },
+                "((_ extract 7 4) v1)",
+                4,
+            ),
+            (
+                SymExpr::Extract {
+                    expr: bx(x.clone()),
+                    lsb: 0,
+                    size: 8,
+                },
+                "((_ extract 7 0) v1)",
+                8,
+            ),
+            (
+                SymExpr::Concat(bx(x.clone()), bx(n.clone())),
+                "(concat v1 v3)",
+                12,
+            ),
+            (
+                SymExpr::Const {
+                    val: 0x1ff,
+                    size: 8,
+                },
+                "(_ bv255 8)",
+                8,
+            ),
+            (
+                SymExpr::Const {
+                    val: u64::MAX,
+                    size: 64,
+                },
+                "(_ bv18446744073709551615 64)",
+                64,
+            ),
+            (
+                SymExpr::Ite {
+                    cond: bx(var(4, Sort::BitVector(1))),
+                    t: bx(x.clone()),
+                    f: bx(n.clone()),
+                },
+                "(ite (= v4 #b1) v1 ((_ zero_extend 4) v3))",
+                8,
+            ),
+        ];
+        for (expr, text, width) in cases {
+            assert_eq!(
+                Printer::default().bitvector(&expr),
+                Ok((text.to_string(), width)),
+                "{expr:?}"
+            );
+        }
+    }
+
+    /// A signed operation reads the top bit as the sign, so operands of two
+    /// widths are refused instead of zero-extended.
+    #[test]
+    fn signed_operations_and_shifts_refuse_mixed_widths() {
+        let (x, n) = (var(1, Sort::BitVector(8)), var(3, Sort::BitVector(4)));
+        let err = |e: SymExpr| Printer::default().bitvector(&e).unwrap_err().0;
+        assert_eq!(
+            err(SymExpr::Sdiv(bx(x.clone()), bx(n.clone()))),
+            "bvsdiv of 8 and 4 bits"
+        );
+        assert_eq!(
+            err(SymExpr::Shl(bx(x.clone()), bx(n.clone()))),
+            "bvshl of a 8-bit value by a 4-bit amount"
+        );
+        assert_eq!(
+            err(SymExpr::Slt(bx(x.clone()), bx(n.clone()))),
+            "bvslt of 8 and 4 bits"
+        );
+        assert_eq!(
+            err(SymExpr::Extract {
+                expr: bx(x.clone()),
+                lsb: 5,
+                size: 4
+            }),
+            "extract [8:5] from 8 bits"
+        );
+        let f = SymExpr::new_float_var("f", 32);
+        assert_eq!(err(SymExpr::FAdd(bx(f.clone()), bx(f))), "FAdd");
+    }
+
+    #[test]
+    fn arrays_print_as_select_store_and_ite() {
+        let (x, y, n) = (
+            var(1, Sort::BitVector(8)),
+            var(2, Sort::BitVector(8)),
+            var(3, Sort::BitVector(4)),
+        );
+        let (mem, other) = (var(10, arr(8, 8)), var(11, arr(8, 8)));
+        let mut p = Printer::default();
+        let store = SymExpr::ArrayStore {
+            array: bx(mem.clone()),
+            index: bx(x.clone()),
+            value: bx(y.clone()),
+        };
+        let read = SymExpr::ArraySelect {
+            array: bx(store),
+            index: bx(x.clone()),
+        };
+        assert_eq!(
+            p.bitvector(&read),
+            Ok(("(select (store v10 v1 v2) v1)".to_string(), 8))
+        );
+        let chosen = SymExpr::Ite {
+            cond: bx(var(4, Sort::BitVector(1))),
+            t: bx(mem.clone()),
+            f: bx(other.clone()),
+        };
+        let read = SymExpr::ArraySelect {
+            array: bx(chosen),
+            index: bx(x.clone()),
+        };
+        assert_eq!(
+            p.bitvector(&read),
+            Ok(("(select (ite (= v4 #b1) v10 v11) v1)".to_string(), 8))
+        );
+        assert_eq!(p.declared_arrays.len(), 2);
+
+        let array_err = |e: &SymExpr| Printer::default().array(e).unwrap_err().0;
+        let bad_store = SymExpr::ArrayStore {
+            array: bx(mem.clone()),
+            index: bx(n.clone()),
+            value: bx(y.clone()),
+        };
+        assert_eq!(
+            array_err(&bad_store),
+            "a store of 8 bits at a 4-bit index into an array from 8 to 8 bits"
+        );
+        let bad_value = SymExpr::ArrayStore {
+            array: bx(mem.clone()),
+            index: bx(x.clone()),
+            value: bx(n.clone()),
+        };
+        assert!(array_err(&bad_value).starts_with("a store of 4 bits"));
+        let mixed = SymExpr::Ite {
+            cond: bx(var(4, Sort::BitVector(1))),
+            t: bx(mem.clone()),
+            f: bx(var(12, arr(4, 8))),
+        };
+        assert_eq!(array_err(&mixed), "an ite of two array sorts");
+        assert_eq!(
+            array_err(&SymExpr::new_const(0, 8)),
+            "Const used as an array"
+        );
+        let wide_cond = SymExpr::Ite {
+            cond: bx(x.clone()),
+            t: bx(mem.clone()),
+            f: bx(other),
+        };
+        assert_eq!(array_err(&wide_cond), "a 8-bit condition");
+    }
+
+    /// One symbol, one declaration: a second use at another sort is refused.
+    #[test]
+    fn a_symbol_keeps_the_sort_it_was_declared_with() {
+        let mut p = Printer::default();
+        p.bitvector(&var(20, Sort::BitVector(8))).unwrap();
+        assert_eq!(
+            p.bitvector(&var(20, Sort::BitVector(8))),
+            Ok(("v20".to_string(), 8))
+        );
+        assert_eq!(
+            p.bitvector(&var(20, Sort::BitVector(4))).unwrap_err().0,
+            "symbol v20 declared with conflicting widths: 8 vs 4"
+        );
+        assert_eq!(
+            p.array(&var(20, arr(8, 8))).unwrap_err().0,
+            "symbol v20 collides between bitvector and array declarations"
+        );
+
+        let mut p = Printer::default();
+        p.array(&var(21, arr(8, 8))).unwrap();
+        assert!(p.array(&var(21, arr(8, 8))).is_ok());
+        assert_eq!(
+            p.array(&var(21, arr(4, 8))).unwrap_err().0,
+            "array symbol v21 declared with conflicting sorts: (8, 8) vs (4, 8)"
+        );
+        assert_eq!(
+            p.bitvector(&var(21, Sort::BitVector(8))).unwrap_err().0,
+            "symbol v21 collides between bitvector and array declarations"
+        );
     }
 }

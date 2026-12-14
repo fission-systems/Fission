@@ -30,7 +30,7 @@ pacman -U --noconfirm "$pkg"
 pacman -Qi fission-cli-bin
 
 bash /src/scripts/release/smoke_installed.sh /usr/bin/fission_cli \
-  /src/crates/fission-sleigh/testdata/a64_csel_select.so /usr/share/fission
+  /src/crates/fission-sleigh/testdata/a64_csel_select.so
 
 pacman -R --noconfirm fission-cli-bin
 [ ! -e /usr/share/fission ] || { echo "smoke_aur: /usr/share/fission left behind" >&2; exit 1; }

@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-fid-data.v1.schema.json",
+  "title": "fission_cli fid data (v1)",
+  "description": "`fid build`: the database written and what each input contributed.",
+  "type": "object",
+  "required": [
+    "files",
+    "inputs",
+    "languages",
+    "library",
+    "output_dir",
+    "stem",
+    "summary",
+    "version"
+  ],
+  "properties": {
+    "files": {
+      "description": "The `.lib`, `.fn`, `.rel` and `.dom` table files written.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "aliases",
+          "hashed_functions",
+          "language_id",
+          "named_functions",
+          "not_hashed",
+          "skipped",
+          "source"
+        ],
+        "properties": {
+          "aliases": {
+            "type": "integer"
+          },
+          "hashed_functions": {
+            "type": "integer"
+          },
+          "language_id": {
+            "description": "The SLEIGH language the functions were hashed under; null for a skipped input.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "named_functions": {
+            "type": "integer"
+          },
+          "not_hashed": {
+            "type": "integer"
+          },
+          "skipped": {
+            "description": "Why nothing could be taken from this input, or null.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "description": "The file, or `archive(member)`.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "languages": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "library": {
+      "description": "The library name a match reports.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "output_dir": {
+      "type": "string"
+    },
+    "stem": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "auto_fail",
+        "calls_to_ambiguous_names",
+        "calls_to_undefined_names",
+        "force_specific",
+        "functions",
+        "inputs",
+        "inputs_skipped",
+        "libraries",
+        "named_functions",
+        "not_hashed",
+        "relations"
+      ],
+      "properties": {
+        "auto_fail": {
+          "type": "integer"
+        },
+        "calls_to_ambiguous_names": {
+          "type": "integer"
+        },
+        "calls_to_undefined_names": {
+          "type": "integer"
+        },
+        "force_specific": {
+          "type": "integer"
+        },
+        "functions": {
+          "type": "integer"
+        },
+        "inputs": {
+          "type": "integer"
+        },
+        "inputs_skipped": {
+          "type": "integer"
+        },
+        "libraries": {
+          "type": "integer"
+        },
+        "named_functions": {
+          "type": "integer"
+        },
+        "not_hashed": {
+          "type": "integer"
+        },
+        "relations": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "version": {
+      "description": "`--version` as given; empty when not given.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

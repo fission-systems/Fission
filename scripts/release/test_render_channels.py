@@ -1,4 +1,4 @@
-"""Tests for the per-channel renderers (AUR, Scoop, winget).
+"""Tests for the per-channel renderers (Homebrew, AUR, Scoop, winget).
 
 The channels' install smokes live in cd.yml; these pin what the rendered
 files download and how versions map, which the smokes cannot see (a dry run
@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 import render_aur_pkgbuild
+import render_homebrew_formula
 import render_windows_manifests
 
 HERE = Path(__file__).resolve().parent
@@ -63,6 +64,23 @@ class AurTests(unittest.TestCase):
         strip = lambda t: re.sub(r"::[^\"]+/", "::", t)  # noqa: E731
         self.assertEqual(strip(published), strip(local))
 
+    def test_installs_only_the_binary_and_its_paperwork(self):
+        # ADR 0022: the binary carries its resources; no share/fission tree.
+        text = self.render()
+        self.assertNotIn("share/fission", text)
+        self.assertIn('"${pkgdir}/usr/bin/fission_cli"', text)
+        self.assertIn('"${dir}/NOTICE" "${dir}/THIRD_PARTY.md"', text)
+
+
+class HomebrewTests(unittest.TestCase):
+    def test_installs_only_the_binary_and_tests_the_embedded_resources(self):
+        shas = {key: f"{i:064x}" for i, key in enumerate(render_homebrew_formula.TARGETS)}
+        text = render_homebrew_formula.render("v1.2.3", "o/r", shas)
+        self.assertNotIn("share/fission", text)
+        self.assertIn('bin.install "bin/fission_cli"', text)
+        self.assertIn('doc.install "THIRD_PARTY.md"', text)
+        self.assertIn('assert_match "embedded:ghidra-data", status', text)
+
 
 
 class WindowsManifestTests(unittest.TestCase):
@@ -79,6 +97,28 @@ class WindowsManifestTests(unittest.TestCase):
         # Scoop's own autoupdate must find the same asset for a later tag.
         auto = manifest["autoupdate"]["architecture"]["64bit"]["url"]
         self.assertEqual(auto, "https://github.com/o/r/releases/download/v$version/" + url.rsplit("/", 1)[1])
+
+    def test_scoop_suggests_the_vc_runtime_the_binary_imports(self):
+        # fission_cli.exe imports VCRUNTIME140.dll; Scoop's buckets name the
+        # redistributable as a suggestion, not a dependency.
+        manifest = json.loads(render_windows_manifests.scoop("v1.2.3", "o/r", self.SHA, "https://x/dl"))
+        self.assertEqual(manifest["suggest"], {"vcredist": "extras/vcredist2022"})
+        self.assertNotIn("depends", manifest)
+
+    def test_winget_installer_depends_on_the_vc_runtime(self):
+        files = render_windows_manifests.winget("v1.2.3", "o/r", self.SHA, "https://x/dl")
+        installer = files["FissionSystems.FissionCli.installer.yaml"]
+        # Root level (column 0), so it covers every installer entry.
+        self.assertIn(
+            "\nDependencies:\n"
+            "  PackageDependencies:\n"
+            "    - PackageIdentifier: Microsoft.VCRedist.2015+.x64\n"
+            "Installers:\n",
+            installer,
+        )
+        for name, text in files.items():
+            if name != "FissionSystems.FissionCli.installer.yaml":
+                self.assertNotIn("Dependencies", text, name)
 
     def test_winget_manifests_agree_on_identity_and_point_at_the_zip(self):
         files = render_windows_manifests.winget("v1.2.3-rc.1", "o/r", self.SHA, "https://x/dl")

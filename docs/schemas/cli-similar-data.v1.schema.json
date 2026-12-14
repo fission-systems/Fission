@@ -1,0 +1,293 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-similar-data.v1.schema.json",
+  "title": "fission_cli similar data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli similar --json` and `fission_cli --contract v1 similar`.",
+  "oneOf": [
+    {
+      "description": "Without an index: every function (or `--function`) against the others in the same binary.",
+      "type": "object",
+      "required": [
+        "results"
+      ],
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "function",
+              "matches"
+            ],
+            "properties": {
+              "function": {
+                "description": "`name@0xaddress` of the query function.",
+                "type": "string"
+              },
+              "matches": {
+                "description": "Up to `--top` most similar functions, best first.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "name",
+                    "score"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "score": {
+                      "description": "Similarity in [0, 1] (floating-point rounding can put an identical function a hair above 1).",
+                      "type": "number"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true,
+      "not": {
+        "required": [
+          "index_version"
+        ]
+      }
+    },
+    {
+      "description": "`--index`: every function (or `--function`) queried against a similarity index.",
+      "type": "object",
+      "required": [
+        "index_version",
+        "query_binary_hash",
+        "query_binary_path",
+        "results"
+      ],
+      "properties": {
+        "index_version": {
+          "type": "integer"
+        },
+        "query_binary_hash": {
+          "type": "string"
+        },
+        "query_binary_path": {
+          "type": "string"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "address",
+              "aliases",
+              "function",
+              "matches"
+            ],
+            "properties": {
+              "address": {
+                "type": "integer"
+              },
+              "aliases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "function": {
+                "type": "string"
+              },
+              "matches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "address",
+                    "aliases",
+                    "binary_hash",
+                    "binary_path",
+                    "function",
+                    "language_id",
+                    "score",
+                    "score_explanation"
+                  ],
+                  "properties": {
+                    "address": {
+                      "type": "integer"
+                    },
+                    "aliases": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "binary_hash": {
+                      "type": "string"
+                    },
+                    "binary_path": {
+                      "type": "string"
+                    },
+                    "function": {
+                      "type": "string"
+                    },
+                    "language_id": {
+                      "type": "string"
+                    },
+                    "score": {
+                      "type": "number"
+                    },
+                    "score_explanation": {
+                      "description": "How `score` was computed from the shared feature fingerprints.",
+                      "type": "object",
+                      "required": [
+                        "candidate_feature_provenance",
+                        "candidate_l2_norm",
+                        "formula",
+                        "normalization_defined",
+                        "numerator",
+                        "omitted_contributor_count",
+                        "omitted_numerator_contribution",
+                        "query_feature_provenance",
+                        "query_l2_norm",
+                        "schema_version",
+                        "shared_fingerprint_count",
+                        "top_contributors"
+                      ],
+                      "properties": {
+                        "candidate_feature_provenance": {
+                          "type": "string",
+                          "enum": [
+                            "complete",
+                            "unavailable",
+                            "inconsistent",
+                            "unsupported"
+                          ]
+                        },
+                        "candidate_l2_norm": {
+                          "type": "number"
+                        },
+                        "formula": {
+                          "type": "string"
+                        },
+                        "normalization_defined": {
+                          "type": "boolean"
+                        },
+                        "numerator": {
+                          "type": "number"
+                        },
+                        "omitted_contributor_count": {
+                          "type": "integer"
+                        },
+                        "omitted_numerator_contribution": {
+                          "type": "number"
+                        },
+                        "query_feature_provenance": {
+                          "type": "string",
+                          "enum": [
+                            "complete",
+                            "unavailable",
+                            "inconsistent",
+                            "unsupported"
+                          ]
+                        },
+                        "query_l2_norm": {
+                          "type": "number"
+                        },
+                        "schema_version": {
+                          "type": "integer"
+                        },
+                        "shared_fingerprint_count": {
+                          "type": "integer"
+                        },
+                        "top_contributors": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": [
+                              "candidate_families",
+                              "candidate_weight",
+                              "fingerprint",
+                              "numerator_contribution",
+                              "query_families",
+                              "query_weight"
+                            ],
+                            "properties": {
+                              "candidate_families": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "candidate_weight": {
+                                "type": "number"
+                              },
+                              "fingerprint": {
+                                "type": "integer"
+                              },
+                              "numerator_contribution": {
+                                "type": "number"
+                              },
+                              "query_families": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "query_weight": {
+                                "type": "number"
+                              }
+                            },
+                            "additionalProperties": true
+                          }
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "description": "`--update-index`: the binary's functions added to (or refreshed in) an index file.",
+      "type": "object",
+      "required": [
+        "binary_hash",
+        "binary_path",
+        "functions_added",
+        "functions_refreshed",
+        "functions_total",
+        "index_version"
+      ],
+      "properties": {
+        "binary_hash": {
+          "type": "string"
+        },
+        "binary_path": {
+          "type": "string"
+        },
+        "functions_added": {
+          "type": "integer"
+        },
+        "functions_refreshed": {
+          "type": "integer"
+        },
+        "functions_total": {
+          "type": "integer"
+        },
+        "index_version": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

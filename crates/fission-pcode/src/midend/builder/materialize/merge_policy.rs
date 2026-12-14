@@ -153,6 +153,9 @@ impl<'a> PreviewBuilder<'a> {
         rhs: &PreHirExpr,
     ) -> Option<String> {
         let block_idx = self.lowering_block_index(block);
+        if let Some(name) = self.call_argument_merge_name(block_idx, op_idx, output) {
+            return Some(name);
+        }
         let key = VarnodeKey::from(output);
         for succ_idx in self.successors.get(block_idx)? {
             let Some(name) = self

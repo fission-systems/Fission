@@ -1,0 +1,23 @@
+{
+  "name": "fission-readme-demo",
+  "private": true,
+  "description": "Remotion source for the README demo (docs/assets/demo/fission-demo.gif). Dev tool only: not part of the Cargo workspace or any shipped artifact.",
+  "license": "Apache-2.0",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "capture": "./capture.sh",
+    "render": "./render.sh",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.545",
+    "@remotion/google-fonts": "4.0.545",
+    "react": "19.2.9",
+    "react-dom": "19.2.9",
+    "remotion": "4.0.545"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.7",
+    "typescript": "5.9.3"
+  }
+}

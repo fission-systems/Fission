@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-patch-data.v1.schema.json",
+  "title": "fission_cli patch data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli patch --json` and `fission_cli --contract v1 patch`. A refused patch (an address no file bytes back, an output that exists) fails; under `--json` alone it prints `{\"error\": message}` and exits non-zero, which the contract reports as an error with no `data`.",
+  "type": "object",
+  "required": [
+    "address",
+    "after",
+    "before",
+    "file_offset",
+    "written"
+  ],
+  "properties": {
+    "address": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "after": {
+      "description": "The bytes written in their place, same form as `before`.",
+      "type": "string",
+      "pattern": "^([0-9a-f]{2}( [0-9a-f]{2})*)?$"
+    },
+    "before": {
+      "description": "The bytes replaced, lowercase hexadecimal pairs separated by single spaces.",
+      "type": "string",
+      "pattern": "^([0-9a-f]{2}( [0-9a-f]{2})*)?$"
+    },
+    "file_offset": {
+      "type": "string",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "written": {
+      "description": "The patched copy's path, or null when no `--output` was given and nothing was written.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

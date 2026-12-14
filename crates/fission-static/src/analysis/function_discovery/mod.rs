@@ -20,10 +20,7 @@ mod thumb;
 mod types;
 
 pub use pipeline::discover_functions_with_runtime;
-pub use thumb::{
-    decided_low_bit_mode, decode_context_for_address, image_executes_thumb,
-    image_holds_low_bit_mode_code,
-};
+pub use thumb::{decided_low_bit_mode, decode_context_for_address};
 pub use types::FunctionDiscoveryReport;
 
 #[cfg(test)]

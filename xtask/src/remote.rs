@@ -13,9 +13,11 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const WORKFLOW: &str = "remote.yml";
+static NONCE_COUNTER: AtomicU64 = AtomicU64::new(0);
 const OSES: [(&str, &str); 3] = [
     ("linux", "ubuntu-24.04"),
     ("macos", "macos-15"),
@@ -89,8 +91,8 @@ impl Options {
         })
     }
 
-    /// The `gh workflow run` arguments for `branch`.
-    fn dispatch_args(&self, branch: &str) -> Vec<String> {
+    /// The `gh workflow run` arguments for `branch` and `request_id`.
+    fn dispatch_args(&self, branch: &str, request_id: &str) -> Vec<String> {
         let mut args = vec![
             "workflow".to_string(),
             "run".into(),
@@ -101,6 +103,8 @@ impl Options {
             format!("command={}", self.cargo.join(" ")),
             "-f".into(),
             format!("os={}", self.os),
+            "-f".into(),
+            format!("request_id={request_id}"),
         ];
         if !self.artifacts.is_empty() {
             args.push("-f".into());
@@ -108,6 +112,61 @@ impl Options {
         }
         args
     }
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    const FNV_PRIME: u64 = 0x1000_0000_01b3;
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    *hash ^= 0xff;
+    *hash = hash.wrapping_mul(FNV_PRIME);
+}
+
+fn generate_nonce() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = u64::from(std::process::id());
+    let seq = NONCE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut z = (nanos as u64)
+        ^ ((nanos >> 64) as u64).rotate_left(17)
+        ^ pid.rotate_left(31)
+        ^ seq.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    format!("{z:016x}")
+}
+
+fn make_request_id(commit: &str, options: &Options, nonce: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    fnv1a_update(&mut hash, commit.as_bytes());
+    fnv1a_update(&mut hash, options.os.as_bytes());
+    fnv1a_update(&mut hash, &options.cargo.len().to_le_bytes());
+    for arg in &options.cargo {
+        fnv1a_update(&mut hash, arg.as_bytes());
+    }
+    fnv1a_update(&mut hash, &options.artifacts.len().to_le_bytes());
+    for art in &options.artifacts {
+        fnv1a_update(&mut hash, art.as_bytes());
+    }
+    fnv1a_update(&mut hash, nonce.as_bytes());
+    format!("{hash:016x}")
+}
+
+fn remote_branch(commit: &str, request_id: &str) -> String {
+    let commit_prefix = &commit[..commit.len().min(12)];
+    let req_prefix = &request_id[..request_id.len().min(8)];
+    format!("remote/{commit_prefix}-{req_prefix}")
+}
+
+fn find_run_jq(commit: &str, request_id: &str) -> String {
+    format!(
+        ".[] | select(.headSha == \"{commit}\" and .displayTitle == \"Remote run {request_id}\") | .databaseId"
+    )
 }
 
 fn output(program: &str, args: &[&str], env: &[(&str, &str)]) -> Result<String, String> {
@@ -180,7 +239,8 @@ fn snapshot(root: &Path) -> Result<String, String> {
     result
 }
 
-fn find_run(branch: &str, commit: &str) -> Result<String, String> {
+fn find_run(branch: &str, commit: &str, request_id: &str) -> Result<String, String> {
+    let jq_filter = find_run_jq(commit, request_id);
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(90) {
         let id = output(
@@ -193,11 +253,11 @@ fn find_run(branch: &str, commit: &str) -> Result<String, String> {
                 "--branch",
                 branch,
                 "--limit",
-                "5",
+                "20",
                 "--json",
-                "databaseId,headSha",
+                "databaseId,headSha,displayTitle",
                 "--jq",
-                &format!(".[] | select(.headSha == \"{commit}\") | .databaseId"),
+                &jq_filter,
             ],
             &[],
         )?;
@@ -206,7 +266,9 @@ fn find_run(branch: &str, commit: &str) -> Result<String, String> {
         }
         std::thread::sleep(Duration::from_secs(3));
     }
-    Err(format!("no {WORKFLOW} run appeared for {branch}"))
+    Err(format!(
+        "no {WORKFLOW} run appeared for {branch} (request {request_id})"
+    ))
 }
 
 pub fn run(options: &Options) -> ExitCode {
@@ -222,12 +284,15 @@ pub fn run(options: &Options) -> ExitCode {
 fn run_inner(options: &Options) -> Result<ExitCode, String> {
     let root = PathBuf::from(output("git", &["rev-parse", "--show-toplevel"], &[])?);
     let commit = snapshot(&root)?;
-    let branch = format!("remote/{}", &commit[..12]);
+    let nonce = generate_nonce();
+    let request_id = make_request_id(&commit, options, &nonce);
+    let branch = remote_branch(&commit, &request_id);
     eprintln!(
-        "remote: {} on {} (commit {})",
+        "remote: {} on {} (commit {}, request {})",
         options.cargo.join(" "),
         options.os,
-        &commit[..12]
+        &commit[..commit.len().min(12)],
+        request_id
     );
     output(
         "git",
@@ -240,15 +305,19 @@ fn run_inner(options: &Options) -> Result<ExitCode, String> {
         &[],
     )?;
     let outcome = (|| {
-        if !status("gh", &options.dispatch_args(&branch))? {
+        if !status("gh", &options.dispatch_args(&branch, &request_id))? {
             return Err("could not dispatch the workflow".to_string());
         }
-        let id = find_run(&branch, &commit)?;
+        let id = find_run(&branch, &commit, &request_id)?;
         eprintln!("remote: run {id}");
         // Progress on stderr; the result comes from the downloaded log.
         let watch = ["run", "watch", &id, "--interval", "15", "--exit-status"].map(String::from);
         let _ = status("gh", &watch)?;
-        let dir = root.join("target").join("remote").join(&id);
+        let dir = root
+            .join("target")
+            .join("remote")
+            .join(format!("{id}-{}", &request_id[..request_id.len().min(8)]));
+        let _ = std::fs::remove_dir_all(&dir);
         let download = [
             "run",
             "download",
@@ -395,21 +464,85 @@ mod tests {
             "fission-pcode",
         ])
         .unwrap();
+        let req = "0123456789abcdef";
+        let branch = remote_branch("0123456789ab", req);
+        assert_eq!(branch, "remote/0123456789ab-01234567");
         assert_eq!(
-            options.dispatch_args("remote/0123456789ab"),
+            options.dispatch_args(&branch, req),
             [
                 "workflow",
                 "run",
                 "remote.yml",
                 "--ref",
-                "remote/0123456789ab",
+                "remote/0123456789ab-01234567",
                 "-f",
                 "command=nextest run -p fission-pcode",
                 "-f",
                 "os=ubuntu-24.04",
                 "-f",
+                "request_id=0123456789abcdef",
+                "-f",
                 "artifacts=a b",
             ]
         );
+    }
+
+    #[test]
+    fn same_commit_different_os_or_args_gets_distinct_request_ids_and_branches() {
+        let commit = "b0df4416c123456789abcdef0123456789abcdef";
+        let mac_build = parse(&["--os", "macos", "build", "--release"]).unwrap();
+        let linux_test = parse(&["nextest", "run", "-p", "fission-pcode"]).unwrap();
+        let linux_clippy = parse(&["clippy", "-p", "fission-pcode"]).unwrap();
+
+        let id_mac = make_request_id(commit, &mac_build, "fixednonce");
+        let id_test = make_request_id(commit, &linux_test, "fixednonce");
+        let id_clippy = make_request_id(commit, &linux_clippy, "fixednonce");
+        assert_ne!(id_mac, id_test);
+        assert_ne!(id_test, id_clippy);
+        assert_ne!(id_mac, id_clippy);
+
+        let br_mac = remote_branch(commit, &id_mac);
+        let br_test = remote_branch(commit, &id_test);
+        assert_ne!(br_mac, br_test);
+        assert_ne!(
+            mac_build.dispatch_args(&br_mac, &id_mac),
+            linux_test.dispatch_args(&br_test, &id_test)
+        );
+
+        let id_same_1 = make_request_id(commit, &mac_build, &generate_nonce());
+        let id_same_2 = make_request_id(commit, &mac_build, &generate_nonce());
+        assert_ne!(id_same_1, id_same_2);
+    }
+
+    #[test]
+    fn find_run_jq_selects_matching_request_title_among_same_commit_runs() {
+        let commit = "b0df4416c123456789abcdef0123456789abcdef";
+        let req_a = "aaaa111122223333";
+        let req_b = "bbbb444455556666";
+        let runs_json = format!(
+            r#"[
+                {{"databaseId": 47246263690, "headSha": "{commit}", "displayTitle": "Remote run {req_a}"}},
+                {{"databaseId": 47246299999, "headSha": "{commit}", "displayTitle": "Remote run {req_b}"}}
+            ]"#
+        );
+        let jq_filter = find_run_jq(commit, req_b);
+        let mut child = Command::new("jq")
+            .args(["-r", &jq_filter])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("jq must be installed to run find_run_jq test");
+        {
+            use std::io::Write;
+            child
+                .stdin
+                .as_mut()
+                .unwrap()
+                .write_all(runs_json.as_bytes())
+                .unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "47246299999");
     }
 }

@@ -7,6 +7,15 @@ zig cc -target x86_64-linux-musl -Os -dynamic -s \
   -o testdata/x64_dyn_printf_malloc.elf testdata/src/printf_malloc.c
 ```
 
+`x64_dyn_open_read_close.elf` imports libc `open`, `fstat`, `lseek`, `read`,
+and `close`; it checks the opened file's length and contents. The integration
+test seeds `pass.txt` in the guest VFS, so it does not read a host file.
+
+```bash
+zig cc -target x86_64-linux-musl -Os -dynamic -s \
+  -o testdata/x64_dyn_open_read_close.elf testdata/src/open_read_close.c
+```
+
 The AArch64 dynamic fixture is a safe shared-object image that calls the HLE
 `puts` procedure and exits. It is only executed by Fission's emulator test; it
 is not intended to run on the host.
@@ -99,6 +108,18 @@ zig cc -target x86_64-linux-musl -nostdlib -Wl,-e,_start -Wl,--build-id=none \
 ```
 
 All three run only inside Fission's emulator.
+
+`x64_data_import.S` is a PIE that stores to glibc's `optind` through its GOT
+slot (one `R_X86_64_GLOB_DAT`) and exits 0; `tests/unmodelled_data_import.rs`
+runs it on the HLE-GOT path. It is linked against a glibc `libc.so.6` for
+the symbol only (any x86-64 glibc; the checked-in one used Debian's), and
+nothing of libc runs:
+
+```sh
+gcc -nostdlib -nostartfiles -pie -fPIE -Wl,-e,_start -Wl,--build-id=none \
+  -Wl,-z,now -Wl,--no-as-needed -o ../x64_data_import.elf \
+  x64_data_import.S /lib/x86_64-linux-gnu/libc.so.6
+```
 
 ## Golden-path fixtures
 

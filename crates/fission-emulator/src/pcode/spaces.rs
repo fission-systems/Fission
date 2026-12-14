@@ -17,6 +17,9 @@ pub struct SpaceLayout {
     pub register: u64,
     /// Default data/code space (typically named `ram`).
     pub ram: u64,
+    /// True when the target SLEIGH language is big-endian.
+    #[serde(default)]
+    pub big_endian: bool,
     /// Full name → index map from the SLA.
     pub by_name: BTreeMap<String, u64>,
 }
@@ -41,6 +44,7 @@ impl SpaceLayout {
             unique: 1,
             register: 2,
             ram: 3,
+            big_endian: false,
             by_name,
         }
     }
@@ -79,6 +83,7 @@ impl SpaceLayout {
             unique,
             register,
             ram,
+            big_endian: false,
             by_name,
         }
     }

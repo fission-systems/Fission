@@ -40,6 +40,7 @@ mod pipeline;
 mod probe;
 mod render_finish;
 
+pub(crate) use decode::language_userops;
 pub(crate) use pipeline::format_cancellation_error;
 pub use pipeline::{
     LiftedFunction, decompile_with_rust_sleigh, decompile_with_rust_sleigh_with_facts,
@@ -62,7 +63,7 @@ pub(crate) fn decode_rust_sleigh_pcode(
     continue_past_indirect_branch: bool,
     retry_on_decode_error: bool,
 ) -> Result<crate::PcodeFunction, String> {
-    decode::decode_rust_sleigh_pcode(
+    decode::decode_rust_sleigh_pcode_without_userops(
         binary,
         name,
         entry_address,
@@ -72,14 +73,14 @@ pub(crate) fn decode_rust_sleigh_pcode(
         retry_on_decode_error,
         None,
     )
-    .map(|(p, _, _)| p)
+    .map(|(p, _)| p)
     .map_err(|f| f.message)
 }
 
 /// Decode a direct callee and report whether the bounded decode covered a
-/// trustworthy whole-function byte/instruction window. Callers still need to
-/// validate the p-code control-flow shape before treating derived effects as
-/// exact.
+/// trustworthy whole-function byte/instruction window plus exact single-pass
+/// lifted instruction count (when clean). Callers still need to validate the
+/// p-code control-flow shape before treating derived effects as exact.
 pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     binary: &LoadedBinary,
     name: &str,
@@ -89,8 +90,8 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
     function_size: u64,
     continue_past_indirect_branch: bool,
     retry_on_decode_error: bool,
-) -> Result<(crate::PcodeFunction, bool), String> {
-    let (pcode, diag, _) = decode::decode_rust_sleigh_pcode(
+) -> Result<DecodedCallee, String> {
+    let (pcode, diag) = decode::decode_rust_sleigh_pcode_without_userops(
         binary,
         name,
         entry_address,
@@ -115,5 +116,36 @@ pub(crate) fn decode_rust_sleigh_pcode_with_completion(
         .stop_reason
         .starts_with("success_after_sibling_language_retry:");
 
-    Ok((pcode, exact_byte_window && completed_without_recovery))
+    // A body whose every path reached its end -- no instruction limit, no
+    // indirect branch halting the lift -- was read whole even when the
+    // symbol table gives it no size (hand-written assembly such as musl's
+    // `memcpy`), so the window could not be checked against one.
+    let lifted_every_path = completed_without_recovery
+        && function_size == 0
+        && matches!(
+            diag.lift_stop,
+            Some(
+                fission_sleigh::runtime::DecodeStopReason::TerminalControlFlow
+                    | fission_sleigh::runtime::DecodeStopReason::InputExhausted
+            )
+        );
+
+    Ok(DecodedCallee {
+        pcode,
+        complete: exact_byte_window && completed_without_recovery,
+        lifted_every_path,
+        single_pass_instructions: diag.single_pass_instructions,
+    })
+}
+
+/// A direct callee's decode, with how much of the function it is known to
+/// cover.
+pub(crate) struct DecodedCallee {
+    pub pcode: crate::PcodeFunction,
+    /// The decode covered exactly the function's sized byte window.
+    pub complete: bool,
+    /// The function has no size, and the lift followed every path to its end.
+    pub lifted_every_path: bool,
+    /// Exact lifted instruction count of a clean single-pass decode.
+    pub single_pass_instructions: Option<usize>,
 }

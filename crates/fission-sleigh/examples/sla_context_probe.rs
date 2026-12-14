@@ -6,17 +6,10 @@
 //! `ELEM_CONTEXT_SYM` but keeps only the id and the pattern expression.
 //! If the element carries ATTR_NAME, that dependency is removable.
 
-use std::path::Path;
-
 use fission_sleigh::compiler::sla::{load_compiled_sla, sla_format, PackedElement, PackedParser};
 
 fn main() {
-    let root_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../utils/sleigh-specs/compiled")
-        .canonicalize()
-        .expect("compiled sla root");
-
-    let mut files = walk(&root_dir);
+    let mut files = compiled_slas();
     files.sort();
 
     let mut with_names = 0usize;
@@ -74,18 +67,15 @@ fn main() {
     println!("context syms WITHOUT a name: {without}");
 }
 
-fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for e in entries.flatten() {
-        let p = e.path();
-        if p.is_dir() {
-            out.extend(walk(&p));
-        } else if p.extension().and_then(|x| x.to_str()) == Some("sla") {
-            out.push(p);
-        }
-    }
-    out
+/// Every compiled language's `.sla`, as the runtime resolves it (compiled
+/// from the spec source on first use).
+fn compiled_slas() -> Vec<std::path::PathBuf> {
+    fission_sleigh::compiler::compiled_language_entries()
+        .expect("compiled entries")
+        .into_iter()
+        .map(|(arch, id)| {
+            fission_sleigh::compiler::sla_for_language(&arch, &id)
+                .unwrap_or_else(|e| panic!("{arch}/{id}: {e:#}"))
+        })
+        .collect()
 }

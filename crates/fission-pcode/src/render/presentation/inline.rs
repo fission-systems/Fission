@@ -96,13 +96,23 @@ pub(super) fn inline_single_use_pure_assigns(
     let formal: HashSet<&str> = func.params.iter().map(|b| b.name.as_str()).collect();
     let mut def_counts = HashMap::new();
     count_defs_in_stmts(&func.body, &mut def_counts);
-    inline_single_use_in_stmts(&mut func.body, &formal, &def_counts, globals)
+    // A nested list is not a liveness boundary. Reads in its enclosing
+    // condition, continuation or another branch must keep the definition.
+    let mut use_counts = HashMap::new();
+    count_all_uses_in_stmts(&func.body, &mut use_counts);
+    for binding in &func.locals {
+        if let Some(initializer) = &binding.initializer {
+            count_all_uses_in_expr(initializer, &mut use_counts);
+        }
+    }
+    inline_single_use_in_stmts(&mut func.body, &formal, &def_counts, &use_counts, globals)
 }
 
 pub(super) fn inline_single_use_in_stmts(
     stmts: &mut Vec<HirStmt>,
     formal: &HashSet<&str>,
     def_counts: &HashMap<String, usize>,
+    use_counts: &HashMap<String, usize>,
     globals: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
@@ -116,6 +126,7 @@ pub(super) fn inline_single_use_in_stmts(
             } if !formal.contains(name.as_str())
                 && !globals.contains(name.as_str())
                 && def_counts.get(name.as_str()).copied().unwrap_or(0) == 1
+                && use_counts.get(name.as_str()).copied().unwrap_or(0) == 1
                 && (expr_is_presentation_pure(rhs) || expr_is_movable_read(rhs))
                 && !expr_mentions_var(rhs, name) =>
             {
@@ -124,12 +135,13 @@ pub(super) fn inline_single_use_in_stmts(
             _ => None,
         };
         if let Some((name, rhs)) = candidate {
-            // Total uses in the remaining statements (and nested).
+            // The single function-wide use must also lie in this linear
+            // suffix; a use before the definition or after the enclosing
+            // statement is not an inline target.
             let uses_after: usize = stmts[i + 1..]
                 .iter()
                 .map(|s| count_uses_in_stmt(s, &name))
                 .sum();
-            // Also count uses only in this linear tail for adjacent inline.
             if uses_after == 1 {
                 // Find the unique use site in the linear suffix; only inline when
                 // it is an adjacent pure consumer (return / assign) without a
@@ -141,13 +153,19 @@ pub(super) fn inline_single_use_in_stmts(
                     // is redefined before the use.
                     // A load may be moved to its use only across a span that
                     // writes no memory; a pure expression needs no such check.
-                    let reads_memory = !expr_is_presentation_pure(&rhs)
-                        || globals.iter().any(|global| expr_mentions_var(&rhs, global));
-                    if reads_memory && memory_clobbered_between(stmts, i + 1, target) {
+                    let reads_memory =
+                        !expr_is_presentation_pure(&rhs) || expr_reads_global(&rhs, globals);
+                    if reads_memory && memory_clobbered_between(stmts, i + 1, target, globals) {
                         i += 1;
                         continue;
                     }
                     if pure_expr_free_var_redefined_before(stmts, i + 1, target, &rhs) {
+                        i += 1;
+                        continue;
+                    }
+                    // A loop test runs again after the body: the read would
+                    // cross every iteration, not just the span above.
+                    if reads_memory && loop_retest_may_write_memory(&stmts[target], globals) {
                         i += 1;
                         continue;
                     }
@@ -164,42 +182,139 @@ pub(super) fn inline_single_use_in_stmts(
     for stmt in stmts.iter_mut() {
         match stmt {
             HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-                changed |= inline_single_use_in_stmts(body, formal, def_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(body, formal, def_counts, use_counts, globals);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= inline_single_use_in_stmts(then_body, formal, def_counts, globals);
-                changed |= inline_single_use_in_stmts(else_body, formal, def_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(then_body, formal, def_counts, use_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(else_body, formal, def_counts, use_counts, globals);
             }
             HirStmt::For {
                 init, update, body, ..
             } => {
                 if let Some(init_stmt) = init {
                     if let HirStmt::Block(b) = init_stmt.as_mut() {
-                        changed |= inline_single_use_in_stmts(b, formal, def_counts, globals);
+                        changed |=
+                            inline_single_use_in_stmts(b, formal, def_counts, use_counts, globals);
                     }
                 }
                 if let Some(upd) = update {
                     if let HirStmt::Block(b) = upd.as_mut() {
-                        changed |= inline_single_use_in_stmts(b, formal, def_counts, globals);
+                        changed |=
+                            inline_single_use_in_stmts(b, formal, def_counts, use_counts, globals);
                     }
                 }
-                changed |= inline_single_use_in_stmts(body, formal, def_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(body, formal, def_counts, use_counts, globals);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |=
-                        inline_single_use_in_stmts(&mut case.body, formal, def_counts, globals);
+                    changed |= inline_single_use_in_stmts(
+                        &mut case.body,
+                        formal,
+                        def_counts,
+                        use_counts,
+                        globals,
+                    );
                 }
-                changed |= inline_single_use_in_stmts(default, formal, def_counts, globals);
+                changed |=
+                    inline_single_use_in_stmts(default, formal, def_counts, use_counts, globals);
             }
             _ => {}
         }
     }
     changed
+}
+
+/// Whether a loop can write memory between two evaluations of its test.
+///
+/// `t = *p; while (t != 0) { g(); }` reads `*p` once; `while (*p != 0)
+/// { g(); }` reads it before every test, after `g()` may have changed it. A
+/// value read before a loop may therefore move into a test the loop
+/// re-evaluates only if nothing the loop runs between two tests writes
+/// memory: the body (which a `do`/`while` runs before even the first test),
+/// a `for` update, and the test itself (`t != 0 && g()` runs `g()` before the
+/// next `t`). A `for` init counts too: it runs after the value was read and
+/// before the first test. Anything else is evaluated once and returns false.
+pub(super) fn loop_retest_may_write_memory(stmt: &HirStmt, globals: &HashSet<String>) -> bool {
+    match stmt {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+            !expr_is_movable_read(cond) || stmts_may_write_memory(body, globals)
+        }
+        HirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref()
+                .is_some_and(|s| stmt_may_write_memory(s, globals))
+                || cond.as_ref().is_some_and(|c| !expr_is_movable_read(c))
+                || update
+                    .as_deref()
+                    .is_some_and(|s| stmt_may_write_memory(s, globals))
+                || stmts_may_write_memory(body, globals)
+        }
+        _ => false,
+    }
+}
+
+fn stmts_may_write_memory(stmts: &[HirStmt], globals: &HashSet<String>) -> bool {
+    stmts.iter().any(|s| stmt_may_write_memory(s, globals))
+}
+
+/// Whether running `stmt` may write memory a load could read.
+///
+/// Unlike [`stmt_clobbers_memory`], which treats every compound statement as
+/// a barrier, this looks inside one, so a loop body made only of local
+/// arithmetic and reads (the common counted loop) does not block the fold. An
+/// assignment to a global is a store, not a local copy, and a label or goto
+/// counts as a write (control can arrive from code this walk does not see).
+fn stmt_may_write_memory(stmt: &HirStmt, globals: &HashSet<String>) -> bool {
+    match stmt {
+        HirStmt::Assign {
+            lhs: HirLValue::Var(name),
+            ..
+        } if globals.contains(name.as_str()) => true,
+        HirStmt::Block(body) => stmts_may_write_memory(body, globals),
+        HirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            !expr_is_movable_read(cond)
+                || stmts_may_write_memory(then_body, globals)
+                || stmts_may_write_memory(else_body, globals)
+        }
+        HirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            !expr_is_movable_read(expr)
+                || cases
+                    .iter()
+                    .any(|case| stmts_may_write_memory(&case.body, globals))
+                || stmts_may_write_memory(default, globals)
+        }
+        HirStmt::While { .. } | HirStmt::DoWhile { .. } | HirStmt::For { .. } => {
+            loop_retest_may_write_memory(stmt, globals)
+        }
+        // A label in a loop body is an entry: `goto L` from anywhere (after a
+        // call, say) reaches the next test without passing the snapshot.
+        // Nothing local proves where a goto lands, so both count.
+        HirStmt::Label(_) | HirStmt::Goto(_) => true,
+        _ => stmt_clobbers_memory(stmt, globals),
+    }
 }
 
 /// True if a free variable of an expression is assigned before its use.

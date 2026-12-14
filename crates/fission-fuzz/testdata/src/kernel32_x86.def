@@ -1,0 +1,7 @@
+; kernel32.def for 32-bit x86, where stdcall names carry their argument
+; bytes (`-k` drops the suffix from the names the DLL is asked for).
+LIBRARY kernel32.dll
+EXPORTS
+GetStdHandle@4
+ReadFile@20
+ExitProcess@4

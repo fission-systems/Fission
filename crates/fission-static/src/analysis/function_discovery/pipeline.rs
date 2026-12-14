@@ -1,19 +1,30 @@
 use std::collections::{HashMap, HashSet};
 
 use fission_loader::{FunctionCandidateInfo, FunctionInfo, LoadedBinary};
-use fission_sleigh::runtime::{RuntimeFrontendStatus, RuntimeSleighFrontend};
+use fission_sleigh::runtime::{DecodeContract, RuntimeFrontendStatus, RuntimeSleighFrontend};
 use rayon::prelude::*;
 
-use super::candidate_validation::validate_subroutine_candidate;
+use super::candidate_validation::{
+    validate_subroutine_candidate, validate_subroutine_candidate_in_context,
+};
 use super::control_flow_scan::{ControlFlowReferences, scan_executable_sections};
 use super::data_references::scan_data_code_pointers;
 use super::discovery_diag_enabled;
 use super::ghidra_patterns::scan_ghidra_patterns;
-use super::instruction_boundaries::InstructionCoverage;
+use super::instruction_boundaries::{
+    InstructionCoverage, is_plausible_function_boundary_for_candidate,
+};
 use super::ranges::{executable_ranges, is_in_executable_ranges, runtime_load_spec_for};
 use super::tail_calls::scan_tail_call_targets;
-use super::targets::{discovery_candidate_targets, terminal_import_thunk_target};
+use super::targets::{
+    ThunkAbi, discovery_candidate_targets, import_thunk_slot, is_target_no_return,
+};
+use super::thumb::decode_context_for_address;
 use super::types::FunctionDiscoveryReport;
+use crate::analysis::control_flow_facts::{decode_memory_context_for, function_max_bytes};
+use crate::analysis::runtime_callback::{
+    entry_register_namer, is_libc_start_main_symbol, runtime_callback_from_entry_pcode,
+};
 
 pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDiscoveryReport {
     let mut report = FunctionDiscoveryReport::default();
@@ -32,6 +43,7 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     }
 
     let executable_ranges = executable_ranges(binary);
+    let thunk_abi = ThunkAbi::for_binary(binary);
     let ControlFlowReferences {
         decoded_instruction_count: total_decoded,
         call_targets,
@@ -39,6 +51,69 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         jump_edges,
         decodes,
     } = scan_executable_sections(binary, &frontend);
+
+    // A call into an import thunk whose import does not return (a PLT stub of
+    // `__stack_chk_fail`) ends its block. The thunk is named only once it is
+    // accepted below, so every walk and boundary check before then asks here.
+    // A call the sweep could not decode (a Thumb `blx` into an ARM stub) is
+    // probed when a walk first meets it.
+    let mut thunk_entries: Vec<u64> = call_targets
+        .iter()
+        .chain(jump_targets.iter())
+        .copied()
+        .filter(|address| is_in_executable_ranges(*address, &executable_ranges))
+        .collect();
+    thunk_entries.sort_unstable();
+    thunk_entries.dedup();
+    let no_return_thunks: Vec<u64> = thunk_entries
+        .par_iter()
+        .copied()
+        .filter(|&address| {
+            import_thunk_slot(binary, &frontend, &thunk_abi, address, &decodes)
+                .is_some_and(|(slot, _)| is_target_no_return(binary, slot))
+        })
+        .collect();
+    let decodes = decodes
+        .with_no_return_thunks(no_return_thunks)
+        .with_thunk_probe(thunk_abi.clone());
+    if discovery_diag_enabled() {
+        eprintln!(
+            "DISCOVERY_DIAG: no_return_thunks={}",
+            decodes.no_return_thunk_count()
+        );
+    }
+
+    let entry_runtime_main = discover_entry_runtime_main(
+        binary,
+        &frontend,
+        &executable_ranges,
+        &thunk_abi,
+        &thunk_entries,
+        &decodes,
+    );
+    let entry_runtime_main = entry_runtime_main.map(|(main_addr, low_bit_mode)| {
+        if low_bit_mode {
+            binary.mark_low_bit_mode_start(main_addr);
+        }
+        main_addr
+    });
+    if let Some(main_addr) = entry_runtime_main {
+        let mut renamed_existing = false;
+        for func in &mut binary.functions {
+            // Only a nameless entry or the placeholder discovery itself spells
+            // for this address; a symbol or debug name is kept.
+            if !func.is_import
+                && func.address == main_addr
+                && (func.name.is_empty() || func.name == format!("sub_{main_addr:x}"))
+            {
+                func.name = "main".to_string();
+                renamed_existing = true;
+            }
+        }
+        if renamed_existing {
+            binary.rebuild_function_indices();
+        }
+    }
 
     report.decoded_instruction_count = total_decoded;
     report.call_target_count = call_targets.len();
@@ -48,6 +123,9 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         binary.functions.iter().map(|f| f.address).collect();
     let mut coverage_seeds = known_function_addresses.clone();
     coverage_seeds.extend(call_targets.iter().copied());
+    if let Some(main_addr) = entry_runtime_main {
+        coverage_seeds.insert(main_addr);
+    }
 
     let mut all_references = HashSet::new();
     all_references.extend(call_targets.iter().copied());
@@ -93,7 +171,13 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
                 Some(&all_references),
                 &decodes,
             );
-            if valid { Some(addr) } else { None }
+            // A call into an import thunk is a call to the import, whether or
+            // not the thunk passes as a routine on its own: a PE `jmp [IAT]`
+            // thunk is one instruction, below the minimum a routine needs, and
+            // an ARM PLT entry in a Thumb image does not decode in its mode.
+            // It is a start because the loader names its slot.
+            (valid || import_thunk_slot(binary, &frontend, &thunk_abi, addr, &decodes).is_some())
+                .then_some(addr)
         })
         .collect();
     if discovery_diag_enabled() {
@@ -110,6 +194,21 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         );
     }
     let mut candidates = valid_call_targets;
+    // A tail call (`b stub`) enters an import thunk as surely as a call does,
+    // and a jump target is never a function start by itself; one that is an
+    // import thunk is.
+    let mut thunk_jump_targets: Vec<u64> = jump_targets
+        .par_iter()
+        .copied()
+        .filter(|address| {
+            !binary.function_addr_index.contains_key(address)
+                && is_in_executable_ranges(*address, &executable_ranges)
+                && import_thunk_slot(binary, &frontend, &thunk_abi, *address, &decodes).is_some()
+        })
+        .collect();
+    thunk_jump_targets.sort_unstable();
+    thunk_jump_targets.dedup();
+    candidates.extend(thunk_jump_targets);
     let tail_start = std::time::Instant::now();
 
     let valid_symbol_seeds: Vec<FunctionCandidateInfo> = binary
@@ -131,12 +230,17 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
                 &decodes,
             );
             (valid_routine
-                || terminal_import_thunk_target(binary, &frontend, seed.address, &decodes)
+                || import_thunk_slot(binary, &frontend, &thunk_abi, seed.address, &decodes)
                     .is_some())
             .then(|| seed.clone())
         })
         .collect();
     candidates.extend(valid_symbol_seeds.iter().map(|seed| seed.address));
+    if let Some(main_addr) = entry_runtime_main
+        && !known_function_addresses.contains(&main_addr)
+    {
+        candidates.push(main_addr);
+    }
     // Starts that only a reference or signature scan names. See
     // `FunctionInfo::is_scan_inferred`.
     let mut scan_inferred: HashSet<u64> = HashSet::new();
@@ -261,22 +365,51 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         Some(&all_references),
         &decodes,
     );
-    // The pattern scan has already excluded starts covered by decoded instructions.
-    // Record any alternate mode (Thumb) before registering the new starts.
-    let mut xml_hits: Vec<u64> = Vec::with_capacity(pattern_starts.len());
+    // Walk plausible-boundary starts first (pre-seeded so adjacent mixed-mode
+    // functions terminate cleanly at each other) and only accept remaining
+    // pattern hits that remain uncovered afterward, preventing interior
+    // prologue bytes (e.g. callee-saved register pushes) from becoming `sub_*`.
+    let mut plausible_addrs: Vec<u64> = Vec::new();
+    let mut fallback_candidates: Vec<(u64, bool)> = Vec::new();
     for start in pattern_starts {
-        if start.low_bit_mode {
-            binary.mark_low_bit_mode_start(start.address);
+        if is_plausible_function_boundary_for_candidate(
+            binary,
+            Some((&frontend, &decodes)),
+            start.address,
+            start.low_bit_mode,
+        ) {
+            if start.low_bit_mode {
+                binary.mark_low_bit_mode_start(start.address);
+            }
+            plausible_addrs.push(start.address);
+        } else {
+            fallback_candidates.push((start.address, start.low_bit_mode));
         }
-        xml_hits.push(start.address);
     }
+    plausible_addrs.sort_unstable();
+    plausible_addrs.dedup();
+    coverage.add_function_starts(
+        binary,
+        &frontend,
+        &plausible_addrs,
+        &executable_ranges,
+        &decodes,
+    );
+    fallback_candidates.sort_unstable_by_key(|&(addr, low_bit)| (addr, !low_bit));
+    let mut xml_hits = plausible_addrs;
+    xml_hits.extend(coverage.filter_and_add_uncovered_starts(
+        binary,
+        &frontend,
+        &fallback_candidates,
+        &executable_ranges,
+        &decodes,
+    ));
     if discovery_diag_enabled() {
         eprintln!("SCANNER_STATS: xml_hits={}", xml_hits.len());
     }
-    coverage.add_function_starts(binary, &frontend, &xml_hits, &executable_ranges, &decodes);
     candidates.extend(xml_hits.clone());
     scan_inferred.extend(xml_hits.iter().copied());
-    all_known.extend(xml_hits.clone());
+    all_known.extend(xml_hits);
 
     if !jump_edges.is_empty() {
         let tail_call_targets = scan_tail_call_targets(
@@ -303,6 +436,23 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         all_known.extend(tail_call_targets);
     }
 
+    // Calls made by functions found after the sweep, decoded in their own
+    // mode by the coverage walks: a Thumb function an ARM image's sweep read
+    // as ARM still calls its imports through the PLT.
+    let known_candidates: HashSet<u64> = candidates.iter().copied().collect();
+    let walked_thunks: Vec<u64> = coverage
+        .call_targets()
+        .par_iter()
+        .copied()
+        .filter(|address| {
+            !known_candidates.contains(address)
+                && !binary.function_addr_index.contains_key(address)
+                && is_in_executable_ranges(*address, &executable_ranges)
+                && import_thunk_slot(binary, &frontend, &thunk_abi, *address, &decodes).is_some()
+        })
+        .collect();
+    candidates.extend(walked_thunks);
+
     candidates.sort_unstable();
     candidates.dedup();
 
@@ -325,16 +475,31 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     if !accepted.is_empty() {
         for address in accepted {
             let seed = valid_symbol_seed_by_address.get(&address);
-            let thunk_target = terminal_import_thunk_target(binary, &frontend, address, &decodes);
+            let thunk = import_thunk_slot(binary, &frontend, &thunk_abi, address, &decodes);
+            // A thunk found in the alternate (Thumb) mode where the address
+            // would not otherwise decode in it keeps that mode for every later
+            // decode of it.
+            if let Some((_, context)) = thunk
+                && context.is_some()
+                && context == frontend.low_bit_code_mode_override()
+                && decode_context_for_address(binary, &frontend, address, None) != context
+            {
+                binary.mark_low_bit_mode_start(address);
+            }
+            let thunk_target = thunk.map(|(slot, _)| slot);
             let import_identity = thunk_target
                 .and_then(|target| binary.iat_symbols.get(&target))
                 .map(|name| split_import_identity(name));
             let is_thunk_like = thunk_target.is_some();
+            let is_entry_main = !is_thunk_like
+                && entry_runtime_main == Some(address)
+                && binary.functions.iter().all(|f| f.name != "main");
             binary.functions.push(FunctionInfo {
                 name: import_identity
                     .as_ref()
                     .map(|(_, name)| name.clone())
                     .or_else(|| seed.map(|seed| seed.name.clone()))
+                    .or_else(|| is_entry_main.then(|| "main".to_string()))
                     .unwrap_or_else(|| format!("sub_{address:x}")),
                 address,
                 size: 0,
@@ -344,6 +509,8 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
                     Some("sleigh-import-thunk".to_string())
                 } else if let Some(seed) = seed {
                     Some(seed.origin.clone())
+                } else if is_entry_main {
+                    Some("entry-runtime-callback".to_string())
                 } else if scan_inferred.contains(&address) {
                     Some(FunctionInfo::SCAN_INFERRED_ORIGIN.to_string())
                 } else {
@@ -351,6 +518,8 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
                 },
                 kind: if is_thunk_like {
                     Some("import_thunk".to_string())
+                } else if is_entry_main {
+                    Some("entry_callback".to_string())
                 } else {
                     seed.map(|_| "validated_symbol".to_string())
                 },
@@ -374,6 +543,123 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         );
     }
     report
+}
+
+fn discover_entry_runtime_main(
+    binary: &LoadedBinary,
+    frontend: &RuntimeSleighFrontend,
+    executable_ranges: &[(u64, u64)],
+    thunk_abi: &ThunkAbi,
+    thunk_entries: &[u64],
+    decodes: &super::coverage_decode::DecodeCache,
+) -> Option<(u64, bool)> {
+    if !binary.format.to_ascii_lowercase().starts_with("elf")
+        || binary.entry_point == 0
+        || binary
+            .functions
+            .iter()
+            .any(|f| !f.is_import && f.name == "main")
+    {
+        return None;
+    }
+
+    let mut libc_start_main_targets: HashSet<u64> = binary
+        .iat_symbols
+        .iter()
+        .filter(|(_, name)| is_libc_start_main_symbol(name))
+        .map(|(&slot, _)| slot)
+        .collect();
+    for reloc in &binary.relocations {
+        if reloc
+            .symbol_name
+            .as_deref()
+            .is_some_and(is_libc_start_main_symbol)
+        {
+            libc_start_main_targets.insert(reloc.address);
+        }
+    }
+    for func in &binary.functions {
+        if (func.is_import || func.is_thunk_like) && is_libc_start_main_symbol(&func.name) {
+            libc_start_main_targets.insert(func.address);
+            if let Some(slot) = func.thunk_target {
+                libc_start_main_targets.insert(slot);
+            }
+        }
+    }
+    for &addr in thunk_entries {
+        if let Some((slot, _)) = import_thunk_slot(binary, frontend, thunk_abi, addr, decodes)
+            && binary
+                .iat_symbols
+                .get(&slot)
+                .is_some_and(|name| is_libc_start_main_symbol(name))
+        {
+            libc_start_main_targets.insert(addr);
+        }
+    }
+    libc_start_main_targets.remove(&0);
+    if libc_start_main_targets.is_empty() {
+        return None;
+    }
+
+    let register_namer = entry_register_namer(binary)?;
+    let entry_state = frontend.normalize_low_bit_code_address(binary.entry_point);
+    let context_override = decode_context_for_address(
+        binary,
+        frontend,
+        binary.entry_point,
+        entry_state.context_override,
+    );
+    let max_bytes = function_max_bytes(binary, entry_state.address, 4096);
+    let bytes = binary.view_bytes(entry_state.address, max_bytes)?;
+    let memory_context = decode_memory_context_for(binary, entry_state.address, max_bytes);
+    let entry_pcode = frontend
+        .lift_raw_pcode_function_with_context_and_memory_context(
+            bytes,
+            entry_state.address,
+            DecodeContract::decomp_function(128),
+            &memory_context,
+            context_override,
+        )
+        .ok()?;
+
+    let callback = runtime_callback_from_entry_pcode(
+        &entry_pcode.function,
+        &register_namer,
+        &libc_start_main_targets,
+        None,
+    )?;
+    // A Thumb `main` is passed with bit 0 set: the function starts at the
+    // even address, in the low-bit mode.
+    let callback_state = frontend.normalize_low_bit_code_address(callback);
+    let low_bit_mode = callback_state.context_override.is_some();
+    let callback = callback_state.address;
+    if !is_in_executable_ranges(callback, executable_ranges) {
+        return None;
+    }
+    if binary.function_addr_index.contains_key(&callback) {
+        return Some((callback, low_bit_mode));
+    }
+    let mut local_cache = HashMap::new();
+    let empty_known = HashSet::new();
+    let decode_context = if low_bit_mode {
+        callback_state.context_override
+    } else {
+        decode_context_for_address(binary, frontend, callback, None)
+    };
+    let (valid, _) = validate_subroutine_candidate_in_context(
+        binary,
+        frontend,
+        callback,
+        1,
+        4000,
+        true,
+        &empty_known,
+        &mut local_cache,
+        None,
+        decode_context,
+        decodes,
+    );
+    valid.then_some((callback, low_bit_mode))
 }
 
 fn split_import_identity(name: &str) -> (Option<String>, String) {

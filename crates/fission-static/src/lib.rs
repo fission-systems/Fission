@@ -1,6 +1,7 @@
 //! Fission static analysis services and decompilation-facing facts (see `analysis::decomp`).
 
-#![allow(clippy::all)]
+#![forbid(unsafe_code)]
+#![allow(clippy::style, clippy::complexity, clippy::perf)]
 #![allow(unused)]
 
 #[allow(

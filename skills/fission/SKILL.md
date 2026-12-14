@@ -5,7 +5,13 @@ description: Use the Fission CLI (fission_cli) to inspect a binary, recover C-li
 
 # Fission for reversing binaries
 
-Fission is a headless CLI (`fission_cli`) on PATH, not an MCP server. It holds no
+Fission is a headless CLI (`fission_cli`) on PATH. `fission_cli mcp` also serves
+most of its commands as MCP tools (`info`, `list_functions`, `decompile`, `xrefs`,
+`verify`, `disassemble`, `strings`, `search`, `call`, `sandbox`, `fuzz`, `patch` and
+more; `tools/list` has the full set), each returning the same `--contract v1`
+envelope. `call`, `sandbox` and `fuzz` run guest code only in the emulator, under an
+instruction budget. `debug`, `script`, `quotient`, `fid build` and the editing
+`db`/`evidence` commands are not tools. This guide covers the whole CLI. It holds no
 resident session: every call loads and analyses the binary again. On ELF that cost
 about 0.01 s for a 28 KB binary and 0.07-0.14 s for 3-6 MB binaries with up to
 4,200 functions (PE and Mach-O were not measured), so many small calls are cheap;
@@ -86,6 +92,7 @@ fission_cli --contract v1 xrefs ./target.bin --to 0x401230 --json
 fission_cli --contract v1 callgraph ./target.bin --function 0x40067a --json
 fission_cli search ./target.bin --text 'license'               # addresses, feed them to hex/disasm
 fission_cli search ./target.bin --bytes '48 8b ?? 24' --section .text --limit 20
+fission_cli search ./target.bin --crypto --xrefs                   # names AES/SHA/CRC/ChaCha constants and who uses them
 fission_cli --contract v1 hex ./target.bin --addr 0x401230 --count 64 --json
 fission_cli --contract v1 disasm ./target.bin --addr 0x401230 --function --json
 fission_cli --contract v1 whatis ./target.bin --addr 0x401230 --json
@@ -98,7 +105,9 @@ fission_cli --contract v1 types ./target.bin --json
 - `--function` on `disasm` uses the function's boundaries; without it you get a fixed
   window (`--count`).
 - Use `hex` for lookup tables and encoded data (immediate bytes, XOR keys), and
-  `search --value` for a constant in the binary's endianness.
+  `search --value` for a constant in the binary's endianness. `search --crypto` names
+  the cipher or hash behind a table (a hit means the constants are present, not that
+  the code is that algorithm).
 - `whatis` names the function (and offset), section, symbols and relocations at an
   address, and the source line when the binary has DWARF; `disasm --json` rows
   carry the same `source`.
@@ -110,8 +119,9 @@ fission_cli --contract v1 types ./target.bin --json
 
 `--addr` takes a hex address. To select by name, use `--name` (exact match; a name
 that stands for several addresses fails with `function_ambiguous` and lists them,
-and a missing one with `function_not_found`). A function without a symbol is listed,
-disassembled and decompiled as `sub_<hex address>`, and `--name` accepts that too.
+and a missing one with `function_not_found`). `disasm` takes `--name` too, with the
+same rules. A function without a symbol is listed, disassembled and decompiled as
+`sub_<hex address>`, and `--name` accepts that too.
 
 ```bash
 fission_cli --contract v1 decomp ./target.bin --name main --json
@@ -237,6 +247,7 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 | Archive (`.zip`, `.tgz`) | Extract it and analyse the executable inside. |
 | Packed binary | Fission has no unpacker. Unpack with another tool first, then analyse the output. |
 | Missing signatures/detectors | `--resource-root DIR` or `FISSION_RESOURCE_ROOT`. |
+| PE imports shown as `DLL:Ordinal_N` | Put the exporting DLL (named as the import names it, any case) beside the PE or in a `--library-path DIR` (repeatable); the name then comes from that DLL's export table, and `info --imports --json` `origin` says which file. Without the DLL the ordinal stays an explicit unknown. |
 | Your own FID databases | `--signature-path DIR` (repeatable) or `FISSION_SIGNATURE_PATH`; searched after the bundle. A directory that does not exist is an error. `resources status` shows what was found. |
 
 ## Report honestly

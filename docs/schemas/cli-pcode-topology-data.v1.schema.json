@@ -1,0 +1,280 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-pcode-topology-data.v1.schema.json",
+  "title": "fission_cli pcode-topology data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli pcode-topology --json` and `fission_cli --contract v1 pcode-topology`.",
+  "type": "object",
+  "required": [
+    "binary",
+    "decode_stop_reason",
+    "function",
+    "raw_pcode_topology",
+    "schema_version",
+    "stage_status",
+    "template_source_counts"
+  ],
+  "properties": {
+    "binary": {
+      "description": "The loaded binary.",
+      "type": "object",
+      "required": [
+        "compiler_id",
+        "format",
+        "image_base",
+        "language_id",
+        "path"
+      ],
+      "properties": {
+        "compiler_id": {
+          "description": "Ghidra compiler-spec ID, or `unknown`.",
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "image_base": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "language_id": {
+          "description": "SLEIGH language ID, or the loader's architecture name when none resolved.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "decode_stop_reason": {
+      "type": "string",
+      "enum": [
+        "terminal_control_flow",
+        "indirect_branch_halt",
+        "input_exhausted",
+        "instruction_limit"
+      ]
+    },
+    "function": {
+      "description": "The function holding `--addr`.",
+      "type": "object",
+      "required": [
+        "function_origin",
+        "is_export",
+        "is_import",
+        "is_thunk_like",
+        "name",
+        "requested_address",
+        "resolved_address",
+        "size"
+      ],
+      "properties": {
+        "function_origin": {
+          "description": "How the function was discovered.",
+          "type": "string"
+        },
+        "is_export": {
+          "type": "boolean"
+        },
+        "is_import": {
+          "type": "boolean"
+        },
+        "is_thunk_like": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "requested_address": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "resolved_address": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "size": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "raw_pcode_topology": {
+      "type": "object",
+      "required": [
+        "block_count",
+        "block_evidence_truncated",
+        "blocks",
+        "edge_count",
+        "op_count",
+        "terminal_opcode_counts"
+      ],
+      "properties": {
+        "block_count": {
+          "type": "integer"
+        },
+        "block_evidence_truncated": {
+          "type": "boolean"
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "index",
+              "op_count",
+              "start_address",
+              "successors",
+              "terminal_address",
+              "terminal_opcode",
+              "terminal_seq_num",
+              "terminal_target"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer"
+              },
+              "op_count": {
+                "type": "integer"
+              },
+              "start_address": {
+                "type": "integer"
+              },
+              "successors": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "terminal_address": {
+                "type": "integer"
+              },
+              "terminal_opcode": {
+                "description": "Opcode of the block's last op; null for an empty block.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "terminal_seq_num": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "terminal_target": {
+                "description": "Always null in v1 (reserved).",
+                "type": "null"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "edge_count": {
+          "type": "integer"
+        },
+        "op_count": {
+          "type": "integer"
+        },
+        "terminal_opcode_counts": {
+          "description": "Blocks per terminal opcode.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "stage_status": {
+      "description": "Only `load`, `decode` and `raw_pcode` run for this command; the rest are `not_run`.",
+      "type": "object",
+      "required": [
+        "decode",
+        "load",
+        "nir_build",
+        "normalize",
+        "raw_pcode",
+        "render",
+        "structuring"
+      ],
+      "properties": {
+        "decode": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "load": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "nir_build": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "normalize": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "raw_pcode": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "render": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "structuring": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "template_source_counts": {
+      "description": "Lifted instructions per p-code template source.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    }
+  },
+  "additionalProperties": true
+}

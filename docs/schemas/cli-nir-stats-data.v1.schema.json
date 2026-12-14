@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-nir-stats-data.v1.schema.json",
+  "title": "fission_cli nir-stats data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli nir-stats --json` and `fission_cli --contract v1 nir-stats`.",
+  "type": "object",
+  "required": [
+    "binary",
+    "function",
+    "nir_build_stats",
+    "owner_buckets",
+    "preview_hint_stats",
+    "rust_sleigh_pipeline",
+    "schema_version",
+    "stage_status"
+  ],
+  "properties": {
+    "binary": {
+      "description": "The loaded binary.",
+      "type": "object",
+      "required": [
+        "compiler_id",
+        "format",
+        "image_base",
+        "language_id",
+        "path"
+      ],
+      "properties": {
+        "compiler_id": {
+          "description": "Ghidra compiler-spec ID, or `unknown`.",
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "image_base": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "language_id": {
+          "description": "SLEIGH language ID, or the loader's architecture name when none resolved.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "function": {
+      "description": "The function holding `--addr`.",
+      "type": "object",
+      "required": [
+        "function_origin",
+        "is_export",
+        "is_import",
+        "is_thunk_like",
+        "name",
+        "requested_address",
+        "resolved_address",
+        "size"
+      ],
+      "properties": {
+        "function_origin": {
+          "description": "How the function was discovered.",
+          "type": "string"
+        },
+        "is_export": {
+          "type": "boolean"
+        },
+        "is_import": {
+          "type": "boolean"
+        },
+        "is_thunk_like": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "requested_address": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "resolved_address": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "size": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "nir_build_stats": {
+      "description": "Decompiler telemetry: internal counters that change with the decompiler. `NirBuildStats` (crates/fission-midend-core/src/ir/build_stats.rs) is their contract; this schema pins only that it is an object. Null when the NIR build produced none.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "owner_buckets": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "preview_hint_stats": {
+      "description": "Decompiler telemetry: internal counters that change with the decompiler. `NirBuildStats` (crates/fission-midend-core/src/ir/build_stats.rs) is their contract; this schema pins only that it is an object. Null when none were produced.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "rust_sleigh_pipeline": {
+      "description": "The Rust-SLEIGH pipeline's own evidence record; internal, pinned only as an object.",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "stage_status": {
+      "type": "object",
+      "required": [
+        "decode",
+        "load",
+        "nir_build",
+        "normalize",
+        "raw_pcode",
+        "render",
+        "structuring"
+      ],
+      "properties": {
+        "decode": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "load": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "nir_build": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "normalize": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "raw_pcode": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "render": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "structuring": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

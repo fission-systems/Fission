@@ -43,7 +43,7 @@ An unsupported input always fails closed with a typed message
 `UnsupportedLoaderFamily(..)`, `LoadSpecNotFound`, `MalformedHeader`); nothing
 falls back to a raw load. `fuzz_any_format` drives every route from raw bytes.
 
-SLEIGH specs shipped in `utils/sleigh-specs/compiled/`: 6502, 68000, 8048,
+SLEIGH languages compiled from `crates/fission-sleigh/specs/` (digests pinned in `compiled.sha256`): 6502, 68000, 8048,
 8051, 8085, AARCH64, ARM, Atmel (AVR), BPF, CP1600, CR16, Dalvik, HCS08, HCS12,
 Hexagon, JVM, Loongarch, M16C, M8C, MC6800, MCS96, MIPS, NDS32, PA-RISC, PIC,
 PowerPC, RISCV, Sparc, SuperH, SuperH4, TI_MSP430, V850, Xtensa, Z80, eBPF,

@@ -788,3 +788,92 @@ fn collapse_adjacent_pure_copy_into_if_keeps_a_copy_the_if_redefines() {
     );
     assert_eq!(stmts.len(), 2);
 }
+
+/// #1985: `iVar1 = (ushort)x` with `iVar1: int` holds a zero extension.
+/// Inlining it under the signed widening `(int)iVar1` must keep that
+/// extension, because a widening cast in this IR extends by its destination's
+/// signedness: a bare `(int)(ushort)x` is a sign extension.
+#[test]
+fn inlining_keeps_the_extension_a_wider_binding_held() {
+    let signed_int = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let narrow = PreHirExpr::Cast {
+        ty: int(16),
+        expr: Box::new(PreHirExpr::Var("x".to_string())),
+    };
+    let body = |use_cast: NirType| {
+        vec![
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("iVar1".to_string()),
+                rhs: narrow.clone(),
+            },
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sar,
+                    lhs: Box::new(PreHirExpr::Cast {
+                        ty: use_cast,
+                        expr: Box::new(PreHirExpr::Var("iVar1".to_string())),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(8, int(32))),
+                    ty: signed_int.clone(),
+                }),
+                Default::default(),
+            ),
+        ]
+    };
+    let shifted = |stmts: &[PreHirStmt]| -> PreHirExpr {
+        let [
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sar,
+                    lhs,
+                    ..
+                }),
+                _,
+            ),
+        ] = stmts
+        else {
+            panic!("expected one return of a shift, got {stmts:?}");
+        };
+        (**lhs).clone()
+    };
+    let bindings: crate::HashMap<String, NirType> = [("iVar1".to_string(), signed_int.clone())]
+        .into_iter()
+        .collect();
+
+    let mut stmts = body(signed_int.clone());
+    assert!(inline_single_use_temps_with_bindings(
+        &mut stmts,
+        &HashSet::default(),
+        Some(&bindings)
+    ));
+    assert_eq!(
+        shifted(&stmts),
+        PreHirExpr::Cast {
+            ty: signed_int.clone(),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(32),
+                expr: Box::new(narrow.clone()),
+            }),
+        }
+    );
+
+    // Negative control: an unsigned widening reads the zero extension either
+    // way, so the use is inlined as before.
+    let mut stmts = body(int(32));
+    assert!(inline_single_use_temps_with_bindings(
+        &mut stmts,
+        &HashSet::default(),
+        Some(&bindings)
+    ));
+    assert_eq!(
+        shifted(&stmts),
+        PreHirExpr::Cast {
+            ty: int(32),
+            expr: Box::new(narrow.clone()),
+        }
+    );
+}

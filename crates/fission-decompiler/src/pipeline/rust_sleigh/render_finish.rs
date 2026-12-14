@@ -20,7 +20,7 @@ pub(crate) fn should_retry_with_strict_indirect_stop(error: &str) -> bool {
 ///
 /// Uses the Ghidra-style `.ldefs` index to resolve the exact `.cspec` and `.pspec`
 /// filenames for the binary's `(language_id, compiler_spec_id)` pair — covering all
-/// architectures in `utils/sleigh-specs/languages/`.
+/// architectures in `crates/fission-sleigh/specs/languages/`.
 ///
 /// ## `.cspec` populates:
 /// - `cspec_param_offsets` — integer parameter register REGISTER-space offsets
@@ -45,7 +45,7 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
     // Step 1: register name → (offset, size) table used for cspec name resolution.
     //
     // Sourced from the checked-in `.slaspec` register model under
-    // `utils/sleigh-specs/languages`. We deliberately do NOT read Ghidra's packaged `.sla`
+    // `crates/fission-sleigh/specs/languages`. We deliberately do NOT read Ghidra's packaged `.sla`
     // (`vendor/`): `vendor/` is a reference-only corpus and must not be a production
     // dependency. `crate::seed_nir_render_options` via `seed_nir_render_options` seeds `sla_register_map`
     // from the same model via `ensure_sla_register_map()`; we keep that map when present.

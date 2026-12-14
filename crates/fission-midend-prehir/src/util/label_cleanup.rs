@@ -1,7 +1,9 @@
 //! Pure HIR label cleanup shared by normalize and structuring.
 
 use crate::ir::{PreHirStmt, PreHirSwitchCase};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasher;
 use std::rc::Rc;
 
 pub fn cleanup_redundant_labels(
@@ -11,6 +13,13 @@ pub fn cleanup_redundant_labels(
     cleanup_redundant_labels_reporting(body, global_refs).0
 }
 
+pub fn cleanup_redundant_labels_reporting(
+    body: Vec<PreHirStmt>,
+    global_refs: Option<&HashSet<String>>,
+) -> (Vec<PreHirStmt>, bool) {
+    cleanup_redundant_labels_reporting_with_hasher(body, global_refs)
+}
+
 /// As [`cleanup_redundant_labels`], and also reports whether anything changed.
 ///
 /// Callers drive a fixpoint on that answer and used to get it by cloning the
@@ -18,10 +27,13 @@ pub fn cleanup_redundant_labels(
 /// call, on every nested body, on every pass. Cleanup already knows: the only
 /// mutations it makes are rewriting a label through an alias and dropping a
 /// label statement.
-pub fn cleanup_redundant_labels_reporting(
+pub fn cleanup_redundant_labels_reporting_with_hasher<S: BuildHasher>(
     body: Vec<PreHirStmt>,
-    global_refs: Option<&HashSet<String>>,
+    global_refs: Option<&HashSet<String, S>>,
 ) -> (Vec<PreHirStmt>, bool) {
+    if !body.iter().any(|stmt| matches!(stmt, PreHirStmt::Label(_))) {
+        return (body, false);
+    }
     let mut aliases = adjacent_label_aliases(&body);
     if let Some(referenced) = global_refs {
         // Recursive callers clean one nested statement list at a time.  They
@@ -43,13 +55,14 @@ pub fn cleanup_redundant_labels_reporting(
         rewrite_stmt_labels(body, &aliases, &mut changed)
     };
     let local_refs = if global_refs.is_none() {
-        Some(collect_referenced_labels(&body))
+        Some(collect_referenced_labels_with_hasher::<
+            rustc_hash::FxBuildHasher,
+        >(&body))
     } else {
         None
     };
-    let referenced = global_refs.unwrap_or_else(|| local_refs.as_ref().unwrap());
     let mut cleaned = Vec::with_capacity(body.len());
-    let mut seen_labels = HashSet::new();
+    let mut seen_labels = FxHashSet::default();
 
     for stmt in body {
         match stmt {
@@ -58,7 +71,11 @@ pub fn cleanup_redundant_labels_reporting(
                     changed = true;
                     continue;
                 }
-                if cleaned.is_empty() || referenced.contains(&label) {
+                let is_referenced = global_refs.map_or_else(
+                    || local_refs.as_ref().unwrap().contains(&label),
+                    |refs| refs.contains(&label),
+                );
+                if cleaned.is_empty() || is_referenced {
                     cleaned.push(PreHirStmt::Label(label));
                 } else {
                     changed = true;
@@ -90,10 +107,66 @@ mod tests {
         assert!(cleaned.contains(&PreHirStmt::Label("dream_L9".to_string())));
         assert!(!cleaned.contains(&PreHirStmt::Label("block_401000".to_string())));
     }
+
+    #[test]
+    fn referenced_label_counts_handle_unshared_trees_and_shared_dags() {
+        use crate::PreHirExpr;
+
+        let mut shared = vec![PreHirStmt::Goto("L_leaf".to_string())];
+        for _ in 0..20 {
+            let arc = Rc::new(shared);
+            shared = vec![PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("c".to_string()),
+                then_body: Rc::clone(&arc),
+                else_body: arc,
+            }];
+        }
+        let body = vec![
+            PreHirStmt::Block(Rc::new(vec![
+                PreHirStmt::Goto("L_direct".to_string()),
+                PreHirStmt::Goto("L_direct".to_string()),
+            ])),
+            PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("outer".to_string()),
+                then_body: Rc::new(shared),
+                else_body: Rc::new(vec![PreHirStmt::Goto("L_direct".to_string())]),
+            },
+        ];
+        let counts = collect_referenced_label_counts(&body);
+        assert_eq!(counts.get("L_direct").copied(), Some(3));
+        assert_eq!(counts.get("L_leaf").copied(), Some(1 << 20));
+    }
+
+    #[test]
+    fn cleanup_with_fx_hasher_and_no_label_fast_path_match_std() {
+        let no_labels = vec![PreHirStmt::Return(None, Default::default())];
+        let (out, changed) = cleanup_redundant_labels_reporting_with_hasher::<
+            rustc_hash::FxBuildHasher,
+        >(no_labels.clone(), None);
+        assert!(!changed);
+        assert_eq!(out, no_labels);
+
+        let body = vec![
+            PreHirStmt::Return(None, Default::default()),
+            PreHirStmt::Label("L1".to_string()),
+            PreHirStmt::Label("L2".to_string()),
+            PreHirStmt::Label("L3".to_string()),
+            PreHirStmt::Goto("L1".to_string()),
+        ];
+        let std_refs = HashSet::from(["L1".to_string(), "L2".to_string()]);
+        let fx_refs: FxHashSet<String> = std_refs.iter().cloned().collect();
+
+        assert_eq!(
+            cleanup_redundant_labels_reporting(body.clone(), Some(&std_refs)),
+            cleanup_redundant_labels_reporting_with_hasher(body, Some(&fx_refs))
+        );
+    }
 }
 
-fn adjacent_label_aliases(body: &[PreHirStmt]) -> HashMap<String, String> {
-    let mut aliases = HashMap::new();
+fn adjacent_label_aliases(body: &[PreHirStmt]) -> FxHashMap<String, String> {
+    let mut aliases = FxHashMap::default();
     let mut idx = 0usize;
     while idx < body.len() {
         let PreHirStmt::Label(_) = &body[idx] else {
@@ -120,9 +193,9 @@ fn adjacent_label_aliases(body: &[PreHirStmt]) -> HashMap<String, String> {
     aliases
 }
 
-fn canonicalize_label(label: &str, aliases: &HashMap<String, String>) -> String {
+fn canonicalize_label(label: &str, aliases: &FxHashMap<String, String>) -> String {
     let mut current = label.to_string();
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     while let Some(next) = aliases.get(&current) {
         if !seen.insert(current.clone()) {
             break;
@@ -134,7 +207,7 @@ fn canonicalize_label(label: &str, aliases: &HashMap<String, String>) -> String 
 
 fn rewrite_stmt_labels(
     body: Vec<PreHirStmt>,
-    aliases: &HashMap<String, String>,
+    aliases: &FxHashMap<String, String>,
     changed: &mut bool,
 ) -> Vec<PreHirStmt> {
     body.into_iter()
@@ -144,7 +217,7 @@ fn rewrite_stmt_labels(
 
 fn rewrite_stmt_label(
     stmt: PreHirStmt,
-    aliases: &HashMap<String, String>,
+    aliases: &FxHashMap<String, String>,
     changed: &mut bool,
 ) -> PreHirStmt {
     match stmt {
@@ -261,14 +334,23 @@ fn rewrite_stmt_label(
 }
 
 pub fn collect_referenced_labels(body: &[PreHirStmt]) -> HashSet<String> {
-    let mut referenced = HashSet::new();
+    collect_referenced_labels_with_hasher(body)
+}
+
+fn collect_referenced_labels_with_hasher<S: BuildHasher + Default>(
+    body: &[PreHirStmt],
+) -> HashSet<String, S> {
+    let mut referenced = HashSet::default();
     for stmt in body {
         collect_stmt_referenced_labels(stmt, &mut referenced);
     }
     referenced
 }
 
-fn collect_stmt_referenced_labels(stmt: &PreHirStmt, referenced: &mut HashSet<String>) {
+fn collect_stmt_referenced_labels<S: BuildHasher>(
+    stmt: &PreHirStmt,
+    referenced: &mut HashSet<String, S>,
+) {
     match stmt {
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
@@ -319,9 +401,7 @@ pub fn collect_referenced_label_counts(body: &[PreHirStmt]) -> HashMap<String, u
     // single statement would rebuild the shared pool once per statement.
     let mut memo: crate::stmt_dag::StmtMemo<HashMap<&str, usize>> = Default::default();
     let mut borrowed: HashMap<&str, usize> = HashMap::default();
-    for stmt in body {
-        collect_stmt_referenced_label_counts_memo(stmt, &mut borrowed, &mut memo);
-    }
+    collect_slice_referenced_label_counts(body, &mut borrowed, &mut memo);
     borrowed
         .into_iter()
         .map(|(label, n)| (label.to_string(), n))
@@ -331,42 +411,29 @@ pub fn collect_referenced_label_counts(body: &[PreHirStmt]) -> HashMap<String, u
 fn collect_stmt_referenced_label_counts(stmt: &PreHirStmt, counts: &mut HashMap<String, usize>) {
     let mut memo: crate::stmt_dag::StmtMemo<HashMap<&str, usize>> = Default::default();
     let mut borrowed: HashMap<&str, usize> = HashMap::default();
-    collect_stmt_referenced_label_counts_memo(stmt, &mut borrowed, &mut memo);
+    collect_stmt_referenced_label_counts_inner(stmt, &mut borrowed, &mut memo);
     for (label, n) in borrowed {
         *counts.entry(label.to_string()).or_insert(0) += n;
+    }
+}
+
+fn collect_slice_referenced_label_counts<'a>(
+    body: &'a [PreHirStmt],
+    counts: &mut HashMap<&'a str, usize>,
+    memo: &mut crate::stmt_dag::StmtMemo<HashMap<&'a str, usize>>,
+) {
+    for stmt in body {
+        collect_stmt_referenced_label_counts_inner(stmt, counts, memo);
     }
 }
 
 /// Label references contributed by `stmt`, added into `counts`.
 ///
 /// The bodies are `Rc`-shared, so this is a DAG walk -- see
-/// [`crate::stmt_dag`]. A shared subtree really is emitted once per parent
-/// that names it, so its references must be counted once per parent too: the
-/// memo caches the subtree's *aggregate* and adds that aggregate on every
-/// visit, which is the same total the naive walk produced, in DAG time rather
-/// than path time. Keys stay borrowed until the caller converts them, because
-/// cloning a `String` per label per merge was itself 80% of the walk.
-fn collect_stmt_referenced_label_counts_memo<'a>(
-    stmt: &'a PreHirStmt,
-    counts: &mut HashMap<&'a str, usize>,
-    memo: &mut crate::stmt_dag::StmtMemo<HashMap<&'a str, usize>>,
-) {
-    let key = crate::stmt_dag::stmt_key(stmt);
-    if let Some(cached) = memo.get(&key) {
-        for (label, n) in cached {
-            *counts.entry(label).or_insert(0) += n;
-        }
-        return;
-    }
-    let mut local: HashMap<&'a str, usize> = HashMap::default();
-    collect_stmt_referenced_label_counts_uncached(stmt, &mut local, memo);
-    for (label, n) in &local {
-        *counts.entry(label).or_insert(0) += n;
-    }
-    memo.insert(key, local);
-}
-
-fn collect_stmt_referenced_label_counts_uncached<'a>(
+/// [`crate::stmt_dag`]. Shared `Rc` bodies (`strong_count > 1`) cache their
+/// aggregate label map in `memo`, while unshared trees write straight into
+/// `counts` with zero temporary maps.
+fn collect_stmt_referenced_label_counts_inner<'a>(
     stmt: &'a PreHirStmt,
     counts: &mut HashMap<&'a str, usize>,
     memo: &mut crate::stmt_dag::StmtMemo<HashMap<&'a str, usize>>,
@@ -376,31 +443,46 @@ fn collect_stmt_referenced_label_counts_uncached<'a>(
         | PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. }
         | PreHirStmt::For { body, .. } => {
-            for stmt in body.iter() {
-                collect_stmt_referenced_label_counts_memo(stmt, counts, memo);
-            }
+            crate::stmt_dag::memo_shared_body_counts(
+                body,
+                counts,
+                memo,
+                collect_slice_referenced_label_counts,
+            );
         }
         PreHirStmt::Switch { cases, default, .. } => {
             for case in cases {
-                for stmt in case.body.iter() {
-                    collect_stmt_referenced_label_counts_memo(stmt, counts, memo);
-                }
+                crate::stmt_dag::memo_shared_body_counts(
+                    &case.body,
+                    counts,
+                    memo,
+                    collect_slice_referenced_label_counts,
+                );
             }
-            for stmt in default.iter() {
-                collect_stmt_referenced_label_counts_memo(stmt, counts, memo);
-            }
+            crate::stmt_dag::memo_shared_body_counts(
+                default,
+                counts,
+                memo,
+                collect_slice_referenced_label_counts,
+            );
         }
         PreHirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            for stmt in then_body.iter() {
-                collect_stmt_referenced_label_counts_memo(stmt, counts, memo);
-            }
-            for stmt in else_body.iter() {
-                collect_stmt_referenced_label_counts_memo(stmt, counts, memo);
-            }
+            crate::stmt_dag::memo_shared_body_counts(
+                then_body,
+                counts,
+                memo,
+                collect_slice_referenced_label_counts,
+            );
+            crate::stmt_dag::memo_shared_body_counts(
+                else_body,
+                counts,
+                memo,
+                collect_slice_referenced_label_counts,
+            );
         }
         PreHirStmt::Goto(label) => {
             *counts.entry(label.as_str()).or_insert(0) += 1;

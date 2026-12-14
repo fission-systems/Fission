@@ -2,6 +2,7 @@
 //!
 //! Foundational utilities shared across crates.
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
 #![allow(clippy::collapsible_if)]
 #![allow(clippy::manual_pattern_char_comparison)]
 #![allow(clippy::ptr_arg)]
@@ -36,6 +37,11 @@ pub mod evidence_policy {
 /// Release identity of the binary and of its resource bundle's manifest.
 pub mod resource_manifest {
     pub use crate::core::resource_manifest::*;
+}
+
+/// Resource files read from disk or from memory ([`crate::core::resource_fs`]).
+pub mod resource_fs {
+    pub use crate::core::resource_fs::*;
 }
 
 /// Runtime resource bundle roots (`--resource-root`, `FISSION_RESOURCE_ROOT`, install layouts).

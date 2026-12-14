@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 const PREFIX: &str = "blake3:";
 const HEX_LEN: usize = 64;
 
+/// Error returned when a string is not a well-formed digest.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DigestError {
+    /// The string is not `blake3:` followed by 64 lowercase hex digits.
     #[error("digest must be `blake3:` followed by 64 lowercase hex digits, got {0:?}")]
     Malformed(String),
 }
@@ -20,6 +22,7 @@ pub enum DigestError {
 pub struct ContentDigest(String);
 
 impl ContentDigest {
+    /// Build a content digest by hashing `bytes` with BLAKE3.
     pub fn of(bytes: &[u8]) -> Self {
         Self(format!(
             "{PREFIX}{}",
@@ -32,6 +35,7 @@ impl ContentDigest {
         Self::try_from(format!("{PREFIX}{hex}"))
     }
 
+    /// The digest as its `blake3:`-prefixed hex string.
     pub fn as_str(&self) -> &str {
         &self.0
     }

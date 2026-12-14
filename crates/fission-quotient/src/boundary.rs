@@ -285,7 +285,7 @@ impl AbiModel {
         let load_spec = binary
             .load_spec()
             .context("binary lacks a load spec (can't select a register table)")?;
-        let registers = fission_sleigh::runtime::register_map_for_load_spec(load_spec)
+        let registers = fission_sleigh::runtime::try_register_map_for_load_spec(load_spec)?
             .context("no SLEIGH register table for this language")?;
         let arch = fission_emulator::ArchInfo::from_language_id(
             load_spec.pair.language_id.as_str(),

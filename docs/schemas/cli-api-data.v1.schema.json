@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-api-data.v1.schema.json",
+  "title": "fission_cli api data (v1)",
+  "description": "The prototype the bundled API type library holds for the name.",
+  "type": "object",
+  "required": [
+    "is_variadic",
+    "name",
+    "params",
+    "return_type"
+  ],
+  "properties": {
+    "is_variadic": {
+      "type": "boolean"
+    },
+    "name": {
+      "type": "string"
+    },
+    "params": {
+      "description": "Fixed parameters in order; a variadic tail is `is_variadic`, not a parameter.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "type_name"
+        ],
+        "properties": {
+          "name": {
+            "description": "Parameter name; may be empty.",
+            "type": "string"
+          },
+          "type_name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "return_type": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

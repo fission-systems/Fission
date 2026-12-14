@@ -182,16 +182,15 @@ fn translate(path: &Path, stats: &mut Stats) {
     let Some(sleigh) = frontends.into_iter().next() else {
         return;
     };
-    // The same primitive the decompiler uses, not a second copy of the rule:
+    // The loader's rule the decompiler applies too, not a second copy of it:
     // a stripped Cortex-M image is all Thumb and all even-addressed, and
     // decoding it as ARM produces plausible nonsense rather than an error.
     let context: Option<PackedContextOverride> =
-        fission_static::analysis::function_discovery::decode_context_for_address(
-            &binary,
-            &sleigh,
-            binary.entry_point,
-            None,
-        );
+        if binary.decodes_in_low_bit_mode(binary.entry_point) {
+            sleigh.low_bit_code_mode_override()
+        } else {
+            None
+        };
 
     stats.binaries += 1;
     let name = path

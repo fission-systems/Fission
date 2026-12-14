@@ -30,15 +30,25 @@ pub mod prelude;
 pub mod render;
 
 // Re-export main P-code types
-pub use pcode::*;
+pub use pcode::{
+    BackendIntrinsicCapabilities, CheckedIntrinsicCall, CheckedIntrinsicOutcome, ContractViolation,
+    FlatFormatError, ImplementationAvailability, IntrinsicControlEffect, IntrinsicDeclaration,
+    IntrinsicEffects, IntrinsicEnvironmentEffect, IntrinsicIdentity, IntrinsicMemoryEffect,
+    IntrinsicOrderingEffect, IntrinsicRegisterEffect, IntrinsicRegistry, IntrinsicScope,
+    IntrinsicSignature, IntrinsicValueKind, IntrinsicWidthConstraint, OperandDecl, PcodeBasicBlock,
+    PcodeFunction, PcodeInputContract, PcodeOp, PcodeOpCategory, PcodeOpcode, PcodeOutputContract,
+    PcodeShapeContract, PcodeValidationError, SemanticProvenance, ValidatedPcodeFunction, Varnode,
+    graph, intrinsic, ir, language_family, optimizer, pcode_has_indirect_control_flow,
+};
 
 // Re-export midend surface (public names historically exported via `nir`).
 pub use midend::{
-    AdmissionClass, CallEdgeKind, CallEffectSummarySource, CallSummary, CallTargetProvenance,
-    CallTargetRef, CallingConvention, FormatFamily, HirExpr, HirFunction, HirStmt,
-    IndirectControlClassification, MlilPreviewError, MlilPreviewOptions, NirAdmissionFacts,
-    NirBindingOrigin, NirBlock, NirBuildStats, NirCallEffectSummary, NirCallParamRule,
-    NirCallPointerPointee, NirCallPrototypeSummary, NirDecompileOutput, NirFunction,
+    AdmissionClass, ArgumentTransfer, CallEdgeKind, CallEffectSummarySource, CallSummary,
+    CallTargetProvenance, CallTargetRef, CallingConvention, EntryRegisterParamUse, FormatFamily,
+    ForwardedArgumentSlots, HirExpr, HirFunction, HirStmt, IndirectControlClassification,
+    MlilPreviewError, MlilPreviewOptions, NirAdmissionFacts, NirBindingOrigin, NirBlock,
+    NirBuildStats, NirCallEffectSummary, NirCallParamRule, NirCallPointerPointee,
+    NirCallPrototypeSummary, NirCalleeStackFrame, NirDecompileOutput, NirFunction,
     NirFunctionHints, NirFunctionType, NirHintStats, NirPointerTypeAlias, NirRenderOptions,
     NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirTerminator, NirType,
     NirTypeContext, NirValueId, PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats,
@@ -46,12 +56,12 @@ pub use midend::{
     ProcedureSummary, RecoveryMode, RegisterNamer, StackSlotId, StructuringBudgetClass,
     StructuringEngineKind, StructuringFailureKind, StructuringOutcome, StructuringReasonFamily,
     TargetProfile, WrapperClass, build_raw_hir, infer_entry_register_param_arity,
-    nir_admission_facts_from_pcode, parse_call_target_address, print_prehir_function,
-    render_contracted_wrapper_summary, render_mlil_preview,
+    infer_entry_register_param_use, nir_admission_facts_from_pcode, parse_call_target_address,
+    print_prehir_function, render_contracted_wrapper_summary, render_mlil_preview,
     render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
     render_nir_with_binary_and_context, render_nir_with_binary_and_context_output,
     render_nir_with_context, render_nir_with_context_output, seed_nir_render_options,
-    structuring_cfg_edges, structuring_outcome_for_signature,
+    structuring_cfg_edges, structuring_outcome_for_signature, summarize_callee_stack_frame,
     summarize_direct_tail_wrapper_from_ops, summarize_direct_tail_wrapper_from_pcode,
 };
 pub use pcode::optimizer::{PcodeOptimizer, PcodeOptimizerConfig};

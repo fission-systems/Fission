@@ -27,13 +27,15 @@ runs:
         # Each of these is loaded by a different part of the pipeline, so one
         # missing means a specific capability is silently degraded rather than
         # the tree being wholly absent.
-        slaspec_count=$(find utils/sleigh-specs -name '*.slaspec' 2>/dev/null | wc -l | tr -d ' ')
+        # The SLEIGH spec source is compiled into the binary from
+        # crates/fission-sleigh/specs (ADR 0022); its .sla are compiled from it.
+        slaspec_count=$(find crates/fission-sleigh/specs/languages -name '*.slaspec' 2>/dev/null | wc -l | tr -d ' ')
         # Type libraries, ordinals and the DIE corpus are compiled into the
         # binary from crates/fission-resources/data (ADR 0022). The DIE corpus
         # is one packed file; the .sg scripts it was parsed from are not shipped.
         die_packed=$(find crates/fission-resources/data/signatures/die -name 'die_signatures.fpk' 2>/dev/null | wc -l | tr -d ' ')
 
-        echo "utils/: ${slaspec_count} slaspec; ${die_packed} packed DIE corpus in fission-resources"
+        echo "${slaspec_count} slaspec in fission-sleigh/specs; ${die_packed} packed DIE corpus in fission-resources"
 
         test "${slaspec_count}" -gt 100 || {
           echo "ERROR: expected >100 .slaspec, found ${slaspec_count}"; exit 1; }

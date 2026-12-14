@@ -389,6 +389,7 @@ fn rewrite_goto_to_continue(stmts: &mut [HirStmt], label: &str) {
 pub(super) fn recover_if_else_from_gotos(
     stmts: &mut Vec<HirStmt>,
     global_goto_refs: &HashMap<String, usize>,
+    globals: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
@@ -397,21 +398,22 @@ pub(super) fn recover_if_else_from_gotos(
             | HirStmt::While { body: b, .. }
             | HirStmt::DoWhile { body: b, .. }
             | HirStmt::For { body: b, .. } => {
-                changed |= recover_if_else_from_gotos(b, global_goto_refs);
+                changed |= recover_if_else_from_gotos(b, global_goto_refs, globals);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= recover_if_else_from_gotos(then_body, global_goto_refs);
-                changed |= recover_if_else_from_gotos(else_body, global_goto_refs);
+                changed |= recover_if_else_from_gotos(then_body, global_goto_refs, globals);
+                changed |= recover_if_else_from_gotos(else_body, global_goto_refs, globals);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= recover_if_else_from_gotos(&mut case.body, global_goto_refs);
+                    changed |=
+                        recover_if_else_from_gotos(&mut case.body, global_goto_refs, globals);
                 }
-                changed |= recover_if_else_from_gotos(default, global_goto_refs);
+                changed |= recover_if_else_from_gotos(default, global_goto_refs, globals);
             }
             _ => {}
         }
@@ -419,7 +421,7 @@ pub(super) fn recover_if_else_from_gotos(
 
     let mut i = 0;
     while i < stmts.len() {
-        if try_recover_if_else_at(stmts, i, global_goto_refs) {
+        if try_recover_if_else_at(stmts, i, global_goto_refs, globals) {
             changed = true;
             // Restart from i so nested/adjacent patterns can fire.
             continue;
@@ -433,6 +435,7 @@ fn try_recover_if_else_at(
     stmts: &mut Vec<HirStmt>,
     i: usize,
     global_goto_refs: &HashMap<String, usize>,
+    globals: &HashSet<String>,
 ) -> bool {
     // After goto→return expansion: `if (C) return a; return b;` → if/else.
     if try_recover_if_return_else_fallthrough(stmts, i) {
@@ -567,7 +570,11 @@ fn try_recover_if_else_at(
                     then_body: fallthrough.to_vec(),
                     else_body: vec![],
                 });
-            } else if !super::expr_is_presentation_pure(&cond) {
+            } else if !super::expr_is_presentation_pure(&cond)
+                || super::expr_reads_global(&cond, globals)
+            {
+                // Nothing branches on the condition any more, but evaluating
+                // it is still a call, a load or a read of a global.
                 rebuilt.push(HirStmt::Expr(cond, Default::default()));
             }
             // Keep label for fallthrough join if still needed by others; if single

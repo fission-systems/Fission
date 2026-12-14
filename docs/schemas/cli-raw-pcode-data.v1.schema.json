@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-raw-pcode-data.v1.schema.json",
+  "title": "fission_cli raw-pcode data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli raw-pcode --json` and `fission_cli --contract v1 raw-pcode`.",
+  "type": "object",
+  "required": [
+    "decode_address",
+    "decoded_instructions",
+    "entry_address",
+    "pcode",
+    "stop_reason",
+    "template_source_counts"
+  ],
+  "properties": {
+    "decode_address": {
+      "description": "Where decoding started (`--addr` with a Thumb low bit cleared).",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "decoded_instructions": {
+      "type": "integer"
+    },
+    "entry_address": {
+      "description": "The requested `--addr`.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "pcode": {
+      "description": "The lifted function: basic blocks of raw p-code ops, before any normalization.",
+      "type": "object",
+      "required": [
+        "blocks"
+      ],
+      "properties": {
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "index",
+              "ops",
+              "start_address",
+              "successors"
+            ],
+            "properties": {
+              "index": {
+                "type": "integer"
+              },
+              "ops": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "address",
+                    "asm_mnemonic",
+                    "inputs",
+                    "opcode",
+                    "output",
+                    "seq_num"
+                  ],
+                  "properties": {
+                    "address": {
+                      "type": "integer"
+                    },
+                    "asm_mnemonic": {
+                      "description": "SLEIGH name of the op (`COPY`, `INT_SUB`, ...), when known.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "inputs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "constant_val",
+                          "is_constant",
+                          "offset",
+                          "size",
+                          "space_id"
+                        ],
+                        "properties": {
+                          "constant_val": {
+                            "type": "integer"
+                          },
+                          "is_constant": {
+                            "type": "boolean"
+                          },
+                          "offset": {
+                            "type": "integer"
+                          },
+                          "size": {
+                            "type": "integer"
+                          },
+                          "space_id": {
+                            "type": "integer"
+                          }
+                        },
+                        "additionalProperties": true
+                      }
+                    },
+                    "opcode": {
+                      "description": "P-code opcode, in Fission's spelling (`Copy`, `IntSub`, `CBranch`, ...).",
+                      "type": "string"
+                    },
+                    "output": {
+                      "description": "The output varnode, or null for an op with none.",
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "required": [
+                        "constant_val",
+                        "is_constant",
+                        "offset",
+                        "size",
+                        "space_id"
+                      ],
+                      "properties": {
+                        "constant_val": {
+                          "type": "integer"
+                        },
+                        "is_constant": {
+                          "type": "boolean"
+                        },
+                        "offset": {
+                          "type": "integer"
+                        },
+                        "size": {
+                          "type": "integer"
+                        },
+                        "space_id": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": true
+                    },
+                    "seq_num": {
+                      "type": "integer"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "start_address": {
+                "type": "integer"
+              },
+              "successors": {
+                "description": "Indices of successor blocks.",
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                }
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "stop_reason": {
+      "type": "string",
+      "enum": [
+        "terminal_control_flow",
+        "indirect_branch_halt",
+        "input_exhausted",
+        "instruction_limit"
+      ]
+    },
+    "template_source_counts": {
+      "description": "Lifted instructions per p-code template source.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,7 @@
+<opinions>
+  <!-- EM_ALTERA_NIOS2 = 113 (0x71): Altera/Intel Nios II 32-bit ELF -->
+  <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+    <constraint primary="113" processor="nios2" endian="little" size="32" variant="R1"/>
+    <constraint primary="113" processor="nios2" endian="big" size="32" variant="R1"/>
+  </constraint>
+</opinions>

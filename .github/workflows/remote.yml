@@ -1,9 +1,10 @@
 name: Remote run
+run-name: ${{ inputs.request_id != '' && format('Remote run {0}', inputs.request_id) || 'Remote run' }}
 
 # `cargo xtask remote` runs one cargo command for a developer or an agent on a
 # hosted runner instead of their machine: it pushes the working tree as a
-# temporary `remote/<sha>` branch, dispatches this workflow on it, waits, and
-# prints the log. Pushes to `remote/*` trigger no other workflow.
+# temporary `remote/<sha12>-<req8>` branch, dispatches this workflow on it,
+# waits, and prints the log. Pushes to `remote/*` trigger no other workflow.
 #
 # The command is split on whitespace and passed to `cargo` as separate
 # arguments; it never goes through a shell. Only users who can dispatch
@@ -31,12 +32,17 @@ on:
         required: false
         type: string
         default: ""
+      request_id:
+        description: "Unique identifier for this invocation (matched via run-name)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: remote-${{ github.ref }}-${{ inputs.os }}
+  group: remote-${{ github.ref }}-${{ inputs.os }}-${{ inputs.request_id }}
   cancel-in-progress: false
 
 env:
@@ -55,6 +61,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      # The Windows live debugger tests build their x86 targets with it.
+      - name: Install the i686 Windows target
+        if: runner.os == 'Windows'
+        run: rustup target add i686-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: fission-remote-${{ inputs.os }}

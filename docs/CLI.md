@@ -19,9 +19,9 @@ Run `fission_cli --help` for the installed command list and
 | Record runtime evidence | `evidence` |
 | Experimental | `quotient`, `fuzz` |
 | Save decisions and write a patched copy | `db`, `patch` |
-| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill` |
+| Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill`, `mcp` |
 
-Legacy flat invocations remain available as deprecated compatibility shims. Use subcommands for new integrations.
+Every invocation names its command first: `fission_cli <command> <binary> ...`, optionally after global flags. The flat form (`fission_cli app.exe --info`) was removed before 1.0; see [Removed before 1.0](#removed-before-10).
 
 ---
 
@@ -56,11 +56,11 @@ These are the commands most users should start with:
 ```bash
 fission_cli info <binary>
 fission_cli list <binary>
-fission_cli disasm <binary> --addr <ADDR>
+fission_cli disasm <binary> --addr <ADDR>   # or --name <NAME>
 fission_cli decomp <binary> --addr <ADDR>
 fission_cli strings <binary>
 fission_cli hex <binary> --addr <ADDR>
-fission_cli search <binary> --bytes <HEX>
+fission_cli search <binary> --bytes <HEX>   # or --text, --value, --crypto
 fission_cli patch <binary> --addr <ADDR> --bytes <HEX>
 ```
 
@@ -76,13 +76,23 @@ fission_cli inventory <SUBCOMMAND> ...
 
 ---
 
-## Runtime resource bundle
+## Runtime resources
 
 FID databases, Detect It Easy corpora, Win32 typeinfo JSON, pattern signatures, and related assets resolve through **`fission_core::PATHS`** (`PathConfig::detect` in [`crates/fission-core/src/core/path_config.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/path_config.rs), with bundle-root probing in [`resource_roots.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-core/src/core/resource_roots.rs)). Function-start patterns, type libraries, ordinals and DIE are compiled into the binary (`resources status` reports them as `embedded:signatures/...`), and FID databases are installed (below). A bundle root such as **`{bundle}/signatures/`** (`--resource-root`, an installed per-user bundle) that carries one of these files still takes precedence over the embedded copy.
 
-Every install channel uses one layout, `<prefix>/bin/fission_cli` beside `<prefix>/share/fission/{sleigh-specs,ghidra-data,fission-resources.json}`, which the binary finds as `exe_parent/../share/fission` with no configuration: Homebrew (`<cellar>/share/fission`), `install.sh` (`~/.local`), an unpacked release archive, and `cargo install` plus `fission-resources.tar.gz` unpacked into `~/.cargo/share/fission`.
+The SLEIGH specs are compiled into the binary as well, together with the SHA-256 that `compiled.sha256` pins for each language's compiled `.sla` (its decode tables and p-code semantics).
 
-On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib/fission/releases/<generation>/` and flips `<prefix>/lib/fission/current` atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (`--allow-downgrade` to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see `current`. Use `--rollback` to restore both the previous binary and resources, `--prune` to remove old generations beyond `--keep`, `--uninstall` to remove Fission-managed files while preserving custom files under `<prefix>/share/fission`, or `FISSION_ARCHIVE=<path>` (`--require-checksum` to fail without `.sha256`) for offline installation. Windows remains documented as manual extraction of the release `.zip` archive.
+- **Where things go.** On first use the spec source is unpacked to `<cache>/sleigh-specs/<id>`, and each language's `.sla` is compiled from it and cached under `<cache>/fission-sleigh/sla/`. `<cache>` is `fission/cache` in the platform cache directory: `~/Library/Caches` on macOS, `$XDG_CACHE_HOME` or `~/.cache` on Linux, `%LOCALAPPDATA%` on Windows. `FISSION_SLEIGH_CACHE_DIR` moves both (specs under `<dir>/specs`). When `CARGO_TARGET_DIR` is set (a development environment) and `FISSION_SLEIGH_CACHE_DIR` is not, the `fission-sleigh` part goes to `<CARGO_TARGET_DIR>/fission-sleigh` instead.
+- **What is checked.** A `.sla` is checked against its pinned digest when it is resolved, once per process, and the checked bytes are what is parsed; the cached file is not read again. A cached `.sla` that does not match is compiled again. The unpacked tree is hashed against the embedded archive the first time, then given a stat stamp (each file's size, change time and inode on Unix; size and modification time on Windows), and later processes compare the stamp instead of hashing 16 MB again. A file whose size and stamped time both stay the same is not noticed. That happens with a same-size edit within one change-time granule on a coarse filesystem (HFS+, FAT, some NFS), or a same-size edit with its modification time put back on Windows. Only the files that are not `.sla` are exposed: `.pspec`, `.cspec`, `.ldefs`, `.opinion` and the language manifest. Every `.sla` is still checked against its digest.
+- **Cost.** The first lift of a language costs about 2–3x the instructions of a cached one (x86-64 5.5G → 10.3G, AArch64 3.2G → 7.9G, Thumb 1.7G → 5.1G in the before/after measurement of ADR 0022 step 2; the largest spec, AndeStar, about 18G); later processes reuse the cache.
+- **Unwritable cache.** Fission warns once and uses a private per-user temporary directory (mode 0700, checked to be owned by the user), or failing that a fresh one for the current process only, so every process then pays the first-use cost again.
+- **Overrides.** Only an explicit override replaces the embedded specs: `FISSION_SLEIGH_SPEC_DIR`, or a `sleigh-specs/` directory under `--resource-root` / `FISSION_RESOURCE_ROOT`. A `sleigh-specs/` in an installed bundle (beside the binary or in the user data directory) is ignored. An override's `.sla` must still compile to the digest compiled into the binary, or the lift fails, so it cannot change how instructions decode or what p-code they lift to. Its other files are used as given: `.pspec` (context and register defaults), `.cspec` (calling conventions), `.ldefs` and `.opinion` (which language a binary gets) and the manifest.
+
+The Ghidra data the pipeline reads (the `.opinion` files that map a format to a language, the no-return lists and DLL hints, with Ghidra's licence and notices) is compiled in too, under `embedded:ghidra-data`, and read in place. A `MANIFEST.sha256.json` beside it records each file's size and SHA-256; the first command that needs the data checks every embedded file against it, and a copy that fails counts as missing (below). `FISSION_GHIDRA_DATA_DIR`, or a bundle named with `--resource-root` / `FISSION_RESOURCE_ROOT` (its `ghidra-data/` or `utils/ghidra-data/` directory, or the root itself when it holds `Ghidra/`), still takes precedence. An override that exists is used even when it is incomplete, and is then reported missing rather than passed over. An installed or per-user bundle found by probing does not take precedence, since it may be left over from an older release.
+
+So `fission_cli` runs on its own ([ADR 0022](adr/0022-one-binary-embedded-resources.md)): copied anywhere, with no resource directory beside it and nothing in the environment, it decompiles exactly as it does in a checkout (CI checks this with `scripts/release/smoke_single_binary.sh`). Every install channel installs the binary and its licence files only: Homebrew, `install.sh`, an unpacked release archive, deb/rpm, AUR, Scoop, winget, the container image, Nix, `cargo install` and `cargo binstall`. Releases before 0.8.0 shipped `share/fission/` beside the binary and a separate `fission-resources.tar.gz`; neither exists any more. A bundle left over from one no longer supplies the SLEIGH specs or the Ghidra data unless it is named explicitly; `resource_manifest` below still reports it.
+
+On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib/fission/releases/<generation>/` and flips `<prefix>/lib/fission/current` atomically after staging, archive safety checks, checksum/manifest checks, silent-downgrade guards (`--allow-downgrade` to override), and pre/post-activation health checks; already-running processes stay pinned to their generation while new invocations see `current`. Use `--rollback` to restore the previous generation, `--prune` to remove old generations beyond `--keep`, `--uninstall` to remove Fission-managed files (custom files a user kept under an older release's `<prefix>/share/fission` are preserved), or `FISSION_ARCHIVE=<path>` (`--require-checksum` to fail without `.sha256`) for offline installation. Windows remains documented as manual extraction of the release `.zip` archive.
 
 ### Installing FID databases
 
@@ -105,13 +115,14 @@ The installer downloads the pinned archive, refuses it unless its SHA-256 matche
 | **`--resource-root <DIR>`** | Global CLI flag (may appear **before** the subcommand). Stored via `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parsing. Must be applied **before the first read of `PATHS`** in-process (`PATHS` is lazily initialized once). |
 | **`FISSION_RESOURCE_ROOT`** | Environment variable pointing at a bundle root directory (typically containing a `signatures` subdirectory). |
 | **`--signature-path <DIR>`** | Global, repeatable. Adds a directory of FID databases (`<stem>.fn.fpk` packs or bare `.fidbf`) searched **after** the bundle; the language check still decides which apply to the program. |
+| **`--library-path <DIR>`** | Global, repeatable. Directories searched (after the analysed file's own directory) for the DLLs a PE imports from, to name imports by ordinal; see [PE imports by ordinal](#pe-imports-by-ordinal). |
 | **`FISSION_SIGNATURE_PATH`** | The same, as a platform path list (`:` on Unix, `;` on Windows), after any `--signature-path`. |
 
 A directory named through `--signature-path` or `FISSION_SIGNATURE_PATH` must exist and be a directory; otherwise the command fails (`input_not_found`, exit 3 under `--contract v1`) instead of quietly searching less. `fission_cli resources status` lists each one with the number of FID databases found in it. Only FID databases are read from these paths so far; FLIRT `.sig` files are not supported. `fission_cli fid build` makes such a directory from your own libraries (see [FID Build Command](#fid-build-command)).
 
 After those, detection considers executable-adjacent paths (`fission-data`, `share/fission`, common Unix prefixes), user data directories (`XDG_DATA_HOME`, platform data dirs), then existing workspace discovery (`FISSION_ROOT`, or a checkout found upward from the working directory), then legacy CWD-relative search paths. Missing optional corpora keep prior **degraded** behavior (optional `None` paths); pipelines must not fail closed solely because DiE or type corpora are absent.
 
-Two resources are **required**: the SLEIGH specs (`sleigh-specs/`, with `languages/` and `compiled/`) and the Ghidra data (`ghidra-data/`, with `Ghidra/`). They are not compiled in yet ([ADR 0022](adr/0022-one-binary-embedded-resources.md) step 2). Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with `resource_root_missing` (exit 6 under `--contract v1`, 1 otherwise), naming each missing resource and every bundle root it searched. A `fission_cli` copied out of its archive, or the standalone `fission_cli-x86_64-unknown-linux-gnu` asset, needs `fission-resources.tar.gz` unpacked into `<directory of fission_cli>/../share/fission`, or `--resource-root`.
+Two resources are **required**: the SLEIGH specs (a `sleigh-specs/` tree with `languages/` and either `compiled.sha256` or, in a bundle built before [ADR 0022](adr/0022-one-binary-embedded-resources.md) step 2, `compiled/`; only the source is used, and the digests come from the binary) and the Ghidra data (`ghidra-data/`, with `Ghidra/`). Both are compiled in, so one is missing only when an explicit override names an incomplete tree or the embedded Ghidra data fails its digest check. Without them the loader cannot pick a language and no function can be lifted, so discovery would keep only entry points and exports. Every command that loads a binary therefore checks for both first and fails with `resource_root_missing` (exit 6 under `--contract v1`, 1 otherwise), naming each missing resource and every bundle root it searched.
 
 ### Inspect resolution
 
@@ -125,20 +136,31 @@ Use **`--json`** when automation needs stable fields (`required_resources`, `res
 
 `required_resources` lists `sleigh_specs` and `ghidra_data` with the directory each resolved to and whether it is `present`. When one is not, `resources status` still prints the full report and then exits non-zero, so an install or health check that runs it fails.
 
+### Licences and notices
+
+```bash
+fission_cli resources notices
+fission_cli resources notices --json
+```
+
+Prints Fission's `LICENSE` and `NOTICE`, then the licence, notice and disclaimer files of every third-party data set compiled into the binary (Ghidra's for `ghidra-data/`; RetDec's, angr's, phnt's and win32metadata's under `licenses/` for the ordinal and type data taken from them; Detect It Easy's for `signatures/die/`), each headed by its source (`embedded:<path>`). A `fission_cli` distributed on its own carries its attribution with it. `--json` emits `{"notices": [{"source", "text"}]}`.
+
 `build` is the release this binary was built from: `version`, and `tag` and
 `sha` for a release build (`null` otherwise; `fission_cli --version` prints
-the same). `resource_manifest` compares that with `fission-resources.json` in
-the bundle the resources resolved from:
+the same). `resource_manifest` says where the resources came from and, when a
+bundle resolved, compares that with its `fission-resources.json`:
 
 | `state` | Meaning |
 |---|---|
+| `embedded` | No bundle resolved: the binary reads the resources compiled into it. The normal state since ADR 0022, also with FID packs installed: a directory with only `signatures/` is not a bundle |
 | `match` | The manifest names this version, and the same tag and commit where both sides record them |
 | `mismatch` | The bundle is from another version, tag or commit (`detail` says which) |
-| `missing` | No installed bundle resolved (a source checkout, custom resources) or it has no manifest |
+| `missing` | A bundle resolved but it has no manifest (custom resources, an old bundle) |
 | `invalid` | The manifest is unreadable or has an unknown schema |
 
-The manifest also digests each resource directory; nothing hashes the bundle
-at run time.
+A bundle manifest also digests each resource directory; nothing hashes a
+bundle at run time. The embedded Ghidra data is checked against its own
+digests, once per process.
 
 ---
 
@@ -225,6 +247,20 @@ fission_cli disasm app.exe --addr 0x140001000 --function
 fission_cli disasm app.exe --addr 0x140001000 --function --json
 ```
 
+A function the binary names can be selected by exact name instead of address,
+the same way as `decomp --name`:
+
+```bash
+fission_cli disasm app.exe --name main
+fission_cli disasm app.exe --name main --function
+```
+
+`--name` cannot be combined with `--addr`, and one of them is required. A name
+that no discovered function has fails with `function_not_found`; a name that
+stands for several addresses fails with `function_ambiguous` and lists them,
+and you pass one with `--addr`. Stripped binaries have no names to select by;
+use `list` and `--addr`.
+
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
 With `--json`, `function.size_bytes` is the recorded extent as an integer, or
 `null` with `function.size_unknown_reason: "not_recorded"` when no extent was
@@ -299,7 +335,25 @@ fission_cli search app.exe --bytes "48 8b ?? 24"     # ?? matches any byte
 fission_cli search app.exe --text "license"
 fission_cli search app.exe --value 0x140001000        # the binary's endianness
 fission_cli search app.exe --bytes 5548 --section .text --limit 20
+fission_cli search app.exe --crypto --xrefs           # known cipher/hash constants, by name
 ```
+
+`--crypto` looks for the constants that ciphers, hashes and checksums cannot be
+written without, and names the algorithm: the AES S-boxes and the `Te0`/`Td0`
+T-tables, the CRC-32 / CRC-32C tables, SHA-256 and MD5 round constants, the
+SHA-1 and MD5 initial states, ChaCha/Salsa20's `expand 32-byte k`, the Base64
+alphabets, and a few distinctive words (the TEA delta, MT19937's constants,
+RC5's `P32`). Each row adds `algorithm`, `constant`, `encoding` and `size` to
+the usual `address` and `section`. With `--xrefs`, a constant lists the
+functions that read it. A single 32-bit word that sits inside code (an
+instruction operand) also lists the function that holds it.
+
+It finds constants that are *present*. An implementation that computes its table
+at run time, or splits a constant across instructions, has nothing to find, and a
+hit says the bytes occur, not that the code is that algorithm: `0x6A09E667` is
+also the high half of SHA-512's first state word. Tables are matched in either
+byte order; a single word only in the binary's own. It combines with `--bytes`,
+`--text` and `--value`.
 
 ### Change bytes
 
@@ -356,8 +410,13 @@ fission_cli --language ARM:LE:32:Cortex decomp blink.uf2 --addr 0x10000101
 
 `--base` without `--language`, `--entry` without `--base` or outside the image,
 and a headerless file given only `--language` each fail with what to add.
-Commands that load the file their own way (`sandbox`, `verify`, `call`, `db`,
-`script`, `debug`) warn that they ignore both flags.
+`sandbox`, `verify` and `call` load the file through the same path as `decomp`,
+so a raw image runs in Fission's emulator (a bare-metal environment, no operating
+system under it) and is verified as the bytes `decomp` shows. `verify` also puts
+the analysis database's decisions on the tree it checks, as `decomp` does
+(`--no-db` skips them); the oracle always runs the image as loaded. Commands that
+load the file their own way (`db`, `script`, `quotient`, `evidence`, `debug`) warn
+that they ignore both flags.
 
 ### Ask what something is
 
@@ -379,6 +438,41 @@ binary's own metadata; each type names the analysis that produced it
 (`source`: `cpp_rtti`, `dwarf`, `pdb`, `go`, `rust_vtable`, `objc`, `swift`,
 `pe_header`, `elf_header`, `te_header`). Objective-C, Swift and Rust-vtable
 recovery have no test coverage yet, so their types carry `"verified": false`.
+
+Every type in `types --json` also carries `vtables` and `bases`; both are empty
+except for MSVC C++ classes (`source: cpp_rtti` on a PE image). They are read
+from the image's RTTI, in the 32-bit absolute layout (COL signature 0) and the
+64-bit image-relative layout (signature 1):
+
+- `vtables[]` is `{address, offset, col_address, entries[]}`. `address` is slot
+  0, the word after the pointer to the Complete Object Locator (`??_R4`);
+  `offset` is the COL's `offset`, where that vtable's vptr sits in the object
+  (0 for the primary vtable, so a class with several bases has one entry per
+  vtable, all on the one type). `entries` are the slot targets up to the first
+  word that is null, a known COL pointer, or not a pointer into an executable
+  section. A COL pointer with no code after it is not a vtable and adds none.
+- `bases[]` lists the class hierarchy descriptor's base class array (`??_R3` ->
+  `??_R2`) without the class itself: `name`, `type_descriptor`, displacement
+  fields and `direct`. The array is flattened, so an indirect base is listed too
+  with `direct: false`; only direct bases appear in the type's `name`. A
+  hierarchy that does not read cleanly gives an empty list, not a partial one.
+
+A vtable gets the data symbol `Class::vftable` (`Class::vftable_<offset>` for a
+secondary one), unless the image already names that address. A function that is
+a vtable slot is named `Class::vfuncN` only when the primary vtables prove it:
+slot N of one class, or of a set of classes of which one is a base of all the
+others. A function shared by unrelated classes, found in different slots, or
+reachable only through a secondary vtable keeps `vfunc_<address>`. `list` and
+`whatis` show these names as they are; `decomp` prints a `::` as `_x3A_`
+escapes in the code (`fission_symbol_C_x3A__x3A_vfunc1`, the way it already
+spells any name that is not a C identifier) and the real name in its header
+comment. Where a function stores a vtable address, `decomp` now writes the
+`Class::vftable` global instead of the bare integer.
+
+The recovery is checked against real compiler output: the x86-32 and x64
+fixtures under `crates/fission-loader/testdata/` (`msvc_rtti_vtables.cpp`,
+built with clang-cl and lld-link for the MSVC ABI) are compared with the PDB
+written beside each image, with and without the PDB present at load time.
 
 `disasm --json` rows carry `source: {file, line}` wherever a DWARF line table
 covers the instruction; a binary without one gets no `source` key at all.
@@ -434,8 +528,16 @@ The text form is intended for inspection; Agents should use `--json`.
 
 The default native backend uses `ptrace` on Linux and Mach process-control APIs
 on macOS. macOS launch and attach depend on task-port access and debugger policy.
-Windows native operations require the `windows_native_debugger` build feature. Check
+Windows uses the Win32 debug API for x86-64 processes and for 32-bit x86 processes
+under WOW64. It is the `windows_native_debugger` build feature, on by default in
+release builds; a build without default features leaves it out. Check
 `debug capabilities` on the installed build for operation-level availability.
+On Linux, register reads, software breakpoints and every operation that takes a
+stop (launch, continue, single-step, event polling) are implemented for x86-64
+hosts only. On other Linux hosts (for example AArch64) the report lists them as
+`unsupported` with reason `native_debugger_not_implemented`, and each is refused
+with that reason before a child is started or the target is resumed or written.
+Attach, detach, memory access and module lists work there.
 
 Linux launch starts
 the child with `PTRACE_TRACEME` and returns at the exec stop, before the target
@@ -457,6 +559,28 @@ fission_cli debug session ./target \
   --command detach \
   --json
 ```
+
+On Linux, a stop for a signal on its way to the target is reported as an
+`exception` event whose code is the signal number, and the next `continue`,
+`step` or `detach` delivers that signal, so the target's handler or default
+action runs as it would without a debugger. The debugger's own breakpoint and
+step traps, its attach stop, `SIGSTOP`, and job-control group stops are not
+passed on.
+
+On Windows, an exception the target raises is reported as an `exception` event
+with its `code`, `address` and `first_chance`. The next `continue`, `step` or
+`detach` passes it back unhandled, so the target's handlers get it. At second
+chance none handled it, and the process ends with the exception's code, as it
+would without a debugger. Breakpoint and single-step traps are the debugger's to
+handle, whoever raised them. This includes an `INT3` or trap-flag trap in the
+target's own code (`DebugBreak`, `__debugbreak`) and the WOW64 forms of both. Such
+a trap is reported as a `breakpoint_hit` or `single_step` event and resumed as
+handled (`DBG_CONTINUE`): the target runs on past it, and its own handler for
+the trap does not run. This matches WinDbg's default (`sx`: break, handled). A
+program that looks for a debugger by catching its own `INT3` therefore finds
+one. There is no option to pass such a trap on to the target. The first
+breakpoint of a session, the system's breakpoint at launch or attach, is reported
+and resumed the same way.
 
 For observation-driven control, use `--interactive`. The CLI launches or
 attaches first, then reads one command per stdin line. It emits a `session_started`
@@ -490,6 +614,16 @@ is never left selected: the selection falls back to the main thread, else the
 lowest live thread. On Windows, `step` with a thread selected other than the
 event thread is refused while the event thread stands on one of the session's
 breakpoints; `continue` or step that thread first.
+
+With `--emulator`, `stop` is one of `stepped`, `breakpoint:0x<addr>`,
+`watchpoint:0x<addr>`, `returned` (the function under `run-until`/`step-out`
+returned), `exited`, `signal:<signo>`, `halted`, `instruction-budget`,
+`symbolic-gate`, `no-more-code` and `interrupted`. `signal:<signo>` means a
+fault the guest did not handle killed it, as the kernel would (`signal:11` for
+an unmapped access): it did not exit and has no exit code, even where the
+process-exit event carries `exit_code` 0. `instruction-budget` is the
+emulator's own instruction limit (`--max-inst`), not something the guest did.
+Neither is a crash of Fission.
 
 The module report keeps runtime mapping ranges and file offsets separate from
 ELF analysis VAs. A resolved ELF transform includes `load_bias` and the formula
@@ -575,6 +709,15 @@ include the same capture. An unavailable stream is `null` with a corresponding
 `stdout_error` / `stderr_error`; it must not be treated as empty output.
 The capture is retained VFS descriptor 1/2 content, not a redirection transcript.
 
+Use `--stdin-mock TEXT` for short UTF-8 input. For arbitrary bytes, including
+NUL, use `--stdin-file PATH`; `--stdin-file -` reads raw bytes from this
+process's stdin. The two options are mutually exclusive:
+
+```sh
+fission_cli sandbox ./protocol.elf --stdin-file request.bin --json
+cat request.bin | fission_cli sandbox ./protocol.elf --stdin-file - --json
+```
+
 A successful CLI process means the sandbox/report command completed. Inspect
 `halt_requested`, the guest `exit_code`, output and quality budgets to determine
 the target's verdict. Some crackmes exit zero on both correct and incorrect
@@ -642,6 +785,15 @@ makes a database from the library the binary was actually linked with:
 fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41
 fission_cli --signature-path sigs identify ./static_app --json
 ```
+
+`identify` with no usable FID database for the binary (`resources status` shows
+`fid_dir: None`, or the databases there are for other languages or cannot be
+read) has nothing to search, so `functions_matched: 0` says nothing about the
+binary. It says so: one `warning: no usable FID database was found ...` line
+on stderr and, under `--contract v1`, a `{"code": "fid_no_databases", ...}` entry
+in the envelope's `warnings`. The result and the exit code are unchanged. A
+database that is loaded for this binary's language but holds nothing for it (as
+the shipped ones usually do for newer glibc, above) is not warned about.
 
 Inputs are static libraries (`ar` archives: each object member is read),
 relocatable objects, and unstripped executables or shared objects. Every
@@ -731,7 +883,16 @@ call and is stubbed the same way, then returns. A call statically proven not
 to return ends both runs there; stores made before it are still compared. A
 callee's own effects -- an out-parameter it would have written -- are absent
 on both sides. Globals are the ones the pseudocode declares, read and written
-at their declared width in the program image.
+at their declared width in the program image. Writable zero-initialized image
+memory (`.bss`, up to 256 KiB) starts as zeros in even-numbered runs and as
+the run's synthetic bytes in odd-numbered ones: a program has usually written
+its globals by the time a function is called, and over zeros a store wider
+than the machine's changes nothing a comparison could see. A run that reads or
+writes those bytes is counted as a synthetic-model run, not native-admissible.
+Not seeded, so a store wider than the machine's there still goes unseen:
+images without section headers, bytes past the 256 KiB cap (taken in section
+order), TLS and heap zeros, and zero bytes inside file-backed data such as an
+initialized `.data` array. A single run (`--runs 1`) never seeds.
 
 Refused rather than guessed: a function whose decode is incomplete (cut off at
 its instruction limit, or a call whose continuation was not decoded and is not
@@ -741,21 +902,62 @@ jump) is a harness failure; a call in the tree with no machine call
 instruction behind it, a global name shared by several objects, and 32-bit PE
 (callee-cleaned `__stdcall`) are reported unsupported.
 
-Outcomes: `equivalent` (every sample agreed), `diverged` (with the first
-difference), `unsupported` (the interpreter refused the body; the reason is
-kept), `harness` (every sample the interpreter could run failed in the
-emulator). A batch prints one JSON line per function and a summary of
-outcomes and the most common reasons on stderr. `unsupported` is not a pass:
-report its count next to the `diverged` count.
+Outcomes include `equivalent` when every planned sample agreed, `diverged`
+when a difference was found, and `inconclusive` when the tier has insufficient
+evidence, including agreement across only part of the planned samples.
+`unsupported` reports an interpreter or model limitation and `harness`
+reports a failed emulator setup or run. The ground-truth emulator accepts
+ELF, PE, Raw Binary, Intel HEX, Motorola S-record, and UF2 images. Other
+formats, including Mach-O, report category `harness` with an emulator setup
+reason naming the unsupported format; `inconclusive` means the emulator ran
+but produced insufficient evidence. A batch prints one JSON line per
+function and a summary of outcomes and the most common reasons on stderr.
+Include the `unsupported` count alongside the `diverged` count.
 
 The `concrete` tier compares the pre-structuring tree with the printed one on
 boundary inputs, and `symbolic` asks the solver to prove them equivalent for
 loop-free bodies; neither consults the machine code.
 
+The symbolic tier reads memory but does not model writing it: a pointer is an
+integer of the binary's pointer width, and a body that reads through one
+(`*p`, `p[i]`, `p->f`) is proved for every memory contents, provided neither
+side stores or names a global, and every read HIR makes is one PreHIR makes
+on the same input after the same calls. Such a proof is
+`conditionally_proven` under a `memory` assumption. A difference the solver finds there is `inconclusive`,
+not `diverged`: its memory model is looser than the machine's, so the
+difference may need contents no memory can hold.
+
+The flag intrinsics the lifter writes for condition codes (`__carry`,
+`__scarry`, `__sborrow`, `__popcount`) are not calls to either tier: both
+compute them exactly, from the same definition, with the second operand taken
+at the first one's width.
+
+Any other call is an event the tier knows nothing about but its target and
+arguments. The solver first proves that both sides make the same calls, in
+the same order, with the same arguments, on every input; only then is the
+`k`th call's value one unknown both sides share, each taking the bits of its
+own declared return type, and a read after a call reads memory as the call
+may have left it. Such a proof is `conditionally_proven` under an
+`external_call` assumption; calls that may differ, or a difference that
+depends on what a call returns, are `inconclusive`. A call whose order C
+leaves open is `unsupported`: one under `?:` or the right operand of
+`&&`/`||`, two calls in one expression unless one is in the other's
+arguments, and a call and a memory read in one expression unless the read is
+in the call's arguments. So are the `__fission_*` pseudo-calls the lifter
+writes for an unresolved indirect transfer, and a call through a function
+pointer (a target that is not a function's name, or names a parameter or
+local): targets are compared by name, and a name does not carry a pointer's
+value.
+
+These proofs compare PreHIR with HIR, not either with the machine: a
+`rax == 0` both sides write after a call returning `int`, where the machine
+tests only `eax`, is proved equivalent here and still diverges at the
+ground-truth tier.
+
 `--seed N` chooses the ground-truth tier's initial states (arguments,
 registers, memory); run `n` of a seed is always the same state, so a
 divergence is replayable from its seed and run. JSON output echoes `seed` and
-carries each tier's result as fields: `checked` (inputs that agreed),
+carries each tier's result as fields: `checked` (inputs compared by a sampled tier),
 `counterexamples` (each with `run`, `args`, `prehir_result`, `hir_result`,
 `emulator_result`, `detail`), `proved` for the symbolic tier, and `reason`.
 Single-function JSON keeps each tier's original string and puts the fields
@@ -769,7 +971,7 @@ what it rests on:
   `suspect_runs`, `asymmetric_fault_runs`, `unknown_runs` (with
   `abi_violation_runs` and `unjustified_frame_runs` among them), runs skipped
   because the interpreter or the emulator failed, `budget_stopped_runs`
-  (planned runs not attempted because the first 64 runs all exhausted a step
+  (planned runs not attempted because the first 66 runs all exhausted a step
   budget and nothing was checked; the verdict is then `inconclusive`, and
   `attempted_runs + budget_stopped_runs == planned_runs`), and
   `consistency_error` (`null` when every run sits in exactly one bucket).
@@ -812,9 +1014,11 @@ fission_cli verify ./a.out --all --mutate --mutate-sites 2 --runs 64
 `--mutate` measures the verifier rather than the decompiler (ADR 0021,
 #1684). For every tier that calls a function `equivalent`, it re-runs that
 tier on deliberately broken copies of the printed tree and counts how many it
-catches. There are six operators: `flip_comparison` (`<` and `<=`, `==` and
+catches. There are seven operators: `flip_comparison` (`<` and `<=`, `==` and
 `!=`), `const_off_by_one`, `drop_store`, `swap_call_args`, `swap_extension`
-(zero- and sign-extension) and `remove_mask`. `--mutate-sites` (default 2)
+(zero- and sign-extension), `remove_mask` and `widen_store` (a store,
+through a pointer or to a named global, writes twice its width: the value
+converted to the wider unsigned type, so zero or sign-copy bytes follow it). `--mutate-sites` (default 2)
 caps the mutants per operator per function; they are spread evenly over the
 body. Each function's JSON gains `mutation.tiers.<tier>.<operator>`, with
 `sites`, `mutants`, `killed`, `survived` and `inconclusive`, and
@@ -873,10 +1077,17 @@ give, from a freshly loaded image each time, and reports how it ended.
 fission_cli call app.elf --name add --arg 2 --arg 3 --json
 fission_cli call app.elf --addr 0x401130 --arg -1 --arg 0x10 --json
 fission_cli call app.elf --name reload_after_call --stub-calls 0 --json
+fission_cli call app.elf --name check --arg-str hunter2 --json
+fission_cli call app.elf --name sum_bytes --arg-bytes 410042 --arg 3 --json
 ```
 
-Arguments go into the calling convention's integer argument slots: decimal,
-`0x` hex, or negative (taken as the 64-bit two's complement). `outcome` is
+Arguments are passed in the order their flags appear. `--arg` supplies a
+decimal, `0x` hex, or negative integer (taken as the 64-bit two's complement).
+`--arg-str` copies UTF-8 text to readable/writable guest memory, adds a trailing
+NUL, and passes its pointer. `--arg-bytes` copies hexadecimal bytes (an optional
+`0x` prefix is accepted) without adding a terminator and passes their pointer.
+The `args` field in the JSON report contains the resulting integer values and
+guest pointers in call order. `outcome` is
 `returned` (with `return_value`), `instruction_budget` (`--max-inst`, default
 1,000,000), `process_exited`, or `stopped` with a reason. With
 `--stub-calls VALUE` each call the function makes is stopped instead of run:
@@ -884,19 +1095,28 @@ its argument registers are recorded in `calls`, VALUE is returned, and every
 byte stored outside the function's frame is listed in `writes`. This executes
 the binary's code in the emulator; use it only on binaries you may run.
 
+`--host-files allow|deny` (also on `sandbox` and `fuzz`) decides whether the
+emulated program may open host files: `allow` (the default) lets it open any
+existing host path, which dynamic-loader library search relies on; `deny`
+leaves it only the binary itself and the files the command was explicitly given
+(`fuzz --file`, `sandbox --stdin-mock`, or `sandbox --stdin-file`). The MCP tools always pass `deny`. The ground-truth emulator that `verify` runs on always starts at `deny` (it never needs host files).
+`call` prints only its report on stdout: guest console output is not echoed.
+
 ## Fuzz Command
 
-`fuzz` is **experimental** and only in builds with the `fuzz` cargo feature
-(`cargo build -p fission-cli --release --features fuzz`); other builds parse
-it and answer that it is not compiled in. It searches for inputs that crash a
-function or a whole program, running every execution in the emulator, guided
-by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
+`fuzz` is **experimental**. It is in the default build (the `fuzz` cargo
+feature, on by default); a build with `--no-default-features` and without
+`--features fuzz` parses it and answers that it is not compiled in. It
+searches for inputs that crash a function or a whole program, running every
+execution in the emulator, guided by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
 
 ```sh
 fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json
 fission_cli fuzz app.elf --addr 0x401000 --arg ptr --arg len --seed 7 --stop-on-crash --json
 fission_cli fuzz app.elf --stdin --execs 20000 --json
 fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json
+fission_cli fuzz --snapshot parser.snap --corpus seeds --out fuzz-out --json
+fission_cli fuzz --snapshot parser.snap --target-module HELPER.DLL --sibling-dir beside-the-parser --json
 ```
 
 - With `--addr` or `--name`, one function is called per execution. The input
@@ -906,8 +1126,34 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   `--arg ptr --arg len`.
 - Without them the program runs from its entry point and reads the input from
   stdin (`--stdin`, the default) or from the guest file `--file` names;
-  `--argv` adds arguments after `argv[0]`. ELF only; x86-64 and AArch64
-  are the tested targets.
+  `--argv` adds arguments after `argv[0]`.
+- ELF runs under the Linux HLE and PE under the Windows HLE. Tested
+  targets: ELF on x86-64, x86-32 and AArch64; PE on x86-64 and x86-32.
+- On PE, `--file` reaches a program that opens the file with
+  `CreateFileA`/`CreateFileW` and reads it with `ReadFile`, or through the
+  CRT (`fopen`); the Windows HLE serves both from the input. A PE without a
+  symbol table needs `--addr`, not `--name`.
+- `--snapshot FILE` (instead of a binary) fuzzes a **Windows process
+  snapshot**: a 32-bit PE process captured just before a parser runs
+  (`tools/winsnap/snapimg.c` writes the `FSNP` v1 file; design and
+  measurements in
+  `docs/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows.md`).
+  Every execution restores the captured pages, binds the input to the file the
+  parser opens, and runs from the captured entry to its return. The target's
+  own code runs as the process had it; an import of a *system* DLL is answered
+  by a model of the Win32 calls a parser uses (heap, files, the INI and string
+  APIs, a few GDI/USER calls), and **an API nobody modelled stops the run**
+  and is counted in `emulator_stops` by name: never a crash and never "returns
+  0". The heap is a page heap, so a write past a block or a use after free
+  faults where it happens (`memory_fault`, `access`, `mapped: false`).
+  `--target-module NAME` (repeatable) adds modules of the snapshot whose
+  mutual imports stay as captured (the module the snapshot enters is always
+  one); `--sibling-dir DIR` makes its files (by name) readable beside the
+  parser, as its configuration files are on the real machine. `--snapshot`
+  excludes the binary and the ELF-only flags (`--addr`, `--name`, `--stdin`,
+  `--file`, `--argv`, `--snapshot-at`). Faults are not delivered to the guest:
+  a fault is the crash (first-chance), so a guest that relies on its own SEH
+  handler to continue is not modelled yet.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -915,6 +1161,12 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   signal (`fatal_signal`) or an `undecodable_instruction`. Each is minimized
   (`--minimize-execs`) and replayed; `reproduced` says whether the minimized
   input crashes the same way.
+- An emulator stop is a run the emulator could not carry on faithfully: an
+  unimplemented operation or syscall, or a call to a function the HLE does
+  not model. The emulator answers such a call with a synthetic 0, so a run
+  that made one is a stop naming the calls, whatever it did next; a crash
+  or hang after it is never reported as a finding. `emulator_stops` counts
+  them by reason.
 - A timeout is the instruction budget `--max-inst`, never wall-clock time.
   With one `--seed`, every field but `timing` is the same on every run.
 - `--feedback none` (mutate the seeds only) and `--feedback random` (uniform
@@ -926,7 +1178,11 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
 The JSON (`schema` `fission.fuzz.v1`) has `execs`, `coverage` (`edges`
 reached), `corpus`, `crashes` (each with `kind`, `pc`, `found_at_exec`,
 `input`, `minimized`, `fault`, `pc_trace`, `registers`, `stack`),
-`timeouts`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
+`timeouts`, `emulator_stops`, `budget` and `timing`. `binary` is the path
+given (the snapshot's, with `--snapshot`) and `harness` says what ran:
+`{"kind": "program" | "function" | "snapshot", ...}`; a `snapshot` harness
+carries `entry` (the address entered) and `target_modules` (those whose own
+code runs, entry module first). With `--out DIR` the corpus, every crash's
 input and minimized input, and `report.json` are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.
 
@@ -1006,6 +1262,20 @@ fission_cli decomp app.exe --addr 0x140001000
 fission_cli decomp app.exe --all --limit 25
 ```
 
+An address that no discovered function starts at is decompiled as
+`sub_<addr>`. When that address (from `--addr` or `--addresses-file`) lies
+outside every executable section -- `.rodata`, `.data`, `.init_array`, or
+a non-allocated ELF section such as `.comment`, which the loader maps at 0
+-- it is still decompiled, because code in a writable section
+(unpacked or self-modifying) is real code, but the bytes are not known to be
+code. `decomp` says so: one `warning: 0x... is in .rodata (readable, not
+executable), outside every executable section; ...` line on stderr, and under
+`--contract v1` a `{"code": "address_not_executable", "message": ...}` entry
+in the envelope's `warnings`. The JSON rows and the exit code are unchanged.
+A binary that marks no section executable (a raw image or format without
+section permissions) is not checked, and an address in no section at all is
+still a failed row.
+
 ### Main options
 
 #### `--lang <c|go|rust>`
@@ -1035,46 +1305,6 @@ binaries (goroutines, generics, traits and so on are out of scope).
 fission_cli decomp app.exe --addr 0x140001000 --lang rust
 fission_cli decomp app.exe --all --lang go --json
 ```
-
-#### `--profile <PROFILE>`
-
-Selects the decompilation profile.
-
-Current documented values:
-
-- `balanced`
-- `quality`
-- `speed`
-- `nir`
-
-Compatibility note:
-
-- `mlil-preview` remains a deprecated alias in compatibility paths
-
-#### `--engine <ENGINE>`
-
-Selects the decompilation engine.
-
-Current documented values:
-
-- `auto`
-- `nir`
-- `rust-sleigh`
-
-Compatibility note:
-
-- `mlil-preview` remains a deprecated alias
-- `legacy` is hidden compatibility behavior, not the canonical public surface
-
-#### `--compiler-id <ID>`
-
-Overrides compiler ABI hints:
-
-- `auto`
-- `windows`
-- `gcc`
-- `clang`
-- `default`
 
 #### `--timeout-ms <MS>`
 
@@ -1128,8 +1358,7 @@ bounded separately by the lift's instruction and byte budgets.
 The same names are the keys of the `[decompiler.work_limits]` table in
 `fission.toml`; a flag overrides the file, and a key left out keeps the default.
 An unknown name, a missing `=`, or a value that is not a non-negative integer is
-rejected when the command line is parsed. The deprecated flat syntax does not
-accept this flag.
+rejected when the command line is parsed.
 
 ```toml
 [decompiler.work_limits]
@@ -1271,6 +1500,21 @@ fission_cli info app.exe --exports
 
 If none of those flags are provided, `info` falls back to the base metadata view.
 
+### PE imports by ordinal
+
+A PE can import a function by number instead of by name (old Inso/Outside In filters import their whole I/O API from `ISGDI32.DLL` this way). The importer holds only the DLL's file name and the number, so without more evidence `info --imports`, `disasm`, `xrefs` and `decomp` show `ISGDI32.DLL!ISGDI32.DLL:Ordinal_102`. The number means something in the exporting DLL's export directory, so that is where Fission looks:
+
+```bash
+fission_cli --library-path ./libs info app.exe --imports
+fission_cli --library-path ./libs --library-path ./other decomp app.exe --addr 0x401000
+```
+
+- **Where it looks.** The directory of the file being analysed first (the Windows application directory), then each `--library-path DIR` in the order given. `--library-path` is global and repeatable; a directory that does not exist is an error (`input_not_found`), not a silent no-op. It is read by the one-shot analysis commands; the other commands warn that they ignore it.
+- **How a file matches.** By the file name the import carries, ignoring case, so `isgdi32.dll` satisfies `ISGDI32.DLL`; a name with no extension gets `.dll`, as Windows does, and a name containing a path separator matches nothing. If several entries differ only in case, the exact-case one wins, then the least by byte order. A file for another machine or word size, or one that is not a PE, is skipped and the search continues. Files carrying other names (an installer's key names, say) are matched only after you rename or copy them to the imported name.
+- **What counts as evidence.** The name is taken from that DLL's own export directory and nothing else. When the DLL exports an ordinal under several names, the first in the name table is used. A library that is found and does not name the ordinal (exported without a name, or not exported at all) is an answer about that build, so the bundled ordinal corpus (RetDec's tables for system DLLs) is not consulted in its place; the corpus is used only when no library file decided the import.
+- **Provenance.** Each import's `origin` (`info --imports --json`, and `provenance.detail` in the analysis snapshot) says how it was named: `pe-import-table;ordinal=export-table:<file>@blake3:<16 hex>` (the file's name as found, and a digest of its bytes, never a path), `…;ordinal=bundled-corpus`, or an explicit unknown: `…;ordinal=unresolved:library-not-found`, `library-not-a-pe`, `library-architecture-mismatch`, `library-unreadable`, `library-too-large`, `unnamed-in:<file>@blake3:…`, `not-exported-by:<file>@blake3:…`. An unresolved import keeps its `Ordinal_N` name; nothing is guessed. Delay-load imports use the same rules under `pe-delay-import-table`.
+- **Determinism.** The names depend on the files found. Two runs agree when the search directories hold the same files; the digest in `origin` says which bytes decided.
+
 ### Detection (`--detections`)
 
 Add `--detections` on the base metadata path (without `--sections`, `--imports`, or `--exports`) to run integrated binary identification: loader rules plus Detect It Easy-style signatures mirrored under `utils/signatures`. Human output appends a **Detections** block; with `--json`, the payload gains a `detections` array (`detection_type`, `name`, `version`, `details`, `confidence`).
@@ -1325,13 +1569,20 @@ Typical workflow:
 
 ## Disasm Command
 
-`disasm` is the address-targeted disassembly surface.
+`disasm` is the address-targeted disassembly surface; a function can also be named instead of addressed.
 
 ### Required option
 
+Exactly one of:
+
 ```bash
 --addr <ADDR>
+--name <NAME>
 ```
+
+`--name` selects the function with that exact name, as `list` prints it, the
+same way `decomp --name` does (see "Disassemble by address" above for the
+errors).
 
 ### Windowed instruction output
 
@@ -1708,11 +1959,7 @@ fission_cli inventory function-facts app.exe \
 
 ### Decomp-related execution controls
 
-- `--compiler-id <ID>`
-- `--profile <PROFILE>`
 - `--timeout-ms <MS>`
-
-Use these only when inventory emission needs to align with a specific analysis configuration.
 
 ---
 
@@ -1747,8 +1994,6 @@ fission_cli inventory preview-candidates app.exe \
 
 ### Execution tuning
 
-- `--compiler-id <ID>`
-- `--profile <PROFILE>`
 - `--timeout-ms <MS>`
 - `--quiet-batch-errors`
 
@@ -1794,31 +2039,30 @@ Do not treat `inventory` as a cosmetic alias for `decomp --all`. It owns a diffe
 
 ---
 
-## Legacy Compatibility
+## Removed before 1.0
 
-Legacy flat syntax is still accepted for one transition period.
+The last 0.x release removed the compatibility surface rather than carry it
+into the 1.0 promise ([`VERSIONING.md`](VERSIONING.md#deprecation-policy)).
+Each of these is now a usage error (exit 2; `usage_error` under
+`--contract v1`), not a warning:
 
-Examples of deprecated forms:
+| Removed | Use instead |
+|---|---|
+| `fission_cli app.exe --info` (and `-i`, `--sections`, `--imports`, `--exports`) | `fission_cli info app.exe [--sections\|--imports\|--exports]` |
+| `fission_cli app.exe --funcs` / `--list` / `-l` | `fission_cli list app.exe` |
+| `fission_cli app.exe --asm ADDR` / `--disasm ADDR` / `--asm-func ADDR` | `fission_cli disasm app.exe --addr ADDR [--function]` |
+| `fission_cli app.exe --decomp ADDR` / `--address ADDR` / `--decomp-all [--decomp-limit N]` | `fission_cli decomp app.exe --addr ADDR` / `--all [--limit N]` |
+| `fission_cli app.exe --strings [N]` | `fission_cli strings app.exe [--min-len N]` |
+| `fission_cli app.exe --emit-function-facts-inventory`, `--preview-candidate-*` | `fission_cli inventory function-facts` / `preview-candidates` |
+| `decomp --engine` (including the `mlil-preview` alias) | nothing: one engine runs |
+| `decomp --profile`, `inventory ... --profile` | nothing: one configuration runs |
+| `decomp --compiler-id`, `inventory ... --compiler-id` | nothing: the compiler comes from the loader |
+| `decomp --format` | nothing: the format is detected |
+| `decomp --layer` | nothing: one output surface ([ADR 0015](adr/0015-single-output-surface.md)) |
+| `decomp --dir` | `decomp --prehir` |
 
-```bash
-fission_cli app.exe --info
-fission_cli app.exe --funcs
-fission_cli app.exe --asm 0x140001000
-fission_cli app.exe --decomp 0x140001000
-```
-
-When used, the CLI emits a deprecation warning and internally normalizes into the canonical subcommand execution path.
-
-Canonical replacements:
-
-```bash
-fission_cli info app.exe
-fission_cli list app.exe
-fission_cli disasm app.exe --addr 0x140001000
-fission_cli decomp app.exe --addr 0x140001000
-```
-
-New scripts, docs, and operator workflows should not introduce new uses of the flat syntax.
+The batch JSON `_meta.profile` field, which only echoed `--profile`, went with
+the flag.
 
 ---
 
@@ -1888,7 +2132,6 @@ cargo run -p fission-cli -- strings --help
 cargo run -p fission-cli -- inventory --help
 ```
 
-If you change compatibility behavior, also verify at least one legacy flat invocation still routes correctly and emits a deprecation warning.
 
 ## Decompilation line provenance
 
@@ -1919,8 +2162,8 @@ renumbered by position. No code or effect transformation is added.
 
 `--layer` and the `code_nir`, `code_hir`, `layer`, `line_mappings_nir` and
 `line_mappings_hir` JSON fields were removed with the NIR/HIR split
-([ADR 0015](adr/0015-single-output-surface.md)); `--layer` is still accepted
-and ignored.
+([ADR 0015](adr/0015-single-output-surface.md)); `--layer` itself was removed
+before 1.0.
 
 ## Agent guide (`skill`)
 
@@ -1934,12 +2177,148 @@ guide that matches the version it is about to drive. A unit test checks every
 nested subcommands, flags) and every error code it names against the registry,
 so a renamed flag fails CI instead of an agent's session.
 
+### Installing the guide for coding agents (`skill --install`)
+
+```bash
+fission_cli skill --install                        # every agent found in your home directory
+fission_cli skill --install --dry-run              # print the paths, write nothing
+fission_cli skill --install --dir .claude/skills   # DIR/fission/SKILL.md instead
+fission_cli skill --install --force                # also replace a SKILL.md that differs
+fission_cli --contract v1 skill --install --json
+```
+
+`--install` writes the same bytes `fission_cli skill` prints as
+`fission/SKILL.md` in the user skill directory of each coding agent present on
+the machine. Nothing is downloaded. An agent counts as present when its own
+home directory exists:
+
+| Agent | Present when | Installs to | Source (checked 2026-12-08) |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude` | `~/.claude/skills/fission/SKILL.md` | [Skills](https://code.claude.com/docs/en/skills), "Personal" |
+| Codex | `$CODEX_HOME` (default `~/.codex`) | `~/.agents/skills/fission/SKILL.md` | [Skills](https://developers.openai.com/codex/skills), "USER" (`$HOME/.agents/skills`) |
+| OpenCode | `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`) | `<that dir>/skills/fission/SKILL.md` | [Skills](https://opencode.ai/docs/skills), "Global" |
+
+OpenCode also reads `~/.claude/skills` and `~/.agents/skills`, so with several
+agents installed it sees the same guide more than once; the copies are
+identical. With no agent found and no `--dir`, the command is a usage error
+(exit 2, `usage_error`). `--dir DIR` installs into `DIR/fission/SKILL.md` only
+(for example a project's `.claude/skills` or `.agents/skills`), creating
+directories as needed. `--dir`, `--dry-run`, `--force` and `--json` need
+`--install`.
+
+Each target is reported as `installed`, `unchanged` (already this build's
+guide, not rewritten) or `skipped (differs)`: a file that differs from this
+build's guide, such as a local edit or another version's guide, is never
+replaced without `--force`. A skip is not a failure (exit 0); under
+`--json` the row says `"status": "skipped"` with `"previous": "differs"`, and
+a `skill_differs` warning reaches the envelope's `warnings`. With
+`--dry-run`, each status is what a real run would do and nothing is written.
+The `--json` payload is `{dry_run, force, skill, bytes, targets: [{agent,
+path, previous, status}], warnings}`; `agent` is `claude-code`, `codex`,
+`opencode`, or null for `--dir`. Failed targets have `status: "failed"`
+and an `error` string, with `previous: "unknown"` if the original content
+could not be read. The installer continues through every target and reports
+all outcomes. It exits 1 outside contract mode; contract mode returns
+`partial_failure` (exit 4) for mixed success/failure or `all_items_failed`
+(exit 1) when every target fails, with the complete report in `data`.
+Schema: `fission_cli schema skill`
+([`cli-skill-data.v1.schema.json`](schemas/cli-skill-data.v1.schema.json)).
+
+## MCP server (`mcp`)
+
+```bash
+fission_cli mcp
+fission_cli --resource-root /opt/fission/share/fission --no-db mcp
+```
+
+Serves the CLI's production commands to AI agents as a Model Context Protocol
+server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
+2024-11-05 to 2025-11-25. It exits when stdin closes.
+
+Every `binary` argument is a path. Addresses are hex virtual addresses (`0x401230`).
+`--json` is always appended, so the last column is the command line a call becomes.
+
+| Tool | Arguments | Runs | Guards |
+|---|---|---|---|
+| `info` | `binary` | `info <binary> --json` | read-only |
+| `list_functions` | `binary` | `list <binary> --json` | read-only |
+| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` | read-only |
+| `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` | read-only |
+| `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` | read-only; ground truth runs in the emulator |
+| `disassemble` | `binary`, `address`, optional `function`, `count` | `disasm` | `count` at most 2000 |
+| `read_bytes` | `binary`, `address`, optional `count` | `hex` | `count` at most 65536 |
+| `strings` | `binary`, optional `min_len`, `contains`, `sections`, `xrefs`, `context` | `strings` | `min_len` defaults to 8; the command has no result limit |
+| `search` | `binary`, one of `bytes` / `text` / `value`, optional `value_size`, `sections`, `limit`, `xrefs` | `search` | `limit` at most 10000 |
+| `whatis` | `binary`, `address` | `whatis` | read-only |
+| `types` | `binary`, optional `source`, `name` | `types` | read-only |
+| `callgraph` | `binary`, optional `function` | `callgraph` | read-only |
+| `leads` | `binary`, optional `sinks`, `sources`, `no_default_sinks`, `no_default_sources`, `max_depth`, `max_flows`, `max_callers` | `leads` | depth, flows and callers capped |
+| `identify` | `binary`, optional `function` | `identify` | read-only |
+| `similar` | `binary`, optional `function`, `top`, `index` | `similar` | query only: no `update_index` |
+| `program_metadata` | `binary` | `inventory program-metadata` | no `output` |
+| `raw_pcode` | `binary`, `address`, optional `max_bytes`, `instruction_limit`, `continue_past_indirect` | `raw-pcode` | lift limits capped |
+| `pcode_stages` | `binary`, `address`, optional `max_bytes`, `instruction_limit`, `strict_indirect_stop` | `pcode-stages` | lift limits capped |
+| `api` | `name`, optional `bits32` | `api` | no binary |
+| `languages` | optional `processor` | `languages` | no binary |
+| `resources_status` | none | `resources status` | no binary |
+| `db_query` | `binary`, `query` (`show` / `history` / `diff`), `other` for `diff` | `db <binary> show/history/diff` | reads only: no edit subcommand |
+| `evidence_explain` | `binary`, `address`, `store` | `evidence explain` | reads an existing evidence file; `evidence import` is not a tool |
+| `call` | `binary`, one of `address` / `name`, optional `args`, `stub_calls`, `max_inst` | `call` | emulator only; `max_inst` at most 50,000,000 |
+| `sandbox` | `binary`, optional `args`, `stdin`, `max_inst`, `timeout_ms`, `taint`, `coverage`, `sym_explore`, `find`, `avoid`, `sym_max_steps` | `sandbox ... -- <args>` | emulator only; always runs with `max_inst` (default 10,000,000, at most 100,000,000) and `timeout_ms` (default 60,000, at most 600,000); no snapshot, trace, TTD, SRD or metrics file; the server strips the dynamic-loader variables from its children, so no host dynamic loader |
+| `fuzz` | `binary`, optional `address` / `name`, `args`, `stdin`, `file`, `argv`, `seed`, `execs`, `max_inst`, `max_len`, `dict`, `feedback`, `no_cmplog`, `stop_on_crash`, `snapshot_at`, `minimize_execs` | `fuzz` | emulator only; always runs with `execs` (default 20,000, at most 1,000,000), `max_inst` at most 1,000,000, `max_len` at most 65,536; no `out` directory and no `corpus` directory, so nothing is written on the host |
+| `patch` | `binary`, `address`, one of `bytes` / `nop`, optional `output` | `patch` | writes one new file at `output`, never overwrites (no `force`); without `output` it only reports |
+
+`call`, `sandbox` and `fuzz` run guest code only inside Fission's emulator, never
+natively; use them only on binaries you are allowed to execute. Through MCP
+the guest has no host filesystem access: the server always passes
+`--host-files=deny`, which is not a tool property, so a guest cannot read host
+files and return them in its output, and `verify`'s ground-truth emulator
+always runs with host files denied. The server also removes `FISSION_ENABLE_DYNLINK`,
+`FISSION_LD_SO`, `FISSION_LIB_PATH` and `FISSION_LAZY_BIND` from every tool
+child's environment, so an operator's dynamic-loader opt-ins never make a tool
+read host libraries. (On the plain CLI the default is `--host-files allow`, and
+those variables are operator opt-ins that read host files at image load.) A
+`fuzz` or `sandbox` call that outlives the call timeout below is stopped, so raise
+`FISSION_MCP_CALL_TIMEOUT_SECS` for a larger run. About 100,000 executions a
+second is typical for a small function.
+
+Not tools, by design: `debug` (native process control and stateful sessions),
+`script` (arbitrary Rhai and host files), `mcp`, `schema`, `skill`, `quotient`
+(experimental), `fid build` and `evidence import` (they write host files),
+the editing `db` subcommands, `inventory function-facts` and `preview-candidates`
+(batch writers), `nir-stats` and `pcode-topology` (developer telemetry), and the
+TTD record and replay options of `sandbox`.
+
+Each call runs `fission_cli --contract v1 <command> ... --json` as a child
+process and returns its envelope as the tool's text result, with `isError` set
+when `ok` is not `true`. `decompile` drops each item's `preview_build_stats` and
+`preview_hint_stats`, which are optional untyped telemetry; nothing else is
+changed. Global flags given to `mcp` are passed to every call, except
+`--contract` and `--fail-on-partial`. Unknown or missing arguments come back as a
+tool error the agent can correct. The server runs up to four calls in parallel,
+limited by available CPU parallelism, and queues additional calls while
+continuing to answer messages such as `ping`.
+
+Each child has a 120-second wall-clock timeout. Set
+`FISSION_MCP_CALL_TIMEOUT_SECS` in the server environment to a positive whole
+number of seconds to override it. The timeout starts when the child is launched.
+On timeout the server kills the child and, on Unix, every process in its process group, and returns a tool error. The
+`initialize` reply's `instructions` point the agent at `fission_cli skill`.
+
+The Claude Code plugin in `packaging/claude-plugin/` (listed by
+`.claude-plugin/marketplace.json`) starts this server and ships the `skill`
+guide as its `fission-cli` skill; after editing `skills/fission/SKILL.md`, run
+`scripts/release/sync_claude_plugin_skill.sh <fission_cli>` (a test fails until
+the copy matches). Design:
+[`proposals/2026-12-04-agent-plugin-and-mcp.md`](proposals/2026-12-04-agent-plugin-and-mcp.md).
+
 ## Machine contract (`--contract v1`)
 
 For AI agents and scripts that must branch on the result without parsing human
 text. Combine `--contract v1` (or `FISSION_CONTRACT=v1`) with the
 command's `--json` flag. `debug session --interactive` has a separate JSON
-Lines protocol, and `schema` and `skill` return their own documents. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
+Lines protocol, `schema` and plain `skill` return their own documents
+(`skill --install --json` is a contract command), and `mcp` is a JSON-RPC server that sets the contract on each call it makes. Design: [`proposals/2026-10-26-agent-first-cli-contract.md`](proposals/2026-10-26-agent-first-cli-contract.md).
 
 ```bash
 fission_cli --contract v1 list app.exe --json
@@ -1969,11 +2348,17 @@ fission_cli schema --error-codes   # stable error codes, kinds, exit codes
 | 70 | internal | The command crashed or panicked. |
 
 `data` is the command's existing JSON output, unchanged (arrays stay arrays).
-`fission_cli schema info`, `fission_cli schema list`,
-`fission_cli schema decomp`, `fission_cli schema quotient`, and
-`fission_cli schema hex` include the corresponding v1 `data` schemas.
-`fission_cli schema --list` lists these commands under `typed_data_commands`.
-The generic envelope and commands without a published payload schema mark
-`data` as `x-data-schema: untyped`. The
+Every contract command has a published v1 `data` schema:
+`fission_cli schema <command>` embeds it as the envelope's `data`, and
+`fission_cli schema --list` lists the commands under `typed_data_commands`
+(`schema --capabilities --topic schemas` reports `untyped_data_commands`,
+which is empty). Only the generic envelope, `fission_cli schema` with no
+command, marks `data` as `x-data-schema: untyped`. Where a payload carries
+internal telemetry (`nir_build_stats`, `preview_hint_stats`, the Rust-SLEIGH
+pipeline record) or caller-defined values (a script finding's `data`), the
+schema pins only that it is an object or any JSON value. `fuzz` has a schema
+but returns `data` only from a build with `--features fuzz`.
+`inventory program-metadata` always prints JSON and accepts `--json` so that
+it can run under the contract. The
 [committed schemas](https://github.com/fission-systems/Fission/tree/main/docs/schemas)
 allow additional fields and preserve the existing payload version and format.

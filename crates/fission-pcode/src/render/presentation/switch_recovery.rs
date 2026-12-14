@@ -6,7 +6,10 @@
 //! points; expression purity and HIR node types remain borrowed from the
 //! presentation owner.
 
-use super::{HirBinaryOp, HirExpr, HirStmt, HirSwitchCase, HirUnaryOp, expr_is_presentation_pure};
+use super::{
+    HirBinaryOp, HirExpr, HirStmt, HirSwitchCase, HirUnaryOp, expr_is_presentation_pure,
+    expr_reads_global,
+};
 use std::collections::HashSet;
 // ── Switch recovery ─────────────────────────────────────────────────────────
 /// Two cases reads just as naturally as `if`/`else if`; the payoff shows up
@@ -30,13 +33,16 @@ const MIN_LOWERED_SWITCH_CASES: usize = 3;
 /// side-effect-free (`expr_is_presentation_pure`) -- otherwise a call or a
 /// load that used to run on every untaken comparison would silently stop
 /// running.
-pub(super) fn recover_switch_from_lowered_if_chain(stmts: &mut Vec<HirStmt>) -> bool {
+pub(super) fn recover_switch_from_lowered_if_chain(
+    stmts: &mut Vec<HirStmt>,
+    globals: &HashSet<String>,
+) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
-        changed |= recover_switch_from_lowered_if_chain_in_stmt(stmt);
+        changed |= recover_switch_from_lowered_if_chain_in_stmt(stmt, globals);
     }
     for stmt in stmts.iter_mut() {
-        if let Some(switch_stmt) = try_build_switch_from_if_chain(stmt) {
+        if let Some(switch_stmt) = try_build_switch_from_if_chain(stmt, globals) {
             *stmt = switch_stmt;
             changed = true;
         }
@@ -44,39 +50,42 @@ pub(super) fn recover_switch_from_lowered_if_chain(stmts: &mut Vec<HirStmt>) -> 
     changed
 }
 
-fn recover_switch_from_lowered_if_chain_in_stmt(stmt: &mut HirStmt) -> bool {
+fn recover_switch_from_lowered_if_chain_in_stmt(
+    stmt: &mut HirStmt,
+    globals: &HashSet<String>,
+) -> bool {
     match stmt {
-        HirStmt::Block(body) => recover_switch_from_lowered_if_chain(body),
+        HirStmt::Block(body) => recover_switch_from_lowered_if_chain(body, globals),
         HirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            let a = recover_switch_from_lowered_if_chain(then_body);
-            let b = recover_switch_from_lowered_if_chain(else_body);
+            let a = recover_switch_from_lowered_if_chain(then_body, globals);
+            let b = recover_switch_from_lowered_if_chain(else_body, globals);
             a || b
         }
         HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-            recover_switch_from_lowered_if_chain(body)
+            recover_switch_from_lowered_if_chain(body, globals)
         }
         HirStmt::For {
             init, update, body, ..
         } => {
-            let mut changed = recover_switch_from_lowered_if_chain(body);
+            let mut changed = recover_switch_from_lowered_if_chain(body, globals);
             if let Some(i) = init {
-                changed |= recover_switch_from_lowered_if_chain_in_stmt(i);
+                changed |= recover_switch_from_lowered_if_chain_in_stmt(i, globals);
             }
             if let Some(u) = update {
-                changed |= recover_switch_from_lowered_if_chain_in_stmt(u);
+                changed |= recover_switch_from_lowered_if_chain_in_stmt(u, globals);
             }
             changed
         }
         HirStmt::Switch { cases, default, .. } => {
             let mut changed = false;
             for case in cases.iter_mut() {
-                changed |= recover_switch_from_lowered_if_chain(&mut case.body);
+                changed |= recover_switch_from_lowered_if_chain(&mut case.body, globals);
             }
-            changed |= recover_switch_from_lowered_if_chain(default);
+            changed |= recover_switch_from_lowered_if_chain(default, globals);
             changed
         }
         HirStmt::Assign { .. }
@@ -110,7 +119,7 @@ fn match_eq_const(cond: &HirExpr) -> Option<(&HirExpr, i64)> {
     None
 }
 
-fn try_build_switch_from_if_chain(stmt: &HirStmt) -> Option<HirStmt> {
+fn try_build_switch_from_if_chain(stmt: &HirStmt, globals: &HashSet<String>) -> Option<HirStmt> {
     let HirStmt::If {
         cond,
         then_body,
@@ -121,7 +130,9 @@ fn try_build_switch_from_if_chain(stmt: &HirStmt) -> Option<HirStmt> {
         return None;
     };
     let (switch_expr, first_value) = match_eq_const(cond)?;
-    if !expr_is_presentation_pure(switch_expr) {
+    // One evaluation instead of one per untaken arm: a read of a global
+    // would be merged, so it counts as memory here.
+    if !expr_is_presentation_pure(switch_expr) || expr_reads_global(switch_expr, globals) {
         return None;
     }
     let mut cases = vec![HirSwitchCase {
@@ -232,13 +243,16 @@ fn has_break_to_enclosing_construct(stmts: &[HirStmt]) -> bool {
 /// because the compiler's search tree doesn't bottom out evenly, so this
 /// only accepts the tree when it can prove there is genuinely one default
 /// value, not merely the first one found.
-pub(super) fn recover_switch_from_select_decision_tree(stmts: &mut Vec<HirStmt>) -> bool {
+pub(super) fn recover_switch_from_select_decision_tree(
+    stmts: &mut Vec<HirStmt>,
+    globals: &HashSet<String>,
+) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
-        changed |= recover_switch_from_select_decision_tree_in_stmt(stmt);
+        changed |= recover_switch_from_select_decision_tree_in_stmt(stmt, globals);
     }
     for stmt in stmts.iter_mut() {
-        if let Some(switch_stmt) = try_build_switch_from_select_tree(stmt) {
+        if let Some(switch_stmt) = try_build_switch_from_select_tree(stmt, globals) {
             *stmt = switch_stmt;
             changed = true;
         }
@@ -246,39 +260,42 @@ pub(super) fn recover_switch_from_select_decision_tree(stmts: &mut Vec<HirStmt>)
     changed
 }
 
-fn recover_switch_from_select_decision_tree_in_stmt(stmt: &mut HirStmt) -> bool {
+fn recover_switch_from_select_decision_tree_in_stmt(
+    stmt: &mut HirStmt,
+    globals: &HashSet<String>,
+) -> bool {
     match stmt {
-        HirStmt::Block(body) => recover_switch_from_select_decision_tree(body),
+        HirStmt::Block(body) => recover_switch_from_select_decision_tree(body, globals),
         HirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            let a = recover_switch_from_select_decision_tree(then_body);
-            let b = recover_switch_from_select_decision_tree(else_body);
+            let a = recover_switch_from_select_decision_tree(then_body, globals);
+            let b = recover_switch_from_select_decision_tree(else_body, globals);
             a || b
         }
         HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
-            recover_switch_from_select_decision_tree(body)
+            recover_switch_from_select_decision_tree(body, globals)
         }
         HirStmt::For {
             init, update, body, ..
         } => {
-            let mut changed = recover_switch_from_select_decision_tree(body);
+            let mut changed = recover_switch_from_select_decision_tree(body, globals);
             if let Some(i) = init {
-                changed |= recover_switch_from_select_decision_tree_in_stmt(i);
+                changed |= recover_switch_from_select_decision_tree_in_stmt(i, globals);
             }
             if let Some(u) = update {
-                changed |= recover_switch_from_select_decision_tree_in_stmt(u);
+                changed |= recover_switch_from_select_decision_tree_in_stmt(u, globals);
             }
             changed
         }
         HirStmt::Switch { cases, default, .. } => {
             let mut changed = false;
             for case in cases.iter_mut() {
-                changed |= recover_switch_from_select_decision_tree(&mut case.body);
+                changed |= recover_switch_from_select_decision_tree(&mut case.body, globals);
             }
-            changed |= recover_switch_from_select_decision_tree(default);
+            changed |= recover_switch_from_select_decision_tree(default, globals);
             changed
         }
         HirStmt::Assign { .. }
@@ -617,7 +634,7 @@ fn subtree_has_real_case_boundary(expr: &HirExpr, switch_var: &HirExpr) -> bool 
     }
 }
 
-fn try_build_switch_from_select_tree(stmt: &HirStmt) -> Option<HirStmt> {
+fn try_build_switch_from_select_tree(stmt: &HirStmt, globals: &HashSet<String>) -> Option<HirStmt> {
     let HirStmt::Return(Some(root), origin) = stmt else {
         return None;
     };
@@ -625,7 +642,7 @@ fn try_build_switch_from_select_tree(stmt: &HirStmt) -> Option<HirStmt> {
         return None;
     };
     let switch_var = compared_var(cond)?;
-    if !expr_is_presentation_pure(switch_var) {
+    if !expr_is_presentation_pure(switch_var) || expr_reads_global(switch_var, globals) {
         return None;
     }
     let mut raw_cases: Vec<(i64, &HirExpr)> = Vec::new();

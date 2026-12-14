@@ -1,4 +1,28 @@
+use super::ordinal_exports::{OrdinalResolution, OrdinalResolver};
 use super::*;
+
+/// The name and provenance of an import by ordinal.
+///
+/// Evidence, strongest first: the export table of a DLL of that name on the
+/// library search path (the very file the program would load); then, only when
+/// no library file decided it, the bundled ordinal corpus. Otherwise the
+/// import stays `dll:Ordinal_N`, an explicit unknown, and the provenance says
+/// why. The returned string is the import's `origin` suffix.
+fn name_ordinal_import(
+    resolver: &mut OrdinalResolver,
+    dll_name: &str,
+    ordinal: u32,
+) -> (String, String) {
+    let unknown = || format!("{dll_name}:Ordinal_{ordinal}");
+    match resolver.resolve(dll_name, ordinal) {
+        OrdinalResolution::Named { name, basis } => (name, basis),
+        OrdinalResolution::Unnamed { basis } => (unknown(), basis),
+        OrdinalResolution::NoLibrary { basis } => match resolve_ordinal_name(dll_name, ordinal) {
+            Some(name) => (name, "bundled-corpus".to_string()),
+            None => (unknown(), basis),
+        },
+    }
+}
 
 /// Resolve a PE ordinal-only import to its real exported name via the
 /// bundled DLL ordinal corpus (`fission_signatures::OrdinalDatabase`, sourced
@@ -12,6 +36,15 @@ fn resolve_ordinal_name(dll_name: &str, ordinal: u32) -> Option<String> {
         .map(str::to_string)
 }
 
+/// An import's `origin`: the table it came from and, for an import by ordinal,
+/// what named it (or why nothing did).
+fn import_origin(table: &str, ordinal_basis: Option<&str>) -> String {
+    match ordinal_basis {
+        Some(basis) => format!("{table};ordinal={basis}"),
+        None => table.to_string(),
+    }
+}
+
 /// Upper bound on the number of imported functions per descriptor to prevent
 /// memory exhaustion / infinite scanning on corrupted or malformed PE files.
 const MAX_IMPORT_ENTRIES: usize = 65_536;
@@ -20,6 +53,7 @@ pub(super) fn parse_imports(
     loader: &PeLoaderImpl<'_>,
     dir_rva: u32,
     image_base: u64,
+    resolver: &mut OrdinalResolver,
 ) -> Result<(
     Vec<crate::loader::types::FunctionInfo>,
     std::collections::HashMap<u64, String>,
@@ -98,10 +132,12 @@ pub(super) fn parse_imports(
                     (raw_thunk & 0x80000000) != 0
                 };
 
+                let mut ordinal_basis = None;
                 let func_name = if is_ordinal {
                     let ordinal = (raw_thunk & 0xFFFF) as u32;
-                    resolve_ordinal_name(&dll_name, ordinal)
-                        .unwrap_or_else(|| format!("{}:Ordinal_{}", dll_name, ordinal))
+                    let (name, basis) = name_ordinal_import(resolver, &dll_name, ordinal);
+                    ordinal_basis = Some(basis);
+                    name
                 } else {
                     let name_rva = if loader.is_64bit {
                         (raw_thunk & 0xFFFF_FFFF) as u32
@@ -130,7 +166,7 @@ pub(super) fn parse_imports(
                     size: 0,
                     is_export: false,
                     is_import: true,
-                    origin: Some("pe-import-table".to_string()),
+                    origin: Some(import_origin("pe-import-table", ordinal_basis.as_deref())),
                     kind: Some("import".to_string()),
                     source_section: None,
                     external_library: Some(dll_name.clone()),
@@ -152,6 +188,7 @@ pub(super) fn parse_delay_imports(
     loader: &PeLoaderImpl<'_>,
     dir_rva: u32,
     image_base: u64,
+    resolver: &mut OrdinalResolver,
 ) -> Result<(
     Vec<crate::loader::types::FunctionInfo>,
     std::collections::HashMap<u64, String>,
@@ -245,10 +282,12 @@ pub(super) fn parse_delay_imports(
                     (raw_thunk & 0x80000000) != 0
                 };
 
+                let mut ordinal_basis = None;
                 let func_name = if is_ordinal {
                     let ordinal = (raw_thunk & 0xFFFF) as u32;
-                    resolve_ordinal_name(&dll_name, ordinal)
-                        .unwrap_or_else(|| format!("{}:Ordinal_{}", dll_name, ordinal))
+                    let (name, basis) = name_ordinal_import(resolver, &dll_name, ordinal);
+                    ordinal_basis = Some(basis);
+                    name
                 } else {
                     let name_rva = if !is_rva && raw_thunk >= image_base {
                         // V1 delay-load descriptors store VAs rather than RVAs.
@@ -280,7 +319,10 @@ pub(super) fn parse_delay_imports(
                     size: 0,
                     is_export: false,
                     is_import: true,
-                    origin: Some("pe-delay-import-table".to_string()),
+                    origin: Some(import_origin(
+                        "pe-delay-import-table",
+                        ordinal_basis.as_deref(),
+                    )),
                     kind: Some("import".to_string()),
                     source_section: None,
                     external_library: Some(dll_name.clone()),
@@ -413,8 +455,13 @@ mod ordinal_resolution_tests {
             language_id: "x86:LE:64:default".to_string(),
         };
 
-        let (functions, symbol_map) =
-            parse_imports(&loader, dir_rva, image_base).expect("parse imports");
+        let (functions, symbol_map) = parse_imports(
+            &loader,
+            dir_rva,
+            image_base,
+            &mut OrdinalResolver::without_search_path(),
+        )
+        .expect("parse imports");
         assert_eq!(functions.len(), 1);
         assert_eq!(functions[0].name, "testdll.dll!CustomImport");
         let iat_addr = image_base + 0x400;
@@ -469,7 +516,13 @@ mod ordinal_resolution_tests {
             language_id: "x86:LE:64:default".to_string(),
         };
 
-        let (functions, _) = parse_imports(&loader, dir_rva, image_base).expect("parse imports");
+        let (functions, _) = parse_imports(
+            &loader,
+            dir_rva,
+            image_base,
+            &mut OrdinalResolver::without_search_path(),
+        )
+        .expect("parse imports");
         // Must have stopped at section boundary (exactly 2 entries), not scanning into the 0xFFs
         assert_eq!(functions.len(), 2);
     }
@@ -516,8 +569,13 @@ mod ordinal_resolution_tests {
             language_id: "x86:LE:64:default".to_string(),
         };
 
-        let (functions, _, proxies) =
-            parse_delay_imports(&loader, 0x100, image_base).expect("parse delay imports");
+        let (functions, _, proxies) = parse_delay_imports(
+            &loader,
+            0x100,
+            image_base,
+            &mut OrdinalResolver::without_search_path(),
+        )
+        .expect("parse delay imports");
         assert_eq!(functions.len(), 2, "{functions:?}");
         assert_eq!(proxies.len(), 1, "{proxies:?}");
         assert_eq!(proxies[0].address, image_base + 0x800);

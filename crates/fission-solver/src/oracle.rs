@@ -249,3 +249,126 @@ pub(crate) fn read_oracle_with_policy(
     };
     OracleReadOutcome::Value(val & val_mask)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct Bytes(HashMap<u64, u8>);
+    impl MemoryOracle for Bytes {
+        fn read_concrete(&self, _space_id: u64, addr: u64) -> Option<u8> {
+            self.0.get(&addr).copied()
+        }
+    }
+
+    fn read(
+        oracle: &Bytes,
+        base: u64,
+        index_bits: u32,
+        bit_width: u32,
+        order: MemoryByteOrder,
+        wrap: AddressWrapPolicy,
+    ) -> OracleReadOutcome {
+        read_oracle_with_policy(oracle, 0, base, index_bits, bit_width, order, wrap)
+    }
+
+    /// Widths are 1 to 64 bits, of the value and of the address alike.
+    #[test]
+    fn a_read_takes_widths_from_one_to_sixty_four_bits() {
+        let all: HashMap<u64, u8> = (0..8).map(|a| (a, 0x11 * (a as u8 + 1))).collect();
+        let oracle = Bytes(all);
+        let le = MemoryByteOrder::LittleEndian;
+        let reject = AddressWrapPolicy::RejectOverflow;
+        assert_eq!(
+            read(&oracle, 0, 64, 64, le, reject),
+            OracleReadOutcome::Value(0x8877_6655_4433_2211)
+        );
+        assert_eq!(
+            read(&oracle, 0, 1, 1, le, reject),
+            OracleReadOutcome::Value(1)
+        );
+        for (index_bits, bit_width) in [(64, 0), (64, 65), (0, 8), (65, 8)] {
+            assert_eq!(
+                read(&oracle, 0, index_bits, bit_width, le, reject),
+                OracleReadOutcome::BoundaryOverflow,
+                "{index_bits}-bit index, {bit_width}-bit value"
+            );
+        }
+        // A width that is not whole bytes keeps only its own bits.
+        assert_eq!(
+            read(&oracle, 0, 64, 12, le, reject),
+            OracleReadOutcome::Value(0x211)
+        );
+        assert_eq!(
+            read(&oracle, 0, 64, 12, MemoryByteOrder::BigEndian, reject),
+            OracleReadOutcome::Value(0x122)
+        );
+    }
+
+    /// A read may end at the last address the index can name, not past it,
+    /// unless the policy wraps.
+    #[test]
+    fn a_read_may_end_at_the_last_address() {
+        let oracle = Bytes(
+            [(0xfe, 0xaa), (0xff, 0xbb), (0x00, 0xcc)]
+                .into_iter()
+                .collect(),
+        );
+        let le = MemoryByteOrder::LittleEndian;
+        let reject = AddressWrapPolicy::RejectOverflow;
+        assert_eq!(
+            read(&oracle, 0xfe, 8, 16, le, reject),
+            OracleReadOutcome::Value(0xbbaa)
+        );
+        assert_eq!(
+            read(&oracle, 0xff, 8, 16, le, reject),
+            OracleReadOutcome::BoundaryOverflow
+        );
+        assert_eq!(
+            read(
+                &oracle,
+                0xff,
+                8,
+                16,
+                le,
+                AddressWrapPolicy::WrapAtIndexWidth
+            ),
+            OracleReadOutcome::Value(0xccbb)
+        );
+        // The base itself is read modulo the index width.
+        assert_eq!(
+            read(&oracle, 0x1fe, 8, 8, le, reject),
+            OracleReadOutcome::Value(0xaa)
+        );
+        assert_eq!(
+            read(&oracle, 0xfd, 8, 16, le, reject),
+            OracleReadOutcome::MissingByte(0xfd)
+        );
+    }
+
+    #[test]
+    fn a_binding_needs_a_name_and_supported_widths() {
+        let ok = MemoryBinding::new("mem", 0, MemorySnapshotId(0), 8, 8);
+        assert_eq!(ok.validate(), Ok(()));
+        assert!(MemoryBinding::new(" ", 0, MemorySnapshotId(0), 8, 8)
+            .validate()
+            .is_err());
+        for (index_bits, value_bits) in [(0, 8), (65, 8), (8, 0), (8, 65)] {
+            assert!(
+                MemoryBinding::new("mem", 0, MemorySnapshotId(0), index_bits, value_bits)
+                    .validate()
+                    .is_err(),
+                "{index_bits}/{value_bits}"
+            );
+        }
+        assert_eq!(
+            MemoryBinding::new("mem", 0, MemorySnapshotId(0), 64, 64).validate(),
+            Ok(())
+        );
+        assert_eq!(
+            MemoryBinding::new("mem", 0, MemorySnapshotId(0), 1, 1).validate(),
+            Ok(())
+        );
+    }
+}

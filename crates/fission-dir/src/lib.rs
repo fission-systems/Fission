@@ -1,11 +1,9 @@
 //! Fission's internal verification tool (ADR 0021): it checks the decompiler
 //! against the p-code foundation and produces no output of its own.
 //!
-//! [`product`]'s DIR artifact and assurance report, and [`native`] (a
-//! reconstruction of pure single-block integer P-code), are the retired
-//! DIR-product slice of ADR 0014, superseded by ADR 0021. They are kept until a
-//! removal PR confirms they have no user, and are not extended.
-//! [`PcodeFoundation`] stays: it identifies the p-code a check ran against.
+//! [`PcodeFoundation`] identifies the validated p-code a check ran against, and
+//! [`product`] holds the shared verification contract (`ValidationVerdict`,
+//! `AssuranceReport`, `ObservationScope`, etc.).
 //!
 //! The verification tiers, increasingly expensive and strong:
 //!
@@ -31,22 +29,27 @@
 //! `crates/fission-dir`'s design note in `PROJECT.md` for the full
 //! rationale and phasing.
 
+#![forbid(unsafe_code)]
+
 pub mod call_sites;
 pub mod decompile;
 pub mod diff;
 pub mod emu_driver;
 pub mod eval;
+pub mod formal;
 pub mod ground_truth;
 pub mod initial_state;
 pub mod lower_sym;
 pub mod metamorphic;
 pub mod mutate;
-pub mod native;
 pub mod oracle_cross;
 pub mod product;
 pub mod report;
 pub(crate) mod scalar_semantics;
 pub mod symbolic;
+pub mod typed_scalar;
+pub mod vector_tree;
+pub mod vector_value;
 
 #[cfg(test)]
 mod scalar_contract_tests;
@@ -55,12 +58,13 @@ pub use call_sites::{MachineFlow, call_sites};
 pub use decompile::{DecompileError, PreHirHirPair, decompile_one};
 pub use diff::{
     ConcreteDiffReport, ConcreteDiffStatus, ConcreteSampleCounts, SampleErrorKind, default_samples,
-    diff_prehir_hir, diff_prehir_hir_detailed,
+    diff_prehir_hir, diff_prehir_hir_declared, diff_prehir_hir_detailed,
+    diff_prehir_hir_with_return_policy,
 };
 pub use emu_driver::{
     CallOutcome, CallStub, EmulatorHarness, EscapedFramePointer, FrameExclusionAudit,
-    FrameExclusionJustification, FrameExclusionSpec, MemoryAccessAudit, ObservedCall, StubbedEnd,
-    StubbedRun,
+    FrameExclusionJustification, FrameExclusionSpec, MemoryAccessAudit, ObservedCall, ReturnPair,
+    StubbedEnd, StubbedRun, TypedByteCallOutcome, TypedCallOutcome,
 };
 pub use eval::{
     hir_free_names, interpret_hir, interpret_hir_with_memory, interpret_hir_with_state,
@@ -76,7 +80,6 @@ pub use initial_state::{
     ConstraintKind, DEFAULT_RUNS, DEFAULT_SEED, InitialState, InitialStateDomain,
     InitialStateIdentity, InitialStatePolicy, InitialStatePolicyItem, RunPlan, StateAdmissibility,
 };
-pub use native::{PcodeNativeReconstructError, PcodeNativeReconstructor, PcodeObservationVerifier};
 pub use product::*;
 pub use report::{Divergence, UnsupportedReason, VerifyOutcome};
 pub use symbolic::check_symbolic_equivalence;

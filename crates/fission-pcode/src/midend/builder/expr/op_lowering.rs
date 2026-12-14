@@ -4,7 +4,11 @@ impl<'a> PreviewBuilder<'a> {
     /// Load element type: float when same-block non-copy consumers are
     /// float-class only. Unique temps reuse offsets across the function, so
     /// this deliberately does not scan later blocks.
-    fn memory_load_type_for_output(&self, _op: &PcodeOp, output: &Varnode) -> NirType {
+    pub(in crate::midend::builder) fn memory_load_type_for_output(
+        &self,
+        _op: &PcodeOp,
+        output: &Varnode,
+    ) -> NirType {
         let Some(site) = self.current_lowering_site else {
             return type_from_size(output.size, false);
         };
@@ -68,7 +72,11 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    pub(in crate::midend) fn lower_def_op(
+    /// Lower `op` at the current lowering site. A caller that lowers a
+    /// definition at the site of a different use goes through
+    /// `lower_def_op_at`, which is the only way to reach this from outside
+    /// the builder.
+    pub(in crate::midend::builder) fn lower_def_op(
         &mut self,
         op: &PcodeOp,
         visiting: &mut HashSet<VarnodeKey>,
@@ -84,6 +92,29 @@ impl<'a> PreviewBuilder<'a> {
         if created_trace {
             self.last_trace_id = self.active_trace_id;
             self.active_trace_id = None;
+        }
+        result
+    }
+
+    /// Lower `op` as the definition at `site`, for a use at the enclosing
+    /// lowering site. Reads inside it are lowered at `site`; the join-web
+    /// repair (V5) compares that with the site the expression is placed at,
+    /// at each read (`note_join_web_read_result`). This entry also records
+    /// the definition itself when its expression names a web, which covers a
+    /// web name that reaches the expression through a cached binding instead
+    /// of a read.
+    pub(in crate::midend) fn lower_def_op_at(
+        &mut self,
+        site: LoweringSite,
+        op: &PcodeOp,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<PreHirExpr, MlilPreviewError> {
+        let use_site = self.current_lowering_site;
+        let result = self.with_lowering_site(site, |this| this.lower_def_op(op, visiting));
+        if let (Ok(expr), Some(use_site)) = (&result, use_site)
+            && use_site != site
+        {
+            self.note_def_reevaluation(site, use_site, expr);
         }
         result
     }
@@ -137,6 +168,29 @@ impl<'a> PreviewBuilder<'a> {
                         ty: out_ty,
                     });
                 }
+                // A 32-bit signed SUBPIECE (or signed arithmetic result) must
+                // be interpreted as unsigned at 32 bits before widening. A
+                // cast directly to u64 would instead sign-extend in C.
+                // The exception is a register widened into itself (x86-64
+                // `rax = zext(eax)` after a 32-bit write): the storage already
+                // names that lane, and the register-width merge reads the
+                // plain widening as the register's own value.
+                let low_lane_offset = if self.options.is_big_endian {
+                    output
+                        .offset
+                        .saturating_add(u64::from(output.size.saturating_sub(input.size)))
+                } else {
+                    output.offset
+                };
+                let own_low_lane = !input.is_constant
+                    && !output.is_constant
+                    && input.space_id == output.space_id
+                    && input.offset == low_lane_offset;
+                let expr = if own_low_lane {
+                    expr
+                } else {
+                    Self::view_zext_source_as_unsigned(expr, input.size, output.size)
+                };
                 Ok(PreHirExpr::Cast {
                     ty: pcode_output_type_from_size(op.opcode, output.size),
                     expr: Box::new(expr),
@@ -149,7 +203,8 @@ impl<'a> PreviewBuilder<'a> {
                     .ok_or(MlilPreviewError::UnsupportedExprAddressMaterialization)?;
                 let expr = self.lower_varnode(&op.inputs[0], visiting)?;
                 let expr = if op.opcode == PcodeOpcode::IntSExt {
-                    self.opaque_integer_operand_view(expr, &op.inputs[0], op.opcode)
+                    let expr = self.opaque_integer_operand_view(expr, &op.inputs[0], op.opcode);
+                    Self::view_sext_source_as_signed(expr, op.inputs[0].size, output.size)
                 } else {
                     expr
                 };
@@ -232,12 +287,26 @@ impl<'a> PreviewBuilder<'a> {
             | PcodeOpcode::FloatNotEqual
             | PcodeOpcode::FloatLess
             | PcodeOpcode::FloatLessEqual => self.lower_binary_op(op, visiting),
-            PcodeOpcode::FloatInt2Float | PcodeOpcode::FloatFloat2Float => {
+            PcodeOpcode::FloatInt2Float => {
                 let output = op
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
                 let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                Ok(PreHirExpr::Cast {
+                    ty: float_type_from_size(output.size),
+                    expr: Box::new(expr),
+                })
+            }
+            PcodeOpcode::FloatFloat2Float => {
+                let output = op
+                    .output
+                    .as_ref()
+                    .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
+                let expr = coerce_float_const_operand(
+                    self.lower_varnode(&op.inputs[0], visiting)?,
+                    &op.inputs[0],
+                );
                 Ok(PreHirExpr::Cast {
                     ty: float_type_from_size(output.size),
                     expr: Box::new(expr),
@@ -253,7 +322,10 @@ impl<'a> PreviewBuilder<'a> {
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
-                let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                let expr = coerce_float_const_operand(
+                    self.lower_varnode(&op.inputs[0], visiting)?,
+                    &op.inputs[0],
+                );
                 Ok(PreHirExpr::Cast {
                     ty: type_from_size(output.size, true),
                     expr: Box::new(expr),
@@ -264,7 +336,10 @@ impl<'a> PreviewBuilder<'a> {
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
-                let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                let expr = coerce_float_const_operand(
+                    self.lower_varnode(&op.inputs[0], visiting)?,
+                    &op.inputs[0],
+                );
                 self.note_operand_metatypes(op.opcode, &[&expr]);
                 Ok(PreHirExpr::Unary {
                     op: PreHirUnaryOp::Neg,
@@ -525,6 +600,85 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// `IntSExt` widens the sign bit of its input. A `Cast` to a wider signed type
+    /// extends according to the *source expression's* signedness (C semantics), so
+    /// an operand typed unsigned (a 32-bit constant with bit 31 set, a `uint`
+    /// local) would be zero-extended once printed or folded. Give the source its
+    /// signed view at the p-code input width so the extension the p-code applies
+    /// is the one the tree states.
+    fn view_sext_source_as_signed(expr: PreHirExpr, in_size: u32, out_size: u32) -> PreHirExpr {
+        if !matches!(in_size, 1 | 2 | 4) || in_size >= out_size {
+            return expr;
+        }
+        let signed_ty = type_from_size(in_size, true);
+        if let PreHirExpr::Cast { ty, .. } = &expr
+            && *ty == signed_ty
+        {
+            return expr;
+        }
+        PreHirExpr::Cast {
+            ty: signed_ty,
+            expr: Box::new(expr),
+        }
+    }
+
+    /// Preserve the source bit width of a widening INT_ZEXT. Byte/halfword
+    /// sources use the explicit mask path above; the remaining ordinary scalar
+    /// lanes must also record their unsigned source view, even if the source
+    /// is currently typed signed or its type will be inferred later.
+    fn view_zext_source_as_unsigned(expr: PreHirExpr, in_size: u32, out_size: u32) -> PreHirExpr {
+        if !matches!(in_size, 4 | 8) || in_size >= out_size {
+            return expr;
+        }
+        let unsigned_ty = type_from_size(in_size, false);
+        if let PreHirExpr::Cast { ty, .. } = &expr
+            && *ty == unsigned_ty
+        {
+            return expr;
+        }
+        PreHirExpr::Cast {
+            ty: unsigned_ty,
+            expr: Box::new(expr),
+        }
+    }
+
+    fn opaque_globals(&self) -> &[(u64, String)] {
+        // Only a 16-byte object qualifies, so every candidate has the same
+        // size and "narrowest first" reduces to lowest base, then name.
+        const OPAQUE_SIZE: u32 = 16;
+        self.opaque_global_index.get_or_init(|| {
+            let mut globals: Vec<(u64, String)> = self
+                .options
+                .global_names
+                .iter()
+                .filter(|(base, _)| {
+                    self.options.global_sizes.get(base).is_some_and(|&size| {
+                        size == u64::from(OPAQUE_SIZE) && base.checked_add(size).is_some()
+                    })
+                })
+                .map(|(base, name)| (*base, name.clone()))
+                .collect();
+            globals.sort();
+            globals.into()
+        })
+    }
+
+    #[inline]
+    fn matches_prefixed_lower_hex(name: &str, prefix: &str, offset: u64) -> bool {
+        let Some(hex) = name.strip_prefix(prefix) else {
+            return false;
+        };
+        if hex.is_empty()
+            || (hex.len() > 1 && hex.starts_with('0'))
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return false;
+        }
+        u64::from_str_radix(hex, 16) == Ok(offset)
+    }
+
     /// Give an opaque wide value the scalar view required by an
     /// integer p-code operand. `NirType::Aggregate { fields: [] }` is the
     /// builder's byte-storage fallback; using its variable directly in C
@@ -546,79 +700,62 @@ impl<'a> PreviewBuilder<'a> {
             return expr;
         };
 
-        let global_input = if is_register_space_id(input.space_id) {
-            self.opaque_global_source_lane(input)
-        } else if self.opaque_global_containing(input).is_some()
-            || !is_unique_space_id(input.space_id)
-        {
-            Some(input.clone())
-        } else {
-            None
-        };
-        if let Some(global_input) = global_input
-            && let Some((name, base, size)) = self.opaque_global_containing(&global_input)
-            && (*expr_name == name
-                || self
-                    .options
-                    .global_names
-                    .get(&global_input.offset)
-                    .is_some_and(|name| name == expr_name)
-                || *expr_name == format!("DAT_{:x}", global_input.offset)
-                || *expr_name == format!("tmp_{:x}", global_input.offset))
-        {
-            return Self::opaque_integer_scalar_view(
-                PreHirExpr::Var(name),
-                global_input.offset.saturating_sub(base),
-                size,
-                input.size,
-                meta,
-                self.options.is_big_endian,
-            )
-            .unwrap_or(expr);
+        if !self.opaque_globals().is_empty() {
+            let contained = if is_register_space_id(input.space_id) {
+                self.opaque_global_source_lane(input).and_then(|gl| {
+                    self.opaque_global_containing(&gl)
+                        .map(|hit| (gl.offset, hit))
+                })
+            } else {
+                self.opaque_global_containing(input)
+                    .map(|hit| (input.offset, hit))
+            };
+            if let Some((lookup_offset, (name, base, size))) = contained
+                && (expr_name == name
+                    || self
+                        .options
+                        .global_names
+                        .get(&lookup_offset)
+                        .is_some_and(|gname| gname == expr_name)
+                    || Self::matches_prefixed_lower_hex(expr_name, "DAT_", lookup_offset)
+                    || Self::matches_prefixed_lower_hex(expr_name, "tmp_", lookup_offset))
+            {
+                let view = Self::opaque_integer_scalar_view(
+                    PreHirExpr::Var(name.to_string()),
+                    lookup_offset.saturating_sub(base),
+                    size,
+                    input.size,
+                    meta,
+                    self.options.is_big_endian,
+                );
+                return view.unwrap_or(expr);
+            }
         }
 
+        let Some(size) = self.opaque_aggregate_binding_size(expr_name) else {
+            return expr;
+        };
+        let Some(base) = self.opaque_aggregate_binding_base(expr_name, input, size) else {
+            return expr;
+        };
         let name = expr_name.clone();
-        let Some(size) = self.opaque_aggregate_binding_size(&name) else {
-            return expr;
-        };
-        let Some(base) = self.opaque_aggregate_binding_base(&name, input, size) else {
-            return expr;
-        };
         Self::opaque_integer_scalar_view(
-            expr,
+            PreHirExpr::Var(name),
             input.offset.saturating_sub(base),
             size,
             input.size,
             meta,
             self.options.is_big_endian,
         )
-        .unwrap_or_else(|| {
-            // Retain the original expression when the use cannot be
-            // represented as one aligned scalar lane.
-            PreHirExpr::Var(name)
-        })
+        .unwrap_or(expr)
     }
 
-    fn opaque_global_containing(&self, input: &Varnode) -> Option<(String, u64, u32)> {
+    fn opaque_global_containing(&self, input: &Varnode) -> Option<(&str, u64, u32)> {
         // Only a 16-byte object qualifies, so every candidate has the same
         // size and "narrowest first" reduces to lowest base, then name.
         const OPAQUE_SIZE: u32 = 16;
         let input_end = input.offset.checked_add(u64::from(input.size))?;
-        let index = self.opaque_global_index.get_or_init(|| {
-            let mut globals: Vec<(u64, String)> = self
-                .options
-                .global_names
-                .iter()
-                .filter(|(base, _)| {
-                    self.options.global_sizes.get(base).is_some_and(|&size| {
-                        size == u64::from(OPAQUE_SIZE) && base.checked_add(size).is_some()
-                    })
-                })
-                .map(|(base, name)| (*base, name.clone()))
-                .collect();
-            globals.sort();
-            globals.into()
-        });
+        let index = self.opaque_globals();
         // A containing object starts at most `OPAQUE_SIZE` before the end of
         // the input and at or before its start.
         let lowest_base = input_end.saturating_sub(u64::from(OPAQUE_SIZE));
@@ -627,7 +764,7 @@ impl<'a> PreviewBuilder<'a> {
             .iter()
             .take_while(|(base, _)| *base <= input.offset)
             .find(|(base, _)| input_end <= base + u64::from(OPAQUE_SIZE))
-            .map(|(base, name)| (name.clone(), *base, OPAQUE_SIZE))
+            .map(|(base, name)| (name.as_str(), *base, OPAQUE_SIZE))
     }
 
     fn opaque_global_source_lane(&self, input: &Varnode) -> Option<Varnode> {
@@ -789,9 +926,7 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(address) = self.stack_local_address_expr(op) {
             return Ok(address);
         }
-        if op.opcode == PcodeOpcode::IntXor
-            && VarnodeKey::from(&op.inputs[0]) == VarnodeKey::from(&op.inputs[1])
-        {
+        if binary_op_folds_to_constant_zero(op) {
             let output = op
                 .output
                 .as_ref()
@@ -898,6 +1033,11 @@ impl<'a> PreviewBuilder<'a> {
             (
                 self.coerce_varnode_storage_view(lhs, &op.inputs[0], signed),
                 self.coerce_varnode_storage_view(rhs, &op.inputs[1], signed),
+            )
+        } else if matches!(pcode_input_metatype(op.opcode), Some(InputMetatype::Float)) {
+            (
+                coerce_float_const_operand(lhs, &op.inputs[0]),
+                coerce_float_const_operand(rhs, &op.inputs[1]),
             )
         } else {
             (lhs, rhs)
@@ -1322,5 +1462,101 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         false
+    }
+}
+
+/// Retype an integer/untyped constant varnode to IEEE float when consumed by a
+/// floating-point p-code operation whose operand width is 32 or 64 bits.
+pub(super) fn coerce_float_const_operand(expr: PreHirExpr, vn: &Varnode) -> PreHirExpr {
+    if matches!(vn.size, 4 | 8)
+        && let PreHirExpr::Const(bits, NirType::Int { .. } | NirType::Unknown) = expr
+    {
+        return PreHirExpr::Const(bits, float_type_from_size(vn.size));
+    }
+    expr
+}
+
+/// Binary operations whose result is the constant 0 whatever the operand
+/// values are: `x ^ x`, `x - x`, `x & 0`, `x * 0`. `lower_binary_op` folds
+/// them, and the scalar-SSA plan asks the same predicate so that it never
+/// counts an operand of such an operation as read (#1986).
+pub(in crate::midend) fn binary_op_folds_to_constant_zero(op: &PcodeOp) -> bool {
+    let [lhs, rhs] = match op.inputs.as_slice() {
+        [lhs, rhs] => [lhs, rhs],
+        _ => return false,
+    };
+    match op.opcode {
+        PcodeOpcode::IntXor | PcodeOpcode::IntSub => VarnodeKey::from(lhs) == VarnodeKey::from(rhs),
+        PcodeOpcode::IntAnd | PcodeOpcode::IntMult => lhs.is_zero() || rhs.is_zero(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod opaque_operand_view_tests {
+    use super::*;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode};
+
+    #[test]
+    fn opaque_integer_operand_view_handles_empty_globals_and_prefixed_names() {
+        let pcode = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: None,
+                    inputs: vec![Varnode::constant(0, 8)],
+                    asm_mnemonic: None,
+                }],
+                successors: Vec::new(),
+            }],
+        };
+        let opts_empty = MlilPreviewOptions::default();
+        let builder_empty = PreviewBuilder::new(&pcode, &opts_empty, None);
+        let input = Varnode {
+            space_id: 3,
+            offset: 0x2000,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        assert_eq!(
+            builder_empty.opaque_integer_operand_view(
+                PreHirExpr::Var("x".to_string()),
+                &input,
+                PcodeOpcode::IntAdd,
+            ),
+            PreHirExpr::Var("x".to_string())
+        );
+
+        let mut opts_global = MlilPreviewOptions::default();
+        opts_global
+            .global_names
+            .insert(0x2000, "DAT_2000".to_string());
+        opts_global.global_sizes.insert(0x2000, 16);
+        let builder_global = PreviewBuilder::new(&pcode, &opts_global, None);
+        assert!(!PreviewBuilder::matches_prefixed_lower_hex(
+            "DAT_02000",
+            "DAT_",
+            0x2000
+        ));
+        assert!(PreviewBuilder::matches_prefixed_lower_hex(
+            "DAT_2000", "DAT_", 0x2000
+        ));
+        let view = builder_global.opaque_integer_operand_view(
+            PreHirExpr::Var("tmp_2004".to_string()),
+            &Varnode {
+                space_id: 3,
+                offset: 0x2004,
+                size: 4,
+                is_constant: false,
+                constant_val: 0,
+            },
+            PcodeOpcode::IntAdd,
+        );
+        assert_ne!(view, PreHirExpr::Var("tmp_2004".to_string()));
     }
 }

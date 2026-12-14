@@ -731,6 +731,95 @@ fn a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it() {
     assert_eq!(hits, 2, "the second call hit the breakpoint too");
 }
 
+/// `mark` runs once. `SIGUSR1` is ignored or handled, as the build says; the
+/// exit code is `10 * runs + handled`. The address reported is `mark`'s first
+/// instruction.
+fn asynchronous_signal_target(disposition: &str) -> String {
+    format!(
+        r#"
+#include <signal.h>
+#include <stdio.h>
+static volatile int ran, handled;
+static void on_signal(int signal) {{ handled++; }}
+__attribute__((noinline)) void mark(void) {{ ran++; }}
+int main(int argc, char **argv) {{
+    FILE *f = fopen(argv[1], "w");
+    fprintf(f, "%lx\n%lx\n", (unsigned long)&mark, 0UL);
+    fclose(f);
+    signal(SIGUSR1, {disposition});
+    raise(SIGSTOP);
+    mark();
+    return ran * 10 + handled;
+}}
+"#
+    )
+}
+
+unsafe extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+/// Stop on a breakpoint, queue `SIGUSR1`, and continue: the signal's stop
+/// comes before the instruction runs, and continuing from it delivers the
+/// signal at the breakpoint. Returns the exit code and the breakpoint's hits.
+fn signal_at_a_breakpoint(disposition: &str, name: &str, returns_to_it: bool) -> (u32, u64) {
+    let (target, report) = build_c_target(name, &asynchronous_signal_target(disposition));
+    let (mut debugger, pid, mark) = launch_to_self_stop(&target, &report, None);
+    debugger.set_sw_breakpoint(mark).expect("set breakpoint");
+    debugger.continue_execution().unwrap();
+    match next_event(&mut debugger) {
+        DebugEvent::BreakpointHit { address, .. } => assert_eq!(address, mark),
+        other => panic!("expected the breakpoint, got {other:?}"),
+    }
+    // SAFETY: `kill` with a pid of the test's own child.
+    assert_eq!(unsafe { kill(pid as i32, 30) }, 0);
+    debugger.continue_execution().unwrap();
+    match next_event(&mut debugger) {
+        // SIGUSR1 is 30 on macOS.
+        DebugEvent::Exception { code, address, .. } => {
+            assert_eq!(code, 30);
+            assert_eq!(address, mark, "the signal stops before `mark` runs");
+        }
+        other => panic!("expected the signal's stop, got {other:?}"),
+    }
+    debugger.continue_execution().unwrap();
+    if returns_to_it {
+        // The handler returned to the instruction: reached again, a new hit.
+        match next_event(&mut debugger) {
+            DebugEvent::BreakpointHit { address, .. } => assert_eq!(address, mark),
+            other => panic!("expected the breakpoint again, got {other:?}"),
+        }
+        debugger.continue_execution().unwrap();
+    }
+    let exit_code = match next_event(&mut debugger) {
+        DebugEvent::ProcessExited { exit_code } => exit_code,
+        other => panic!("expected exit, got {other:?}"),
+    };
+    (exit_code, debugger.list_breakpoints()[0].hits)
+}
+
+/// A signal that is ignored is never delivered: the thread goes on to execute
+/// the breakpoint instruction left in place for the delivery. That is not a
+/// hit, and the instruction runs once.
+#[test]
+#[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
+fn an_ignored_signal_at_a_breakpoint_is_not_a_second_hit() {
+    let (exit_code, hits) = signal_at_a_breakpoint("SIG_IGN", "ignored-signal", false);
+    assert_eq!(exit_code, 10, "`mark` ran once, no handler ran");
+    assert_eq!(hits, 1, "one arrival, one hit");
+}
+
+/// A handler that returns to the breakpoint's instruction has reached it
+/// again: a second hit, then the instruction runs once and the handler ran
+/// once.
+#[test]
+#[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
+fn a_handler_returning_to_a_breakpoint_hits_it_again() {
+    let (exit_code, hits) = signal_at_a_breakpoint("on_signal", "returning-handler", true);
+    assert_eq!(exit_code, 11, "`mark` ran once and the handler once");
+    assert_eq!(hits, 2, "two arrivals, two hits");
+}
+
 /// A completed step is a step, wherever it lands.
 ///
 /// Stepping from one breakpoint onto the next instruction, which has a
@@ -779,4 +868,81 @@ fn a_step_that_lands_on_a_breakpoint_is_a_step() {
         DebugEvent::ProcessExited { exit_code } => assert_eq!(exit_code, 7),
         other => panic!("expected exit, got {other:?}"),
     }
+}
+
+/// The late step traps behind the test above arrive in about one run in
+/// twenty on Apple silicon, so one run rarely shows them: repeat it. Without
+/// the exception-state check, 15 of 300 runs failed on CI's macOS runner.
+#[test]
+#[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
+fn a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it_every_time() {
+    for run in 0..100 {
+        let result =
+            std::panic::catch_unwind(a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it);
+        if let Err(error) = result {
+            let message = error
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| error.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            panic!("run {run} of 100 failed: {message}");
+        }
+    }
+}
+
+/// Raises `SIGUSR1` after its setup stop and reports whether its handler ran
+/// to the file named by its second argument.
+const DETACH_SIGNAL_TARGET: &str = r#"
+#include <signal.h>
+#include <stdio.h>
+static volatile sig_atomic_t handled;
+static void on_signal(int signal) { (void)signal; handled = 1; }
+int main(int argc, char **argv) {
+    (void)argc;
+    FILE *f = fopen(argv[1], "w");
+    fprintf(f, "%lx\n%lx\n", 0UL, 0UL);
+    fclose(f);
+    signal(SIGUSR1, on_signal);
+    raise(SIGSTOP);
+    raise(SIGUSR1);
+    f = fopen(argv[2], "w");
+    fprintf(f, "%d\n", handled ? 42 : 0);
+    fclose(f);
+    return handled ? 42 : 0;
+}
+"#;
+
+/// Detaching at a signal stop gives the target its signal: let go of, it
+/// would have received it. Unlike Linux (#1516), `PT_DETACH` with no signal
+/// does not discard it on macOS; this pins that the backend keeps it so.
+#[test]
+#[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
+fn detach_at_a_signal_stop_delivers_the_signal() {
+    let (target, report) = build_c_target("detach-signal", DETACH_SIGNAL_TARGET);
+    let result = report.with_file_name("result.txt");
+    let _ = std::fs::remove_file(&result);
+    let (mut debugger, _pid, _) = launch_to_self_stop(&target, &report, Some(&result));
+
+    debugger.continue_execution().unwrap();
+    match next_event(&mut debugger) {
+        // SIGUSR1 is 30 on macOS.
+        DebugEvent::Exception { code, .. } => assert_eq!(code, 30, "the SIGUSR1 stop"),
+        other => panic!("expected the SIGUSR1 stop, got {other:?}"),
+    }
+    debugger.detach().expect("detach");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let outcome = loop {
+        if let Ok(text) = std::fs::read_to_string(&result) {
+            if text.ends_with('\n') {
+                break text;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the detached target never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(outcome.trim(), "42", "the handler ran after detach");
 }

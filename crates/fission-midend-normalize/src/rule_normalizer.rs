@@ -191,6 +191,18 @@ impl Rule for RuleFoldConstants {
     fn apply_expr(&self, expr: &mut PreHirExpr) -> bool {
         match expr {
             PreHirExpr::Binary { op, lhs, rhs, ty } => {
+                if matches!(ty, NirType::Float { .. } | NirType::Vector(_))
+                    || matches!(
+                        lhs.as_ref(),
+                        PreHirExpr::Const(_, NirType::Float { .. } | NirType::Vector(_))
+                    )
+                    || matches!(
+                        rhs.as_ref(),
+                        PreHirExpr::Const(_, NirType::Float { .. } | NirType::Vector(_))
+                    )
+                {
+                    return false;
+                }
                 match (lhs.as_ref(), rhs.as_ref()) {
                     // Fold double constants
                     (PreHirExpr::Const(c1, lhs_ty), PreHirExpr::Const(c2, rhs_ty)) => {
@@ -215,16 +227,16 @@ impl Rule for RuleFoldConstants {
                     }
                     // x + 0 -> x
                     (other, PreHirExpr::Const(0, _)) if *op == PreHirBinaryOp::Add => {
-                        *expr = other.clone();
+                        *expr = crate::arith::identity_operand(other, ty);
                         return true;
                     }
                     (PreHirExpr::Const(0, _), other) if *op == PreHirBinaryOp::Add => {
-                        *expr = other.clone();
+                        *expr = crate::arith::identity_operand(other, ty);
                         return true;
                     }
                     // x - 0 -> x
                     (other, PreHirExpr::Const(0, _)) if *op == PreHirBinaryOp::Sub => {
-                        *expr = other.clone();
+                        *expr = crate::arith::identity_operand(other, ty);
                         return true;
                     }
                     // x * 0 -> 0 (only if x is pure), x * 1 -> x
@@ -233,7 +245,7 @@ impl Rule for RuleFoldConstants {
                             *expr = PreHirExpr::Const(0, ty.clone());
                             return true;
                         } else if *c == 1 {
-                            *expr = other.clone();
+                            *expr = crate::arith::identity_operand(other, ty);
                             return true;
                         }
                     }
@@ -242,7 +254,7 @@ impl Rule for RuleFoldConstants {
                             *expr = PreHirExpr::Const(0, ty.clone());
                             return true;
                         } else if *c == 1 {
-                            *expr = other.clone();
+                            *expr = crate::arith::identity_operand(other, ty);
                             return true;
                         }
                     }
@@ -254,7 +266,12 @@ impl Rule for RuleFoldConstants {
                 expr: inner,
                 ty,
             } => {
-                if let PreHirExpr::Const(c, _) = inner.as_ref() {
+                if matches!(ty, NirType::Float { .. } | NirType::Vector(_)) {
+                    return false;
+                }
+                if let PreHirExpr::Const(c, inner_ty) = inner.as_ref()
+                    && !matches!(inner_ty, NirType::Float { .. } | NirType::Vector(_))
+                {
                     *expr = PreHirExpr::Const(c.wrapping_neg(), ty.clone());
                     return true;
                 }
@@ -739,6 +756,49 @@ mod tests {
         let changed = rule.apply_expr(&mut select_expr);
         assert!(changed);
         assert_eq!(select_expr, val);
+    }
+
+    /// #2064: gcc's AArch64 `-O0` loop test `n-- > 0` lowers to a signed
+    /// compare over `(uint)n - 0` typed `int`. Folding the `- 0` must keep
+    /// the `int` reading, or the test prints as `(uint)n < 0` and never holds.
+    #[test]
+    fn identity_folds_keep_the_result_signedness_of_their_operand() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let unsigned_view = PreHirExpr::Cast {
+            ty: u32_ty.clone(),
+            expr: Box::new(PreHirExpr::Var("n".to_string())),
+        };
+        let mut sub_zero = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sub,
+            lhs: Box::new(unsigned_view.clone()),
+            rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
+            ty: i32_ty.clone(),
+        };
+        assert!(RuleFoldConstants.apply_expr(&mut sub_zero));
+        assert_eq!(
+            sub_zero,
+            PreHirExpr::Cast {
+                ty: i32_ty.clone(),
+                expr: Box::new(unsigned_view.clone()),
+            }
+        );
+
+        // At the operand's own signedness the fold stays a plain operand.
+        let mut same_sign = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(unsigned_view.clone()),
+            rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+            ty: u32_ty,
+        };
+        assert!(RuleFoldConstants.apply_expr(&mut same_sign));
+        assert_eq!(same_sign, unsigned_view);
     }
 
     #[test]
@@ -1236,5 +1296,50 @@ mod tests {
         let mut sext = shl(PreHirExpr::Const(-1, i16_ty));
         assert!(rule.apply_expr(&mut sext));
         assert_eq!(sext, PreHirExpr::Const(0xFFFF_0000, u32_ty));
+    }
+
+    #[test]
+    fn fold_constants_does_not_integer_fold_float_constants() {
+        let rule = RuleFoldConstants;
+        let f64_ty = NirType::Float { bits: 64 };
+        let neg_zero = 0x8000_0000_0000_0000_u64 as i64;
+        let smallest_subnormal = 1_i64;
+
+        let mut add = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Const(
+                (1.0_f64).to_bits() as i64,
+                f64_ty.clone(),
+            )),
+            rhs: Box::new(PreHirExpr::Const(
+                (2.0_f64).to_bits() as i64,
+                f64_ty.clone(),
+            )),
+            ty: f64_ty.clone(),
+        };
+        assert!(!rule.apply_expr(&mut add));
+
+        let mut add_zero = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Var("x".to_string())),
+            rhs: Box::new(PreHirExpr::Const(0, f64_ty.clone())),
+            ty: f64_ty.clone(),
+        };
+        assert!(!rule.apply_expr(&mut add_zero));
+
+        let mut mul_subnormal = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Mul,
+            lhs: Box::new(PreHirExpr::Var("x".to_string())),
+            rhs: Box::new(PreHirExpr::Const(smallest_subnormal, f64_ty.clone())),
+            ty: f64_ty.clone(),
+        };
+        assert!(!rule.apply_expr(&mut mul_subnormal));
+
+        let mut neg = PreHirExpr::Unary {
+            op: PreHirUnaryOp::Neg,
+            expr: Box::new(PreHirExpr::Const(neg_zero, f64_ty.clone())),
+            ty: f64_ty,
+        };
+        assert!(!rule.apply_expr(&mut neg));
     }
 }

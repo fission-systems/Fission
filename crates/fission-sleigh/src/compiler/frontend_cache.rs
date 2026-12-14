@@ -12,8 +12,8 @@
 //! `compiler::frontend_source_key`), so a reader can tell whether it still
 //! describes the `.sla` and spec files it would otherwise compile.
 
+use fission_core::resource_fs as rfs;
 use std::collections::BTreeMap;
-use std::fs;
 use std::ops::Range;
 use std::path::Path;
 use std::thread::{Builder, ScopedJoinHandle};
@@ -38,7 +38,7 @@ type SubtableRun = Vec<(String, CompiledSubtableDefinition)>;
 /// with; `None` if the file is missing, damaged or from another layout, in
 /// which case the caller recompiles.
 pub(super) fn read(path: &Path) -> Option<(u64, CompiledFrontend)> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = rfs::read_shared(path).ok()?;
     let (key, sections) = split_sections(&bytes)?;
     let (head, runs) = sections.split_first()?;
 
@@ -123,10 +123,10 @@ pub(super) fn write(path: &Path, key: u64, compiled: &mut CompiledFrontend) -> R
     // first rename pull the file out from under the rest.
     static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("tmp{}-{seq}", std::process::id()));
-    fs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
+    let tmp = path.with_extension(format!("tmp{}-{seq}", rfs::process_tag()));
+    rfs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
+    rfs::rename(&tmp, path).inspect_err(|_| {
+        let _ = rfs::remove_file(&tmp);
     })?;
     Ok(())
 }
@@ -174,6 +174,7 @@ fn run_ranges(sizes: &[u64], runs: usize) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn covers_exactly(ranges: &[Range<usize>], len: usize) -> bool {
         let mut next = 0;
@@ -290,11 +291,15 @@ mod tests {
             pcode_ops: Vec::new(),
             pattern_nodes: Vec::new(),
             sla_spaces: BTreeMap::new(),
+            sla_default_space_index: None,
             sla_unique_space_index: 0,
             sla_register_space_index: 0,
             sla_uniqbase: 0,
             sla_uniqmask: 0,
+            sla_alignment: 1,
+            sla_context_flow_mask: Vec::new(),
             userops: std::sync::Arc::new(BTreeMap::new()),
+            fast_spaces: Default::default(),
         }
     }
 

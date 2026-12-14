@@ -145,8 +145,12 @@ fn sibling_restore_isolates_os_fields_and_terminal_metadata() {
     emu.tick_count = 9999;
     emu.tsc_reads = 555;
     emu.callother_result = 0x9999;
-    emu.signals.blocked = 0;
+    // Pending but blocked: a deliverable pending signal is delivered before
+    // the run's first instruction (the run below would terminate on it); this
+    // test is about restore isolation, so the leftover must not be one.
+    emu.signals.blocked = 1 << 11;
     emu.signals.pending = 1 << 11;
+    emu.signals.shared_pending = 1 << 11;
     emu.image_info.as_mut().expect("image_info").brk = 0x5001_0000;
     emu.exit_code = Some(77);
     emu.exit_signal = Some(11);
@@ -193,7 +197,7 @@ fn sibling_restore_isolates_os_fields_and_terminal_metadata() {
     assert_eq!(emu.tsc_reads, 7);
     assert_eq!(emu.callother_result, 0x1111);
     assert_eq!(emu.signals.blocked, 1 << 9);
-    assert_eq!(emu.signals.pending, 0);
+    assert_eq!(emu.signals.pending_mask(), 0);
     assert_eq!(emu.image_info.as_ref().unwrap().brk, 0x5000_2000);
     assert_eq!(emu.exit_code, None);
     assert_eq!(emu.exit_signal, None);

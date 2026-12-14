@@ -55,13 +55,16 @@ fn native_capability_query_is_structured_and_does_not_need_a_target() {
             "conditional"
         }
     );
+    // Windows lists modules from its own load and unload events, so the
+    // listing needs nothing of the target; the ptrace backends read the
+    // target's maps. This arm never ran on Windows until the Win32 debugger
+    // became a default feature, and it expected the ptrace answer there.
     assert_eq!(
         operation(&report, "module_list")["support"]["status"],
-        if cfg!(target_os = "linux")
-            || cfg!(target_os = "macos")
-            || (cfg!(target_os = "windows") && cfg!(feature = "windows_native_debugger"))
-        {
+        if cfg!(target_os = "linux") || cfg!(target_os = "macos") {
             "conditional"
+        } else if cfg!(target_os = "windows") && cfg!(feature = "windows_native_debugger") {
+            "supported"
         } else {
             "unsupported"
         }

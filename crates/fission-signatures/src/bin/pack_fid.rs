@@ -1,4 +1,5 @@
-//! Convert `utils/signatures/fid/*.fidbf` into `.fpk` tables.
+//! Convert raw Ghidra `.fidbf` databases from `<src-dir>` into `.fpk` tables
+//! in `<out-dir>`.
 //!
 //! Offline: run when the FID corpus changes, not at analysis time. Each
 //! database becomes three files -- libraries, functions, relations -- and every
@@ -6,7 +7,7 @@
 //! conversion that loses a flag fails here rather than silently weakening
 //! matching later.
 //!
-//! Usage: cargo run -p fission-signatures --bin pack_fid -- <src-dir> <out-dir>
+//! Usage: cargo run -p fission-signatures --bin pack_fid -- `src-dir` `out-dir`
 
 use fission_signatures::fidbf::{fpk_store, parse_fidbf};
 use std::path::{Path, PathBuf};

@@ -202,7 +202,10 @@ impl MachineHost {
     // ── Running ─────────────────────────────────────────────────────────────
 
     /// Run until something stops the machine. Returns the reason, so a loop
-    /// can decide what to do next without a second call.
+    /// can decide what to do next without a second call. The reasons are the
+    /// backend's `stop_reason` words (`breakpoint:0x401000`, `returned`,
+    /// `exited`, `signal:11`, `instruction-budget`, ...; docs/CLI.md lists
+    /// them).
     pub fn resume(&mut self) -> ScriptResult<String> {
         self.with("resume", |b| {
             b.continue_execution().map_err(fail)?;

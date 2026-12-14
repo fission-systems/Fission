@@ -8,8 +8,8 @@
 #   2. workspace_relative — standard Fission monorepo layout
 #   3. Hard failure with a helpful error message
 #
-# Runtime resources (*.sla files) are NOT configured here.
-# See: src/compiler/discovery.rs → FISSION_SLEIGH_SPEC_DIR
+# Runtime resources (the spec tree and compiled .sla images) are NOT configured
+# here. See: src/compiler/discovery.rs and fission-sleigh-specs.
 
 [resources.language_manifest]
 description      = "Ghidra language registry JSON — embedded at compile time"
@@ -25,4 +25,4 @@ env_subpath      = "ghidra_language_manifest.json"
 # Fallback: path relative to the Cargo workspace root (standard repo layout).
 # The workspace root is detected by walking up from CARGO_MANIFEST_DIR until
 # a Cargo.lock is found.
-workspace_relative = "utils/sleigh-specs/ghidra_language_manifest.json"
+workspace_relative = "crates/fission-sleigh/specs/ghidra_language_manifest.json"

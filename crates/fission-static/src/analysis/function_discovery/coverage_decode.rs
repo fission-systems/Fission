@@ -12,6 +12,8 @@
 //! reach -- another mode, a start inside a swept instruction, a chunk boundary
 //! -- is decoded again.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fission_sleigh::runtime::{
@@ -318,10 +320,44 @@ impl SweptRun {
 /// address and the byte position, each with how many bytes its decode read,
 /// and serves one only to a decode that starts in the context the sweep
 /// decoded in. A decode it cannot serve goes to the frontend and is counted.
+/// See [`DecodeCache::is_no_return_target`].
+struct ThunkProbe {
+    abi: super::targets::ThunkAbi,
+    /// Whether each target asked about is a thunk into a no-return import.
+    verdicts: Mutex<HashMap<u64, bool>>,
+}
+
+impl ThunkProbe {
+    fn lock_verdicts(&self) -> std::sync::MutexGuard<'_, HashMap<u64, bool>> {
+        // A verdict is a pure function of the target, so one a panicking
+        // thread left behind is still right.
+        self.verdicts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 pub(super) struct DecodeCache {
     context: Option<PackedContextOverride>,
     /// Sorted by address; each spans at most [`MAX_RUN_BYTES`].
     runs: Vec<SweptRun>,
+    /// Addresses inside executable sections that a swept instruction reads
+    /// as data through a PC-relative operand (`ldr r3, [pc, #0x754]`): the
+    /// slots of a literal pool. Sorted and deduplicated.
+    literal_slots: Vec<u64>,
+    /// Import thunks whose import does not return, sorted: a call to one ends
+    /// its block although the thunk has no name of its own yet.
+    no_return_thunks: Vec<u64>,
+    /// Asks whether a call target the sweep never saw called is such a thunk.
+    /// A Thumb function's `blx` into an ARM PLT stub is decoded only by a
+    /// later walk, so the sweep's call targets miss the stub.
+    thunk_probe: Option<ThunkProbe>,
+    /// The conditional branches the sweep decoded, as
+    /// `(destination, branch address)`, sorted.
+    conditional_branches: Vec<(u64, u64)>,
+    /// The direct unconditional jumps the sweep decoded, as
+    /// `(end of the jump, destination)`, sorted.
+    jumps: Vec<(u64, u64)>,
     decodes: AtomicUsize,
 }
 
@@ -338,8 +374,111 @@ impl DecodeCache {
         Self {
             context,
             runs,
+            literal_slots: Vec::new(),
+            no_return_thunks: Vec::new(),
+            thunk_probe: None,
+            conditional_branches: Vec::new(),
+            jumps: Vec::new(),
             decodes: AtomicUsize::new(sweep_decodes),
         }
+    }
+
+    /// This cache, knowing the literal-pool slots the sweep's instructions
+    /// read (any order, duplicates allowed).
+    pub(super) fn with_literal_slots(mut self, mut slots: Vec<u64>) -> Self {
+        slots.sort_unstable();
+        slots.dedup();
+        self.literal_slots = slots;
+        self
+    }
+
+    /// Whether a swept instruction reads `address` as PC-relative data.
+    pub(super) fn is_literal_slot(&self, address: u64) -> bool {
+        self.literal_slots.binary_search(&address).is_ok()
+    }
+
+    /// This cache, knowing which import thunks enter a no-return import.
+    pub(super) fn with_no_return_thunks(mut self, mut thunks: Vec<u64>) -> Self {
+        thunks.sort_unstable();
+        thunks.dedup();
+        self.no_return_thunks = thunks;
+        self
+    }
+
+    /// Whether a call to `target` does not return: a named no-return function,
+    /// or an import thunk into a no-return import.
+    ///
+    /// With a [`Self::with_thunk_probe`] convention, a target outside the
+    /// precomputed thunks is lifted as a possible thunk on first ask, and the
+    /// verdict is kept.
+    pub(super) fn is_no_return_target(
+        &self,
+        binary: &fission_loader::LoadedBinary,
+        frontend: &RuntimeSleighFrontend,
+        target: u64,
+    ) -> bool {
+        if self.no_return_thunks.binary_search(&target).is_ok()
+            || super::targets::is_target_no_return(binary, target)
+        {
+            return true;
+        }
+        let Some(probe) = &self.thunk_probe else {
+            return false;
+        };
+        if let Some(&verdict) = probe.lock_verdicts().get(&target) {
+            return verdict;
+        }
+        // Not under the lock: the lift below reads this cache.
+        let verdict = super::targets::import_thunk_slot(binary, frontend, &probe.abi, target, self)
+            .is_some_and(|(slot, _)| super::targets::is_target_no_return(binary, slot));
+        probe.lock_verdicts().insert(target, verdict);
+        verdict
+    }
+
+    /// This cache, able to recognize a no-return import thunk under `abi` at
+    /// any call target, not only the ones [`Self::with_no_return_thunks`]
+    /// listed.
+    pub(super) fn with_thunk_probe(mut self, abi: super::targets::ThunkAbi) -> Self {
+        self.thunk_probe = Some(ThunkProbe {
+            abi,
+            verdicts: Mutex::new(HashMap::new()),
+        });
+        self
+    }
+
+    pub(super) fn no_return_thunk_count(&self) -> usize {
+        self.no_return_thunks.len()
+    }
+
+    /// This cache, knowing the sweep's conditional branches as
+    /// `(destination, branch address)` and its direct unconditional jumps as
+    /// `(end of the jump, destination)` (any order, duplicates allowed).
+    pub(super) fn with_branches(
+        mut self,
+        mut conditional: Vec<(u64, u64)>,
+        mut jumps: Vec<(u64, u64)>,
+    ) -> Self {
+        conditional.sort_unstable();
+        conditional.dedup();
+        jumps.sort_unstable();
+        jumps.dedup();
+        self.conditional_branches = conditional;
+        self.jumps = jumps;
+        self
+    }
+
+    /// The addresses of the swept conditional branches to `target`.
+    pub(super) fn conditional_branches_to(&self, target: u64) -> impl Iterator<Item = u64> + '_ {
+        pairs_keyed(&self.conditional_branches, target)
+    }
+
+    /// The destinations of the swept unconditional jumps that end at `end`.
+    pub(super) fn jumps_ending_at(&self, end: u64) -> impl Iterator<Item = u64> + '_ {
+        pairs_keyed(&self.jumps, end)
+    }
+
+    pub(super) fn literal_slot_count(&self) -> usize {
+        self.literal_slots.len()
     }
 
     /// A cache with no swept rows: every decode goes to the frontend.
@@ -439,4 +578,29 @@ impl DecodeCache {
             .into_iter()
             .next()
     }
+
+    /// One instruction's p-code and length, for a caller that must see what
+    /// the instruction does rather than where it points; counted.
+    pub(super) fn lift_one(
+        &self,
+        frontend: &RuntimeSleighFrontend,
+        bytes: &[u8],
+        address: u64,
+        context: Option<PackedContextOverride>,
+    ) -> Option<(Vec<fission_pcode_ir::PcodeOp>, u64)> {
+        self.decodes.fetch_add(1, Ordering::Relaxed);
+        let (_, ops, length, _) = frontend
+            .decode_instruction_and_lift_with_context_override(bytes, address, context)
+            .ok()?;
+        Some((ops, length))
+    }
+}
+
+/// The second elements of the pairs in sorted `pairs` whose first is `key`.
+fn pairs_keyed(pairs: &[(u64, u64)], key: u64) -> impl Iterator<Item = u64> + '_ {
+    let first = pairs.partition_point(|&(k, _)| k < key);
+    pairs[first..]
+        .iter()
+        .take_while(move |&&(k, _)| k == key)
+        .map(|&(_, value)| value)
 }

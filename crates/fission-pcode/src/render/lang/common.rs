@@ -12,16 +12,12 @@ use fission_signatures::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The target of an indirect call through an opaque function pointer.
-pub(crate) const OPAQUE_INDIRECT_CALL: &str = "__fission_callind_opaque";
-
 /// A function this one calls, typed from its first call site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Callee {
     pub params: Vec<Scalar>,
-    /// The parameter types came from the checked-in API signature data
-    /// (`utils/signatures`, through `SIGNATURE_RESOURCES`), not from a call
-    /// site.
+    /// The parameter types came from API signature tables loaded through
+    /// `SIGNATURE_RESOURCES` from a resource bundle or embedded data.
     pub from_signature_data: bool,
     pub ret: Scalar,
     /// Called with a variable argument list: a known variadic runtime
@@ -71,7 +67,7 @@ pub(crate) fn prepare(hir: &HirFunction, options: &MlilPreviewOptions) -> Prepar
     for_each_expr_in_function(&function, &mut |expr| {
         if let HirExpr::Var(name) | HirExpr::AddressOfGlobal(name) | HirExpr::AddressOfLocal(name) =
             expr
-            && !name.starts_with('"')
+            && !fission_midend_core::ir::is_string_literal_name(name)
             && !declared.contains(name.as_str())
         {
             undeclared.insert(name.clone());
@@ -119,7 +115,9 @@ fn collect_callees(function: &HirFunction, env: &TypeEnv) -> BTreeMap<String, Ca
         else {
             return;
         };
-        if target == OPAQUE_INDIRECT_CALL || *target == function.name {
+        if fission_midend_core::labels::is_transfer_through_pointer(target)
+            || *target == function.name
+        {
             return;
         }
         let params: Vec<Scalar> = args.iter().map(|arg| env.of(arg)).collect();
@@ -262,6 +260,64 @@ pub(crate) fn c_type_name_scalar(name: &str, env: &TypeEnv) -> Option<Scalar> {
                 .then_some(Scalar::Ptr { stride: 1 })
         }
     }
+}
+
+/// Non-C emitters are scalar-only. Include typed lvalues, not just reads,
+/// since a vector store may have no typed expression on its address path.
+pub(super) fn function_has_vector_types(function: &HirFunction) -> bool {
+    fn lvalue_has_vector(lhs: &HirLValue) -> bool {
+        match lhs {
+            HirLValue::Var(_) => false,
+            HirLValue::Deref { ty, .. }
+            | HirLValue::FieldAccess { ty, .. }
+            | HirLValue::Index { elem_ty: ty, .. } => ty.contains_vector(),
+        }
+    }
+    fn stmts_have_vector_lvalue(stmts: &[HirStmt]) -> bool {
+        stmts.iter().any(|stmt| match stmt {
+            HirStmt::Assign { lhs, .. } => lvalue_has_vector(lhs),
+            HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
+                stmts_have_vector_lvalue(body)
+            }
+            HirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => stmts_have_vector_lvalue(then_body) || stmts_have_vector_lvalue(else_body),
+            HirStmt::Switch { cases, default, .. } => {
+                cases
+                    .iter()
+                    .any(|case| stmts_have_vector_lvalue(&case.body))
+                    || stmts_have_vector_lvalue(default)
+            }
+            HirStmt::For {
+                init, update, body, ..
+            } => {
+                init.as_ref()
+                    .is_some_and(|s| stmts_have_vector_lvalue(std::slice::from_ref(&**s)))
+                    || update
+                        .as_ref()
+                        .is_some_and(|s| stmts_have_vector_lvalue(std::slice::from_ref(&**s)))
+                    || stmts_have_vector_lvalue(body)
+            }
+            _ => false,
+        })
+    }
+    if function.return_type.contains_vector()
+        || function
+            .params
+            .iter()
+            .chain(&function.locals)
+            .any(|b| b.ty.contains_vector())
+        || stmts_have_vector_lvalue(&function.body)
+    {
+        return true;
+    }
+    let mut vector = false;
+    for_each_expr_in_function(function, &mut |expr| {
+        vector |= fission_midend_core::expr_type(expr).contains_vector();
+    });
+    vector
 }
 
 /// Visit every expression in the body and the local initializers, outer
@@ -422,10 +478,17 @@ pub(crate) fn for_each_expr(expr: &HirExpr, visit: &mut impl FnMut(&HirExpr)) {
     }
 }
 
-/// The bytes of a string literal as the pipeline names it: a Rust
-/// `escape_default` spelling inside double quotes. `None` if it is not one.
+/// The bytes of a string literal as the pipeline names it -- a Rust
+/// `escape_default` spelling inside double quotes, `L`/`u`-prefixed for
+/// UTF-16 -- with its terminator. Narrow literals use UTF-8 bytes, while
+/// wide literals use little-endian UTF-16 code units. Returns `None` for
+/// names that cannot be decoded as literals.
 pub(crate) fn decode_string_literal(name: &str) -> Option<Vec<u8>> {
-    let inner = name.strip_prefix('"')?.strip_suffix('"')?;
+    use fission_midend_core::ir::{
+        StringLiteralWidth, string_literal_escaped_text, string_literal_width,
+    };
+    let width = string_literal_width(name)?;
+    let inner = string_literal_escaped_text(name)?;
     let mut text = String::new();
     let mut chars = inner.chars();
     while let Some(ch) = chars.next() {
@@ -461,7 +524,14 @@ pub(crate) fn decode_string_literal(name: &str) -> Option<Vec<u8>> {
             _ => return None,
         }
     }
-    Some(text.into_bytes())
+    Some(match width {
+        StringLiteralWidth::Narrow => text.bytes().chain([0]).collect(),
+        StringLiteralWidth::Utf16 => text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    })
 }
 
 /// Whether the C print declares this function `void`.

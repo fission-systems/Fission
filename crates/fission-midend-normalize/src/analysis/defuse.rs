@@ -41,22 +41,40 @@ pub struct DefUseMap {
     pub def_count: HashMap<String, usize>,
 }
 
-impl DefUseMap {
-    pub fn build(stmts: &[PreHirStmt]) -> Self {
+/// Borrowed counterpart to [`DefUseMap`] avoiding `String::clone` allocations
+/// when callers only inspect counts while borrowing the statement slice.
+pub struct DefUseRefMap<'a> {
+    pub use_count: HashMap<&'a str, usize>,
+    pub def_count: HashMap<&'a str, usize>,
+}
+
+impl<'a> DefUseRefMap<'a> {
+    pub fn build(stmts: &'a [PreHirStmt]) -> Self {
         let mut map = Self {
             use_count: HashMap::default(),
             def_count: HashMap::default(),
         };
         for stmt in stmts {
-            map.count_stmt(stmt);
+            map.count_stmt(stmt, true);
         }
         map
     }
 
-    fn count_stmt(&mut self, stmt: &PreHirStmt) {
+    pub fn build_uses(stmts: &'a [PreHirStmt]) -> HashMap<&'a str, usize> {
+        let mut map = Self {
+            use_count: HashMap::default(),
+            def_count: HashMap::default(),
+        };
+        for stmt in stmts {
+            map.count_stmt(stmt, false);
+        }
+        map.use_count
+    }
+
+    fn count_stmt(&mut self, stmt: &'a PreHirStmt, count_defs: bool) {
         match stmt {
             PreHirStmt::Assign { lhs, rhs, .. } => {
-                self.count_lvalue(lhs);
+                self.count_lvalue(lhs, count_defs);
                 self.count_expr(rhs);
             }
             PreHirStmt::VaStart { va_list, .. } => self.count_expr(va_list),
@@ -68,7 +86,7 @@ impl DefUseMap {
             | PreHirStmt::Goto(_) => {}
             PreHirStmt::Block(stmts) => {
                 for s in stmts.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
             PreHirStmt::If {
@@ -79,21 +97,21 @@ impl DefUseMap {
             } => {
                 self.count_expr(cond);
                 for s in then_body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
                 for s in else_body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
             PreHirStmt::While { cond, body, .. } => {
                 self.count_expr(cond);
                 for s in body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
             PreHirStmt::DoWhile { body, cond, .. } => {
                 for s in body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
                 self.count_expr(cond);
             }
@@ -105,16 +123,16 @@ impl DefUseMap {
                 ..
             } => {
                 if let Some(i) = init {
-                    self.count_stmt(i);
+                    self.count_stmt(i, count_defs);
                 }
                 if let Some(c) = cond {
                     self.count_expr(c);
                 }
                 if let Some(u) = update {
-                    self.count_stmt(u);
+                    self.count_stmt(u, count_defs);
                 }
                 for s in body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
             PreHirStmt::Switch {
@@ -126,25 +144,21 @@ impl DefUseMap {
                 self.count_expr(expr);
                 for case in cases {
                     for s in case.body.iter() {
-                        self.count_stmt(s);
+                        self.count_stmt(s, count_defs);
                     }
                 }
                 for s in default.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
         }
     }
 
-    fn count_lvalue(&mut self, lhs: &PreHirLValue) {
+    fn count_lvalue(&mut self, lhs: &'a PreHirLValue, count_defs: bool) {
         match lhs {
-            // The defined name is a write site — not an rvalue use, so it
-            // belongs in `def_count` rather than `use_count`.
             PreHirLValue::Var(name) => {
-                if let Some(count) = self.def_count.get_mut(name.as_str()) {
-                    *count += 1;
-                } else {
-                    self.def_count.insert(name.clone(), 1);
+                if count_defs {
+                    *self.def_count.entry(name.as_str()).or_default() += 1;
                 }
             }
             PreHirLValue::Deref { ptr, .. } => self.count_expr(ptr),
@@ -156,24 +170,20 @@ impl DefUseMap {
         }
     }
 
-    fn count_expr(&mut self, expr: &PreHirExpr) {
+    fn count_expr(&mut self, expr: &'a PreHirExpr) {
         match expr {
             PreHirExpr::Var(name)
             | PreHirExpr::AddressOfGlobal(name)
             | PreHirExpr::AddressOfLocal(name) => {
-                if let Some(count) = self.use_count.get_mut(name.as_str()) {
-                    *count += 1;
-                } else {
-                    self.use_count.insert(name.clone(), 1);
-                }
+                *self.use_count.entry(name.as_str()).or_default() += 1;
             }
             PreHirExpr::Const(_, _) => {}
             PreHirExpr::Cast { expr, .. }
             | PreHirExpr::Unary { expr, .. }
             | PreHirExpr::Load { ptr: expr, .. }
             | PreHirExpr::PtrOffset { base: expr, .. }
-            | PreHirExpr::AggregateCopy { src: expr, .. } => self.count_expr(expr),
-            PreHirExpr::FieldAccess { base, .. } => self.count_expr(base),
+            | PreHirExpr::AggregateCopy { src: expr, .. }
+            | PreHirExpr::FieldAccess { base: expr, .. } => self.count_expr(expr),
             PreHirExpr::Binary { lhs, rhs, .. } => {
                 self.count_expr(lhs);
                 self.count_expr(rhs);
@@ -198,6 +208,37 @@ impl DefUseMap {
                 self.count_expr(else_expr);
             }
         }
+    }
+}
+
+impl DefUseMap {
+    pub fn build(stmts: &[PreHirStmt]) -> Self {
+        let refs = DefUseRefMap::build(stmts);
+        let mut use_count = HashMap::default();
+        use_count.reserve(refs.use_count.len());
+        for (name, count) in refs.use_count {
+            use_count.insert(name.to_owned(), count);
+        }
+        let mut def_count = HashMap::default();
+        def_count.reserve(refs.def_count.len());
+        for (name, count) in refs.def_count {
+            def_count.insert(name.to_owned(), count);
+        }
+        Self {
+            use_count,
+            def_count,
+        }
+    }
+
+    /// Count only rvalue variable uses, skipping `def_count` map population.
+    pub fn build_uses(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
+        let refs = DefUseRefMap::build_uses(stmts);
+        let mut use_count = HashMap::default();
+        use_count.reserve(refs.len());
+        for (name, count) in refs {
+            use_count.insert(name.to_owned(), count);
+        }
+        use_count
     }
 }
 
@@ -528,8 +569,10 @@ fn collect_address_provenance_vars(expr: &PreHirExpr, out: &mut HashSet<String>)
             out.insert(name.clone());
         }
         PreHirExpr::Cast { ty, expr } => {
-            if !matches!(ty, NirType::Bool | NirType::Float { .. })
-                && !matches!(ty, NirType::Int { bits, .. } if *bits < 32)
+            if !matches!(
+                ty,
+                NirType::Bool | NirType::Float { .. } | NirType::Vector(_)
+            ) && !matches!(ty, NirType::Int { bits, .. } if *bits < 32)
             {
                 collect_address_provenance_vars(expr, out);
             }
@@ -771,6 +814,23 @@ pub fn collect_assigned_names<'a>(stmts: &'a [PreHirStmt], assigned: &mut HashSe
             _ => {}
         }
     }
+}
+
+/// Every name read by a binding initializer (params and locals).
+///
+/// `DefUseMap` walks `func.body` only. A binding's `initializer` is the one
+/// other expression-bearing field of a function, so a pass that deletes a
+/// declaration on a body-only count must also consult this set, or the
+/// initializer that still names the variable is left reading an undeclared
+/// one (subvariable flow's `x_sub32 = (uint)x` is the shape that does it).
+pub fn names_read_by_initializers(func: &PreHirFunction) -> HashSet<String> {
+    let mut out = HashSet::default();
+    for binding in func.params.iter().chain(func.locals.iter()) {
+        if let Some(init) = &binding.initializer {
+            collect_expr_vars(init, &mut out);
+        }
+    }
+    out
 }
 
 pub fn collect_expr_vars(expr: &PreHirExpr, out: &mut HashSet<String>) {
@@ -1406,21 +1466,39 @@ fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option
 
 /// Fold `(dst_ty)Const(a, src_ty)`.
 ///
-/// A widening `Cast` does not say whether it extends by sign or by zero: the
-/// builder lowers `INT_SEXT` to a cast to the *signed* wider type and leaves
-/// the operand's own type alone, so an `imul r64, r/m64, imm32` immediate
-/// arrives as `(long long)Const(-0x6db6db6d, u32)`. Extending by the source's
-/// signedness turned that into `0x92492493`. The constant's stored `i64`
-/// already carries the extension the lowering meant, so it is kept and only
-/// truncated to the destination width. A float source is a conversion, not a
-/// bit copy, and is not folded.
+/// In this IR a widening `Cast`'s *destination* names the extension, the way
+/// `SLt` and `Sar` name theirs: the builder lowers `INT_SEXT` to a cast to the
+/// signed wider type and `INT_ZEXT` to one to the unsigned wider type (see
+/// `cleanup/casts.rs`). So a widening cast to a signed type sign-extends the
+/// constant from the source width (`(long long)(int)0x92492493` is
+/// `-1840700269`), and a widening cast to an unsigned type zero-extends it:
+/// mask to the source width first, even when the stored `i64` is negative.
+/// A signed wider cast of an already sign-stored unsigned immediate (such as
+/// `(long long)Const(-0x6db6db6d, u32)`) keeps its existing representation.
+/// A narrowing or
+/// same-width cast truncates. A float source is a conversion, not a bit copy,
+/// and is not folded.
 fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
     let dst_bits = int_or_bool_bits(dst_ty)?;
     match src_ty {
+        NirType::Int { bits, .. }
+            if *bits > 0
+                && *bits < dst_bits
+                && matches!(dst_ty, NirType::Int { signed: false, .. }) =>
+        {
+            Some(mask_to_bits(zero_extend_bits(a, *bits) as i64, dst_bits))
+        }
+        NirType::Int { bits, signed: true }
+            if *bits > 0
+                && *bits < dst_bits
+                && matches!(dst_ty, NirType::Int { signed: true, .. }) =>
+        {
+            Some(mask_to_bits(sign_extend_bits(a, *bits), dst_bits))
+        }
         NirType::Int { .. } | NirType::Bool | NirType::Ptr(_) | NirType::Unknown => {
             Some(mask_to_bits(a, dst_bits))
         }
-        NirType::Float { .. } | NirType::Aggregate { .. } => None,
+        NirType::Float { .. } | NirType::Vector(_) | NirType::Aggregate { .. } => None,
     }
 }
 
@@ -1887,6 +1965,37 @@ mod tests {
                 std::env::remove_var("FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION");
             }
         }
+    }
+
+    #[test]
+    fn unsigned_widening_masks_sign_stored_constant_to_source_width() {
+        let ity = |bits, signed| NirType::Int { bits, signed };
+        for (bits, raw, expected) in [
+            (8, -1, 0xff),
+            (16, -2, 0xfffe),
+            (32, -1, 0xffff_ffff),
+            (32, -1_840_700_269, 0x9249_2493),
+        ] {
+            for signed in [false, true] {
+                let mut expr = PreHirExpr::Cast {
+                    ty: ity(64, false),
+                    expr: Box::new(PreHirExpr::Const(raw, ity(bits, signed))),
+                };
+                let before = eval_hir_expr_with_const_env(&expr, &HashMap::default()).unwrap();
+                assert_eq!(before.0, expected);
+                assert!(fold_expr_hir(&mut expr));
+                assert_eq!(expr, PreHirExpr::Const(expected, ity(64, false)));
+            }
+        }
+        // Retain the existing sign-stored signed extension semantics.
+        assert_eq!(
+            eval_cast_const(-1, &ity(32, true), &ity(64, true)),
+            Some(-1)
+        );
+        assert_eq!(
+            eval_cast_const(-1_840_700_269, &ity(32, false), &ity(64, true)),
+            Some(-1_840_700_269)
+        );
     }
 
     fn temp_binding(name: &str) -> PreHirBinding {
@@ -2508,6 +2617,63 @@ mod tests {
             "{sext_imm:?}"
         );
 
+        // The lowering states `INT_SEXT` of a narrow value as a cast to the
+        // operand's own signed width first: `(long long)(int)Const(0x92492493)`
+        // sign-extends. Folding it zero-extended it into 2454267027.
+        let mut sext_stated = PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+            expr: Box::new(PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+                expr: Box::new(PreHirExpr::Const(
+                    0x9249_2493,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+            }),
+        };
+        assert!(fold_expr_hir(&mut sext_stated));
+        assert!(
+            matches!(sext_stated, PreHirExpr::Const(-1_840_700_269, _)),
+            "{sext_stated:?}"
+        );
+
+        // Zero-extension negative controls: the destination is unsigned, so the
+        // source's signedness must not turn it into a sign extension.
+        let ity = |bits: u32, signed: bool| NirType::Int { bits, signed };
+        let mut zext_signed_typed = PreHirExpr::Cast {
+            ty: ity(64, false),
+            expr: Box::new(PreHirExpr::Const(0x8000_0000, ity(32, true))),
+        };
+        assert!(fold_expr_hir(&mut zext_signed_typed));
+        assert!(
+            matches!(zext_signed_typed, PreHirExpr::Const(0x8000_0000, _)),
+            "{zext_signed_typed:?}"
+        );
+        // INT_SEXT 0xffff:2 -> 4, then INT_ZEXT -> 8 is 0xFFFF_FFFF.
+        let mut sext_then_zext = PreHirExpr::Cast {
+            ty: ity(64, false),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: ity(32, true),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: ity(16, true),
+                    expr: Box::new(PreHirExpr::Const(0xffff, ity(16, false))),
+                }),
+            }),
+        };
+        assert!(fold_expr_hir(&mut sext_then_zext));
+        assert!(
+            matches!(sext_then_zext, PreHirExpr::Const(0xFFFF_FFFF, _)),
+            "{sext_then_zext:?}"
+        );
+
         // Signed 32-bit MIN / -1 must not fold.
         let mut sdiv_overflow = PreHirExpr::Binary {
             op: PreHirBinaryOp::Div,
@@ -3047,4 +3213,89 @@ fn temp_name_suffix(name: &str) -> Option<u32> {
     matches!(prefix, "bVar" | "iVar" | "uVar" | "xVar")
         .then(|| name[digit_start..].parse::<u32>().ok())
         .flatten()
+}
+
+#[cfg(test)]
+mod defuse_ref_tests {
+    use super::*;
+    use fission_midend_prehir::{PreHirBinaryOp, PreHirSwitchCase};
+
+    #[test]
+    fn defuse_ref_map_and_build_uses_match_owned_build() {
+        let var = |s: &str| PreHirExpr::Var(s.to_string());
+        let stmts = vec![
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("a".to_string()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(var("b")),
+                    rhs: Box::new(PreHirExpr::AddressOfLocal("c".to_string())),
+                    ty: NirType::Unknown,
+                },
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::If {
+                cond: PreHirExpr::AddressOfGlobal("g".to_string()),
+                then_body: std::rc::Rc::new(vec![PreHirStmt::Assign {
+                    lhs: PreHirLValue::Index {
+                        base: Box::new(var("arr")),
+                        index: Box::new(var("b")),
+                        elem_ty: NirType::Unknown,
+                    },
+                    rhs: PreHirExpr::Select {
+                        cond: Box::new(var("cond")),
+                        then_expr: Box::new(var("x")),
+                        else_expr: Box::new(var("y")),
+                        ty: NirType::Unknown,
+                    },
+                    origin: StmtOrigin::NONE,
+                }]),
+                else_body: std::rc::Rc::new(vec![PreHirStmt::Switch {
+                    expr: var("sw"),
+                    cases: vec![PreHirSwitchCase {
+                        values: vec![1],
+                        body: std::rc::Rc::new(vec![PreHirStmt::Return(
+                            Some(PreHirExpr::FieldAccess {
+                                base: Box::new(var("obj")),
+                                offset: 4,
+                                field_name: "f".to_string(),
+                                ty: NirType::Unknown,
+                            }),
+                            StmtOrigin::NONE,
+                        )]),
+                    }],
+                    default: std::rc::Rc::new(vec![PreHirStmt::VaStart {
+                        va_list: var("va"),
+                        last_named_param: "last".to_string(),
+                    }]),
+                    origin: StmtOrigin::NONE,
+                }]),
+                origin: StmtOrigin::NONE,
+            },
+        ];
+
+        let owned = DefUseMap::build(&stmts);
+        let owned_uses = DefUseMap::build_uses(&stmts);
+        let borrowed = DefUseRefMap::build(&stmts);
+        let borrowed_uses = DefUseRefMap::build_uses(&stmts);
+
+        assert_eq!(owned_uses, owned.use_count);
+        assert_eq!(
+            borrowed
+                .use_count
+                .iter()
+                .map(|(k, &v)| ((*k).to_string(), v))
+                .collect::<HashMap<_, _>>(),
+            owned.use_count
+        );
+        assert_eq!(
+            borrowed
+                .def_count
+                .iter()
+                .map(|(k, &v)| ((*k).to_string(), v))
+                .collect::<HashMap<_, _>>(),
+            owned.def_count
+        );
+        assert_eq!(borrowed_uses, borrowed.use_count);
+    }
 }

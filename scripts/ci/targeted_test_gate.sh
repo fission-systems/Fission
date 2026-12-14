@@ -60,7 +60,7 @@ collect() {
     fi
   fi
 
-  if printf '%s\n' "$CHANGED" | grep -e "^crates/fission-sleigh/" -e "^utils/sleigh-specs/" >/dev/null; then
+  if printf '%s\n' "$CHANGED" | grep -e "^crates/fission-sleigh/" >/dev/null; then
     SLEIGH_CHANGED=true
   fi
 

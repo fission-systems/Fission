@@ -205,20 +205,18 @@ jobs:
           cd dist
           jq -e --arg tag "$TAG" --arg sha "$SHA" '.tag == $tag and .sha == $sha' release.json
           sha256sum -c SHA256SUMS
-      - name: Verify tag, packaged binary and resource manifests agree
+      # The binary carries its resources (ADR 0022): there is no bundle
+      # manifest to compare, and the binary must resolve none.
+      - name: Verify tag and packaged binary agree
         run: |
           set -euo pipefail
           version="${TAG#v}"
           python3 scripts/release/check_identity.py source --tag "$TAG"
           work="$(mktemp -d)"
           tar -C "$work" -xzf dist/fission-x86_64-unknown-linux-gnu.tar.gz
-          (cd "$(mktemp -d)" && env -u FISSION_ROOT -u FISSION_RESOURCE_ROOT \
+          (cd "$(mktemp -d)" && env -u FISSION_ROOT -u FISSION_RESOURCE_ROOT HOME="$(mktemp -d)" \
             "$work/fission-x86_64-unknown-linux-gnu/bin/fission_cli" resources status --json) \
             | python3 scripts/release/check_identity.py status --tag "$TAG" --sha "$SHA" --version "$version"
-          mkdir "$work/resources"
-          tar -C "$work/resources" -xzf dist/fission-resources.tar.gz fission-resources.json
-          python3 scripts/release/check_identity.py manifest "$work/resources/fission-resources.json" \
-            --tag "$TAG" --sha "$SHA" --version "$version"
       - name: Attest the verified archives, CLI and manifests
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
@@ -340,6 +338,90 @@ jobs:
           docker run --rm -e FISSION_BUILD_TAG -v "$PWD:/src:ro" --entrypoint sh "${ref}" \
             /src/scripts/release/smoke_installed.sh /usr/local/bin/fission_cli \
             /src/crates/fission-sleigh/testdata/a64_csel_select.so /usr/local/share/fission
+
+  # The official MCP Registry entry (registry.modelcontextprotocol.io) for
+  # the fission-mcp.mcpb `publish` just attached, as
+  # io.github.fission-systems/fission. The namespace is proved by this
+  # workflow's OIDC token, so no credential is stored. The entry carries the
+  # bundle's SHA-256, checked here against the bytes the release serves.
+  # Final releases only, and off until the maintainer sets the repository
+  # variable FISSION_PUBLISH_MCP_REGISTRY to 'true'; it never gates or
+  # reorders the release, which `publish` has already completed.
+  mcp-registry:
+    name: MCP Registry entry
+    needs: [verify-gates, publish]
+    if: >-
+      github.repository == 'fission-systems/Fission' &&
+      vars.FISSION_PUBLISH_MCP_REGISTRY == 'true' &&
+      !contains(needs.verify-gates.outputs.tag, '-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ needs.verify-gates.outputs.tag }}
+      SHA: ${{ needs.verify-gates.outputs.sha }}
+      # Pinned; the archive's Sigstore bundle is verified before it runs.
+      MCP_PUBLISHER_VERSION: v1.8.21
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify-gates.outputs.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-candidate-dist
+          path: dist
+
+      - name: Verify the candidate bytes
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          cd dist
+          jq -e --arg tag "$TAG" --arg sha "$SHA" '.tag == $tag and .sha == $sha' release.json
+          sha256sum -c SHA256SUMS
+
+      - name: Render the entry and check it against the attached bundle
+        run: |
+          set -euo pipefail
+          python3 scripts/release/build_mcpb.py server-json "$TAG" dist/fission-mcp.mcpb > server.json
+          url="$(jq -r '.packages[0].identifier' server.json)"
+          want="$(jq -r '.packages[0].fileSha256' server.json)"
+          got="$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)"
+          test "$got" = "$want"
+          cat server.json
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          set -euo pipefail
+          archive="mcp-publisher_linux_amd64.tar.gz"
+          base="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL -o "$archive" "$base/$archive"
+          curl -fsSL -o "$archive.sigstore.json" "$base/$archive.sigstore.json"
+          cosign verify-blob --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+
+      - name: Publish
+        run: |
+          set -euo pipefail
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
+
+      - name: Confirm the registry serves this version
+        run: |
+          set -euo pipefail
+          curl -fsS "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.fission-systems%2Ffission/versions/${TAG#v}" \
+            | jq -e --arg v "${TAG#v}" '.server.version == $v'
 
   sentry-release:
     name: Sentry release and commits

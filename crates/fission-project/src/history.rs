@@ -4,43 +4,66 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+/// A single edit recorded in the project history.
 pub enum DecisionChange {
+    /// A function name change at an address.
     Name {
         #[serde(with = "hex_scalar")]
+        /// Address the change applies to.
         address: u64,
+        /// Name before the change, if any.
         before: Option<String>,
+        /// Name after the change, if any.
         after: Option<String>,
     },
+    /// A comment change at an address.
     Comment {
         #[serde(with = "hex_scalar")]
+        /// Address the change applies to.
         address: u64,
+        /// Comment before the change, if any.
         before: Option<Comment>,
+        /// Comment after the change, if any.
         after: Option<Comment>,
     },
+    /// A signature change at an address.
     Signature {
         #[serde(with = "hex_scalar")]
+        /// Address the change applies to.
         address: u64,
+        /// Signature before the change, if any.
         before: Option<Signature>,
+        /// Signature after the change, if any.
         after: Option<Signature>,
     },
+    /// A breakpoint set change.
     Breakpoints {
         #[serde(with = "hex_list")]
+        /// Breakpoints before the change.
         before: Vec<u64>,
+        /// Breakpoint addresses after the change.
         #[serde(with = "hex_list")]
         after: Vec<u64>,
     },
+    /// Watchpoints before and after the change.
     Watchpoints {
+        /// Watchpoints before the change.
         before: Vec<Watch>,
+        /// Watchpoints after the change.
         after: Vec<Watch>,
     },
 }
 
+/// One recorded edit and the changes it applied.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Revision {
+    /// Identifier assigned to this revision when it was recorded.
     pub id: u64,
+    /// The decision changes applied by this revision.
     pub changes: Vec<DecisionChange>,
 }
 
+/// Undo/redo history for a project's decisions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EditHistory {
     pub(crate) revisions: Vec<Revision>,
@@ -59,9 +82,11 @@ impl Default for EditHistory {
 }
 
 impl EditHistory {
+    /// Returns true when no revisions are stored.
     pub fn is_empty(&self) -> bool {
         self.revisions.is_empty()
     }
+    /// Returns all stored revisions in recorded order.
     pub fn revisions(&self) -> &[Revision] {
         &self.revisions
     }
@@ -184,9 +209,11 @@ impl Project {
         Ok(Some(id))
     }
 
+    /// Reverts the most recent applied revision and returns its id.
     pub fn undo(&mut self) -> Result<u64, ProjectError> {
         self.move_history(false)
     }
+    /// Reapplies the next reverted revision and returns its id.
     pub fn redo(&mut self) -> Result<u64, ProjectError> {
         self.move_history(true)
     }

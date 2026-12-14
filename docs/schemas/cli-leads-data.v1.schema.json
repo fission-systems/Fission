@@ -1,0 +1,658 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-leads-data.v1.schema.json",
+  "title": "fission_cli leads data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli leads --json` and `fission_cli --contract v1 leads`. Sink call sites with the provenance of their arguments, for review; never vulnerability verdicts.",
+  "type": "object",
+  "required": [
+    "abi",
+    "analysis",
+    "budgets",
+    "call_paths",
+    "call_paths_complete",
+    "call_paths_truncated",
+    "coverage",
+    "nature",
+    "schema",
+    "sinks",
+    "sites",
+    "sources"
+  ],
+  "properties": {
+    "abi": {
+      "type": "object",
+      "required": [
+        "argument_registers",
+        "calling_convention",
+        "compiler_spec",
+        "language",
+        "pointer_size",
+        "return_register",
+        "stack_argument_base",
+        "stack_pointer"
+      ],
+      "properties": {
+        "argument_registers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "calling_convention": {
+          "type": "string"
+        },
+        "compiler_spec": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        },
+        "pointer_size": {
+          "type": "integer"
+        },
+        "return_register": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stack_argument_base": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "stack_pointer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "analysis": {
+      "type": "object",
+      "required": [
+        "layers"
+      ],
+      "properties": {
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "candidate_units",
+              "completed_units",
+              "layer",
+              "omitted_units",
+              "records_emitted",
+              "scope",
+              "status",
+              "unit"
+            ],
+            "properties": {
+              "candidate_units": {
+                "type": "integer"
+              },
+              "completed_units": {
+                "type": "integer"
+              },
+              "layer": {
+                "type": "string"
+              },
+              "omitted_units": {
+                "type": "integer"
+              },
+              "records_emitted": {
+                "type": "integer"
+              },
+              "scope": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "budgets": {
+      "type": "object",
+      "required": [
+        "max_call_paths",
+        "max_callers",
+        "max_depth",
+        "max_flows",
+        "max_visited"
+      ],
+      "properties": {
+        "max_call_paths": {
+          "type": "integer"
+        },
+        "max_callers": {
+          "type": "integer"
+        },
+        "max_depth": {
+          "type": "integer"
+        },
+        "max_flows": {
+          "type": "integer"
+        },
+        "max_visited": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "call_paths": {
+      "description": "Call-graph-only paths: `functions[0]` calls `source`, each calls the next, the last calls `sink`. Weaker evidence than a flow.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "functions",
+          "sink",
+          "source"
+        ],
+        "properties": {
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]+$"
+            }
+          },
+          "sink": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "call_paths_complete": {
+      "type": "boolean"
+    },
+    "call_paths_truncated": {
+      "type": "integer"
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "functions",
+        "lift_failed",
+        "lifted",
+        "sink_sites",
+        "sites_unanalyzed",
+        "sites_with_source",
+        "sites_without_function"
+      ],
+      "properties": {
+        "functions": {
+          "type": "integer"
+        },
+        "lift_failed": {
+          "type": "integer"
+        },
+        "lifted": {
+          "type": "integer"
+        },
+        "sink_sites": {
+          "type": "integer"
+        },
+        "sites_unanalyzed": {
+          "type": "integer"
+        },
+        "sites_with_source": {
+          "type": "integer"
+        },
+        "sites_without_function": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "nature": {
+      "description": "Always `leads`: candidates to inspect, never vulnerability verdicts.",
+      "const": "leads"
+    },
+    "schema": {
+      "const": "fission.leads.v1"
+    },
+    "sinks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "addresses",
+          "name"
+        ],
+        "properties": {
+          "addresses": {
+            "description": "Addresses (import stubs / slots) the name resolved to; empty when the name is not in this binary.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]+$"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "sites": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "arguments",
+          "call_kind",
+          "call_site",
+          "flows",
+          "flows_truncated",
+          "function",
+          "sink",
+          "sink_address",
+          "source_reached"
+        ],
+        "properties": {
+          "arguments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "origins",
+                "slot",
+                "storage"
+              ],
+              "properties": {
+                "conversion": {
+                  "description": "The `printf` conversion consuming a variadic slot.",
+                  "type": "string"
+                },
+                "origins": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "kind"
+                    ],
+                    "properties": {
+                      "address": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-f]+$"
+                      },
+                      "adjusted": {
+                        "type": "boolean"
+                      },
+                      "base": {
+                        "description": "The origin of the pointer the value was loaded through: an origin of the same shape.",
+                        "type": "object",
+                        "required": [
+                          "kind"
+                        ]
+                      },
+                      "call_site": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-f]+$"
+                      },
+                      "callee": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "callee_name": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "index": {
+                        "type": "integer"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "string_literal",
+                          "constant",
+                          "data_address",
+                          "code_address",
+                          "frame_address",
+                          "parameter",
+                          "call_return",
+                          "global",
+                          "memory",
+                          "unknown"
+                        ]
+                      },
+                      "offset": {
+                        "type": "integer"
+                      },
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "entry_live_in",
+                          "clobbered_by_call",
+                          "unsupported_op",
+                          "partial_write",
+                          "uninitialized_stack_slot",
+                          "unmapped_load",
+                          "loop_carried",
+                          "too_many_alternatives",
+                          "budget_exhausted",
+                          "depth_limit",
+                          "stack_pointer_after_call_unknown",
+                          "stack_slot_unresolved",
+                          "lift_incomplete",
+                          "call_not_lifted",
+                          "outside_discovered_function",
+                          "no_stack_argument_model",
+                          "format_not_literal"
+                        ]
+                      },
+                      "section": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-f]+$"
+                      }
+                    },
+                    "additionalProperties": true
+                  }
+                },
+                "slot": {
+                  "type": "integer"
+                },
+                "storage": {
+                  "description": "Register name, or `stack+N` relative to the stack pointer at the call.",
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "call_kind": {
+            "type": "string",
+            "enum": [
+              "call",
+              "tail_jump"
+            ]
+          },
+          "call_site": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]+$"
+          },
+          "flows": {
+            "description": "Source-ending flows first; at most `budgets.max_flows`, the rest counted in `flows_truncated`.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "end",
+                "steps"
+              ],
+              "properties": {
+                "end": {
+                  "type": "object",
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "address": {
+                      "type": "string",
+                      "pattern": "^0x[0-9a-f]+$"
+                    },
+                    "call_site": {
+                      "type": "string",
+                      "pattern": "^0x[0-9a-f]+$"
+                    },
+                    "callee": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "function": {
+                      "type": "string",
+                      "pattern": "^0x[0-9a-f]+$"
+                    },
+                    "index": {
+                      "type": "integer"
+                    },
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "source",
+                        "string_literal",
+                        "constant",
+                        "data_address",
+                        "code_address",
+                        "local_buffer",
+                        "global",
+                        "return_of_function",
+                        "passed_to_function",
+                        "entry_parameter",
+                        "unknown",
+                        "truncated"
+                      ]
+                    },
+                    "name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "offset": {
+                      "type": "integer"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "entry_live_in",
+                        "clobbered_by_call",
+                        "unsupported_op",
+                        "partial_write",
+                        "uninitialized_stack_slot",
+                        "unmapped_load",
+                        "loop_carried",
+                        "too_many_alternatives",
+                        "budget_exhausted",
+                        "depth_limit",
+                        "stack_pointer_after_call_unknown",
+                        "stack_slot_unresolved",
+                        "lift_incomplete",
+                        "call_not_lifted",
+                        "outside_discovered_function",
+                        "no_stack_argument_model",
+                        "format_not_literal",
+                        "depth",
+                        "callers",
+                        "visited",
+                        "cycle"
+                      ]
+                    },
+                    "section": {
+                      "type": "string"
+                    },
+                    "slot": {
+                      "type": "integer"
+                    },
+                    "taint": {
+                      "description": "Same form as `sources[].taints`.",
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string",
+                      "pattern": "^0x[0-9a-f]+$"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "steps": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "step"
+                    ],
+                    "properties": {
+                      "call_site": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-f]+$"
+                      },
+                      "callee": {
+                        "type": "string"
+                      },
+                      "function": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-f]+$"
+                      },
+                      "index": {
+                        "type": "integer"
+                      },
+                      "slot": {
+                        "type": "integer"
+                      },
+                      "step": {
+                        "type": "string",
+                        "enum": [
+                          "sink_argument",
+                          "parameter",
+                          "caller_argument",
+                          "buffer_writer",
+                          "copied_from",
+                          "dereference"
+                        ]
+                      }
+                    },
+                    "additionalProperties": true
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "flows_truncated": {
+            "type": "integer"
+          },
+          "function": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "required": [
+              "address",
+              "name"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "pattern": "^0x[0-9a-f]+$"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": true
+          },
+          "sink": {
+            "type": "string"
+          },
+          "sink_address": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]+$"
+          },
+          "source_reached": {
+            "type": "boolean"
+          },
+          "unanalyzed": {
+            "description": "Why the containing function was not analyzed; `arguments` and `flows` are then empty.",
+            "enum": [
+              "entry_live_in",
+              "clobbered_by_call",
+              "unsupported_op",
+              "partial_write",
+              "uninitialized_stack_slot",
+              "unmapped_load",
+              "loop_carried",
+              "too_many_alternatives",
+              "budget_exhausted",
+              "depth_limit",
+              "stack_pointer_after_call_unknown",
+              "stack_slot_unresolved",
+              "lift_incomplete",
+              "call_not_lifted",
+              "outside_discovered_function",
+              "no_stack_argument_model",
+              "format_not_literal"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "addresses",
+          "name"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]+$"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "taints": {
+            "description": "`return` (the return value) or `{\"out_slot\": N}` (the buffer in argument slot N).",
+            "type": [
+              "object",
+              "string"
+            ],
+            "required": [
+              "out_slot"
+            ],
+            "properties": {
+              "out_slot": {
+                "type": "integer"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

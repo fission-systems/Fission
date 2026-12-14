@@ -1,0 +1,331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-resources-data.v1.schema.json",
+  "title": "fission_cli resources data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli resources --json` and `fission_cli --contract v1 resources`.",
+  "oneOf": [
+    {
+      "description": "`resources status`: where resources resolve from and whether the required ones are present. A missing required resource still prints this report, then fails the command.",
+      "type": "object",
+      "required": [
+        "build",
+        "required_resources",
+        "resource_manifest",
+        "resource_roots",
+        "resources",
+        "signature_paths"
+      ],
+      "properties": {
+        "build": {
+          "type": "object",
+          "required": [
+            "sha",
+            "tag",
+            "version"
+          ],
+          "properties": {
+            "sha": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "tag": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "required_resources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "path",
+              "present"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "present": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "resource_manifest": {
+          "type": "object",
+          "required": [
+            "detail",
+            "path",
+            "sha",
+            "state",
+            "tag",
+            "version"
+          ],
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "sha": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "match",
+                "mismatch",
+                "embedded",
+                "missing"
+              ]
+            },
+            "tag": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "version": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        "resource_roots": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "exists",
+              "kind",
+              "path"
+            ],
+            "properties": {
+              "exists": {
+                "type": "boolean"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "resources": {
+          "description": "Resolved resource locations; `embedded:<path>` names data compiled into the binary, and null means not resolved.",
+          "type": "object",
+          "required": [
+            "die_corpus_present",
+            "die_dir",
+            "die_pe_json_present",
+            "die_pe_signatures_json",
+            "fid_dir",
+            "fid_present",
+            "fidb_java_dir",
+            "fidb_java_present",
+            "generic_clib_64_pipe_text",
+            "generic_clib_64_pipe_text_present",
+            "generic_clib_pipe_text",
+            "generic_clib_pipe_text_present",
+            "mac_osx_pipe_text",
+            "mac_osx_pipe_text_present",
+            "patterns_dir",
+            "patterns_present",
+            "signatures_base",
+            "win32_typeinfo",
+            "win32_typeinfo_present",
+            "win_api_pipe_text",
+            "win_api_pipe_text_present",
+            "workspace_root"
+          ],
+          "properties": {
+            "die_corpus_present": {
+              "type": "boolean"
+            },
+            "die_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "die_pe_json_present": {
+              "type": "boolean"
+            },
+            "die_pe_signatures_json": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fid_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fid_present": {
+              "type": "boolean"
+            },
+            "fidb_java_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "fidb_java_present": {
+              "type": "boolean"
+            },
+            "generic_clib_64_pipe_text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "generic_clib_64_pipe_text_present": {
+              "type": "boolean"
+            },
+            "generic_clib_pipe_text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "generic_clib_pipe_text_present": {
+              "type": "boolean"
+            },
+            "mac_osx_pipe_text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "mac_osx_pipe_text_present": {
+              "type": "boolean"
+            },
+            "patterns_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "patterns_present": {
+              "type": "boolean"
+            },
+            "signatures_base": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "win32_typeinfo": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "win32_typeinfo_present": {
+              "type": "boolean"
+            },
+            "win_api_pipe_text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "win_api_pipe_text_present": {
+              "type": "boolean"
+            },
+            "workspace_root": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        },
+        "signature_paths": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "exists",
+              "fid_databases",
+              "path"
+            ],
+            "properties": {
+              "exists": {
+                "type": "boolean"
+              },
+              "fid_databases": {
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "description": "`resources notices`: the licence and notice texts of Fission and of the data compiled into it.",
+      "type": "object",
+      "required": [
+        "notices"
+      ],
+      "properties": {
+        "notices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "source",
+              "text"
+            ],
+            "properties": {
+              "source": {
+                "description": "`LICENSE`, `NOTICE`, or `embedded:<bundle path>` for a third-party file.",
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

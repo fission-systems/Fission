@@ -51,9 +51,13 @@ fn native_worker_request_carries_float_register_liveness() {
         &production_intrinsic_capabilities(),
     )
     .optimize(&mut without_ranges);
+    // The optimizer now treats every register write as caller-visible, so
+    // the write survives without the transported slots too (before, this
+    // control exhibited the loss). For register storage the slots are
+    // redundant with that rule; this test still checks they arrive.
     assert!(
-        !writes_float(&without_ranges),
-        "the control must exhibit the old loss"
+        writes_float(&without_ranges),
+        "a register write must survive without transported return slots"
     );
     optimizer_for_request(
         &pcode,

@@ -10,8 +10,11 @@ use std::collections::BTreeSet;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Entity {
+    /// A location in the image's code.
     Code(CodeLocation),
+    /// A code location observed at runtime.
     RuntimeCode(RuntimeCodeLocation),
+    /// A function identified by its key.
     Function(FunctionKey),
 }
 
@@ -23,18 +26,24 @@ pub enum Entity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Predicate {
+    /// Control reached an indirect call target.
     IndirectCallTarget,
+    /// Control reached an indirect jump target.
     IndirectJumpTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Value {
+    /// A location in the image's code.
     Code(CodeLocation),
+    /// A code location observed at runtime.
     RuntimeCode(RuntimeCodeLocation),
     /// Seen, but not attributable to any code.
     Address {
+        /// Where the value was observed.
         at: RuntimeLocation,
+        /// Why the value could not be attributed to code.
         reason: UnattributedReason,
     },
 }
@@ -44,6 +53,7 @@ pub enum Value {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
+    /// A claim taken from declared metadata.
     DeclaredMetadata,
     StaticInference,
     RuntimeObservation,
@@ -87,7 +97,9 @@ pub struct ArtifactRef {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Dependency {
+    /// Another evidence claim this one depends on.
     Evidence { id: EvidenceId },
+    /// A stored artifact this one was read from.
     Artifact(ArtifactRef),
 }
 
@@ -107,7 +119,9 @@ impl std::fmt::Display for EvidenceId {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Lifecycle {
+    /// The claim is still put forward.
     Active,
+    /// The claim was withdrawn with the given reason.
     Withdrawn { reason: String },
 }
 
@@ -117,13 +131,22 @@ pub enum Lifecycle {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VerificationStatus {
+    /// No checking has been recorded.
     #[default]
     Unchecked,
+    /// Checking observed agreement.
     ObservedAgreement,
+    /// Checking validated the claim by replay.
     ReplayValidated,
+    /// The claim was proven under its stated assumptions.
     ProvenUnderAssumptions,
+    /// Checking refuted the claim.
     Refuted,
+    /// Checking ran but reached no verdict (for example, it ran out of
+    /// budget). This is not evidence either way.
     Unknown,
+    /// The checker cannot check this kind of claim. This is not evidence
+    /// either way, and in particular not a refutation.
     Unsupported,
 }
 
@@ -131,8 +154,11 @@ pub enum VerificationStatus {
 /// field are the same claim and have the same [`EvidenceId`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
+    /// What the claim is about.
     pub entity: Entity,
+    /// The relation claimed between entity and value.
     pub predicate: Predicate,
+    /// The value the predicate relates the entity to.
     pub value: Value,
     pub source: SourceKind,
     pub scope: Scope,

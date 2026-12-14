@@ -10,7 +10,7 @@
 
 mod support;
 
-use fission_fuzz::harness::ExecStatus;
+use fission_fuzz::harness::{ExecStatus, FuzzTarget};
 use fission_fuzz::minidump::{MinidumpOptions, snapshot_from_minidump};
 use fission_fuzz::winsnap::{SnapImage, WinSnapHarness, WinSnapOptions};
 use support::*;
@@ -27,7 +27,6 @@ fn opts() -> MinidumpOptions {
 fn harness_from(image: &SnapImage) -> WinSnapHarness {
     WinSnapHarness::build(
         image,
-        &fixture_path("winsnap_host.exe"),
         &WinSnapOptions {
             target_modules: vec!["winsnap_rt.dll".into()],
             files: vec![(PLUGIN.to_string(), fixture(PLUGIN))],

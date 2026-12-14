@@ -1,4 +1,3 @@
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -24,7 +23,7 @@ pub use templates::*;
 mod tests;
 pub fn load_compiled_sla(path: impl AsRef<Path>) -> Result<CompiledSlaArtifact> {
     let path = path.as_ref();
-    let bytes = fs::read(path)
+    let bytes = fission_core::resource_fs::read(path)
         .with_context(|| format!("failed to read compiled SLEIGH artifact {path:?}"))?;
     decode_compiled_sla(path.to_path_buf(), &bytes)
 }
@@ -63,6 +62,19 @@ pub fn load_construct_templates_from_sla_stream(
         version: GHIDRA_SLA_FORMAT_VERSION,
         payload: stream,
     })
+}
+
+/// The packed element stream of a `.sla` image: its bytes after the
+/// `sla\x04` header, inflated.
+pub(crate) fn inflate_sla_image(image: &[u8]) -> Result<Vec<u8>> {
+    let artifact = decode_compiled_sla(PathBuf::from("<image>"), image)?;
+    if artifact.version != GHIDRA_SLA_FORMAT_VERSION {
+        bail!(
+            "compiled SLEIGH image has format version {}, expected {GHIDRA_SLA_FORMAT_VERSION}",
+            artifact.version
+        );
+    }
+    Ok(artifact.payload)
 }
 
 pub fn load_native_language_from_sla(path: impl AsRef<Path>) -> Result<SlaLanguage> {

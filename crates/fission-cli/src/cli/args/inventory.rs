@@ -35,6 +35,11 @@ pub struct InventoryProgramMetadataArgs {
     /// Write JSON to a file instead of stdout
     #[arg(short, long, value_name = "FILE")]
     pub output: Option<PathBuf>,
+
+    /// The snapshot is always JSON; accepted so the command runs under
+    /// `--contract v1`, which needs every command's own `--json`
+    #[arg(short, long)]
+    pub json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -82,14 +87,6 @@ pub struct InventoryFunctionFactsArgs {
     /// Suppress noisy per-address panic/log output
     #[arg(long)]
     pub quiet_batch_errors: bool,
-
-    /// Override decompiler compiler ID
-    #[arg(long, value_name = "ID")]
-    pub compiler_id: Option<String>,
-
-    /// Accepted for compatibility and ignored, with a warning
-    #[arg(long, value_name = "PROFILE")]
-    pub profile: Option<String>,
 
     /// Decompilation timeout per function in milliseconds
     #[arg(long, value_name = "MS")]
@@ -157,14 +154,6 @@ pub struct InventoryPreviewCandidatesArgs {
     /// Suppress noisy per-address panic/log output during batch preview candidate scans
     #[arg(long)]
     pub quiet_batch_errors: bool,
-
-    /// Override decompiler compiler ID
-    #[arg(long, value_name = "ID")]
-    pub compiler_id: Option<String>,
-
-    /// Accepted for compatibility and ignored, with a warning
-    #[arg(long, value_name = "PROFILE")]
-    pub profile: Option<String>,
 
     /// Decompilation timeout per function in milliseconds
     #[arg(long, value_name = "MS")]

@@ -27,7 +27,7 @@ python3 scripts/audit/ghidra_parity_audit.py --markdown
 
 | Probe | Owner chain | Status | Evidence | Next action |
 |---|---|---|---|---|
-| `sleigh_native_model` | `SleighLanguage -> SubtableSymbol -> DecisionNode -> Constructor` | `implemented` | Checked-in `utils/sleigh-specs/compiled/` overlay required; slaspec throwaway subtable build removed | Keep `.sla` overlay byte-stable; extend compiled coverage for remaining Toy-only slaspec entries only when `.sla` is checked in. |
+| `sleigh_native_model` | `SleighLanguage -> SubtableSymbol -> DecisionNode -> Constructor` | `implemented` | `.sla` overlay required (compiled from `crates/fission-sleigh/specs` and checked against `compiled.sha256`); slaspec throwaway subtable build removed | Keep `.sla` overlay byte-stable; extend compiled coverage for remaining Toy-only slaspec entries only when `.sla` is checked in. |
 | `sleigh_token_cursor` | `ParserWalker` token field traversal | `partial` | SLA token field reads in `compiled_table/token.rs`; some pattern-expression paths still use instruction cursor context | Audit operand-absolute vs cursor-relative token reads; fail typed when SLA metadata is insufficient. |
 | `sleigh_handle_resolution` | `HandleTpl.fix -> FixedHandle -> PcodeEmit` | `partial` | Exported/fixed handles from SLA ConstructTpl; BoundOperand retained for display/debug only | Row-level audit for any remaining handle resolution gaps on real `.sla` templates. |
 | `sleigh_compatibility_sources` | `ConstructTpl` execution source | `implemented` | `CompiledTemplateSource::SpecDerived` only; native DLL and `CompatibilityLowered` paths removed | Guard tests must keep non-SpecDerived template sources out of runtime success paths. |

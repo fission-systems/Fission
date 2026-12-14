@@ -1,0 +1,763 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-sandbox-data.v1.schema.json",
+  "title": "fission_cli sandbox data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli sandbox --json` and `fission_cli --contract v1 sandbox`.",
+  "oneOf": [
+    {
+      "description": "A run of the binary in the emulator (never natively).",
+      "type": "object",
+      "required": [
+        "binary",
+        "format",
+        "halt_requested",
+        "metrics",
+        "pc"
+      ],
+      "properties": {
+        "behavior": {
+          "type": "object",
+          "required": [
+            "events"
+          ],
+          "properties": {
+            "arg_policy": {
+              "type": "string",
+              "enum": [
+                "bounded",
+                "redacted"
+              ]
+            },
+            "coverage": {
+              "type": "object",
+              "required": [
+                "absence_does_not_prove_unreachability",
+                "blocks_entered",
+                "blocks_executed",
+                "blocks_translated",
+                "bytes_covered",
+                "code_revisions_entered",
+                "dropped_records",
+                "entered_block_bytes",
+                "entered_block_instructions",
+                "instructions_executed",
+                "mode",
+                "retirement_data_available",
+                "translated_instructions",
+                "truncated"
+              ],
+              "properties": {
+                "absence_does_not_prove_unreachability": {
+                  "type": "boolean"
+                },
+                "attempted_instructions": {
+                  "type": "integer"
+                },
+                "blocks": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "blocks_entered": {
+                  "type": "integer"
+                },
+                "blocks_executed": {
+                  "type": "integer"
+                },
+                "blocks_translated": {
+                  "type": "integer"
+                },
+                "bytes_covered": {
+                  "type": "integer"
+                },
+                "code_revisions_entered": {
+                  "type": "integer"
+                },
+                "dropped_records": {
+                  "type": "integer"
+                },
+                "entered_block_bytes": {
+                  "type": "integer"
+                },
+                "entered_block_instructions": {
+                  "type": "integer"
+                },
+                "faulted_instructions": {
+                  "type": "integer"
+                },
+                "instructions_executed": {
+                  "type": "integer"
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "block_entry",
+                    "exact_instruction"
+                  ]
+                },
+                "retired_bytes": {
+                  "type": "integer"
+                },
+                "retired_instructions": {
+                  "type": "integer"
+                },
+                "retirement_data_available": {
+                  "type": "boolean"
+                },
+                "scope_note": {
+                  "type": "string"
+                },
+                "translated_instructions": {
+                  "type": "integer"
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": true
+            },
+            "dropped": {
+              "type": "integer"
+            },
+            "dropped_completions": {
+              "type": "integer"
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "event_id",
+                  "kind",
+                  "line",
+                  "pc",
+                  "task_id"
+                ],
+                "properties": {
+                  "args": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "value"
+                      ],
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "int",
+                            "hex",
+                            "fd",
+                            "ptr",
+                            "str",
+                            "redacted_str",
+                            "buf",
+                            "redacted_buf",
+                            "flags"
+                          ]
+                        },
+                        "value": {
+                          "description": "An integer for `int` / `hex` / `fd` / `ptr`; an object (`ptr`, `text` / `byte_len` / `len` / `preview` / `raw` / `decoded`, ...) for the other kinds.",
+                          "type": [
+                            "integer",
+                            "object"
+                          ]
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "canonical_number": {
+                    "type": "integer"
+                  },
+                  "completion_omitted": {
+                    "type": "boolean"
+                  },
+                  "event_id": {
+                    "type": "integer"
+                  },
+                  "guest_abi": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "line": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "number": {
+                    "type": "integer"
+                  },
+                  "outcome": {
+                    "type": "object",
+                    "required": [
+                      "effect_scope",
+                      "status"
+                    ],
+                    "properties": {
+                      "detail": {
+                        "type": "string"
+                      },
+                      "effect_scope": {
+                        "type": "string",
+                        "enum": [
+                          "none",
+                          "modeled_guest"
+                        ]
+                      },
+                      "errno": {
+                        "type": "integer"
+                      },
+                      "exit_code": {
+                        "type": "integer"
+                      },
+                      "return_value": {
+                        "type": "integer"
+                      },
+                      "status": {
+                        "type": "string",
+                        "enum": [
+                          "attempted",
+                          "succeeded",
+                          "error",
+                          "unsupported",
+                          "blocked",
+                          "resumed",
+                          "halted",
+                          "deadlocked",
+                          "hle_miss"
+                        ]
+                      }
+                    },
+                    "additionalProperties": true
+                  },
+                  "pc": {
+                    "type": "integer"
+                  },
+                  "raw_args": {
+                    "type": "array",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "raw_number": {
+                    "type": "integer"
+                  },
+                  "task_id": {
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "taint": {
+              "type": "object",
+              "required": [
+                "control_scopes_dropped",
+                "hits",
+                "sources"
+              ],
+              "properties": {
+                "control_scopes_dropped": {
+                  "type": "integer"
+                },
+                "control_tracking_complete": {
+                  "type": "boolean"
+                },
+                "hits": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "detail",
+                      "kind",
+                      "pc",
+                      "sink",
+                      "sources"
+                    ],
+                    "properties": {
+                      "detail": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "data",
+                          "control"
+                        ]
+                      },
+                      "pc": {
+                        "type": "integer"
+                      },
+                      "sink": {
+                        "type": "string"
+                      },
+                      "sources": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": true
+                  }
+                },
+                "hits_dropped": {
+                  "type": "integer"
+                },
+                "sources": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        },
+        "binary": {
+          "type": "string"
+        },
+        "budget": {
+          "description": "Present when a quality budget was given (`--fail-on-budget` / `--max-*`).",
+          "type": "object",
+          "required": [
+            "events",
+            "hle_misses",
+            "kinds",
+            "max_events",
+            "max_hle_misses",
+            "max_kinds",
+            "max_unknown_syscalls",
+            "ok",
+            "unknown_syscalls"
+          ],
+          "properties": {
+            "error": {
+              "type": "string"
+            },
+            "events": {
+              "type": "integer"
+            },
+            "hle_misses": {
+              "type": "integer"
+            },
+            "kinds": {
+              "type": "integer"
+            },
+            "max_events": {
+              "type": "integer"
+            },
+            "max_hle_misses": {
+              "type": "integer"
+            },
+            "max_kinds": {
+              "type": "integer"
+            },
+            "max_unknown_syscalls": {
+              "type": "integer"
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "unknown_syscalls": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": true
+        },
+        "exit_code": {
+          "description": "The guest's own exit status, when the run ended with one.",
+          "type": "integer"
+        },
+        "format": {
+          "type": "string"
+        },
+        "guest_output": {
+          "type": "object",
+          "required": [
+            "stderr",
+            "stdout"
+          ],
+          "properties": {
+            "stderr": {
+              "description": "Bytes the guest wrote to stderr, or null when not captured.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "integer"
+              }
+            },
+            "stderr_error": {
+              "type": "string"
+            },
+            "stdout": {
+              "description": "Bytes the guest wrote to stdout, or null when not captured.",
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "integer"
+              }
+            },
+            "stdout_error": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "halt_requested": {
+          "type": "boolean"
+        },
+        "metrics": {
+          "type": "object",
+          "required": [
+            "decode_errors",
+            "exit_reason",
+            "guest_syscalls",
+            "hard_chains",
+            "hle_misses",
+            "instructions",
+            "memory_faults",
+            "reg_cache_hits",
+            "reg_cache_misses",
+            "shadow_width_truncations",
+            "soft_chains",
+            "stop_pc",
+            "syscalls",
+            "tbs_cache_hits",
+            "tbs_compiled",
+            "unhandled_userops",
+            "unimplemented_opcodes",
+            "unknown_syscalls",
+            "userops"
+          ],
+          "properties": {
+            "decode_errors": {
+              "type": "integer"
+            },
+            "exit_reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "guest_syscalls": {
+              "description": "Guest syscalls by number, as the guest numbered them.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "hard_chains": {
+              "type": "integer"
+            },
+            "hle_misses": {
+              "description": "Calls to library functions the emulator has no model for, by name.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "instructions": {
+              "type": "integer"
+            },
+            "memory_faults": {
+              "type": "integer"
+            },
+            "reg_cache_hits": {
+              "type": "integer"
+            },
+            "reg_cache_misses": {
+              "type": "integer"
+            },
+            "shadow_width_truncations": {
+              "type": "integer"
+            },
+            "soft_chains": {
+              "type": "integer"
+            },
+            "stop_pc": {
+              "type": "integer"
+            },
+            "syscalls": {
+              "description": "Syscalls by canonical number.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "tbs_cache_hits": {
+              "type": "integer"
+            },
+            "tbs_compiled": {
+              "type": "integer"
+            },
+            "unhandled_userops": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "unimplemented_opcodes": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "unknown_syscalls": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "userops": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            }
+          },
+          "additionalProperties": true
+        },
+        "pc": {
+          "type": "integer"
+        },
+        "symbolic": {
+          "description": "Present with `--sym-explore`.",
+          "type": "object",
+          "required": [
+            "deadended",
+            "found",
+            "max_steps",
+            "omitted",
+            "stashes",
+            "steps"
+          ],
+          "properties": {
+            "deadended": {
+              "type": "array",
+              "items": {
+                "description": "Same shape as `found` elements.",
+                "type": "object"
+              }
+            },
+            "found": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "constraints",
+                  "inputs",
+                  "pc",
+                  "step"
+                ],
+                "properties": {
+                  "constraints": {
+                    "type": "integer"
+                  },
+                  "inputs": {
+                    "type": [
+                      "array",
+                      "null"
+                    ],
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "value"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "integer"
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "pc": {
+                    "type": "integer"
+                  },
+                  "step": {
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "max_steps": {
+              "type": "integer"
+            },
+            "omitted": {
+              "type": "integer"
+            },
+            "stashes": {
+              "description": "States per stash at the end of exploration.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "steps": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": true
+        },
+        "ttd_state": {
+          "description": "The machine after `--ttd-seek`.",
+          "type": "object",
+          "required": [
+            "memory",
+            "pc",
+            "registers",
+            "step"
+          ],
+          "properties": {
+            "memory": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "address",
+                  "size"
+                ],
+                "properties": {
+                  "address": {
+                    "type": "integer"
+                  },
+                  "bytes": {
+                    "type": "string"
+                  },
+                  "error": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "type": "integer"
+                  }
+                },
+                "additionalProperties": true
+              }
+            },
+            "pc": {
+              "type": "integer"
+            },
+            "registers": {
+              "description": "Register values by name.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer"
+              }
+            },
+            "step": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": true
+        },
+        "warnings": {
+          "description": "Reasons the run's verdict may not be the program's (also lifted into the envelope's `warnings`). Absent when there are none.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "description": "`--srd-diff LEFT RIGHT`: the difference between two semantic replay snapshots (no guest runs).",
+      "type": "object",
+      "required": [
+        "field_deltas",
+        "identical",
+        "left_label",
+        "owners_touched",
+        "primary_owner",
+        "right_label",
+        "schema_version",
+        "summary"
+      ],
+      "properties": {
+        "field_deltas": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "field",
+              "left",
+              "owner",
+              "right"
+            ],
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "left": {
+                "type": "string"
+              },
+              "owner": {
+                "type": "string"
+              },
+              "right": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "identical": {
+          "type": "boolean"
+        },
+        "left_label": {
+          "type": "string"
+        },
+        "owners_touched": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "primary_owner": {
+          "type": "string"
+        },
+        "right_label": {
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 1
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use fission_pcode_ir::space::{is_register_space_id, is_unique_space_id};
 
 use super::*;
-use crate::compiler::{load_construct_templates_from_sla, sleigh_compiled_root};
+use crate::compiler::{load_construct_templates_from_sla, sla_for_language};
 
 /// One user-op call: its id, the register name of each input that is one, and the values.
 struct Call {
@@ -68,9 +68,7 @@ fn lift(language: &str, code: &[u8], thumb: bool) -> Result<Lifted, String> {
     } else {
         "ARM"
     };
-    let sla = sleigh_compiled_root()
-        .join(dir)
-        .join(format!("{language}.sla"));
+    let sla = sla_for_language(dir, language).expect(".sla");
     let by_name: HashMap<String, (u64, u32)> = load_construct_templates_from_sla(&sla)
         .expect(".sla")
         .register_map
@@ -815,4 +813,170 @@ fn casp_w_pair_ending_in_wzr_reads_zero_and_drops_the_writeback() {
         w | 5 << 32,
         "no store: second word is not zero"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// AArch64: MSR NZCV, Xt and MRS Xt, NZCV (#1794)
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn aarch64_msr_nzcv_writes_condition_flags_from_bits_31_to_28() {
+    // Arm ARM C5.2 NZCV: MSR NZCV, Xt sets PSTATE.{N,Z,C,V} from Xt<31:28>
+    // (N=bit31, Z=bit30, C=bit29, V=bit28); bits 63:32 and 27:0 are ignored.
+    // Upstream routed nzcv through CopReg and copied into an unused `nzcv` pseudo-register.
+    // msr nzcv, x12 = 0xd51b420c (bytes 0c 42 1b d5).
+    let l = lift("AARCH64", &[0x0c, 0x42, 0x1b, 0xd5], false).unwrap();
+    assert!(
+        !l.touched().iter().any(|n| n == "nzcv"),
+        "msr nzcv must write NG/ZR/CY/OV, not the isolated nzcv pseudo-register: {:?}",
+        l.touched()
+    );
+
+    // Every 4-bit NZCV pattern, with noisy bits outside 31:28 and inverted starting flags.
+    for bits in 0u64..16 {
+        let n = (bits >> 3) & 1;
+        let z = (bits >> 2) & 1;
+        let c = (bits >> 1) & 1;
+        let v = bits & 1;
+        let x12 = 0xffff_ffff_0fff_ffff_u64 | (bits << 28);
+        let r = run(
+            &l,
+            &[
+                ("x12", x12),
+                ("NG", n ^ 1),
+                ("ZR", z ^ 1),
+                ("CY", c ^ 1),
+                ("OV", v ^ 1),
+            ],
+            &[],
+            &no_callother,
+        );
+        assert!(r.unset_reads.is_empty(), "{:?}", r.unset_reads);
+        assert_eq!(
+            (
+                r.reg(&l, "NG"),
+                r.reg(&l, "ZR"),
+                r.reg(&l, "CY"),
+                r.reg(&l, "OV")
+            ),
+            (n, z, c, v),
+            "msr nzcv, x12 with x12={x12:#x}"
+        );
+    }
+
+    // Exact #1794 reproducer state: x12=0x4d90cfd7d5113f4e -> bits 31:28 = 0xd (N=1,Z=1,C=0,V=1).
+    let r = run(
+        &l,
+        &[
+            ("x12", 0x4d90_cfd7_d511_3f4e),
+            ("NG", 0),
+            ("ZR", 1),
+            ("CY", 1),
+            ("OV", 0),
+        ],
+        &[],
+        &no_callother,
+    );
+    assert_eq!(
+        (
+            r.reg(&l, "NG"),
+            r.reg(&l, "ZR"),
+            r.reg(&l, "CY"),
+            r.reg(&l, "OV")
+        ),
+        (1, 1, 0, 1)
+    );
+
+    // msr nzcv, xzr = 0xd51b421f clears all four flags without touching xzr.
+    let l_xzr = lift("AARCH64", &[0x1f, 0x42, 0x1b, 0xd5], false).unwrap();
+    assert!(
+        !l_xzr.touched().iter().any(|n| n == "xzr" || n == "nzcv"),
+        "{:?}",
+        l_xzr.touched()
+    );
+    let r_xzr = run(
+        &l_xzr,
+        &[("NG", 1), ("ZR", 1), ("CY", 1), ("OV", 1)],
+        &[],
+        &no_callother,
+    );
+    assert_eq!(
+        (
+            r_xzr.reg(&l_xzr, "NG"),
+            r_xzr.reg(&l_xzr, "ZR"),
+            r_xzr.reg(&l_xzr, "CY"),
+            r_xzr.reg(&l_xzr, "OV")
+        ),
+        (0, 0, 0, 0)
+    );
+
+    // Control: other CopReg system registers stay on the generic MSR constructor.
+    // msr fpcr, x12 = 0xd51b440c.
+    let l_fpcr = lift("AARCH64", &[0x0c, 0x44, 0x1b, 0xd5], false).unwrap();
+    let r_fpcr = run(
+        &l_fpcr,
+        &[("x12", 0x0123_4567), ("fpcr", 0), ("NG", 1)],
+        &[],
+        &no_callother,
+    );
+    assert_eq!(r_fpcr.reg(&l_fpcr, "fpcr"), 0x0123_4567);
+    assert_eq!(r_fpcr.reg(&l_fpcr, "NG"), 1);
+}
+
+#[test]
+fn aarch64_mrs_nzcv_reads_condition_flags_into_bits_31_to_28() {
+    // Arm ARM C5.2 NZCV: MRS Xt, NZCV reads PSTATE.{N,Z,C,V} into Xt<31:28> with
+    // all other bits zero. Upstream read the isolated `nzcv` pseudo-register instead.
+    // mrs x12, nzcv = 0xd53b420c (bytes 0c 42 3b d5).
+    let l = lift("AARCH64", &[0x0c, 0x42, 0x3b, 0xd5], false).unwrap();
+    assert!(
+        !l.touched().iter().any(|n| n == "nzcv"),
+        "mrs x12, nzcv must read NG/ZR/CY/OV, not the isolated nzcv pseudo-register: {:?}",
+        l.touched()
+    );
+
+    for bits in 0u64..16 {
+        let n = (bits >> 3) & 1;
+        let z = (bits >> 2) & 1;
+        let c = (bits >> 1) & 1;
+        let v = bits & 1;
+        let r = run(
+            &l,
+            &[
+                ("x12", u64::MAX),
+                ("nzcv", 0xdead_beef_cafe_babe),
+                ("NG", n),
+                ("ZR", z),
+                ("CY", c),
+                ("OV", v),
+            ],
+            &[],
+            &no_callother,
+        );
+        assert!(r.unset_reads.is_empty(), "{:?}", r.unset_reads);
+        assert_eq!(
+            r.reg(&l, "x12"),
+            bits << 28,
+            "mrs x12, nzcv with NG={n} ZR={z} CY={c} OV={v}"
+        );
+    }
+
+    // mrs xzr, nzcv = 0xd53b421f discards the write without touching xzr.
+    let l_xzr = lift("AARCH64", &[0x1f, 0x42, 0x3b, 0xd5], false).unwrap();
+    assert!(
+        !l_xzr.touched().iter().any(|n| n == "xzr" || n == "nzcv"),
+        "{:?}",
+        l_xzr.touched()
+    );
+
+    // Control: other CopReg system registers stay on the generic MRS constructor.
+    // mrs x12, fpcr = 0xd53b440c.
+    let l_fpcr = lift("AARCH64", &[0x0c, 0x44, 0x3b, 0xd5], false).unwrap();
+    let r_fpcr = run(
+        &l_fpcr,
+        &[("x12", 0), ("fpcr", 0x0300_0000)],
+        &[],
+        &no_callother,
+    );
+    assert_eq!(r_fpcr.reg(&l_fpcr, "x12"), 0x0300_0000);
 }

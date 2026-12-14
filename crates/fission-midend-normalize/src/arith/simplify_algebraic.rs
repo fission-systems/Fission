@@ -121,6 +121,13 @@ pub fn simplify_negated_const(expr: &PreHirExpr) -> Option<PreHirExpr> {
 /// Compilers often emit `ADD reg, reg` instead of `SHL reg, 1`; prefer the
 /// bitwise form to match Ghidra's RuleShl canonicalization and to avoid
 /// subsequent arithmetic-normalization passes lifting this back to `* 2`.
+///
+/// Integer additions only. An addition of pointer type is pointer arithmetic:
+/// `p + p` over `uint32_t *` is `p` plus `4 * p` bytes, so doubling it would
+/// drop the element scale (pointer-arithmetic recovery produces exactly that
+/// shape from `p + p * 4`). A floating-point `x + x` (`addsd xmm0, xmm0`)
+/// has no shift form at all: `x << 1` on a `double` is not C, and as a bit
+/// shift it is not a doubling.
 pub fn simplify_double_add(expr: &PreHirExpr) -> Option<PreHirExpr> {
     match expr {
         PreHirExpr::Binary {
@@ -128,12 +135,14 @@ pub fn simplify_double_add(expr: &PreHirExpr) -> Option<PreHirExpr> {
             lhs,
             rhs,
             ty,
-        } if lhs == rhs && !expr_has_side_effects(lhs) => Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Mul,
-            lhs: lhs.clone(),
-            rhs: Box::new(PreHirExpr::Const(2, ty.clone())),
-            ty: ty.clone(),
-        }),
+        } if lhs == rhs && matches!(ty, NirType::Int { .. }) && !expr_has_side_effects(lhs) => {
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Mul,
+                lhs: lhs.clone(),
+                rhs: Box::new(PreHirExpr::Const(2, ty.clone())),
+                ty: ty.clone(),
+            })
+        }
         _ => None,
     }
 }
@@ -643,5 +652,56 @@ mod width_signed_const_tests {
             ty: u64_ty,
         };
         assert!(simplify_collect_mul_terms(&mul_width_mismatch).is_none());
+    }
+}
+
+#[cfg(test)]
+mod double_add_tests {
+    use super::*;
+
+    fn double(ty: NirType) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Var("p".to_string())),
+            rhs: Box::new(PreHirExpr::Var("p".to_string())),
+            ty,
+        }
+    }
+
+    #[test]
+    fn doubles_an_integer_addition_of_a_value_to_itself() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        assert_eq!(
+            simplify_double_add(&double(u64_ty.clone())),
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Mul,
+                lhs: Box::new(PreHirExpr::Var("p".to_string())),
+                rhs: Box::new(PreHirExpr::Const(2, u64_ty.clone())),
+                ty: u64_ty,
+            })
+        );
+    }
+
+    /// `p + p` over `uint32_t *` adds `4 * p` bytes to `p`; `p * 2` would
+    /// add only `p`.
+    #[test]
+    fn leaves_a_pointer_addition_alone() {
+        let ptr_u32 = NirType::Ptr(Box::new(NirType::Int {
+            bits: 32,
+            signed: false,
+        }));
+        assert_eq!(simplify_double_add(&double(ptr_u32)), None);
+    }
+
+    /// `addsd xmm0, xmm0` doubles a `double`; a shift of its bits does not.
+    #[test]
+    fn leaves_a_floating_point_addition_alone() {
+        assert_eq!(
+            simplify_double_add(&double(NirType::Float { bits: 64 })),
+            None
+        );
     }
 }

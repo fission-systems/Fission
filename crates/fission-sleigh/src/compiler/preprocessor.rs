@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -73,7 +72,7 @@ impl PreprocessorState {
             depth,
         });
 
-        let source = fs::read_to_string(path)
+        let source = fission_core::resource_fs::read_to_string(path)
             .with_context(|| format!("read sleigh source {}", path.display()))?;
         let mut conditionals: Vec<ConditionalFrame> = Vec::new();
 
@@ -413,9 +412,11 @@ impl<'a> ConditionParser<'a> {
                 self.current_file.display()
             );
         };
-        if token.kind != TokenKind::Identifier {
+        // SLEIGH permits numeric macro names such as `@define 21064 ""`,
+        // which are then queried with `defined(21064)` in shared includes.
+        if !matches!(token.kind, TokenKind::Identifier | TokenKind::Number) {
             bail!(
-                "expected identifier in @if expression near '{}' in {}",
+                "expected macro name in @if expression near '{}' in {}",
                 render_condition(&self.tokens[self.pos..]),
                 self.current_file.display()
             );
@@ -583,6 +584,31 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(!rendered.contains(&"missing_line".to_string()));
         assert!(rendered.contains(&"rv64_line".to_string()));
+        assert!(!rendered.contains(&"fallback_line".to_string()));
+    }
+
+    #[test]
+    fn preprocess_handles_numeric_macro_names_in_defined() {
+        let dir = tempdir().expect("tempdir");
+        let entry = dir.path().join("entry.slaspec");
+        fs::write(
+            &entry,
+            "@define 21064 \"\"\n\
+             @if defined(21064)\n\
+             alpha_21064_line\n\
+             @else\n\
+             fallback_line\n\
+             @endif\n",
+        )
+        .expect("write entry");
+
+        let expanded = expand_entry_spec(&entry).expect("expand numeric macro");
+        let rendered = expanded
+            .lines
+            .iter()
+            .map(|line| line.text.trim().to_string())
+            .collect::<Vec<_>>();
+        assert!(rendered.contains(&"alpha_21064_line".to_string()));
         assert!(!rendered.contains(&"fallback_line".to_string()));
     }
 

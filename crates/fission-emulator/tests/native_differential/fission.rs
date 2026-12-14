@@ -43,6 +43,7 @@ pub struct FissionMachine {
     vec: Vec<RegLoc>,
     control: RegLoc,
     control_value: u64,
+    status: Option<RegLoc>,
     /// Register-space spans the instruction may touch, beyond those compared.
     pub register_space: u64,
     buf_addr: u64,
@@ -96,6 +97,7 @@ impl FissionMachine {
         let flags = isa.flags.iter().map(|n| lookup(n)).collect();
         let vec = isa.vec.iter().map(|n| lookup(n)).collect();
         let control = lookup(isa.control.0);
+        let status = isa.status.map(lookup);
         let register_space = emu.state.spaces_layout.register;
         Self {
             emu,
@@ -104,6 +106,7 @@ impl FissionMachine {
             vec,
             control,
             control_value: isa.control.1,
+            status,
             register_space,
             buf_addr,
             code_addr,
@@ -111,17 +114,27 @@ impl FissionMachine {
         }
     }
 
+    /// Where `Isa::flags[i]` lives: (space, offset, size).
+    pub fn flag_loc(&self, i: usize) -> (u64, u64, u32) {
+        self.flags[i]
+    }
+
     pub fn lift(&self, bytes: &[u8], pc: u64) -> Option<Lifted> {
+        self.try_lift(bytes, pc).ok()
+    }
+
+    /// [`Self::lift`], with the reason when it does not lift.
+    pub fn try_lift(&self, bytes: &[u8], pc: u64) -> Result<Lifted, String> {
         let (decoded, ops, len, _) = self
             .emu
             .sleigh
             .decode_instruction_and_lift_with_context_override(bytes, pc, None)
-            .ok()?;
-        let len = usize::try_from(len).ok()?;
+            .map_err(|e| e.to_string())?;
+        let len = usize::try_from(len).map_err(|e| e.to_string())?;
         if len == 0 || len > bytes.len() {
-            return None;
+            return Err(format!("length {len} outside 1..={}", bytes.len()));
         }
-        Some(Lifted {
+        Ok(Lifted {
             mnemonic: decoded.mnemonic.to_ascii_uppercase(),
             text: format!("{} {}", decoded.mnemonic, decoded.operands_text)
                 .trim()
@@ -178,6 +191,12 @@ impl FissionMachine {
             self.write_reg(loc, &input.vec[i]);
         }
         self.write_reg(self.control, &self.control_value.to_le_bytes());
+        // The native stub runs `msr fpsr, xzr` before each case. The machine
+        // here is reused, so without this the sticky flags of an earlier
+        // case reach a later `mrs fpsr`.
+        if let Some(status) = self.status {
+            self.write_reg(status, &[0; 8]);
+        }
         for (name, value) in extra {
             if let Some(&loc) = self.emu.register_map.get(*name) {
                 self.write_reg(loc, &value.to_le_bytes());

@@ -3,3 +3,6 @@
 
 pub mod recovery;
 pub mod render;
+
+#[cfg(test)]
+mod optimizer_exit_state_tests;

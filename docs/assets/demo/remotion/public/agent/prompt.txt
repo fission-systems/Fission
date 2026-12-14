@@ -1,0 +1,1 @@
+./crackme is an x86-64 Linux binary that asks for a key. Use the fission tools to find the key from the code, not by guessing. Then prove it with: run-linux ./crackme <key>

@@ -184,3 +184,76 @@ fn an_unsupported_assumption_is_named_in_last_unknown() {
     assert_eq!(solver.check_sat().unwrap(), SatResult::Sat);
     assert_eq!(solver.last_unknown(), None);
 }
+
+// ── The AIG layer's own gap check ───────────────────────────────────────────
+//
+// `Solver` validates sorts before lowering, so the tests above are answered
+// by validation and never reach `AigManager::array_axiom_gap_dag`. The AIG
+// manager is a public entry point of its own, though, and its contract is
+// the same: a read its axioms do not describe is recorded as unsupported,
+// which is what turns the answer into `Unknown` for any caller that lowers
+// through it directly.
+
+fn aig_notes_for(read: &SymExpr) -> Vec<String> {
+    let mut aig = fission_solver::aig::AigManager::new();
+    aig.set_array_axioms_enabled(true);
+    let _ = aig.lower_expr(read);
+    aig.unsupported().to_vec()
+}
+
+#[test]
+fn the_aig_layer_records_a_read_through_a_wide_store() {
+    let memory = SymExpr::new_array_var("m", 4, 8);
+    let written = store(&memory, SymExpr::new_const(0, 4), SymExpr::new_var("v", 16));
+    let notes = aig_notes_for(&select(&written, SymExpr::new_const(1, 4)));
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("ArrayStore value sort mismatch")),
+        "the wide store is named: {notes:?}"
+    );
+
+    // Behind an `ite` the store is found too.
+    let chosen = SymExpr::Ite {
+        cond: Box::new(eq(SymExpr::new_var("c", 1), SymExpr::new_const(1, 1))),
+        t: Box::new(memory.clone()),
+        f: Box::new(written),
+    };
+    let notes = aig_notes_for(&select(&chosen, SymExpr::new_const(1, 4)));
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("ArrayStore value sort mismatch")),
+        "the store behind the ite is named: {notes:?}"
+    );
+}
+
+#[test]
+fn the_aig_layer_records_a_read_of_an_array_it_has_no_axioms_for() {
+    let memory = SymExpr::new_array_var("huge", 128, 8);
+    let notes = aig_notes_for(&select(&memory, SymExpr::new_var("i", 128)));
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("ArraySelect over an array of sort")),
+        "the uncovered array is named: {notes:?}"
+    );
+}
+
+/// The control for the two tests above: reads the axioms describe, through
+/// stores of the element width and through an `ite` of arrays, record
+/// nothing -- not even "a term without array axioms", which is what an
+/// `ite` the gap check did not look through would be called.
+#[test]
+fn the_aig_layer_records_nothing_for_a_covered_read() {
+    let memory = SymExpr::new_array_var("m", 4, 8);
+    let written = store(&memory, SymExpr::new_const(0, 4), SymExpr::new_var("v", 8));
+    let other = store(&memory, SymExpr::new_const(2, 4), SymExpr::new_var("w", 8));
+    let chosen = SymExpr::Ite {
+        cond: Box::new(eq(SymExpr::new_var("c", 1), SymExpr::new_const(1, 1))),
+        t: Box::new(written),
+        f: Box::new(other),
+    };
+    let notes = aig_notes_for(&select(&chosen, SymExpr::new_const(1, 4)));
+    assert!(notes.is_empty(), "a covered read is not a gap: {notes:?}");
+}

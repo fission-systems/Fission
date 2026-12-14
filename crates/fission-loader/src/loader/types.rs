@@ -32,15 +32,15 @@ pub use string_utils::{extract_cstring, extract_fixed_string};
 // rkyv Wrappers for Arc<T> types (COW optimization)
 // ============================================================================
 
-/// Unified buffer that can be either on the heap or memory-mapped from a file.
+/// The bytes of a loaded binary, owned in memory.
 ///
-/// This allows Fission to handle multi-gigabyte binaries without loading
-/// them entirely into RAM, while still supporting in-memory buffers
-/// (e.g., from snapshots or unpacking).
-#[derive(Debug)]
+/// `LoadedBinary::from_file` reads the whole file instead of memory-mapping it:
+/// a mapping turns a file truncated by another process into SIGBUS on the next
+/// read past the new end, and an in-place rewrite changes bytes behind a live
+/// `&[u8]`. The price is that a file is resident in full while it is loaded.
+#[derive(Debug, Clone)]
 pub enum DataBuffer {
     Heap(Vec<u8>),
-    Mapped(memmap2::Mmap),
 }
 
 impl DataBuffer {
@@ -49,28 +49,13 @@ impl DataBuffer {
     pub fn as_slice(&self) -> &[u8] {
         match self {
             Self::Heap(v) => v.as_slice(),
-            Self::Mapped(m) => m,
         }
     }
 
-    /// Convert to a mutable Vec<u8> (triggers copy if mapped)
+    /// The owned bytes, mutable.
     pub fn to_mut_vec(&mut self) -> &mut Vec<u8> {
-        if let Self::Mapped(_) = self {
-            let vec = self.as_slice().to_vec();
-            *self = Self::Heap(vec);
-        }
         match self {
             Self::Heap(v) => v,
-            _ => unreachable!(),
-        }
-    }
-}
-
-impl Clone for DataBuffer {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Heap(v) => Self::Heap(v.clone()),
-            Self::Mapped(m) => Self::Heap(m.to_vec()),
         }
     }
 }
@@ -212,6 +197,54 @@ pub struct InferredTypeInfo {
     pub size: u32,
     /// Associated metadata address (if any)
     pub metadata_address: u64,
+    /// Virtual-function tables recovered for this type (C++ RTTI only; empty
+    /// for every other source). One entry per vtable that points at the
+    /// type's Complete Object Locator, so a class with several bases can own
+    /// several.
+    pub vtables: Vec<InferredVtable>,
+    /// Direct and indirect base classes in the order the compiler listed
+    /// them (C++ RTTI only). The class itself is not included.
+    pub bases: Vec<InferredBase>,
+}
+
+/// One virtual-function table recovered from MSVC RTTI.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub struct InferredVtable {
+    /// Address of slot 0 (the word after the COL pointer), not of the COL
+    /// pointer itself.
+    pub address: u64,
+    /// `this` displacement of the sub-object this vtable serves, from the
+    /// COL's `offset` field. 0 for the primary vtable.
+    pub offset: u32,
+    /// Address of the Complete Object Locator that names this vtable.
+    pub col_address: u64,
+    /// Slot targets in order, up to the first word that is not a pointer into
+    /// an executable section. Never contains a null.
+    pub entries: Vec<u64>,
+}
+
+/// One base class named by a class hierarchy descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
+pub struct InferredBase {
+    /// Demangled class name, or the raw type-descriptor name when it does not
+    /// demangle.
+    pub name: String,
+    /// Address of the base's `std::type_info` type descriptor (`??_R0`).
+    pub type_descriptor: u64,
+    /// Offset of the base sub-object inside the derived object (`mdisp`).
+    pub member_displacement: i32,
+    /// Offset of the vbtable pointer for a virtual base, or -1 (`pdisp`).
+    pub vbtable_displacement: i32,
+    /// Offset inside the vbtable for a virtual base (`vdisp`).
+    pub vbtable_offset: i32,
+    /// Number of bases this base itself contributes to the array.
+    pub num_contained_bases: u32,
+    /// `BCD_*` attribute word of the base class descriptor.
+    pub attributes: u32,
+    /// True when the class derives from this base directly. The hierarchy
+    /// array is flattened, so an indirect base appears in it too; the
+    /// directs are the ones left after skipping each base's contained bases.
+    pub direct: bool,
 }
 
 // ============================================================================
@@ -238,6 +271,11 @@ pub struct DwarfParamInfo {
     pub type_name: String,
     /// Parameter location (register or stack)
     pub location: DwarfLocation,
+    /// Bytes the parameter's type occupies when passed by value: the
+    /// `DW_AT_byte_size` reached through typedefs and qualifiers, the address
+    /// size for a pointer, reference or array. `None` when the chain ends
+    /// without a size.
+    pub byte_size: Option<u64>,
 }
 
 /// Local variable information from DWARF DW_TAG_variable

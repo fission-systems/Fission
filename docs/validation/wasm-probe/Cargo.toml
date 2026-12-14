@@ -1,0 +1,28 @@
+[package]
+name = "fission-wasm-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "fission_wasm_probe"
+path = "src/main.rs"
+
+[dependencies]
+fission-loader = { path = "../../../crates/fission-loader" }
+fission-sleigh = { path = "../../../crates/fission-sleigh" }
+fission-decompiler = { path = "../../../crates/fission-decompiler" }
+fission-emulator = { path = "../../../crates/fission-emulator" }
+fission-static = { path = "../../../crates/fission-static" }
+serde_json = "1.0"
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1

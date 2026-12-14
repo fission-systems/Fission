@@ -5,6 +5,7 @@
 //! lookup helpers to preserve the existing normalize API.
 
 use crate::prelude::*;
+use fission_midend_core::ir::StringLiteralWidth;
 use fission_signatures::{ApiSignature, SIGNATURE_RESOURCES, symbol_for_win_api_database_lookup};
 
 /// Convert a Windows API type name string to a `NirType`, or `None` for
@@ -148,6 +149,34 @@ pub fn is_known_api_signature(name: &str) -> bool {
     api_signature_via_import_aliases(name).is_some()
 }
 
+/// The character width a known API reads a C string with through its
+/// parameter `index`: narrow for `LPCSTR`/`char *`, UTF-16 for
+/// `LPCWSTR`/`wchar_t *`. `None` for any other parameter, an unknown API, or
+/// an index past its parameters.
+///
+/// Only character types count. A `BYTE *` or `void *` parameter reads bytes,
+/// not text, and says nothing about how a literal passed there is spelled.
+pub fn api_param_string_literal_width(name: &str, index: usize) -> Option<StringLiteralWidth> {
+    let param = api_signature_via_import_aliases(name)?.params.get(index)?;
+    string_pointer_width(&param.type_name)
+}
+
+fn string_pointer_width(type_name: &str) -> Option<StringLiteralWidth> {
+    let name = type_name.trim();
+    match name {
+        "LPSTR" | "LPCSTR" | "PSTR" | "PCSTR" => return Some(StringLiteralWidth::Narrow),
+        "LPWSTR" | "LPCWSTR" | "PWSTR" | "PCWSTR" => return Some(StringLiteralWidth::Utf16),
+        _ => {}
+    }
+    let pointee = name.strip_suffix('*')?.trim();
+    let pointee = pointee.strip_prefix("const ").unwrap_or(pointee).trim();
+    match pointee {
+        "CHAR" | "char" => Some(StringLiteralWidth::Narrow),
+        "WCHAR" | "wchar_t" => Some(StringLiteralWidth::Utf16),
+        _ => None,
+    }
+}
+
 pub fn api_signature(name: &str) -> Option<&'static ApiSignature> {
     SIGNATURE_RESOURCES.api_signature(name)
 }
@@ -166,8 +195,25 @@ pub(super) fn resolve_return_ty(ret_type_str: &str) -> Option<NirType> {
 
 #[cfg(test)]
 mod tests {
-    use super::win_type_name_to_nir;
+    use super::{StringLiteralWidth, string_pointer_width, win_type_name_to_nir};
     use crate::prelude::NirType;
+
+    #[test]
+    fn only_character_pointers_name_a_string_width() {
+        for (name, width) in [
+            ("LPCWSTR", Some(StringLiteralWidth::Utf16)),
+            ("WCHAR *", Some(StringLiteralWidth::Utf16)),
+            ("const wchar_t*", Some(StringLiteralWidth::Utf16)),
+            ("LPCSTR", Some(StringLiteralWidth::Narrow)),
+            ("char *", Some(StringLiteralWidth::Narrow)),
+            ("BYTE *", None),
+            ("LPVOID", None),
+            ("WCHAR", None),
+            ("DWORD", None),
+        ] {
+            assert_eq!(string_pointer_width(name), width, "{name}");
+        }
+    }
 
     #[test]
     fn unsigned_char_pointer_type_is_an_unsigned_byte_pointer() {
@@ -178,5 +224,30 @@ mod tests {
                 signed: false,
             })))
         );
+    }
+}
+
+#[cfg(test)]
+mod string_param_tests {
+    use super::{StringLiteralWidth, api_param_string_literal_width};
+
+    /// The bundled type library is what the builder asks; pin that it answers
+    /// for both halves of an A/W pair.
+    #[test]
+    fn the_type_library_names_the_string_width_of_an_api_parameter() {
+        assert_eq!(
+            api_param_string_literal_width("GetEnvironmentVariableW", 0),
+            Some(StringLiteralWidth::Utf16)
+        );
+        assert_eq!(
+            api_param_string_literal_width("GetEnvironmentVariableA", 0),
+            Some(StringLiteralWidth::Narrow)
+        );
+        // `nSize` is a DWORD.
+        assert_eq!(
+            api_param_string_literal_width("GetEnvironmentVariableW", 2),
+            None
+        );
+        assert_eq!(api_param_string_literal_width("no_such_api", 0), None);
     }
 }

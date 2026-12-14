@@ -1,0 +1,10 @@
+Functions (7):
+           Address      Size  Name
+────────────────────────────────────────────────────────────
+  0x000001001510      43  _start [export]
+  0x000001001540      62  shipping_cost [export]
+  0x000001001580      32  item_cost [export]
+  0x0000010015a0      72  order_cost [export]
+  0x0000010015f0      41  main [export]
+  0x000001001620     102  __libc_csu_init [export]
+  0x000001001690       6  __libc_csu_fini [export]

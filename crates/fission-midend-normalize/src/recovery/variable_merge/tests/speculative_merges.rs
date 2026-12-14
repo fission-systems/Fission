@@ -2,6 +2,60 @@ use super::super::apply_variable_merge_pass;
 use crate::prelude::*;
 
 #[test]
+fn disjoint_merges_rewrite_all_references_to_the_surviving_binding() {
+    let early = "temp_early";
+    let middle = "temp_middle";
+    let late = "temp_late";
+    let ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    // The local order considers late -> middle before middle -> early.
+    let locals = [middle, late, early]
+        .into_iter()
+        .map(|name| PreHirBinding {
+            name: name.to_owned(),
+            ty: ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        })
+        .collect();
+    let mut body: Vec<_> = [(early, 64), (middle, 17), (late, -2)]
+        .into_iter()
+        .map(|(name, value)| PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name.to_owned()),
+            rhs: PreHirExpr::Const(value, ty.clone()),
+            origin: Default::default(),
+        })
+        .collect();
+    body.push(PreHirStmt::Return(
+        Some(PreHirExpr::Var(late.to_owned())),
+        Default::default(),
+    ));
+    let mut func = PreHirFunction {
+        locals,
+        body,
+        ..Default::default()
+    };
+
+    assert!(apply_variable_merge_pass(&mut func));
+    assert_eq!(func.locals.len(), 1);
+    assert_eq!(func.locals[0].name, early);
+    assert_eq!(func.locals[0].ty, ty);
+    for stmt in &func.body[..3] {
+        assert!(
+            matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if name == early),
+            "{stmt:?}"
+        );
+    }
+    assert!(matches!(
+        func.body.last(),
+        Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)) if name == early
+    ));
+}
+
+#[test]
 fn test_speculative_disjoint_merge_type_unification() {
     let b1 = PreHirBinding {
         name: "temp_1".to_string(),
@@ -473,4 +527,54 @@ fn speculative_merge_respects_blocked_pairs_across_transitive_groups() {
         panic!("expected binary return");
     };
     assert_ne!(lhs, rhs, "co-occurring group members were merged");
+}
+
+#[test]
+fn repeated_disjoint_merges_never_narrow_an_already_widened_survivor() {
+    let narrow = NirType::Int {
+        bits: 8,
+        signed: true,
+    };
+    let wide = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let locals = [
+        ("temp_first", narrow.clone()),
+        ("temp_wide", wide.clone()),
+        ("temp_last", narrow.clone()),
+    ]
+    .into_iter()
+    .map(|(name, ty)| PreHirBinding {
+        name: name.to_owned(),
+        ty,
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    })
+    .collect();
+    let body = [
+        ("temp_first", 1, narrow.clone()),
+        ("temp_wide", 0x1_0000_0001, wide.clone()),
+        ("temp_last", 2, narrow),
+    ]
+    .into_iter()
+    .map(|(name, value, ty)| PreHirStmt::Assign {
+        lhs: PreHirLValue::Var(name.to_owned()),
+        rhs: PreHirExpr::Const(value, ty),
+        origin: Default::default(),
+    })
+    .collect();
+    let mut func = PreHirFunction {
+        locals,
+        body,
+        ..Default::default()
+    };
+    assert!(apply_variable_merge_pass(&mut func));
+    assert_eq!(func.locals.len(), 1, "{:?}", func.locals);
+    assert_eq!(func.locals[0].name, "temp_first");
+    assert_eq!(
+        func.locals[0].ty, wide,
+        "the third merge must use the current type"
+    );
 }

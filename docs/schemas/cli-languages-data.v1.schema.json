@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-languages-data.v1.schema.json",
+  "title": "fission_cli languages data (v1)",
+  "description": "One row per SLEIGH language ID this build can lift, sorted by `id`; the values `--language` accepts.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "endian",
+      "id",
+      "processor",
+      "size",
+      "variant"
+    ],
+    "properties": {
+      "endian": {
+        "description": "`little` or `big` from the ID's second part; the part unchanged when it is neither, and empty for an ID without four parts.",
+        "type": "string"
+      },
+      "id": {
+        "type": "string"
+      },
+      "processor": {
+        "description": "The ID's first part, or the whole ID when it does not have four parts.",
+        "type": "string"
+      },
+      "size": {
+        "description": "Address size in bits; 0 when the ID does not give a number.",
+        "type": "integer"
+      },
+      "variant": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": true
+  }
+}

@@ -92,6 +92,15 @@ pub enum ModelLookup {
     Absent(AbsentModelReason),
 }
 
+/// A full-width bitvector witness. Bytes are least-significant first;
+/// padding bits are zero. `exact` distinguishes SAT assignment from zero completion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WideModelValue {
+    pub width_bits: u32,
+    pub le_bytes: Vec<u8>,
+    pub exact: bool,
+}
+
 /// Immutable witness snapshot published strictly after a supported `Sat` verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedModel {
@@ -103,6 +112,7 @@ pub struct PublishedModel {
     /// for the assertion set it was found under.
     assertion_revision: u64,
     pub entries: HashMap<SymNodeId, ModelValue>,
+    pub wide_entries: HashMap<SymNodeId, WideModelValue>,
 }
 
 impl PublishedModel {
@@ -269,15 +279,6 @@ fn array_sort_widths(sort: &Sort) -> Option<(u32, u32)> {
     }
 }
 
-/// A constant's value: its low `size` bits, which is all lowering reads.
-fn constant_value(expr: &SymExpr) -> u64 {
-    match expr {
-        SymExpr::Const { val, size } if *size < 64 => val & ((1u64 << size) - 1),
-        SymExpr::Const { val, .. } => *val,
-        _ => unreachable!("only called on a constant"),
-    }
-}
-
 impl Solver {
     pub fn new() -> Self {
         let sat = crate::sat::SatSolver::new();
@@ -426,6 +427,11 @@ impl Solver {
         &self.sat
     }
 
+    /// Enable SAT conflict-analysis telemetry for benchmarking.
+    pub fn set_analysis_profiling(&mut self, enabled: bool) {
+        self.sat.set_analysis_profiling(enabled);
+    }
+
     /// The variable identity table the backend is checked against.
     #[must_use]
     pub fn identity(&self) -> &VarSortEnv {
@@ -449,7 +455,9 @@ impl Solver {
     fn rebuild_backend(&mut self) {
         self.bv_theory = Self::fresh_bv_theory(self.lowering_budget);
         self.array_theory = self.fresh_array_theory();
+        let analysis_profiling = self.sat.analysis_profiling();
         self.sat = crate::sat::SatSolver::new();
+        self.sat.set_analysis_profiling(analysis_profiling);
         self.sat.set_conflict_budget(self.conflict_budget);
         self.sat.set_restart_unit(self.restart_unit);
         self.lowered_assertions = 0;
@@ -969,7 +977,17 @@ impl Solver {
         });
         self.invalidate_model();
         self.last_oracle_scope = None;
-        let result = self.check_sat_inner(oracle, bindings, extra, oracle_epoch)?;
+        let recording = crate::record::enabled()
+            .then(|| (std::time::Instant::now(), self.sat.total_conflicts()));
+        let result = match self.check_sat_inner(oracle, bindings, extra, oracle_epoch) {
+            Ok(result) => result,
+            Err(error) => {
+                if let Some(started) = recording {
+                    self.record_query(started, oracle.is_some(), bindings, extra, Err(&error));
+                }
+                return Err(error);
+            }
+        };
         if result != SatResult::Sat {
             self.invalidate_model();
         }
@@ -979,7 +997,39 @@ impl Solver {
             })),
             _ => None,
         };
+        if let Some(started) = recording {
+            self.record_query(
+                started,
+                oracle.is_some(),
+                bindings,
+                extra,
+                Ok(result.clone()),
+            );
+        }
         Ok(result)
+    }
+
+    /// Write the query just answered to `FISSION_SOLVER_RECORD` (see
+    /// [`crate::record`]).
+    fn record_query(
+        &self,
+        (started, conflicts_before): (std::time::Instant, u64),
+        oracle: bool,
+        bindings: &[MemoryBinding],
+        extra: &[SymExpr],
+        verdict: std::result::Result<SatResult, &anyhow::Error>,
+    ) {
+        crate::record::record(&crate::record::Query {
+            assertions: &self.assertions,
+            extra,
+            oracle,
+            bindings: bindings.len(),
+            verdict: verdict.map_err(|error| format!("{error:#}")),
+            unknown: self.last_unknown.as_ref(),
+            elapsed: started.elapsed(),
+            conflicts: self.sat.total_conflicts().saturating_sub(conflicts_before),
+            aig_nodes: self.bv_theory.aig.node_count(),
+        });
     }
 
     fn check_sat_inner(
@@ -1239,6 +1289,7 @@ impl Solver {
             let candidate_entries = self
                 .bv_theory
                 .extract_model_with_status(&self.sat, &self.nodes);
+            let wide_entries = self.bv_theory.extract_wide_model(&self.sat, &self.nodes);
             if !self.bv_theory.unsupported().is_empty() {
                 self.invalidate_model();
                 return Ok(SatResult::Unknown);
@@ -1276,6 +1327,7 @@ impl Solver {
                 assumptions: extra.to_vec(),
                 assertion_revision: self.assertion_revision,
                 entries: candidate_entries,
+                wide_entries,
             });
             return Ok(SatResult::Sat);
         }
@@ -1323,6 +1375,12 @@ impl Solver {
             Some(_) => ModelLookup::Absent(AbsentModelReason::UnextractableSortOrWidth),
             None => ModelLookup::Absent(AbsentModelReason::UnregisteredNode),
         }
+    }
+
+    /// Retrieve the full-width witness of a registered 65..=512-bit BV or FP80/FP128 variable.
+    /// Never truncates or returns a stale model.
+    pub fn get_wide_model_value(&self, var_id: SymNodeId) -> Option<&WideModelValue> {
+        self.published_model()?.wide_entries.get(&var_id)
     }
 
     /// Retrieve a model value for `var_id` iff the current model is valid and
@@ -1427,21 +1485,10 @@ impl Solver {
                 base_satisfiable: false,
             };
         }
-        // Pending permanent assertions were caught up by the validation above,
-        // so pre-existing persistent unsupported errors stay distinct from
-        // this temporary query.
-        if !self.bv_theory.load_into_sat(&mut self.sat) {
-            let result = self.refuted();
-            if result == SatResult::Unsat {
-                self.last_unknown = None;
-                return EvalReport {
-                    values: Vec::new(),
-                    witnesses: Vec::new(),
-                    termination: EvalTermination::Exhausted,
-                    base_satisfiable: false,
-                };
-            }
-            let reason = UnknownReason::Unsupported(self.bv_theory.unsupported().to_vec());
+        if expr.get_bit_width() > 64 {
+            let reason = UnknownReason::Unsupported(vec![
+                "scalar enumeration requires at most 64 bits".to_string(),
+            ]);
             self.last_unknown = Some(reason.clone());
             return EvalReport {
                 values: Vec::new(),
@@ -1450,6 +1497,11 @@ impl Solver {
                 base_satisfiable: false,
             };
         }
+        // The validation above caught up pending permanent assertions and
+        // loaded their clauses (`sync_backend`), so pre-existing persistent
+        // unsupported errors stay distinct from this temporary query. A
+        // refuted load needs no branch here: unsatisfiability is sticky and
+        // the search below answers `Unsat`, which reports `Exhausted`.
         if !self.bv_theory.unsupported().is_empty() {
             let reason = UnknownReason::Unsupported(self.bv_theory.unsupported().to_vec());
             self.last_unknown = Some(reason.clone());
@@ -1655,7 +1707,8 @@ impl Solver {
             return false;
         }
         match expr {
-            SymExpr::Const { .. } => constant_value(expr) != 0,
+            // A one-bit constant (validated above): its low bit is its value.
+            SymExpr::Const { val, .. } => val & 1 != 0,
             _ => {
                 // NOT(expr) must be *refuted*. `!satisfiable(..)` also counted
                 // `Unknown` as proof, which made "could not tell" read as
@@ -1678,7 +1731,7 @@ impl Solver {
             return false;
         }
         match expr {
-            SymExpr::Const { .. } => constant_value(expr) == 0,
+            SymExpr::Const { val, .. } => val & 1 == 0,
             _ => {
                 // `expr` must be refuted, for the same reason as `is_true`.
                 let positive = SymExpr::new_neq(expr.clone(), SymExpr::new_const(0, 1));
@@ -1773,5 +1826,37 @@ impl Solver {
             }
         }
         Some(best)
+    }
+}
+
+#[cfg(test)]
+mod configuration_survives_rebuilds {
+    use super::*;
+
+    #[test]
+    fn the_restart_unit_survives_a_rebuild() {
+        let mut solver = Solver::new();
+        solver.set_restart_unit(Some(7));
+        assert_eq!(solver.sat().restart_unit(), Some(7));
+        solver.assert(SymExpr::new_eq(
+            SymExpr::new_var("x", 8),
+            SymExpr::new_const(1, 8),
+        ));
+        solver.clear_assertions();
+        assert_eq!(solver.sat().restart_unit(), Some(7), "after a rebuild");
+        solver.set_restart_unit(Some(0));
+        assert_eq!(solver.sat().restart_unit(), None);
+    }
+
+    /// A one-bit constant answers by its payload's low bit, the only bit
+    /// lowering reads.
+    #[test]
+    fn a_constant_condition_is_its_low_bit() {
+        let mut solver = Solver::new();
+        for (val, truth) in [(0, false), (1, true), (2, false), (3, true)] {
+            let c = SymExpr::Const { val, size: 1 };
+            assert_eq!(solver.is_true(&c), truth, "{val}");
+            assert_eq!(solver.is_false(&c), !truth, "{val}");
+        }
     }
 }

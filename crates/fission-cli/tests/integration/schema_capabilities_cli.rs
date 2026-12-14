@@ -222,6 +222,34 @@ fn schema_list_and_capabilities_catalog_are_complete() {
     assert!(caps["resource_status"]["manifest"]["state"].is_string());
 }
 
+/// `windows_native_debugger` is a default feature, so Cargo enables it on
+/// every host, but it compiles the Win32 debugger only on Windows. The report
+/// says whether this binary can debug Windows processes: false elsewhere.
+#[test]
+fn capabilities_report_the_win32_debugger_only_on_windows() {
+    let out = cli(&["schema", "--capabilities"]);
+    assert_eq!(out.status.code(), Some(0));
+    let caps = parse_json(&out);
+    let gates = &caps["feature_gates"];
+    let expected = cfg!(all(windows, feature = "windows_native_debugger"));
+    assert_eq!(
+        gates["features"]["windows_native_debugger"],
+        serde_json::json!(expected),
+        "{gates:#}"
+    );
+    assert_eq!(
+        gates["debugger_session_support"]["native_windows"],
+        serde_json::json!(expected),
+        "{gates:#}"
+    );
+    if !cfg!(windows) {
+        assert_eq!(
+            gates["features"]["windows_native_debugger"], false,
+            "{gates:#}"
+        );
+    }
+}
+
 #[test]
 fn capabilities_topic_and_command_filtering_exclude_ignored_flags() {
     let out = cli(&[
@@ -249,32 +277,24 @@ fn capabilities_topic_and_command_filtering_exclude_ignored_flags() {
         .iter()
         .filter_map(|f| f["flag"].as_str())
         .collect();
-    for excluded in [
+    // Removed before 1.0 rather than accepted and ignored.
+    for removed in [
         "--compiler-id",
         "--profile",
         "--format",
         "--engine",
         "--layer",
+        "--dir",
     ] {
         assert!(
-            !supported.contains(&excluded),
-            "`decomp` supported_flags must not include `{excluded}`"
+            !supported.contains(&removed),
+            "`decomp` supported_flags must not include `{removed}`"
         );
     }
-
-    let ignored: Vec<&str> = decomp["ignored_or_compatibility_flags"]
+    let ignored = decomp["ignored_or_compatibility_flags"]
         .as_array()
-        .expect("ignored_or_compatibility_flags")
-        .iter()
-        .filter_map(|f| f["flag"].as_str())
-        .collect();
-    for disclosed in ["--compiler-id", "--profile", "--format", "--engine"] {
-        assert!(
-            ignored.contains(&disclosed),
-            "`decomp` ignored_or_compatibility_flags must list `{disclosed}`"
-        );
-    }
-    assert!(!ignored.contains(&"--layer"));
+        .expect("ignored_or_compatibility_flags");
+    assert!(ignored.is_empty(), "`decomp` ignores no flag: {ignored:?}");
 
     // Invalid topic fails deterministically under `--contract v1` (matching `schema <unknown>`).
     let bad_topic = cli(&[

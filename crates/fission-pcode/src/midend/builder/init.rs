@@ -265,11 +265,18 @@ impl<'a> PreviewBuilder<'a> {
         }
         let address_to_index = build_address_to_index_map(pcode);
         let block_target_keys = build_block_target_keys(pcode);
-        let target_key_to_index = block_target_keys
+        let target_key_to_index: HashMap<u64, usize> = block_target_keys
             .iter()
             .enumerate()
             .map(|(idx, key)| (*key, idx))
             .collect();
+        // The inverse map silently keeps the last duplicate, so the keys must
+        // be pairwise distinct (`build_block_target_keys` guarantees it).
+        debug_assert_eq!(
+            target_key_to_index.len(),
+            block_target_keys.len(),
+            "block target keys must be unique"
+        );
         let layout_fallthrough = build_layout_fallthrough_map(pcode);
         let mut successors =
             build_successor_index_map(pcode, &address_to_index, &layout_fallthrough);
@@ -328,20 +335,51 @@ impl<'a> PreviewBuilder<'a> {
         let mut register_param_aliases =
             entry_analysis::collect_entry_register_param_aliases(pcode, &register_namer);
         register_param_aliases.retain(|_, idx| *idx < entry_arity);
+        let mut stack_pointer_walk_gated = entry_analysis::unproven_call_pop_reaches_stack_pointer(
+            pcode,
+            options,
+            type_context,
+            &heritage_successors,
+        );
         let (
             stack_frame_size,
             entry_frame_pointer_established,
             rbp_frame_bias,
-            rsp_prologue_delta_table,
-        ) = entry_analysis::infer_entry_stack_layout(pcode, options, type_context);
+            mut rsp_prologue_delta_table,
+        ) = entry_analysis::infer_entry_stack_layout(
+            pcode,
+            options,
+            type_context,
+            stack_pointer_walk_gated,
+        );
+        let frame_pointer_holds_frame = entry_analysis::frame_pointer_holds_frame(pcode, options);
+        // `mov rsp, rbp` returns to the frame only while `rbp` holds it: the
+        // same fact the block walk and the `[rbp+k]` slots read.
         let rsp_frame_coordinate_table = entry_analysis::infer_frame_relative_rsp_offsets(
             pcode,
             options,
             &heritage_successors,
             stack_frame_size,
-            entry_frame_pointer_established,
+            entry_frame_pointer_established && frame_pointer_holds_frame,
             rbp_frame_bias,
         );
+        let block_stack_pointer_table = entry_analysis::infer_block_stack_pointer_table(
+            pcode,
+            options,
+            type_context,
+            &heritage_successors,
+            stack_frame_size,
+            entry_frame_pointer_established.then_some(rbp_frame_bias),
+            stack_pointer_walk_gated,
+        );
+        // A walk lost before a stack-pointer read keeps the old reading in
+        // the whole function, the entry block's table and the argument rules
+        // included, as an unproven pop does.
+        if block_stack_pointer_table.lost_before_a_read {
+            stack_pointer_walk_gated = true;
+            rsp_prologue_delta_table =
+                entry_analysis::infer_entry_stack_layout(pcode, options, type_context, true).3;
+        }
         if preview_builder_diag_enabled() {
             let duplicate_starts = duplicate_block_start_count(pcode);
             if duplicate_starts > 0 {
@@ -378,6 +416,7 @@ impl<'a> PreviewBuilder<'a> {
             heritage_idom,
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
+            join_web: super::join_web::JoinWebState::default(),
             successors,
             predecessors,
             reachability_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
@@ -401,13 +440,17 @@ impl<'a> PreviewBuilder<'a> {
             materialized_vns: HashMap::default(),
             active_materialized_rhs_keys: BuilderCacheSet::default(),
             runtime_space_numbering: std::cell::Cell::new(None),
+            x86_32_frame_address_escapes: std::cell::Cell::new(None),
+            x86_32_block_definitions: std::cell::RefCell::new(HashMap::default()),
             opaque_global_index: std::sync::OnceLock::new(),
             sized_global_index: std::sync::OnceLock::new(),
             load_address_bindings: HashSet::default(),
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
+            call_argument_merges: super::state::CallArgumentMergePlan::default(),
             call_result_bindings: HashMap::default(),
             call_result_types: HashMap::default(),
+            call_result_carriers: HashMap::default(),
             selector_representatives: BuilderCacheMap::default(),
             current_lowering_site: None,
             instruction_loops: HashMap::default(),
@@ -421,6 +464,7 @@ impl<'a> PreviewBuilder<'a> {
             ),
             register_param_consumed_cache: std::cell::RefCell::new(HashMap::default()),
             register_param_use_index: std::cell::OnceCell::new(),
+            x86_32_call_sights_cache: std::cell::OnceCell::new(),
             entry_arity,
             declared_variadic_fixed_arity,
             suppress_entry_register_params: false,
@@ -430,6 +474,10 @@ impl<'a> PreviewBuilder<'a> {
             rbp_frame_bias,
             rsp_prologue_delta_table,
             rsp_frame_coordinate_table,
+            block_stack_pointer_deltas: block_stack_pointer_table.deltas,
+            stack_pointer_walk_gated,
+            stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
+            frame_pointer_holds_frame,
             linear_exit_cache: BuilderCacheMap::default(),
             linear_body_cache: BuilderCacheMap::default(),
             active_linear_body_keys: BuilderCacheSet::default(),
@@ -440,10 +488,12 @@ impl<'a> PreviewBuilder<'a> {
             global_entry_read_names: HashSet::default(),
             branchind_bound_probes: HashSet::default(),
             branchind_jump_table_targets: HashMap::default(),
+            dispatch_entry_constants: None,
             active_trace_id: None,
             last_trace_id: None,
             next_trace_id: 1,
             lowering_site_depth: 0,
+            placement_site: None,
             materialize_owner_repartition: std::cell::RefCell::new(
                 super::materialize::MaterializeOwnerRepartition::default(),
             ),

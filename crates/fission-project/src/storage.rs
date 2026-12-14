@@ -1051,12 +1051,12 @@ impl ProjectLock {
             other => other,
         };
 
-        let mut text =
-            serde_json::to_string_pretty(project).map_err(|source| ProjectError::Parse {
+        let text = project
+            .to_json_text()
+            .map_err(|source| ProjectError::Parse {
                 path: self.path.clone(),
                 source,
             })?;
-        text.push('\n');
         let digest = *fission_util::blake3::hash(text.as_bytes()).as_bytes();
         let len = text.len() as u64;
 

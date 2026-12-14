@@ -143,6 +143,39 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// The identity of a direct call's target, read off its address.
+    ///
+    /// A direct `CALL`'s input is the target *address* (a RAM-space varnode),
+    /// not a value to load. Lowering it as a value names it from the render
+    /// options' `global_names`, which know only the loader's symbols and
+    /// spell every unnamed function entry `sub_<address>`. The function's
+    /// definition and every callee fact -- its prototype summary, its effect
+    /// summary -- are keyed by the address-resolved identity in
+    /// `call_target_refs` instead, which also carries names learned after
+    /// loading (FID, PDB, recovered `main`). When the two disagree, the call
+    /// printed `sub_434160(...)` while its prototype was filed under
+    /// `__tunable_set_val`, so the call site never found the arity the
+    /// callee's body proved, and naming a callee changed its call sites.
+    ///
+    /// Only an address that has an exact identity is answered here, so an
+    /// unresolved target keeps its existing fallback (and telemetry) below.
+    pub(super) fn resolve_direct_call_target_identity(
+        &mut self,
+        op: &PcodeOp,
+        target: &Varnode,
+    ) -> Option<String> {
+        if op.opcode != PcodeOpcode::Call || target.is_constant {
+            return None;
+        }
+        let ctx = self.type_context?;
+        if !ctx.call_target_refs.contains_key(&target.offset)
+            && !ctx.iat_target_refs.contains_key(&target.offset)
+        {
+            return None;
+        }
+        self.resolve_call_target_by_address(target.offset)
+    }
+
     pub(in crate::midend::builder) fn resolve_address_like_call_target_name(
         &mut self,
         target: &str,

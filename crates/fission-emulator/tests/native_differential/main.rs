@@ -20,12 +20,27 @@
 //! leaves undefined are masked per instruction, with the manual section
 //! cited at the mask.
 //!
-//! Two sources of cases:
+//! Four sources of cases:
 //! - **curated**: hand-picked instructions (integer ALU and flags, shifts,
 //!   multiply/divide, bit scans, conditional moves, SSE/NEON conversions,
 //!   rounding, min/max, shuffles) each run from `STATES` random states;
+//! - **directed** (`directed.rs`): one encoding per SLEIGH constructor, found
+//!   by writing each constructor's own decode pattern over bytes that reach
+//!   its table, each run from `DIRECTED_STATES` states. Random bytes reach a
+//!   constructor with probability 2^-(its constrained bits), so most of a
+//!   frontend is reached only this way; the search depends on the frontend
+//!   alone, so every run has the same directed cases (`k:<hex>#<state>`);
 //! - **random**: random byte strings the SLEIGH decoder accepts, minus those
 //!   that branch, call into the host, or touch state the harness cannot share.
+//! - **verify gate** (`gate.rs`): every distinct instruction encoding in the
+//!   fixtures `fission_cli verify` is gated on (`.github/verify-gate/`), each
+//!   run from `GATE_STATES` states (`g:<hex>#<state>`). `verify` runs
+//!   Fission's lift on both sides of its comparison, so this is the only
+//!   check of those instructions' lift that does not share SLEIGH.
+//!
+//! Every run prints how many of the frontend's constructors a compared case
+//! selected (`coverage.rs`); `lints.rs` checks invariants over the lifted
+//! p-code of every directed encoding without running it.
 //!
 //! # The gate
 //!
@@ -40,14 +55,22 @@
 //! `FISSION_NATIVE_DIFF_CASE` (run exactly one case id, e.g. `r:52993` or
 //! `c:add eax, ecx#100`, whatever the bounds; a reproducer prints it),
 //! `FISSION_NATIVE_DIFF_SHOW` (reproducers printed per new divergence),
-//! `FISSION_NATIVE_DIFF_PCODE` (print each reproducer's lifted p-code).
+//! `FISSION_NATIVE_DIFF_PCODE` (print each reproducer's lifted p-code),
+//! `FISSION_NATIVE_DIFF_DIRECTED_STATES` (states per directed case, 0 turns
+//! them off), `FISSION_NATIVE_DIFF_GATE_STATES` (states per verify-gate
+//! encoding, 0 turns them off), `FISSION_NATIVE_DIFF_COVERAGE` (print the full per-family
+//! constructor coverage report).
 
 #![cfg(any(
     all(target_os = "linux", target_arch = "x86_64"),
     all(any(target_os = "linux", target_os = "macos"), target_arch = "aarch64")
 ))]
 
+mod coverage;
+mod directed;
 mod fission;
+mod gate;
+mod lints;
 mod model;
 mod rng;
 mod target_aarch64;
@@ -80,10 +103,16 @@ pub struct Target {
     pub repeats: fn(&[u8], &Lifted) -> bool,
     pub mask: fn(&[u8], &Lifted, &CpuState) -> Mask,
     pub extra: fn() -> Vec<(&'static str, u64)>,
+    /// Bytes before a root-table pattern in the constructor-directed search.
+    pub directed_prefix: fn(&mut dyn FnMut() -> u64) -> Vec<u8>,
+    /// Bytes per directed-search candidate.
+    pub directed_len: usize,
 }
 
 const DEFAULT_SEED: u64 = 0x5EED_F155_10A0_0001;
 const DEFAULT_STATES: u64 = 24;
+/// States per constructor-directed encoding (`directed.rs`).
+const DEFAULT_DIRECTED_STATES: u64 = 4;
 const DEFAULT_RANDOM: u64 = 3000;
 
 fn env_u64(name: &str, default: u64) -> u64 {
@@ -120,6 +149,8 @@ struct Stats {
     compared: u64,
     undecodable: u64,
     both_fault: u64,
+    /// Fission faulted outside the shared regions, so the CPU was not run.
+    fission_fault_outside: u64,
     skipped: BTreeMap<String, u64>,
     native_only_fault: BTreeMap<String, (u64, String)>,
     unmodeled: BTreeMap<String, (u64, String)>,
@@ -132,6 +163,33 @@ struct Stats {
     random_mnemonics: BTreeSet<String>,
     /// Mnemonic -> divergences.
     divergences: BTreeMap<String, Vec<Divergence>>,
+    /// SLEIGH constructors the cases selected.
+    coverage: coverage::Coverage,
+    /// Constructor-directed cases run.
+    directed_cases: u64,
+    /// The verify-gate source (`gate.rs`), when it ran.
+    gate: Option<GateReport>,
+}
+
+/// Per-encoding outcome of the verify-gate source: an encoding counts as
+/// compared when any of its states compared on both sides, otherwise under
+/// the first reason one of its states gave.
+#[derive(Default)]
+struct GateReport {
+    fixtures: BTreeMap<String, u64>,
+    missing: Vec<String>,
+    instructions: u64,
+    undecodable_bytes: u64,
+    encodings: u64,
+    /// Encodings no curated or directed case already has, byte for byte.
+    not_in_other_sources: u64,
+    states: u64,
+    cases: u64,
+    compared: u64,
+    /// Encodings with at least one divergent state.
+    diverged: u64,
+    /// Encodings that never compared, by reason.
+    not_compared: BTreeMap<String, u64>,
 }
 
 /// The native side maps fixed addresses and installs process-wide signal
@@ -145,6 +203,7 @@ struct Harness<'a> {
     insn_pc: u64,
     extra: Vec<(&'static str, u64)>,
     seed: u64,
+    tracer: fission_sleigh::runtime::ConstructorTracer,
     // Last, so it is released after the native runner has been dropped.
     _exclusive: std::sync::MutexGuard<'static, ()>,
 }
@@ -161,10 +220,13 @@ impl<'a> Harness<'a> {
             native.code_addr,
             native::REGION_LEN,
         );
+        let tracer =
+            fission_sleigh::runtime::ConstructorTracer::new(&fission.emu.sleigh).expect("tracer");
         Self {
             target,
             fission,
             native,
+            tracer,
             insn_pc,
             extra: (target.extra)(),
             seed,
@@ -235,6 +297,9 @@ impl<'a> Harness<'a> {
                 }
             }
             note(stats, &format!("skipped: {reason}"));
+            stats
+                .coverage
+                .record_skipped(self.constructors(bytes), &reason);
             *stats.skipped.entry(reason).or_default() += 1;
             return;
         }
@@ -255,7 +320,7 @@ impl<'a> Harness<'a> {
             };
             if fault_address(msg).is_none_or(|a| !shared(a)) {
                 note(stats, "Fission faulted outside the buffer");
-                stats.both_fault += 1;
+                stats.fission_fault_outside += 1;
                 return;
             }
         }
@@ -286,6 +351,7 @@ impl<'a> Harness<'a> {
                     stats.curated_compared.insert(name.clone());
                 }
                 stats.compared += 1;
+                stats.coverage.record_compared(self.constructors(bytes));
                 stats.compared_mnemonics.insert(mn.clone());
                 if curated {
                     stats.curated_mnemonics.insert(mn.clone());
@@ -350,6 +416,14 @@ impl<'a> Harness<'a> {
                 e.0 += 1;
             }
         }
+    }
+
+    /// The SLEIGH constructors the decode of `bytes` selects.
+    fn constructors(&self, bytes: &[u8]) -> Vec<fission_sleigh::runtime::ConstructorKey> {
+        self.tracer
+            .trace(bytes, self.insn_pc)
+            .map(|(t, _)| t.into_iter().map(|(key, _)| key).collect())
+            .unwrap_or_default()
     }
 
     fn reproducer(&self, mnemonic: &str, d: &Divergence) -> String {
@@ -545,6 +619,25 @@ struct BaselineEntry {
     /// the hardware itself disagrees, so a run that does not reproduce it is
     /// not evidence it was fixed.
     host_dependent: bool,
+    /// Reproduced by a constructor-directed case (`@directed` in the reason):
+    /// a run without directed cases does not call it stale.
+    directed: bool,
+}
+
+/// Which case sets a run had at their full size.
+#[derive(Clone, Copy)]
+struct RunSize {
+    /// The nightly state and random counts (or more).
+    nightly: bool,
+    /// Every directed case with the default number of states (or more).
+    directed: bool,
+}
+
+/// Whether a baseline row that did not reproduce is stale: only when the
+/// run included the cases that found it. A host-dependent row is never
+/// stale (the hardware disagrees, so not reproducing proves nothing).
+fn staleness_checked(e: &BaselineEntry, run: RunSize) -> bool {
+    !e.host_dependent && (run.nightly || !e.nightly) && (run.directed || !e.directed)
 }
 
 /// The host CPU model, so a host-dependent result can be traced to the
@@ -597,18 +690,19 @@ fn load_baseline() -> Vec<BaselineEntry> {
             issue: parts[3].to_string(),
             nightly: parts[4..].contains(&"@nightly"),
             host_dependent: parts[4..].contains(&"@host"),
+            directed: parts[4..].contains(&"@directed"),
         });
     }
     out
 }
 
 /// The MTE instructions that write an allocation tag into a register (bits
-/// 59:56): `ADDG`, `SUBG` and `LDG`. Fission lifts them tag-preserving (the
-/// spec's `ShowMemTag=0` form); the CPU recomputes the tag, or writes 0 where
-/// the process has not enabled tag access, which is system state no test input
-/// sets (#1474).
+/// 59:56): `ADDG`, `SUBG`, `LDG` and `IRG`. Fission lifts them tag-preserving
+/// (the spec's `ShowMemTag=0` form); the CPU recomputes the tag (IRG draws a
+/// random one), or writes 0 where the process has not enabled tag access,
+/// which is system state no test input sets (#1474).
 fn is_mte_tag_instruction(mnemonic: &str) -> bool {
-    matches!(mnemonic, "ADDG" | "SUBG" | "LDG")
+    matches!(mnemonic, "ADDG" | "SUBG" | "LDG" | "IRG")
 }
 
 /// Whether a register difference is confined to the allocation-tag nibble.
@@ -659,10 +753,23 @@ fn host_target() -> Option<&'static Target> {
     }
 }
 
+fn parse_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_all<'a>(
     target: &'a Target,
     seed: u64,
     states: u64,
+    directed_states: u64,
+    gate_states: u64,
     random: u64,
     only: Option<&str>,
     exact: Option<&str>,
@@ -693,6 +800,15 @@ fn run_all<'a>(
                 let input = (target.state)(&mut rng, Some(&c.name));
                 h.run_case(&mut stats, case_id, &c.bytes, &input, true, None);
             }
+        } else if let Some(bytes) = case_id
+            .strip_prefix("k:")
+            .or_else(|| case_id.strip_prefix("g:"))
+            .and_then(|c| c.rsplit_once('#'))
+            .filter(|(_, k)| k.parse::<u64>().is_ok())
+            .and_then(|(hex, _)| parse_hex(hex))
+        {
+            let input = (target.state)(&mut rng, None);
+            h.run_case(&mut stats, case_id, &bytes, &input, false, None);
         }
         std::panic::set_hook(hook);
         return (stats, h);
@@ -708,6 +824,27 @@ fn run_all<'a>(
             h.run_case(&mut stats, &case_id, &c.bytes, &input, true, None);
         }
     }
+    if directed_states > 0 {
+        for bytes in directed::comparable(target, &h.fission) {
+            for k in 0..directed_states {
+                let case_id = format!("k:{}#{k}", hex(&bytes));
+                if only.is_some_and(|o| !case_id.contains(o)) {
+                    continue;
+                }
+                let mut rng = Rng::for_case(seed, &format!("{isa}:{case_id}"), 0);
+                let input = (target.state)(&mut rng, None);
+                stats.directed_cases += 1;
+                h.run_case(&mut stats, &case_id, &bytes, &input, false, None);
+            }
+        }
+    }
+    if gate_states > 0 {
+        let mut other: BTreeSet<Vec<u8>> = curated.iter().map(|c| c.bytes.clone()).collect();
+        if directed_states > 0 {
+            other.extend(directed::comparable(target, &h.fission));
+        }
+        stats.gate = Some(run_gate(&mut h, &mut stats, &other, gate_states, only));
+    }
     for i in 0..random {
         let case_id = format!("r:{i}");
         if only.is_some_and(|o| case_id != o && !case_id.starts_with(&format!("{o}#"))) {
@@ -722,6 +859,154 @@ fn run_all<'a>(
     (stats, h)
 }
 
+/// Run the verify-gate encodings (`gate.rs`), `states` states each, and
+/// account for them per encoding.
+fn run_gate(
+    h: &mut Harness<'_>,
+    stats: &mut Stats,
+    other: &BTreeSet<Vec<u8>>,
+    states: u64,
+    only: Option<&str>,
+) -> GateReport {
+    let isa = h.target.isa.name;
+    let found = gate::encodings(h.target, &h.fission);
+    let mut report = GateReport {
+        fixtures: found.fixtures,
+        missing: found.missing,
+        instructions: found.instructions,
+        undecodable_bytes: found.undecodable_bytes,
+        encodings: found.encodings.len() as u64,
+        not_in_other_sources: found
+            .encodings
+            .iter()
+            .filter(|e| !other.contains(*e))
+            .count() as u64,
+        states,
+        ..GateReport::default()
+    };
+    let seed = h.seed;
+    for bytes in &found.encodings {
+        let before = Outcomes::of(stats);
+        let mut ran = false;
+        for k in 0..states {
+            let case_id = format!("g:{}#{k}", hex(bytes));
+            if only.is_some_and(|o| !case_id.contains(o)) {
+                continue;
+            }
+            ran = true;
+            let mut rng = Rng::for_case(seed, &format!("{isa}:{case_id}"), 0);
+            let input = (h.target.state)(&mut rng, None);
+            report.cases += 1;
+            h.run_case(stats, &case_id, bytes, &input, false, None);
+        }
+        if !ran {
+            continue;
+        }
+        let after = Outcomes::of(stats);
+        if after.divergent > before.divergent {
+            report.diverged += 1;
+        }
+        if after.compared > before.compared {
+            report.compared += 1;
+        } else {
+            *report
+                .not_compared
+                .entry(after.reason_since(&before))
+                .or_default() += 1;
+        }
+    }
+    report
+}
+
+/// Counters `run_case` advances, to tell which outcome a run of cases had.
+struct Outcomes {
+    compared: u64,
+    divergent: usize,
+    undecodable: u64,
+    both_fault: u64,
+    fission_fault_outside: u64,
+    skipped: BTreeMap<String, u64>,
+    unmodeled: u64,
+    native_only_fault: u64,
+}
+
+impl Outcomes {
+    fn of(stats: &Stats) -> Self {
+        Self {
+            compared: stats.compared,
+            divergent: stats.divergences.values().map(Vec::len).sum(),
+            undecodable: stats.undecodable,
+            both_fault: stats.both_fault,
+            fission_fault_outside: stats.fission_fault_outside,
+            skipped: stats.skipped.clone(),
+            unmodeled: stats.unmodeled.values().map(|(n, _)| n).sum(),
+            native_only_fault: stats.native_only_fault.values().map(|(n, _)| n).sum(),
+        }
+    }
+
+    /// Why nothing compared between `before` and `self`.
+    fn reason_since(&self, before: &Outcomes) -> String {
+        if let Some((reason, _)) = self
+            .skipped
+            .iter()
+            .find(|(r, n)| **n > before.skipped.get(*r).copied().unwrap_or(0))
+        {
+            return format!("skipped: {reason}");
+        }
+        if self.divergent > before.divergent {
+            return "diverged without comparing (fault or panic)".into();
+        }
+        if self.fission_fault_outside > before.fission_fault_outside {
+            return "Fission faulted outside the buffer".into();
+        }
+        if self.both_fault > before.both_fault {
+            return "both faulted".into();
+        }
+        if self.native_only_fault > before.native_only_fault {
+            return "only the CPU faulted".into();
+        }
+        if self.unmodeled > before.unmodeled {
+            return "Fission could not execute".into();
+        }
+        if self.undecodable > before.undecodable {
+            return "undecodable at the harness pc".into();
+        }
+        "unknown".into()
+    }
+}
+
+impl GateReport {
+    fn print(&self) {
+        println!(
+            "   verify gate: {} fixtures, {} instructions, {} distinct encodings ({} in no curated or directed case), {} undecodable bytes stepped over{}",
+            self.fixtures.len(),
+            self.instructions,
+            self.encodings,
+            self.not_in_other_sources,
+            self.undecodable_bytes,
+            if self.missing.is_empty() {
+                String::new()
+            } else {
+                format!("; MISSING {:?}", self.missing)
+            }
+        );
+        let mut not: Vec<_> = self.not_compared.iter().collect();
+        not.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+        println!(
+            "   verify gate: {} cases ({} states each); encodings compared {} of {}, diverged {}; not compared: {}",
+            self.cases,
+            self.states,
+            self.compared,
+            self.encodings,
+            self.diverged,
+            not.iter()
+                .map(|(r, n)| format!("{r}={n}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+}
+
 #[test]
 fn native_differential() {
     let Some(target) = host_target() else {
@@ -730,6 +1015,11 @@ fn native_differential() {
     };
     let seed = env_u64("FISSION_NATIVE_DIFF_SEED", DEFAULT_SEED);
     let states = env_u64("FISSION_NATIVE_DIFF_STATES", DEFAULT_STATES);
+    let directed_states = env_u64(
+        "FISSION_NATIVE_DIFF_DIRECTED_STATES",
+        DEFAULT_DIRECTED_STATES,
+    );
+    let gate_states = env_u64("FISSION_NATIVE_DIFF_GATE_STATES", gate::DEFAULT_GATE_STATES);
     let random = env_u64("FISSION_NATIVE_DIFF_RANDOM", DEFAULT_RANDOM);
     let only = std::env::var("FISSION_NATIVE_DIFF_ONLY").ok();
     let exact = std::env::var("FISSION_NATIVE_DIFF_CASE").ok();
@@ -740,6 +1030,8 @@ fn native_differential() {
         target,
         seed,
         states,
+        directed_states,
+        gate_states,
         random,
         only.as_deref(),
         exact.as_deref(),
@@ -751,14 +1043,19 @@ fn native_differential() {
         host_cpu()
     );
     println!(
-        "   curated: {curated_count} instructions x {states} states; random: {random} byte strings; {:.1}s",
+        "   curated: {curated_count} instructions x {states} states; directed: {} cases ({directed_states} states each); random: {random} byte strings; {:.1}s",
+        stats.directed_cases,
         elapsed.as_secs_f64()
     );
+    if let Some(gate) = &stats.gate {
+        gate.print();
+    }
     println!(
-        "   cases {} | compared {} | both faulted {} | undecodable {} | skipped {}",
+        "   cases {} | compared {} | both faulted {} | Fission faulted outside the buffer (CPU not run) {} | undecodable {} | skipped {}",
         stats.cases,
         stats.compared,
         stats.both_fault,
+        stats.fission_fault_outside,
         stats.undecodable,
         stats.skipped.values().sum::<u64>()
     );
@@ -772,6 +1069,16 @@ fn native_differential() {
         "   curated instructions compared: {} of {curated_count}",
         stats.curated_compared.len()
     );
+    {
+        let report = stats.coverage.report(&h.fission.emu.sleigh, 40);
+        if std::env::var_os("FISSION_NATIVE_DIFF_COVERAGE").is_some() {
+            for line in report.lines() {
+                println!("   {line}");
+            }
+        } else if let Some(first) = report.lines().next() {
+            println!("   SLEIGH {first}");
+        }
+    }
     if !stats.curated_uncompared.is_empty() {
         println!("   curated instructions never compared (the reason last seen):");
         for (name, why) in &stats.curated_uncompared {
@@ -864,7 +1171,10 @@ fn native_differential() {
     }
     // An `@nightly` entry is rare enough that only the nightly case count is
     // sure to hit it; smaller runs do not call it stale.
-    let nightly_size = states >= NIGHTLY_STATES && random >= NIGHTLY_RANDOM;
+    let run_size = RunSize {
+        nightly: states >= NIGHTLY_STATES && random >= NIGHTLY_RANDOM,
+        directed: directed_states >= DEFAULT_DIRECTED_STATES,
+    };
     // A filter that selects nothing would pass while checking nothing (a
     // misspelt id, or a reproducer past the case-count bounds).
     if (only.is_some() || exact.is_some()) && stats.cases == 0 {
@@ -874,7 +1184,7 @@ fn native_differential() {
     }
     if only.is_none() && exact.is_none() {
         for (i, e) in baseline.iter().enumerate() {
-            if !used[i] && !e.host_dependent && (nightly_size || !e.nightly) {
+            if !used[i] && staleness_checked(e, run_size) {
                 failures.push(format!(
                     "baseline.txt:{}: {} {} {} no longer reproduces; remove it (and close the issue if fixed)",
                     e.line, e.isa, e.mnemonic, e.issue
@@ -945,6 +1255,188 @@ fn a_corrupted_lift_is_caught() {
     );
     let caught: usize = corrupt.divergences.values().map(Vec::len).sum();
     assert_eq!(caught, 8, "every corrupted case must diverge");
+}
+
+/// The flag [`negate_flag`] corrupts: (space, offset, size).
+static NEGATED_FLAG: std::sync::Mutex<Option<(u64, u64, u32)>> = std::sync::Mutex::new(None);
+
+/// A lift corruption: negate one flag after the instruction's own p-code.
+fn negate_flag(ops: &mut Vec<PcodeOp>) {
+    use fission_pcode_ir::ir::{PcodeOpcode, Varnode};
+    let (space_id, offset, size) = NEGATED_FLAG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .expect("NEGATED_FLAG set");
+    let flag = Varnode {
+        space_id,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    ops.push(PcodeOp {
+        seq_num: ops.len() as u32,
+        opcode: PcodeOpcode::BoolNegate,
+        address: ops.first().map_or(0, |op| op.address),
+        output: Some(flag.clone()),
+        inputs: vec![flag],
+        asm_mnemonic: None,
+    });
+}
+
+/// A mask hides only what the manual leaves undefined. `imul rax, rcx`
+/// leaves SF, ZF, AF and PF undefined and defines CF and OF (SDM 2, IMUL,
+/// Flags Affected); DF it does not touch. Negating one flag after the lift
+/// must go unseen exactly when the mask covers that flag, and be caught on
+/// every state otherwise: a mask that grew to cover CF or OF would hide a
+/// wrong lift, and one that shrank would report the CPU's undefined bits.
+#[test]
+fn a_mask_hides_only_undefined_flags() {
+    let Some(target) = host_target() else {
+        return;
+    };
+    if target.isa.name != "x86_64" {
+        return;
+    }
+    let (name, bytes): (&str, &[u8]) = ("imul rax, rcx", &[0x48, 0x0f, 0xaf, 0xc1]);
+    let mut h = Harness::new(target, DEFAULT_SEED);
+    let lifted = h.fission.lift(bytes, h.insn_pc).expect("imul lifts");
+    let mut masked = BTreeSet::new();
+    for (i, flag) in target.isa.flags.iter().enumerate() {
+        *NEGATED_FLAG.lock().unwrap_or_else(|e| e.into_inner()) = Some(h.fission.flag_loc(i));
+        let mut stats = Stats::default();
+        let mut undefined = BTreeSet::new();
+        for k in 0..8 {
+            let mut rng = Rng::for_case(DEFAULT_SEED, &format!("mask:{k}"), 0);
+            let input = (target.state)(&mut rng, Some(name));
+            undefined.insert((target.mask)(bytes, &lifted, &input).flags & (1 << i) != 0);
+            h.run_case(
+                &mut stats,
+                &format!("mask:{flag}#{k}"),
+                bytes,
+                &input,
+                true,
+                Some(negate_flag),
+            );
+        }
+        assert_eq!(stats.compared, 8, "{flag}: every case must compare");
+        assert_eq!(
+            undefined.len(),
+            1,
+            "{flag}: the IMUL mask must not depend on the input"
+        );
+        let caught: usize = stats.divergences.values().map(Vec::len).sum();
+        if undefined.contains(&true) {
+            masked.insert(*flag);
+            assert_eq!(caught, 0, "{flag} is masked, so negating it must go unseen");
+        } else {
+            assert_eq!(
+                caught, 8,
+                "{flag} is defined, so negating it must be caught on every state"
+            );
+        }
+    }
+    assert_eq!(
+        masked,
+        BTreeSet::from(["AF", "PF", "SF", "ZF"]),
+        "IMUL's undefined flags"
+    );
+}
+
+/// The verify-gate source reaches the comparison, and misses nothing it could
+/// see. Inject a wrong semantic into the gate's own encodings (every signed
+/// compare lifted as unsigned, as a SLEIGH body could get it wrong) and run
+/// each state twice in Fission, clean and corrupted. Where the two Fission
+/// results differ in a bit the mask leaves defined, the corruption is
+/// observable on that state; the clean result agreed with the CPU there, so
+/// the corrupted one must diverge from it. Every observable state must be
+/// caught, and there must be some: a corruption no state can observe (a
+/// signed compare whose result nothing reads, or whose operand's sign bit is
+/// clear) proves nothing either way and is only counted. `verify` cannot see
+/// any of these: both sides of its comparison run the same lift.
+#[test]
+fn the_gate_source_catches_an_injected_lift_bug() {
+    let Some(target) = host_target() else {
+        return;
+    };
+    let unsigned: fn(&mut Vec<PcodeOp>) = |ops| {
+        for op in ops.iter_mut() {
+            if op.opcode == fission_pcode_ir::ir::PcodeOpcode::IntSLess {
+                op.opcode = fission_pcode_ir::ir::PcodeOpcode::IntLess;
+            }
+        }
+    };
+    let mut h = Harness::new(target, DEFAULT_SEED);
+    let found = gate::encodings(target, &h.fission);
+    let (mut encodings, mut states, mut observable, mut caught) = (0, 0, 0, 0);
+    let mut unobservable_encodings = 0;
+    let mut missed = Vec::new();
+    for bytes in &found.encodings {
+        let Some(lifted) = h.fission.lift(bytes, h.insn_pc) else {
+            continue;
+        };
+        if !lifted
+            .ops
+            .iter()
+            .any(|op| op.opcode == fission_pcode_ir::ir::PcodeOpcode::IntSLess)
+        {
+            continue;
+        }
+        let mut corrupted = h.fission.lift(bytes, h.insn_pc).expect("lifts twice");
+        unsigned(&mut corrupted.ops);
+        let lane = float_lane_width(&lifted.mnemonic, &lifted.ops);
+        let (page, insn_pc, _, _) = h.native.page_for(&bytes[..lifted.len]);
+        let mut seen_here = false;
+        let mut compared_here = false;
+        for k in 0..8 {
+            let case_id = format!("g:{}#{k}", hex(bytes));
+            let mut rng = Rng::for_case(DEFAULT_SEED, &case_id, 0);
+            let input = (target.state)(&mut rng, None);
+            let extra = h.extra.clone();
+            let a = h.fission.run(&lifted, insn_pc, &page, &input, &extra);
+            let b = h.fission.run(&corrupted, insn_pc, &page, &input, &extra);
+            let mut clean = Stats::default();
+            let mut corrupt = Stats::default();
+            h.run_case(&mut clean, &case_id, bytes, &input, false, None);
+            h.run_case(&mut corrupt, &case_id, bytes, &input, false, Some(unsigned));
+            // Only a state that compared and agreed can show the corruption.
+            if clean.compared == 0 || !clean.divergences.is_empty() {
+                continue;
+            }
+            compared_here = true;
+            states += 1;
+            let (Ok(a), Ok(b)) = (a, b) else {
+                continue;
+            };
+            let mask = (target.mask)(bytes, &lifted, &input);
+            if model::compare(target.isa, mask, lane, &input, &a, &b).is_empty() {
+                continue;
+            }
+            seen_here = true;
+            observable += 1;
+            if corrupt.divergences.is_empty() {
+                missed.push(format!("{case_id} {}", lifted.text));
+            } else {
+                caught += 1;
+            }
+        }
+        if compared_here {
+            encodings += 1;
+            if !seen_here {
+                unobservable_encodings += 1;
+            }
+        }
+    }
+    println!(
+        "gate encodings with a signed compare: {encodings} compared ({states} states); \
+         corruption observable on {observable} states, caught on {caught}; \
+         {unobservable_encodings} encodings where no state could observe it"
+    );
+    assert!(observable > 0, "no state could observe the corruption");
+    assert!(
+        missed.is_empty(),
+        "observable corruptions the CPU comparison missed: {missed:#?}"
+    );
 }
 
 /// The watchdog's SIGALRM is process-directed, so the kernel may hand it to
@@ -1034,4 +1526,54 @@ fn an_mte_tag_difference_is_only_the_tag_nibble() {
     )));
     // Not a register value (a vector or `mem` difference).
     assert!(!mte_tag_only(&diff("buf+0x0..0x4: 00", "01")));
+}
+
+#[cfg(test)]
+mod baseline_rules {
+    use super::*;
+
+    fn entry(directed: bool, nightly: bool, host_dependent: bool) -> BaselineEntry {
+        BaselineEntry {
+            line: 1,
+            isa: "x86_64".into(),
+            mnemonic: "LEA".into(),
+            fields: vec!["RSI".into()],
+            issue: "#1".into(),
+            nightly,
+            host_dependent,
+            directed,
+        }
+    }
+
+    /// A row a directed case found is not called stale by a run without
+    /// the directed cases (FISSION_NATIVE_DIFF_DIRECTED_STATES=0 or fewer
+    /// states than the default), and is by a run with them.
+    #[test]
+    fn directed_rows_are_stale_only_when_directed_cases_ran() {
+        let full = RunSize {
+            nightly: false,
+            directed: true,
+        };
+        let without = RunSize {
+            nightly: false,
+            directed: false,
+        };
+        assert!(staleness_checked(&entry(true, false, false), full));
+        assert!(!staleness_checked(&entry(true, false, false), without));
+        assert!(staleness_checked(&entry(false, false, false), without));
+        assert!(!staleness_checked(&entry(false, true, false), full));
+        assert!(!staleness_checked(&entry(false, false, true), full));
+    }
+
+    /// A row a directed case found names the fields it differs in: a `*`
+    /// would hide a different defect of the same instruction.
+    #[test]
+    fn directed_rows_name_their_fields() {
+        let wide: Vec<String> = load_baseline()
+            .iter()
+            .filter(|e| e.directed && e.fields.iter().any(|f| f == "*"))
+            .map(|e| format!("baseline.txt:{} {} {}", e.line, e.isa, e.mnemonic))
+            .collect();
+        assert!(wide.is_empty(), "directed rows with `*`: {wide:?}");
+    }
 }

@@ -226,6 +226,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         // DW_AT_abstract_origin; the location stays on the concrete DIE.
         let mut name = String::new();
         let mut resolved_type = None;
+        let mut byte_size = None;
         for offset in self.origin_chain(entry, unit)? {
             let Ok(link) = unit.entry(offset) else {
                 continue;
@@ -237,6 +238,9 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             }
             if resolved_type.is_none() {
                 resolved_type = self.resolve_type_ref(&link, unit, type_cache)?;
+            }
+            if byte_size.is_none() {
+                byte_size = self.resolve_type_byte_size(&link, unit)?;
             }
         }
         if name.is_empty() {
@@ -251,6 +255,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             name,
             type_name,
             location,
+            byte_size,
         }))
     }
 
@@ -648,6 +653,46 @@ mod specification_tests {
         assert_eq!(params, ["this", "mode"], "{area:?}");
         let k = sum.params.iter().find(|p| p.name == "k").expect("k");
         assert_eq!(k.type_name, "int", "{sum:?}");
+    }
+
+    /// A parameter's by-value size is read off its type, through `const`
+    /// qualifiers and through the abstract origin of an -O2 definition. A
+    /// caller placing stack arguments needs it: a `double` or `long` takes
+    /// two 32-bit slots, and the name alone does not say so for a typedef or a
+    /// struct named by its bare tag.
+    #[test]
+    fn parameters_carry_the_byte_size_of_their_type() {
+        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let mut seen = std::collections::BTreeSet::new();
+        for function in &b {
+            for param in &function.params {
+                let expected = if param.type_name.contains('*') {
+                    8
+                } else {
+                    match param.type_name.as_str() {
+                        "int" => 4,
+                        "double" | "long" | "long int" => 8,
+                        _ => continue,
+                    }
+                };
+                assert_eq!(
+                    param.byte_size,
+                    Some(expected),
+                    "{param:?} in {}",
+                    function.name
+                );
+                seen.insert(expected);
+            }
+        }
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            [4, 8],
+            "both widths checked"
+        );
+        let a = dwarf_functions("testdata/x64_cpp_methods_a_o2.elf");
+        let sum = find(&a, "Derived::sum");
+        let k = sum.params.iter().find(|p| p.name == "k").expect("k");
+        assert_eq!(k.byte_size, Some(4), "{sum:?}");
     }
 
     /// The control: a plain function carries its own name and was always found.

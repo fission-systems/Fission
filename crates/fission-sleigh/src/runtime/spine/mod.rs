@@ -21,6 +21,7 @@ pub mod walker;
 
 pub use construct::{
     BoundOperand, RuntimeConstructNode, RuntimeConstructState, RuntimeFixedHandle, RuntimeHandle,
+    RuntimeSpaceName, RuntimeSpaceRef,
 };
 pub use context::RuntimeInstructionContext;
 pub use decision::{

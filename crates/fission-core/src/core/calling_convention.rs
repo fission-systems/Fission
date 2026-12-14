@@ -27,6 +27,8 @@ pub enum CallingConvention {
     Mips64,
     /// x86 32-bit cdecl/stdcall calling convention (arguments passed on stack).
     X86_32,
+    /// Non-x86 target without a dedicated hardcoded ABI table (relies on `.cspec` + `.sla`).
+    Generic,
 }
 
 impl CallingConvention {
@@ -58,7 +60,20 @@ impl CallingConvention {
                 }
             }
             CallingConvention::X86_32 => Some(0x10),
+            CallingConvention::Generic => None,
         }
+    }
+
+    /// Whether a call instruction pushes the return address, so a callee finds
+    /// it at its entry stack pointer and its `ret` pops it from there (x86).
+    /// Under the other conventions the return address travels in a register.
+    pub fn call_pushes_return_address(self) -> bool {
+        matches!(
+            self,
+            CallingConvention::X86_32
+                | CallingConvention::WindowsX64
+                | CallingConvention::SystemVAmd64
+        )
     }
 
     /// Registers a callee must preserve under this convention, as lower-case
@@ -98,7 +113,8 @@ impl CallingConvention {
             | CallingConvention::LoongArch32
             | CallingConvention::LoongArch64
             | CallingConvention::Mips32
-            | CallingConvention::Mips64 => &[],
+            | CallingConvention::Mips64
+            | CallingConvention::Generic => &[],
         }
     }
 }

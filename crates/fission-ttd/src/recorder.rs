@@ -1,6 +1,9 @@
 //! Snapshot recorder primitives.
 
-use crate::{ExecutionSnapshot, MemoryDelta, RegisterState, SnapshotStats};
+use crate::{
+    CapabilitySupport, ExecutionSnapshot, MemoryDelta, RegisterState, SnapshotStats,
+    TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+};
 use fission_core::CONFIG;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -28,6 +31,7 @@ pub struct TTDRecorder {
     start_time: Option<Instant>,
     max_snapshots: usize,
     prev_registers: Option<RegisterState>,
+    evicted_snapshots: u64,
 }
 
 impl TTDRecorder {
@@ -41,6 +45,7 @@ impl TTDRecorder {
             start_time: None,
             max_snapshots: CONFIG.debug.max_snapshots,
             prev_registers: None,
+            evicted_snapshots: 0,
         }
     }
 
@@ -60,6 +65,7 @@ impl TTDRecorder {
         self.snapshots.clear();
         self.snapshot_steps.clear();
         self.prev_registers = None;
+        self.evicted_snapshots = 0;
     }
 
     /// Stop recording
@@ -86,6 +92,22 @@ impl TTDRecorder {
             && let Some(oldest) = self.snapshots.pop_front()
         {
             self.snapshot_steps.remove(&oldest.step_index);
+            self.evicted_snapshots = self.evicted_snapshots.saturating_add(1);
+        }
+    }
+
+    /// Drop the oldest retained snapshot, as the snapshot-count bound does
+    /// when it makes room. For a caller that bounds what it keeps *beside*
+    /// the snapshots (the emulator's runtime state, by bytes) and must evict
+    /// both together. Returns whether one was dropped.
+    pub fn evict_oldest(&mut self) -> bool {
+        match self.snapshots.pop_front() {
+            Some(oldest) => {
+                self.snapshot_steps.remove(&oldest.step_index);
+                self.evicted_snapshots = self.evicted_snapshots.saturating_add(1);
+                true
+            }
+            None => false,
         }
     }
 
@@ -253,6 +275,11 @@ impl TTDRecorder {
         self.snapshots.len()
     }
 
+    /// Number of snapshots evicted from the front of this bounded history.
+    pub fn evicted_snapshot_count(&self) -> u64 {
+        self.evicted_snapshots
+    }
+
     /// Return the elapsed time since recording started, or `None` if there is no start time.
     pub fn duration(&self) -> Option<std::time::Duration> {
         self.start_time.map(|t| t.elapsed())
@@ -297,6 +324,48 @@ impl TTDRecorder {
         dropped
     }
 
+    /// Record a change made to the machine by hand at `step` -- a debugger
+    /// writing a register or memory -- so the timeline replays the changed
+    /// machine and not the one before the change.
+    ///
+    /// The future past `step` is dropped (it is the unchanged machine's).
+    /// A snapshot already at `step` takes the new registers and gains the
+    /// change's memory deltas after its own: they are the writes between the
+    /// previous snapshot and `step`, which a seek still needs, so replacing
+    /// the snapshot would lose them. Without a snapshot at `step`, one is
+    /// recorded. Either way a seek that restores this step restores the
+    /// changed machine, and one that goes back past it undoes the change.
+    pub fn record_change_at(
+        &mut self,
+        step: u64,
+        registers: RegisterState,
+        thread_id: u32,
+        memory_deltas: Vec<MemoryDelta>,
+        shadow_deltas: Vec<crate::ShadowDelta>,
+    ) -> Option<u64> {
+        if self.status != RecordingStatus::Recording {
+            return None;
+        }
+        self.truncate_after(step);
+        if let Some(snapshot) = self
+            .snapshots
+            .back_mut()
+            .filter(|snapshot| snapshot.step_index == step)
+        {
+            snapshot.registers = registers.clone();
+            snapshot.thread_id = thread_id;
+            for delta in memory_deltas {
+                snapshot.add_memory_delta(delta);
+            }
+            for delta in shadow_deltas {
+                snapshot.add_shadow_delta(delta);
+            }
+            self.prev_registers = Some(registers);
+            return Some(step);
+        }
+        self.record_step_with_memory(step, registers, thread_id, memory_deltas, shadow_deltas)
+    }
+
     /// Clear all recorded snapshots and reset the recorder to its idle state.
     pub fn clear(&mut self) {
         self.snapshots.clear();
@@ -304,7 +373,35 @@ impl TTDRecorder {
         self.current_step = 0;
         self.start_time = None;
         self.prev_registers = None;
+        self.evicted_snapshots = 0;
         self.status = RecordingStatus::Idle;
+    }
+}
+
+impl TtdBackend for TTDRecorder {
+    fn ttd_capabilities(&self) -> TtdCapabilities {
+        TtdCapabilities {
+            position_kind: TimelinePositionKind::BackendDefined,
+            recording: CapabilitySupport::Available,
+            // The recorder can navigate snapshots, but cannot restore a
+            // machine state without an execution backend.
+            seek: CapabilitySupport::Partial,
+            reverse_step: CapabilitySupport::Unsupported,
+            reverse_continue: CapabilitySupport::Unsupported,
+            state_restore: CapabilitySupport::Unsupported,
+            deterministic_replay: CapabilitySupport::Unsupported,
+            memory_history: CapabilitySupport::Available,
+            shadow_history: CapabilitySupport::Available,
+            external_inputs: CapabilitySupport::Unsupported,
+        }
+    }
+
+    fn ttd_completeness(&self) -> TraceCompleteness {
+        TraceCompleteness {
+            retained_range: self.step_range(),
+            retained_snapshots: Some(self.snapshot_count() as u64),
+            evicted_snapshots: Some(self.evicted_snapshots),
+        }
     }
 }
 
@@ -326,6 +423,75 @@ mod tests {
 
     fn record(rec: &mut TTDRecorder, step: u64) {
         rec.record_step(step, RegisterState::at(0x1000 + step), 0);
+    }
+
+    #[test]
+    fn a_change_at_a_recorded_step_amends_it_and_keeps_its_earlier_writes() {
+        // Step 10 recorded with one write since step 0; then a debugger
+        // changes the machine at step 10 and writes again.
+        let mut rec = recording();
+        record(&mut rec, 0);
+        rec.record_step_with_memory(
+            10,
+            RegisterState::at(0x1010),
+            0,
+            vec![MemoryDelta::new(0x2000, vec![0], vec![1])],
+            Vec::new(),
+        );
+        record(&mut rec, 20);
+
+        rec.record_change_at(
+            10,
+            RegisterState::at(0x4444),
+            0,
+            vec![MemoryDelta::new(0x3000, vec![0], vec![9])],
+            Vec::new(),
+        );
+
+        // The future past the change is gone; step 10 is the changed machine
+        // and still carries the write made before the change, then the change.
+        assert!(
+            rec.get_snapshot(20).is_none(),
+            "the unchanged future stayed"
+        );
+        let at_ten = rec.get_snapshot(10).expect("step 10");
+        assert_eq!(at_ten.pc(), 0x4444);
+        let written: Vec<u64> = at_ten.memory_deltas.iter().map(|d| d.address).collect();
+        assert_eq!(written, vec![0x2000, 0x3000]);
+        assert_eq!(rec.snapshot_count(), 2);
+    }
+
+    #[test]
+    fn a_change_between_snapshots_records_one_at_its_step() {
+        let mut rec = recording();
+        record(&mut rec, 0);
+        record(&mut rec, 20);
+        rec.record_change_at(5, RegisterState::at(0x5555), 0, Vec::new(), Vec::new());
+        assert!(rec.get_snapshot(20).is_none());
+        assert_eq!(rec.get_snapshot(5).map(|s| s.pc()), Some(0x5555));
+        assert_eq!(rec.get_snapshot(0).map(|s| s.pc()), Some(0x1000));
+    }
+
+    #[test]
+    fn evicting_the_oldest_drops_it_from_every_index() {
+        let mut rec = recording();
+        for step in [0, 10, 20] {
+            record(&mut rec, step);
+        }
+        assert_eq!(rec.evicted_snapshot_count(), 0);
+        assert!(rec.evict_oldest());
+        assert_eq!(rec.evicted_snapshot_count(), 1, "eviction not counted");
+        assert_eq!(
+            rec.ttd_completeness().emitted_snapshot_history_retained(),
+            Some(false)
+        );
+        assert!(rec.get_snapshot(0).is_none());
+        assert!(rec.get_snapshot(20).is_some(), "the newest must stay");
+        assert_eq!(rec.step_range(), Some((10, 20)));
+        assert!(rec.evict_oldest() && rec.evict_oldest());
+        assert!(!rec.evict_oldest(), "nothing left to evict");
+        assert_eq!(rec.evicted_snapshot_count(), 3, "a failed evict counted");
+        assert_eq!(rec.step_range(), None);
     }
 
     #[test]
@@ -383,6 +549,28 @@ mod tests {
         rec.start_recording();
         record(&mut rec, 1);
         assert_eq!(rec.snapshot_count(), 0);
+        assert_eq!(rec.evicted_snapshot_count(), 0);
+    }
+
+    #[test]
+    fn completeness_reports_front_evictions_and_retained_range() {
+        let mut rec = TTDRecorder::with_max_snapshots(2);
+        rec.start_recording();
+        for step in [0, 4, 9] {
+            record(&mut rec, step);
+        }
+
+        let completeness = rec.ttd_completeness();
+        assert_eq!(completeness.retained_range, Some((4, 9)));
+        assert_eq!(completeness.retained_snapshots, Some(2));
+        assert_eq!(completeness.evicted_snapshots, Some(1));
+        assert_eq!(
+            completeness.emitted_snapshot_history_retained(),
+            Some(false)
+        );
+
+        rec.start_recording();
+        assert_eq!(rec.ttd_completeness().evicted_snapshots, Some(0));
     }
 
     #[test]

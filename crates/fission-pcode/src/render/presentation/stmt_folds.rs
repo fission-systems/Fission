@@ -225,7 +225,10 @@ pub(super) fn fold_if_return_fallthrough_return(
 
 /// `x = seed; if (c) { x = a; }` → `x = c ? a : seed` (presentation-pure, empty else).
 /// Cond/then may mention `x`; they are rewritten with `seed` substituted.
-pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
+pub(super) fn fold_seed_if_overwrite_assign(
+    stmts: &mut Vec<HirStmt>,
+    globals: &HashSet<String>,
+) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
         match stmt {
@@ -233,21 +236,21 @@ pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
             | HirStmt::While { body: b, .. }
             | HirStmt::DoWhile { body: b, .. }
             | HirStmt::For { body: b, .. } => {
-                changed |= fold_seed_if_overwrite_assign(b);
+                changed |= fold_seed_if_overwrite_assign(b, globals);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= fold_seed_if_overwrite_assign(then_body);
-                changed |= fold_seed_if_overwrite_assign(else_body);
+                changed |= fold_seed_if_overwrite_assign(then_body, globals);
+                changed |= fold_seed_if_overwrite_assign(else_body, globals);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= fold_seed_if_overwrite_assign(&mut case.body);
+                    changed |= fold_seed_if_overwrite_assign(&mut case.body, globals);
                 }
-                changed |= fold_seed_if_overwrite_assign(default);
+                changed |= fold_seed_if_overwrite_assign(default, globals);
             }
             _ => {}
         }
@@ -265,7 +268,13 @@ pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
             i += 1;
             continue;
         };
-        if !expr_is_presentation_pure(seed_rhs) || expr_mentions_var(seed_rhs, seed_name) {
+        // The seed moves into the select's else arm and is substituted into
+        // the condition: a read of a global would become conditional, and
+        // read twice.
+        if !expr_is_presentation_pure(seed_rhs)
+            || expr_mentions_var(seed_rhs, seed_name)
+            || expr_reads_global(seed_rhs, globals)
+        {
             i += 1;
             continue;
         }

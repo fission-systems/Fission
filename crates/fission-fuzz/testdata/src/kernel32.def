@@ -1,0 +1,9 @@
+; The kernel32 functions the fixtures import on Windows (CreateFileA only in
+; planted_file_x64.exe). build.sh makes an import library from this with
+; llvm-dlltool; no Windows SDK is needed.
+LIBRARY kernel32.dll
+EXPORTS
+CreateFileA
+GetStdHandle
+ReadFile
+ExitProcess

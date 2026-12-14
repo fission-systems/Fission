@@ -6,6 +6,18 @@ use fission_sleigh::runtime::{
     PackedContextOverride, RuntimeSleighFrontend,
 };
 
+/// What the executable-section scan covered.
+#[derive(Debug, Default)]
+pub(super) struct CodeScanCoverage {
+    /// Sections decoded end to end with no undecodable bytes.
+    pub(super) completed: usize,
+    /// One reason per section that was not.
+    pub(super) omitted: Vec<XrefOmissionReason>,
+    /// Stretches of executable bytes the sweep stepped over undecoded.
+    pub(super) undecoded_ranges: usize,
+    pub(super) undecoded_bytes: u64,
+}
+
 use super::{OPERAND_INDEX_MNEMONIC, Xref, XrefType};
 use crate::analysis::xref_coverage::XrefOmissionReason;
 
@@ -35,7 +47,7 @@ pub(super) fn scan_executable_code(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
     visit: impl FnMut(DecodedInstruction),
-) -> (usize, Vec<XrefOmissionReason>) {
+) -> CodeScanCoverage {
     scan_executable_code_reusing(binary, frontend, None, visit)
 }
 
@@ -44,9 +56,8 @@ fn scan_executable_code_reusing(
     frontend: &RuntimeSleighFrontend,
     reuse: Option<&InstructionReuse>,
     mut visit: impl FnMut(DecodedInstruction),
-) -> (usize, Vec<XrefOmissionReason>) {
-    let mut completed = 0;
-    let mut omitted = Vec::new();
+) -> CodeScanCoverage {
+    let mut coverage = CodeScanCoverage::default();
     for section in binary.executable_sections() {
         if section.file_size == 0 {
             continue;
@@ -61,7 +72,9 @@ fn scan_executable_code_reusing(
             })
             .and_then(|(start, end)| binary.data.as_slice().get(start..end))
         else {
-            omitted.push(XrefOmissionReason::SectionBytesUnavailable);
+            coverage
+                .omitted
+                .push(XrefOmissionReason::SectionBytesUnavailable);
             continue;
         };
         let address_state = frontend.normalize_low_bit_code_address(section.virtual_address);
@@ -72,22 +85,22 @@ fn scan_executable_code_reusing(
             section.virtual_address,
             address_state.context_override,
         );
-        if let Some(reason) = decode_code(
+        decode_code(
             frontend,
             code,
             base_addr,
             context_override,
             reuse,
             &mut visit,
-        ) {
-            omitted.push(reason);
-        } else {
-            completed += 1;
-        }
+            &mut coverage,
+        );
     }
-    (completed, omitted)
+    coverage
 }
 
+/// Sweep one section, resyncing past bytes nothing decodes from: an ARM
+/// literal pool after a function must not end the scan of every function
+/// after it. The bytes stepped over are counted, not guessed at.
 fn decode_code(
     frontend: &RuntimeSleighFrontend,
     code: &[u8],
@@ -95,31 +108,33 @@ fn decode_code(
     context_override: Option<PackedContextOverride>,
     reuse: Option<&InstructionReuse>,
     visit: &mut impl FnMut(DecodedInstruction),
-) -> Option<XrefOmissionReason> {
-    let decode_result = if context_override.is_some() {
-        frontend.decode_window_reusing(code, base_addr, usize::MAX, context_override, reuse)
+    coverage: &mut CodeScanCoverage,
+) {
+    let Ok(sweep) = frontend.decode_window_resyncing(code, base_addr, context_override, reuse)
+    else {
+        coverage
+            .omitted
+            .push(XrefOmissionReason::InstructionDecodeFailed);
+        return;
+    };
+    if sweep.instructions.is_empty() && !code.is_empty() {
+        coverage
+            .omitted
+            .push(XrefOmissionReason::InstructionDecodeFailed);
+    } else if sweep.undecoded.is_empty() {
+        coverage.completed += 1;
     } else {
-        frontend.decode_window_parallel_reusing(code, base_addr, reuse)
-    };
-    let Ok(instructions) = decode_result else {
-        return Some(XrefOmissionReason::InstructionDecodeFailed);
-    };
-    let decoded_bytes = instructions
+        coverage
+            .omitted
+            .push(XrefOmissionReason::UndecodedExecutableRanges);
+    }
+    coverage.undecoded_ranges += sweep.undecoded.len();
+    coverage.undecoded_bytes += sweep
+        .undecoded
         .iter()
-        .map(|instruction| usize::from(instruction.length))
-        .sum::<usize>();
-    let omission = if decoded_bytes < code.len() {
-        Some(if instructions.is_empty() {
-            XrefOmissionReason::InstructionDecodeFailed
-        } else {
-            XrefOmissionReason::UndecodedExecutableTail
-        })
-    } else {
-        None
-    };
-
-    instructions.into_iter().for_each(visit);
-    omission
+        .map(|range| range.length)
+        .sum::<u64>();
+    sweep.instructions.into_iter().for_each(visit);
 }
 
 pub(super) fn visit_instruction_xrefs(

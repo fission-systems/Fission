@@ -1,0 +1,77 @@
+name: Break Fission (wrong decompilation)
+description: The decompiled C does not do what the machine code does, and you have an input that shows it.
+title: "[break] "
+labels:
+  - bug
+  - break-fission
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying to break Fission. Rules and the Hall of Fame: [docs/BREAK_FISSION.md](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md).
+
+        **Do not attach malware**, cracked commercial software or binaries you may not share ([sample policy](https://github.com/fission-systems/Fission/blob/main/docs/MALWARE_SAMPLE_POLICY.md)). A security vulnerability goes to a [private advisory](https://github.com/fission-systems/Fission/security/advisories/new), not here.
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - "Miss: verify said equivalent, but an input tells them apart"
+        - "False proof: the symbolic tier said proven, but an input tells the trees apart"
+        - "Wrong C: verify did not claim equivalence"
+        - "Crash, hang or unbounded memory on a benign file"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Fission version
+      description: Output of `fission_cli --version`.
+    validations:
+      required: true
+
+  - type: textarea
+    id: binary
+    attributes:
+      label: The binary
+      description: Best is C source plus the exact compiler command (e.g. `gcc -O2 -c t.c`). Otherwise a small binary attached as a zip, or its SHA-256 and a public download link.
+    validations:
+      required: true
+
+  - type: input
+    id: address
+    attributes:
+      label: Function address
+      description: Hex virtual address of the function's entry, e.g. 0x401230.
+    validations:
+      required: true
+
+  - type: textarea
+    id: counterexample
+    attributes:
+      label: The input that tells them apart
+      description: |
+        The input (arguments, and memory if it matters). Then each side's result:
+        - what the machine code does, and how you know (ran it, traced it, read it against the ISA manual);
+        - what the decompiled C does, quoting the lines that make the difference.
+    validations:
+      required: true
+
+  - type: textarea
+    id: verify
+    attributes:
+      label: verify command and verdict
+      description: For a miss or a false proof, the `fission_cli verify ... --json` command and its output. Otherwise optional.
+      render: shell
+    validations:
+      required: false
+
+  - type: textarea
+    id: credit
+    attributes:
+      label: Credit
+      description: The name and link you want in the Hall of Fame (optional; leave empty to stay anonymous).
+    validations:
+      required: false
