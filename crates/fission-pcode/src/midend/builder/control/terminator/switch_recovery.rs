@@ -6,6 +6,7 @@
 //! lowering pipeline and for direct conditional/return terminators.
 
 use super::*;
+use fission_pcode_ir::block_cfg::signed_const_displacement;
 
 impl<'a> PreviewBuilder<'a> {
     /// The switch's `default`: where the selector goes when no listed case
@@ -241,8 +242,8 @@ impl<'a> PreviewBuilder<'a> {
         lhs: &Varnode,
         rhs: &Varnode,
     ) -> Option<u64> {
-        let lhs_const = const_offset(lhs);
-        let rhs_const = const_offset(rhs);
+        let lhs_const = signed_const_displacement(lhs);
+        let rhs_const = signed_const_displacement(rhs);
         let (base_vn, delta) = match (lhs_const, rhs_const) {
             (Some(delta), None) => (rhs, delta),
             (None, Some(delta)) => (lhs, delta),
@@ -901,6 +902,7 @@ impl<'a> PreviewBuilder<'a> {
             NirType::Ptr(_) => None,
             NirType::Aggregate { size, .. } => Some(*size * 8),
             NirType::Float { bits } => Some(*bits),
+            NirType::Vector(_) => None,
             NirType::Unknown => None,
         }
     }
@@ -2061,6 +2063,7 @@ pub(super) fn indirect_branches_own_their_successors(
 #[cfg(test)]
 mod tests {
     use super::indirect_branches_own_their_successors;
+    use crate::midend::builder::PreviewBuilder;
     use crate::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
     fn block(index: u32, opcode: PcodeOpcode, successors: Vec<u32>) -> PcodeBasicBlock {
@@ -2139,5 +2142,29 @@ mod tests {
         let mut detached = dispatch_and_another(vec![4]);
         detached.blocks[0].successors.clear();
         assert!(!indirect_branches_own_their_successors(&detached, 0));
+    }
+
+    #[test]
+    fn one_step_address_expression_sign_extends_width_four_displacements() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = crate::midend::builder::MlilPreviewOptions::default();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let base = Varnode {
+            space_id: 1,
+            offset: 0x0040_1000,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+
+        assert_eq!(
+            builder.eval_one_step_address_expr(PcodeOpcode::IntAdd, &base, &negative),
+            Some(0x0040_0bd4)
+        );
+        assert_eq!(
+            builder.eval_one_step_address_expr(PcodeOpcode::IntSub, &base, &negative),
+            Some(0x0040_142c)
+        );
     }
 }

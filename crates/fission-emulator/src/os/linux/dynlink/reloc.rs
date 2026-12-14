@@ -97,7 +97,7 @@ pub fn apply_rela_x86_64(
     if machine != EM_X86_64 {
         anyhow::bail!("apply_rela_x86_64: e_machine={machine}, expected {EM_X86_64}");
     }
-    let e_type = u16::from_le_bytes(elf_bytes[16..18].try_into().unwrap());
+    let e_type = super::elf_read::le_u16(elf_bytes, 16).context("truncated ELF header")?;
     let is_et_dyn = e_type == ET_DYN;
     let effective_bias = if is_et_dyn { load_bias } else { 0 };
 
@@ -113,9 +113,12 @@ pub fn apply_rela_x86_64(
                     .get(range_offset..end)
                     .context("x86-64 RELA range is outside the ELF file")?;
                 for relocation in bytes.chunks_exact(24) {
-                    let r_offset = u64::from_le_bytes(relocation[0..8].try_into().unwrap());
-                    let r_info = u64::from_le_bytes(relocation[8..16].try_into().unwrap());
-                    let r_addend = i64::from_le_bytes(relocation[16..24].try_into().unwrap());
+                    let r_offset = super::elf_read::le_u64(relocation, 0)
+                        .context("truncated x86-64 relocation")?;
+                    let r_info = super::elf_read::le_u64(relocation, 8)
+                        .context("truncated x86-64 relocation")?;
+                    let r_addend = super::elf_read::le_i64(relocation, 16)
+                        .context("truncated x86-64 relocation")?;
                     let r_type = (r_info & 0xffff_ffff) as u32;
                     let r_sym = (r_info >> 32) as usize;
 
@@ -208,16 +211,23 @@ pub fn apply_rela_x86_64(
         let Some(header) = Elf::entry(shoff, si, shentsize).and_then(|at| elf.bytes(at, 64)) else {
             break;
         };
-        let sh_type = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let Some(sh_type) = super::elf_read::le_u32(header, 4) else {
+            continue;
+        };
         if sh_type != SHT_RELA {
             continue;
         }
-        let field =
-            |at: usize| usize::try_from(u64::from_le_bytes(header[at..at + 8].try_into().unwrap()));
+        let field = |at: usize| {
+            super::elf_read::le_u64(header, at)
+                .and_then(|v| usize::try_from(v).ok())
+                .ok_or(())
+        };
         let (Ok(sh_offset), Ok(sh_size), Ok(sh_entsize)) = (field(24), field(32), field(56)) else {
             continue;
         };
-        let sh_link = u32::from_le_bytes(header[40..44].try_into().unwrap()) as usize;
+        let Some(sh_link) = super::elf_read::le_u32(header, 40).map(|v| v as usize) else {
+            continue;
+        };
         let entsz = if sh_entsize > 0 { sh_entsize } else { 24 };
         let count = sh_size / entsz;
 
@@ -229,9 +239,13 @@ pub fn apply_rela_x86_64(
             else {
                 break;
             };
-            let r_offset = u64::from_le_bytes(relocation[0..8].try_into().unwrap());
-            let r_info = u64::from_le_bytes(relocation[8..16].try_into().unwrap());
-            let r_addend = i64::from_le_bytes(relocation[16..24].try_into().unwrap());
+            let (Some(r_offset), Some(r_info), Some(r_addend)) = (
+                super::elf_read::le_u64(relocation, 0),
+                super::elf_read::le_u64(relocation, 8),
+                super::elf_read::le_i64(relocation, 16),
+            ) else {
+                break;
+            };
             let r_type = (r_info & 0xffff_ffff) as u32;
             let r_sym = (r_info >> 32) as usize;
             let slot = effective_bias.wrapping_add(r_offset);
@@ -324,7 +338,7 @@ pub(super) fn apply_rela_x86_64_strict(
     if machine != EM_X86_64 {
         anyhow::bail!("module `{module_name}` e_machine={machine}, expected {EM_X86_64}");
     }
-    let e_type = u16::from_le_bytes(elf_bytes[16..18].try_into().unwrap());
+    let e_type = super::elf_read::le_u16(elf_bytes, 16).context("truncated ELF header")?;
     let effective_bias = if e_type == ET_DYN { load_bias } else { 0 };
     let tables = match elf64_dynamic_tables(elf_bytes) {
         Ok(t) => t,
@@ -361,7 +375,9 @@ pub(super) fn apply_rela_x86_64_strict(
         let Some(sym) = Elf::entry(so, r_sym, sym_entsz).and_then(|at| elf.bytes(at, 24)) else {
             anyhow::bail!("module `{module_name}` symbol entry {r_sym} out of bounds");
         };
-        let name_off = u32::from_le_bytes(sym[0..4].try_into().unwrap()) as usize;
+        let name_off = super::elf_read::le_u32(sym, 0)
+            .with_context(|| format!("module `{module_name}` truncated symbol entry"))?
+            as usize;
         if name_off >= st_sz {
             anyhow::bail!("module `{module_name}` symbol name offset {name_off} out of bounds");
         }
@@ -379,8 +395,10 @@ pub(super) fn apply_rela_x86_64_strict(
                 "module `{module_name}` relocation references unsupported STT_GNU_IFUNC symbol `{name}`"
             );
         }
-        let shndx = u16::from_le_bytes(sym[6..8].try_into().unwrap());
-        let val = u64::from_le_bytes(sym[8..16].try_into().unwrap());
+        let shndx = super::elf_read::le_u16(sym, 6)
+            .with_context(|| format!("module `{module_name}` truncated symbol shndx"))?;
+        let val = super::elf_read::le_u64(sym, 8)
+            .with_context(|| format!("module `{module_name}` truncated symbol value"))?;
         let defined = if shndx == SHN_UNDEF {
             None
         } else if shndx == SHN_ABS {
@@ -399,9 +417,12 @@ pub(super) fn apply_rela_x86_64_strict(
             .get(range_offset..end)
             .with_context(|| format!("RELA range out of bounds in `{module_name}`"))?;
         for relocation in bytes.chunks_exact(24) {
-            let r_offset = u64::from_le_bytes(relocation[0..8].try_into().unwrap());
-            let r_info = u64::from_le_bytes(relocation[8..16].try_into().unwrap());
-            let r_addend = i64::from_le_bytes(relocation[16..24].try_into().unwrap());
+            let r_offset =
+                super::elf_read::le_u64(relocation, 0).context("truncated x86-64 relocation")?;
+            let r_info =
+                super::elf_read::le_u64(relocation, 8).context("truncated x86-64 relocation")?;
+            let r_addend =
+                super::elf_read::le_i64(relocation, 16).context("truncated x86-64 relocation")?;
             let r_type = (r_info & 0xffff_ffff) as u32;
             let r_sym = (r_info >> 32) as usize;
             let slot = effective_bias

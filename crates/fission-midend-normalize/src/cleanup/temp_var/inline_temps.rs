@@ -1,3 +1,4 @@
+use super::super::casts::{for_each_child_expr_mut, rewrite_exprs_in_stmt};
 use super::super::utils::{
     count_var_uses_in_stmt, is_trivial_temp_name, replace_var_in_stmt, retain_unmarked_stmts,
 };
@@ -16,16 +17,101 @@ pub fn inline_single_use_temps(
     stmts: &mut Vec<PreHirStmt>,
     preserved_temps: &HashSet<&str>,
 ) -> bool {
+    inline_single_use_temps_with_bindings(stmts, preserved_temps, None)
+}
+
+/// [`inline_single_use_temps`] with the function's binding types, which let
+/// an inlined definition keep the extension its variable held (see
+/// [`keep_binding_extension_under_casts`]).
+pub fn inline_single_use_temps_with_bindings(
+    stmts: &mut Vec<PreHirStmt>,
+    preserved_temps: &HashSet<&str>,
+    binding_types: Option<&HashMap<String, NirType>>,
+) -> bool {
     // Whole-function use counts: nested scopes must see post-loop uses so
     // loop-carried temps (def in loop, use after) are not falsely single-use.
     let use_counts = DefUseMap::build_uses(stmts);
-    inline_single_use_temps_recursive(stmts, preserved_temps, &use_counts)
+    inline_single_use_temps_recursive(stmts, preserved_temps, &use_counts, binding_types)
+}
+
+/// Before `name` is replaced by its definition `rhs`, keep the extension the
+/// variable held under a cast that would read it differently.
+///
+/// A variable wider than the value assigned to it holds that value extended
+/// by the value's own signedness: `iVar1 = (ushort)x` with `iVar1: int`
+/// holds a zero extension. A widening cast in this IR extends by its
+/// destination's signedness instead (`INT_SEXT` is lowered to a signed
+/// cast; `canonicalize_extension_binding_casts`). So once `rhs` replaces the
+/// variable under a cast that widens past `rhs` with the other signedness,
+/// the cast extends `rhs` itself the wrong way: `(int)iVar1` becomes
+/// `(int)(ushort)x`, a sign extension (#1985). Give such a use the extension
+/// the binding held, `(int)(uint)(ushort)x`. Every other use reads the same
+/// value either way and is left alone.
+fn keep_binding_extension_under_casts(
+    stmt: &mut PreHirStmt,
+    name: &str,
+    rhs: &PreHirExpr,
+    binding_types: Option<&HashMap<String, NirType>>,
+) {
+    let Some(NirType::Int {
+        bits: binding_bits, ..
+    }) = binding_types.and_then(|types| types.get(name))
+    else {
+        return;
+    };
+    let NirType::Int {
+        bits: rhs_bits,
+        signed: rhs_signed,
+    } = expr_type(rhs)
+    else {
+        return;
+    };
+    if rhs_bits >= *binding_bits {
+        return;
+    }
+    let held = NirType::Int {
+        bits: *binding_bits,
+        signed: rhs_signed,
+    };
+    rewrite_exprs_in_stmt(stmt, &mut |expr| {
+        wrap_var_under_extending_casts(expr, name, rhs_bits, rhs_signed, &held)
+    });
+}
+
+fn wrap_var_under_extending_casts(
+    expr: &mut PreHirExpr,
+    name: &str,
+    rhs_bits: u32,
+    rhs_signed: bool,
+    held: &NirType,
+) -> bool {
+    if let PreHirExpr::Cast {
+        ty: NirType::Int { bits, signed },
+        expr: inner,
+    } = expr
+        && *bits > rhs_bits
+        && *signed != rhs_signed
+        && matches!(inner.as_ref(), PreHirExpr::Var(var) if var == name)
+    {
+        let var = std::mem::replace(inner.as_mut(), PreHirExpr::Const(0, NirType::Unknown));
+        **inner = PreHirExpr::Cast {
+            ty: held.clone(),
+            expr: Box::new(var),
+        };
+        return true;
+    }
+    let mut changed = false;
+    for_each_child_expr_mut(expr, &mut |child| {
+        changed |= wrap_var_under_extending_casts(child, name, rhs_bits, rhs_signed, held);
+    });
+    changed
 }
 
 fn inline_single_use_temps_recursive(
     stmts: &mut Vec<PreHirStmt>,
     preserved_temps: &HashSet<&str>,
     use_counts: &HashMap<String, usize>,
+    binding_types: Option<&HashMap<String, NirType>>,
 ) -> bool {
     let mut changed = false;
     let mut to_remove: Vec<bool> = Vec::new();
@@ -99,10 +185,17 @@ fn inline_single_use_temps_recursive(
             else {
                 unreachable!();
             };
+            keep_binding_extension_under_casts(&mut right[0], name_ref, rhs_ref, binding_types);
             replace_var_in_stmt(&mut right[0], name_ref, rhs_ref);
         } else {
             let name_owned = name.to_string();
             let rhs_owned = rhs.clone();
+            keep_binding_extension_under_casts(
+                &mut stmts[target_idx],
+                &name_owned,
+                &rhs_owned,
+                binding_types,
+            );
             replace_var_in_stmt(&mut stmts[target_idx], &name_owned, &rhs_owned);
         }
         if to_remove.is_empty() {
@@ -127,6 +220,7 @@ fn inline_single_use_temps_recursive(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     preserved_temps,
                     use_counts,
+                    binding_types,
                 );
             }
             PreHirStmt::For {
@@ -140,6 +234,7 @@ fn inline_single_use_temps_recursive(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(b),
                         preserved_temps,
                         use_counts,
+                        binding_types,
                     );
                 }
                 if let Some(u) = update
@@ -150,6 +245,7 @@ fn inline_single_use_temps_recursive(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(b),
                         preserved_temps,
                         use_counts,
+                        binding_types,
                     );
                 }
                 if !body.is_empty() {
@@ -157,6 +253,7 @@ fn inline_single_use_temps_recursive(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                         preserved_temps,
                         use_counts,
+                        binding_types,
                     );
                 }
             }
@@ -170,6 +267,7 @@ fn inline_single_use_temps_recursive(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                         preserved_temps,
                         use_counts,
+                        binding_types,
                     );
                 }
                 if !else_body.is_empty() {
@@ -177,6 +275,7 @@ fn inline_single_use_temps_recursive(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                         preserved_temps,
                         use_counts,
+                        binding_types,
                     );
                 }
             }
@@ -187,6 +286,7 @@ fn inline_single_use_temps_recursive(
                             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                             preserved_temps,
                             use_counts,
+                            binding_types,
                         );
                     }
                 }
@@ -195,6 +295,7 @@ fn inline_single_use_temps_recursive(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                         preserved_temps,
                         use_counts,
+                        binding_types,
                     );
                 }
             }

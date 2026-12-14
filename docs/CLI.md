@@ -709,6 +709,15 @@ include the same capture. An unavailable stream is `null` with a corresponding
 `stdout_error` / `stderr_error`; it must not be treated as empty output.
 The capture is retained VFS descriptor 1/2 content, not a redirection transcript.
 
+Use `--stdin-mock TEXT` for short UTF-8 input. For arbitrary bytes, including
+NUL, use `--stdin-file PATH`; `--stdin-file -` reads raw bytes from this
+process's stdin. The two options are mutually exclusive:
+
+```sh
+fission_cli sandbox ./protocol.elf --stdin-file request.bin --json
+cat request.bin | fission_cli sandbox ./protocol.elf --stdin-file - --json
+```
+
 A successful CLI process means the sandbox/report command completed. Inspect
 `halt_requested`, the guest `exit_code`, output and quality budgets to determine
 the target's verdict. Some crackmes exit zero on both correct and incorrect
@@ -897,7 +906,11 @@ Outcomes include `equivalent` when every planned sample agreed, `diverged`
 when a difference was found, and `inconclusive` when the tier has insufficient
 evidence, including agreement across only part of the planned samples.
 `unsupported` reports an interpreter or model limitation and `harness`
-reports a failed emulator setup or run. A batch prints one JSON line per
+reports a failed emulator setup or run. The ground-truth emulator accepts
+ELF, PE, Raw Binary, Intel HEX, Motorola S-record, and UF2 images. Other
+formats, including Mach-O, report category `harness` with an emulator setup
+reason naming the unsupported format; `inconclusive` means the emulator ran
+but produced insufficient evidence. A batch prints one JSON line per
 function and a summary of outcomes and the most common reasons on stderr.
 Include the `unsupported` count alongside the `diverged` count.
 
@@ -1064,10 +1077,17 @@ give, from a freshly loaded image each time, and reports how it ended.
 fission_cli call app.elf --name add --arg 2 --arg 3 --json
 fission_cli call app.elf --addr 0x401130 --arg -1 --arg 0x10 --json
 fission_cli call app.elf --name reload_after_call --stub-calls 0 --json
+fission_cli call app.elf --name check --arg-str hunter2 --json
+fission_cli call app.elf --name sum_bytes --arg-bytes 410042 --arg 3 --json
 ```
 
-Arguments go into the calling convention's integer argument slots: decimal,
-`0x` hex, or negative (taken as the 64-bit two's complement). `outcome` is
+Arguments are passed in the order their flags appear. `--arg` supplies a
+decimal, `0x` hex, or negative integer (taken as the 64-bit two's complement).
+`--arg-str` copies UTF-8 text to readable/writable guest memory, adds a trailing
+NUL, and passes its pointer. `--arg-bytes` copies hexadecimal bytes (an optional
+`0x` prefix is accepted) without adding a terminator and passes their pointer.
+The `args` field in the JSON report contains the resulting integer values and
+guest pointers in call order. `outcome` is
 `returned` (with `return_value`), `instruction_budget` (`--max-inst`, default
 1,000,000), `process_exited`, or `stopped` with a reason. With
 `--stub-calls VALUE` each call the function makes is stopped instead of run:
@@ -1079,7 +1099,7 @@ the binary's code in the emulator; use it only on binaries you may run.
 emulated program may open host files: `allow` (the default) lets it open any
 existing host path, which dynamic-loader library search relies on; `deny`
 leaves it only the binary itself and the files the command was explicitly given
-(`fuzz --file`, `sandbox --stdin-mock`). The MCP tools always pass `deny`. The ground-truth emulator that `verify` runs on always starts at `deny` (it never needs host files).
+(`fuzz --file`, `sandbox --stdin-mock`, or `sandbox --stdin-file`). The MCP tools always pass `deny`. The ground-truth emulator that `verify` runs on always starts at `deny` (it never needs host files).
 `call` prints only its report on stdout: guest console output is not echoed.
 
 ## Fuzz Command

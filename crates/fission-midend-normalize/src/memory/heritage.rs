@@ -156,7 +156,7 @@ pub fn apply_memory_heritage(func: &mut PreHirFunction) -> bool {
 /// Prefer more specific access types when multiple witnesses exist for one key.
 fn type_specificity_rank(ty: &NirType) -> u8 {
     match ty {
-        NirType::Float { .. } => 4,
+        NirType::Float { .. } | NirType::Vector(_) => 4,
         NirType::Ptr(_) => 3,
         NirType::Int { .. } | NirType::Bool => 2,
         NirType::Aggregate { .. } => 1,

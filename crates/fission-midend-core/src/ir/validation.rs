@@ -721,7 +721,8 @@ pub fn validate_nir_type(
     violations: &mut Vec<StructuralViolation>,
 ) {
     match ty {
-        NirType::Unknown | NirType::Bool => {}
+        // VectorType is constructed through a checked, private-field API.
+        NirType::Unknown | NirType::Bool | NirType::Vector(_) => {}
         NirType::Int { bits, .. } => {
             if *bits == 0 {
                 violations.push(StructuralViolation::new(
@@ -1711,6 +1712,17 @@ fn validate_hir_expr(
         HirExpr::Const(_, ty) => {
             if invariants.contains(IrInvariant::EffectRepresentation) {
                 validate_nir_type(ty, IrStage::Hir, pass, revision, site, violations);
+                if matches!(ty, NirType::Vector(_)) {
+                    violations.push(StructuralViolation::new(
+                        IrStage::Hir,
+                        pass,
+                        revision,
+                        IrInvariant::EffectRepresentation,
+                        site.clone(),
+                        "a scalar constant cannot encode explicit vector lanes",
+                        &format!("{ty:?}"),
+                    ));
+                }
             }
         }
         HirExpr::Cast { ty, expr } => {
