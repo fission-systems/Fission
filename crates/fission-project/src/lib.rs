@@ -270,13 +270,23 @@ pub struct ProjectLimits {
     pub max_file_bytes: u64,
     pub max_json_depth: usize,
     pub max_names: usize,
+    /// Maximum number of comments accepted in a project.
     pub max_comments: usize,
+    /// Maximum number of signatures accepted in a project.
     pub max_signatures: usize,
+    /// Maximum number of breakpoints accepted in a project.
     pub max_breakpoints: usize,
+    /// Maximum number of watchpoints accepted in a project.
     pub max_watchpoints: usize,
+    /// Maximum number of history revisions a project keeps. Reading a project
+    /// and recording an edit trim the oldest revisions to this count; the
+    /// validator rejects a history longer than it.
     pub max_history_revisions: usize,
+    /// Maximum number of changes accepted in a history revision.
     pub max_changes_per_revision: usize,
+    /// Maximum number of parameters accepted in a signature.
     pub max_params_per_signature: usize,
+    /// Maximum byte length accepted for a string in a project.
     pub max_string_bytes: usize,
 }
 
@@ -363,14 +373,17 @@ pub struct Signature {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Param {
     #[serde(rename = "type")]
+    /// Type of the parameter.
     pub type_name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// Name of the parameter.
     pub name: String,
 }
 
 /// A note attached to an address.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Comment {
+    /// Text of the comment.
     pub text: String,
 }
 
@@ -378,11 +391,15 @@ pub struct Comment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Watch {
     #[serde(with = "hex_scalar")]
+    /// Starting address of the watched memory range.
     pub address: u64,
+    /// Size of the watched memory range.
     pub size: u64,
     #[serde(default)]
+    /// Whether reads of the range are watched.
     pub on_read: bool,
     #[serde(default = "yes")]
+    /// Whether writes to the range are watched.
     pub on_write: bool,
 }
 
