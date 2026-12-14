@@ -153,10 +153,18 @@ impl VectorValue {
                     LaneOp::BitOr => a | b,
                     LaneOp::BitXor => a ^ b,
                     LaneOp::Shl => {
-                        if b >= (ty.bytes() * 8) as u64 { 0 } else { a << b }
+                        if b >= (ty.bytes() * 8) as u64 {
+                            0
+                        } else {
+                            a << b
+                        }
                     }
                     LaneOp::LogicalShr => {
-                        if b >= (ty.bytes() * 8) as u64 { 0 } else { a >> b }
+                        if b >= (ty.bytes() * 8) as u64 {
+                            0
+                        } else {
+                            a >> b
+                        }
                     }
                     LaneOp::ArithmeticShr => {
                         let count = b.min((ty.bytes() * 8 - 1) as u64);
@@ -191,7 +199,10 @@ impl VectorValue {
 
     /// Bitwise complement is defined only on explicitly integer lanes.
     pub fn bit_not(&self) -> Result<Self> {
-        ensure!(!self.ty.lane().is_float(), "FP complement requires integer reinterpretation");
+        ensure!(
+            !self.ty.lane().is_float(),
+            "FP complement requires integer reinterpretation"
+        );
         Self::new(self.ty, self.bytes.iter().map(|b| !b).collect())
     }
 
