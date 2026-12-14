@@ -25,6 +25,7 @@ pub static ISA: Isa = Isa {
         "XMM11", "XMM12", "XMM13", "XMM14", "XMM15",
     ],
     control: ("MXCSR", 0x1F80),
+    status: None,
     ignored_gprs: 0,
 };
 

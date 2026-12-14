@@ -648,11 +648,44 @@ mod tests {
         for (op, expected) in [
             (HirBinaryOp::Shl, [1, 0, 0, 0x8000_0000, 0, 0, 64, 28]),
             (HirBinaryOp::Shr, [1, 0x4000_0000, 0, 0, 0, 0, 0, 1]),
-            (HirBinaryOp::Sar, [1, 0xc000_0000, u32::MAX, 0, 0, u32::MAX, 0, 1]),
-            (HirBinaryOp::Le, [0, 0, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0]),
-            (HirBinaryOp::SLe, [0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0]),
-            (HirBinaryOp::Ge, [u32::MAX, u32::MAX, u32::MAX, 0, 0, u32::MAX, u32::MAX, u32::MAX]),
-            (HirBinaryOp::SGe, [u32::MAX, 0, 0, 0, 0, u32::MAX, u32::MAX, u32::MAX]),
+            (
+                HirBinaryOp::Sar,
+                [1, 0xc000_0000, u32::MAX, 0, 0, u32::MAX, 0, 1],
+            ),
+            (
+                HirBinaryOp::Le,
+                [0, 0, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0],
+            ),
+            (
+                HirBinaryOp::SLe,
+                [
+                    0,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    0,
+                ],
+            ),
+            (
+                HirBinaryOp::Ge,
+                [
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    0,
+                    0,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                ],
+            ),
+            (
+                HirBinaryOp::SGe,
+                [u32::MAX, 0, 0, 0, 0, u32::MAX, u32::MAX, u32::MAX],
+            ),
         ] {
             let (hir, pre) = pair(shape, op);
             let args = [a.clone(), b.clone()];
@@ -669,8 +702,14 @@ mod tests {
         let (mut hir, mut pre) = pair(shape, HirBinaryOp::Add);
         let a = VectorValue::new(shape, (0..16).collect()).unwrap();
         for (op, expected) in [
-            (HirUnaryOp::Neg, (0..16u8).map(|x| 0u8.wrapping_sub(x)).collect::<Vec<_>>()),
-            (HirUnaryOp::BitNot, (0..16u8).map(|x| !x).collect::<Vec<_>>()),
+            (
+                HirUnaryOp::Neg,
+                (0..16u8).map(|x| 0u8.wrapping_sub(x)).collect::<Vec<_>>(),
+            ),
+            (
+                HirUnaryOp::BitNot,
+                (0..16u8).map(|x| !x).collect::<Vec<_>>(),
+            ),
         ] {
             hir.body = vec![HirStmt::Return(
                 Some(HirExpr::Unary {
@@ -688,7 +727,11 @@ mod tests {
         }
         let fp_shape = VectorType::new(LaneType::F32, 2).unwrap();
         let raw = [0x7fa0_0001u32, 0x8000_0000];
-        let fp = VectorValue::new(fp_shape, raw.into_iter().flat_map(u32::to_le_bytes).collect()).unwrap();
+        let fp = VectorValue::new(
+            fp_shape,
+            raw.into_iter().flat_map(u32::to_le_bytes).collect(),
+        )
+        .unwrap();
         assert!(fp.bit_not().is_err());
         assert_eq!(fp.negate().unwrap().extract(0).unwrap(), 0xffa0_0001);
         assert_eq!(fp.negate().unwrap().extract(1).unwrap(), 0);

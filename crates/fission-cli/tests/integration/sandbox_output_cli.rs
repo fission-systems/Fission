@@ -85,3 +85,22 @@ fn sandbox_metrics_file_matches_protocol_output() {
         serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()
     );
 }
+
+#[test]
+fn sandbox_stderr_omits_debug_and_info_tracing_by_default() {
+    for json in [true, false] {
+        let output = run("x64_dyn_puts.elf", json, &[]);
+        assert!(
+            output.status.success(),
+            "json={json} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("DEBUG")
+                && !stderr.contains("INFO")
+                && !stderr.contains("Executing PC"),
+            "unexpected debug/info trace on stderr (json={json}): {stderr}"
+        );
+    }
+}

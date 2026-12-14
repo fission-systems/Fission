@@ -67,7 +67,9 @@ pub(super) fn descriptor(name: &str) -> Option<(&'static str, &'static [usize], 
     } else if base.starts_with("vpcmpgt") {
         Predicate::SignedGreater
     } else {
-        Predicate::Immediate { signed: !base.starts_with("vpcmpu") }
+        Predicate::Immediate {
+            signed: !base.starts_with("vpcmpu"),
+        }
     };
     Some((name, widths, lane_bytes, predicate))
 }
