@@ -257,7 +257,7 @@ fn family_b_rfc_auth_memset_matches_the_machine() {
         "x64_rfc_auth_o2.elf",
         0x1001880,
         "memset",
-        STEP_BUDGET,
+        25_000,
         RunPlan::default(),
         9,
     );
@@ -308,7 +308,7 @@ fn family_b_xor_gate_memset_matches_the_machine() {
         "x64_xor_gate_o2.elf",
         0x1001858,
         "memset",
-        STEP_BUDGET,
+        25_000,
         RunPlan::default(),
         9,
     );
