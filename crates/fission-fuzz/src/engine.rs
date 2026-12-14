@@ -423,6 +423,7 @@ pub fn fuzz_snapshot(
             target_modules,
             map_size_log2: config.map_size_log2,
             files,
+            ..WinSnapOptions::default()
         },
     )?;
     let spec = HarnessSpec::Snapshot {
