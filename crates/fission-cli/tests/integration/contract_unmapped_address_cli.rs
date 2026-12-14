@@ -7,14 +7,12 @@
 //!
 //! * `hex` raises the typed `AddressUnmapped` marker in process and reports
 //!   the documented code;
-//! * `disasm` runs its work in a worker child, so the same failure arrives as
-//!   the child's message and is classified `unclassified` -- the classifier's
-//!   fallback, which is not a registered code -- with kind `failed`, exit 1.
+//! * `disasm` runs its work in a worker child, so the typed marker must cross
+//!   the child boundary to preserve the documented code.
 //!
 //! This file states the matrix. The `hex` row runs today and is the control:
 //! if it ever stops returning the documented code, the table is wrong rather
-//! than the `disasm` row being right. The `disasm` row is `#[ignore]`d with
-//! the issue number until the marker crosses the child boundary.
+//! than the `disasm` row being right.
 //!
 //! `decomp` is deliberately absent: it is a batch command whose `data` lists
 //! per-item errors, and whether a one-item batch should surface the item's
@@ -72,11 +70,7 @@ fn hex_reports_an_unmapped_address_as_a_documented_input_error() {
     assert_address_unmapped("hex", &["--count", "16"]);
 }
 
-/// #2354: the worker-child path must report the same code. It reports the
-/// classifier's `unclassified` fallback today, so this fails until the marker
-/// crosses the child boundary.
 #[test]
-#[ignore = "#2354: disasm reports 'unclassified' (exit 1) where the registry documents address_unmapped (exit 3)"]
 fn disasm_reports_an_unmapped_address_as_a_documented_input_error() {
     assert_address_unmapped("disasm", &[]);
 }
