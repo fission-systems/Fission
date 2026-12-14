@@ -4437,11 +4437,10 @@ fn narrow_subtraction_reads_integer_view_of_full_register_carrier() {
     }
 }
 
-/// x86 `xor edx,edx; cmp dil,sil; setz dl; add rax,rdx` -- the standard
-/// branchless "count matches" idiom. `setz dl` writes only the low byte of a
-/// register the `xor` just zeroed, and the add reads all of RDX. Losing the
-/// narrow write folds the add to `rax + 0`: the decompiled function counted
-/// nothing, and `verify` reported the divergence against the emulator.
+/// x86 `xor dl,dl; add eax,edx` on an incoming third argument: the `xor`
+/// clears only DL, so the wide read is the entry value of EDX with its low
+/// byte zeroed. Rebuilding the read from the entry parameter alone drops the
+/// clear; dropping the parameter loses the untouched upper bytes.
 #[test]
 fn partial_register_xor_preserves_unwritten_entry_bytes_in_wide_read() {
     use crate::midend::cspec::test_maps::apply_preview_cspec;
@@ -4497,6 +4496,11 @@ fn partial_register_xor_preserves_unwritten_entry_bytes_in_wide_read() {
     );
 }
 
+/// x86 `xor edx,edx; cmp dil,sil; setz dl; add rax,rdx` -- the standard
+/// branchless "count matches" idiom. `setz dl` writes only the low byte of a
+/// register the `xor` just zeroed, and the add reads all of RDX. Losing the
+/// narrow write folds the add to `rax + 0`: the decompiled function counted
+/// nothing, and `verify` reported the divergence against the emulator.
 #[test]
 fn setcc_into_low_byte_after_zeroing_xor_reaches_the_wide_read() {
     let mut options = test_options();
