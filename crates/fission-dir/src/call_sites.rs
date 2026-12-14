@@ -8,6 +8,7 @@
 
 use anyhow::{Context, Result, bail};
 use fission_loader::loader::LoadedBinary;
+use fission_pcode_ir::{PcodeFunction, PcodeOpcode};
 use fission_sleigh::runtime::{
     DecodeContract, DecodeStopReason, DecodedFlowKind, RuntimeSleighFrontend,
 };
@@ -40,6 +41,15 @@ pub struct MachineFlow {
     /// tail-jump site address. Used so stub writes do not touch unused ABI
     /// registers beyond the callee's real parameter count.
     pub call_arities: BTreeMap<u64, usize>,
+    /// The first machine operation that moves FP/vector state across the
+    /// function boundary under the binary's ABI: a read of an FP/vector
+    /// argument register before the function writes it, or a write of an
+    /// FP/vector return register that reaches a return unread. Such state is
+    /// an argument or a result the integer-only verifier cannot observe, so
+    /// the comparison must not pass on it, whatever the tree declares.
+    /// Registers used only as scratch inside the function (`pxor` zeroing,
+    /// an inlined `memcpy` through `xmm0`) do not count.
+    pub fp_boundary_site: Option<u64>,
 }
 
 /// The calls, tail jumps and instructions of the function at `address`.
@@ -153,10 +163,459 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
             _ => {}
         }
     }
+    let fp_boundary_site =
+        fp_abi_registers(binary)?.and_then(|abi| fp_boundary_operation(&decoded.function, &abi));
     Ok(MachineFlow {
         calls,
         tail_jumps,
         instructions,
         call_arities,
+        fp_boundary_site,
     })
+}
+
+/// One register as `(space, offset, size)` in the SLEIGH register table.
+type RegisterRange = (u64, u64, u32);
+
+/// The binary's FP/vector argument and return registers, from the
+/// emulator's typed ABI. `None` for an ABI that has no typed model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FpAbiRegisters {
+    arguments: Vec<RegisterRange>,
+    returns: Vec<RegisterRange>,
+}
+
+fn fp_abi_registers(binary: &LoadedBinary) -> Result<Option<FpAbiRegisters>> {
+    let Some(load_spec) = binary.load_spec() else {
+        return Ok(None);
+    };
+    let language = load_spec.pair.language_id.as_str();
+    let Ok(arch) = fission_emulator::arch::ArchInfo::from_language_id(language, Some(binary))
+    else {
+        return Ok(None);
+    };
+    let Some(abi) = arch.cc.typed_abi() else {
+        return Ok(None);
+    };
+    let registers = fission_sleigh::runtime::try_register_map_for_load_spec(load_spec)?
+        .context("no register table for the FP/vector ABI registers")?;
+    let lookup = |names: &[&str]| -> Result<Vec<RegisterRange>> {
+        names
+            .iter()
+            .map(|name| {
+                registers
+                    .iter()
+                    .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
+                    .map(|(_, range)| *range)
+                    .with_context(|| format!("register table has no {name}"))
+            })
+            .collect()
+    };
+    Ok(Some(FpAbiRegisters {
+        arguments: lookup(abi.fp_argument_registers())?,
+        returns: lookup(abi.fp_return_registers())?,
+    }))
+}
+
+fn overlaps(vn: &fission_pcode_ir::Varnode, &(space, offset, size): &RegisterRange) -> bool {
+    !vn.is_constant
+        && vn.size != 0
+        && size != 0
+        && vn.space_id == space
+        && vn.offset < offset.saturating_add(u64::from(size))
+        && offset < vn.offset.saturating_add(u64::from(vn.size))
+}
+
+/// The bytes of `vn` that lie inside `range`, as `(space, address)`.
+fn overlap_bytes(
+    vn: &fission_pcode_ir::Varnode,
+    range: &RegisterRange,
+) -> impl Iterator<Item = (u64, u64)> {
+    let (space, offset, size) = *range;
+    let lo = vn.offset.max(offset);
+    let hi = vn
+        .offset
+        .saturating_add(u64::from(vn.size))
+        .min(offset.saturating_add(u64::from(size)));
+    let live = overlaps(vn, range);
+    (lo..hi)
+        .filter(move |_| live)
+        .map(move |byte| (space, byte))
+}
+
+/// `x ^ x`, `x - x`: the result does not depend on `x`, so the operation
+/// writes its output without reading anything (x86 `pxor xmm0,xmm0`,
+/// AArch64 `eor v0.16b,v0.16b,v0.16b`).
+fn is_zero_idiom(op: &fission_pcode_ir::PcodeOp) -> bool {
+    matches!(
+        op.opcode,
+        PcodeOpcode::IntXor | PcodeOpcode::IntSub | PcodeOpcode::BoolXor
+    ) && op.inputs.len() == 2
+        && !op.inputs[0].is_constant
+        && op.inputs[0] == op.inputs[1]
+}
+
+fn is_call(op: &fission_pcode_ir::PcodeOp) -> bool {
+    matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+}
+
+/// See [`MachineFlow::fp_boundary_site`]. The earliest site found, from
+/// either direction.
+fn fp_boundary_operation(function: &PcodeFunction, abi: &FpAbiRegisters) -> Option<u64> {
+    [
+        fp_argument_read_before_write(function, &abi.arguments),
+        fp_return_written_unread(function, &abi.returns),
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+}
+
+/// A read of an argument-register byte that no path from the entry has
+/// written yet. Must-written bytes are intersected at joins; a call defines
+/// every argument register (the callee clobbers them), and a zero idiom
+/// writes without reading.
+fn fp_argument_read_before_write(
+    function: &PcodeFunction,
+    arguments: &[RegisterRange],
+) -> Option<u64> {
+    use std::collections::{BTreeSet, HashMap, VecDeque};
+
+    let entry = function.blocks.first()?;
+    let all_bytes: BTreeSet<(u64, u64)> = arguments
+        .iter()
+        .flat_map(|&(space, offset, size)| {
+            (offset..offset.saturating_add(u64::from(size))).map(move |byte| (space, byte))
+        })
+        .collect();
+    let by_index: HashMap<u32, &fission_pcode_ir::PcodeBasicBlock> =
+        function.blocks.iter().map(|b| (b.index, b)).collect();
+    // `None`: not reached yet (top of the must-lattice).
+    let mut written_in: HashMap<u32, BTreeSet<(u64, u64)>> = HashMap::new();
+    written_in.insert(entry.index, BTreeSet::new());
+    let mut queue = VecDeque::from([entry.index]);
+    let mut first_site: Option<u64> = None;
+    while let Some(index) = queue.pop_front() {
+        let Some(block) = by_index.get(&index) else {
+            continue;
+        };
+        let mut written = written_in.get(&index).cloned().unwrap_or_default();
+        for op in &block.ops {
+            if !is_zero_idiom(op) {
+                let reads_unwritten = op.inputs.iter().any(|input| {
+                    arguments.iter().any(|range| {
+                        overlap_bytes(input, range).any(|byte| !written.contains(&byte))
+                    })
+                });
+                if reads_unwritten {
+                    first_site = Some(first_site.map_or(op.address, |s| s.min(op.address)));
+                }
+            }
+            if is_call(op) {
+                written.extend(all_bytes.iter().copied());
+            }
+            if let Some(output) = &op.output {
+                for range in arguments {
+                    written.extend(overlap_bytes(output, range));
+                }
+            }
+        }
+        for successor in &block.successors {
+            let changed = match written_in.get_mut(successor) {
+                None => {
+                    written_in.insert(*successor, written.clone());
+                    true
+                }
+                Some(existing) => {
+                    let meet: BTreeSet<_> = existing.intersection(&written).copied().collect();
+                    let changed = meet.len() != existing.len();
+                    *existing = meet;
+                    changed
+                }
+            };
+            if changed {
+                queue.push_back(*successor);
+            }
+        }
+    }
+    first_site
+}
+
+/// A write of a return register whose value reaches a `Return` with no read
+/// in between: nothing inside the function consumes it, so it is the
+/// function's result. Walks backward from each return; a read ends a path
+/// (the register was scratch), and so does a call (the callee may or may not
+/// leave a value there, which this does not guess).
+fn fp_return_written_unread(function: &PcodeFunction, returns: &[RegisterRange]) -> Option<u64> {
+    use std::collections::{HashMap, HashSet};
+
+    let by_index: HashMap<u32, &fission_pcode_ir::PcodeBasicBlock> =
+        function.blocks.iter().map(|b| (b.index, b)).collect();
+    let mut predecessors: HashMap<u32, Vec<u32>> = HashMap::new();
+    for block in &function.blocks {
+        for successor in &block.successors {
+            predecessors
+                .entry(*successor)
+                .or_default()
+                .push(block.index);
+        }
+    }
+    let mut first_site: Option<u64> = None;
+    for range in returns {
+        for block in &function.blocks {
+            let Some(return_at) = block
+                .ops
+                .iter()
+                .rposition(|op| op.opcode == PcodeOpcode::Return)
+            else {
+                continue;
+            };
+            // (block, ops to scan from the end, exclusive)
+            let mut work = vec![(block.index, return_at)];
+            let mut seen: HashSet<u32> = HashSet::from([block.index]);
+            while let Some((index, end)) = work.pop() {
+                let Some(current) = by_index.get(&index) else {
+                    continue;
+                };
+                let mut resolved = false;
+                for op in current.ops[..end].iter().rev() {
+                    if is_call(op) {
+                        resolved = true;
+                        break;
+                    }
+                    let reads =
+                        !is_zero_idiom(op) && op.inputs.iter().any(|input| overlaps(input, range));
+                    let writes = op
+                        .output
+                        .as_ref()
+                        .is_some_and(|output| overlaps(output, range));
+                    if writes && !reads {
+                        first_site = Some(first_site.map_or(op.address, |s| s.min(op.address)));
+                        resolved = true;
+                        break;
+                    }
+                    if reads {
+                        resolved = true;
+                        break;
+                    }
+                }
+                if !resolved {
+                    for &pred in predecessors.get(&index).map(Vec::as_slice).unwrap_or(&[]) {
+                        if seen.insert(pred)
+                            && let Some(pred_block) = by_index.get(&pred)
+                        {
+                            work.push((pred, pred_block.ops.len()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    first_site
+}
+
+#[cfg(test)]
+mod fp_boundary_tests {
+    use super::*;
+    use fission_pcode_ir::{PcodeBasicBlock, PcodeOp, Varnode};
+
+    const REG: u64 = 4;
+    const XMM0: RegisterRange = (REG, 0x1200, 16);
+    const XMM1: RegisterRange = (REG, 0x1220, 16);
+
+    fn reg(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: REG,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn ram() -> Varnode {
+        Varnode {
+            space_id: 3,
+            offset: 0x5000,
+            size: 16,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn op(
+        address: u64,
+        opcode: PcodeOpcode,
+        output: Option<Varnode>,
+        inputs: Vec<Varnode>,
+    ) -> PcodeOp {
+        PcodeOp {
+            seq_num: 0,
+            address,
+            opcode,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    fn ret(address: u64) -> PcodeOp {
+        op(address, PcodeOpcode::Return, None, vec![reg(0x288, 8)])
+    }
+
+    fn one_block(ops: Vec<PcodeOp>) -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x4000,
+                successors: vec![],
+                ops,
+            }],
+        }
+    }
+
+    fn abi() -> FpAbiRegisters {
+        FpAbiRegisters {
+            arguments: vec![XMM0, XMM1],
+            returns: vec![XMM0],
+        }
+    }
+
+    fn xmm0() -> Varnode {
+        reg(XMM0.1, 16)
+    }
+
+    fn xmm1() -> Varnode {
+        reg(XMM1.1, 16)
+    }
+
+    /// `pxor xmm0,xmm1; ret`: both arguments are read before any write, and
+    /// the result is left in the return register.
+    #[test]
+    fn a_vector_function_crosses_the_boundary() {
+        let function = one_block(vec![
+            op(
+                0x4000,
+                PcodeOpcode::IntXor,
+                Some(xmm0()),
+                vec![xmm0(), xmm1()],
+            ),
+            ret(0x4004),
+        ]);
+        assert_eq!(fp_boundary_operation(&function, &abi()), Some(0x4000));
+    }
+
+    /// `pextrd eax,xmm0,2`: a lane read of an argument register is an
+    /// argument even when the result is an integer.
+    #[test]
+    fn a_lane_read_of_an_argument_register_is_an_argument() {
+        let function = one_block(vec![
+            op(
+                0x4000,
+                PcodeOpcode::Copy,
+                Some(reg(0, 4)),
+                vec![reg(XMM0.1 + 8, 4)],
+            ),
+            ret(0x4006),
+        ]);
+        assert_eq!(fp_boundary_operation(&function, &abi()), Some(0x4000));
+    }
+
+    /// An inlined `memcpy` through `xmm0` and a `pxor xmm1,xmm1` zeroing
+    /// store: every FP register is written before it is read, and the last
+    /// value of `xmm0` is consumed by the store. Nothing crosses.
+    #[test]
+    fn scratch_vector_registers_do_not_cross_the_boundary() {
+        let function = one_block(vec![
+            op(0x4000, PcodeOpcode::Load, Some(xmm0()), vec![ram()]),
+            op(0x4004, PcodeOpcode::Store, None, vec![ram(), xmm0()]),
+            op(
+                0x4008,
+                PcodeOpcode::IntXor,
+                Some(xmm1()),
+                vec![xmm1(), xmm1()],
+            ),
+            op(0x400c, PcodeOpcode::Store, None, vec![ram(), xmm1()]),
+            ret(0x4010),
+        ]);
+        assert_eq!(fp_boundary_operation(&function, &abi()), None);
+    }
+
+    /// `pxor xmm0,xmm0; ret` returns 0.0: a zero idiom that reaches the
+    /// return unread is a result.
+    #[test]
+    fn a_zeroed_return_register_left_unread_is_a_result() {
+        let function = one_block(vec![
+            op(
+                0x4000,
+                PcodeOpcode::IntXor,
+                Some(xmm0()),
+                vec![xmm0(), xmm0()],
+            ),
+            ret(0x4004),
+        ]);
+        assert_eq!(fp_boundary_operation(&function, &abi()), Some(0x4000));
+    }
+
+    /// A read after a call reads what the callee left, not an argument; and
+    /// a call before the return hides whether a value is returned, which is
+    /// not guessed either way.
+    #[test]
+    fn a_call_defines_the_argument_registers_and_ends_the_return_walk() {
+        let function = one_block(vec![
+            op(0x4000, PcodeOpcode::Call, None, vec![reg(0x9000, 8)]),
+            op(0x4005, PcodeOpcode::Store, None, vec![ram(), xmm0()]),
+            op(0x4009, PcodeOpcode::Call, None, vec![reg(0x9000, 8)]),
+            ret(0x400e),
+        ]);
+        assert_eq!(fp_boundary_operation(&function, &abi()), None);
+    }
+
+    /// The return walk follows predecessors: a write in one block reaching a
+    /// return in its successor is still a result, and an argument written
+    /// on only one path into a join is still read before written on the
+    /// other.
+    #[test]
+    fn the_analysis_follows_the_cfg() {
+        let function = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x4000,
+                    successors: vec![1, 2],
+                    ops: vec![op(0x4000, PcodeOpcode::CBranch, None, vec![reg(0x206, 1)])],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x4010,
+                    successors: vec![2],
+                    ops: vec![op(0x4010, PcodeOpcode::Load, Some(xmm1()), vec![ram()])],
+                },
+                PcodeBasicBlock {
+                    index: 2,
+                    start_address: 0x4020,
+                    successors: vec![3],
+                    ops: vec![op(0x4020, PcodeOpcode::Store, None, vec![ram(), xmm1()])],
+                },
+                PcodeBasicBlock {
+                    index: 3,
+                    start_address: 0x4030,
+                    successors: vec![],
+                    ops: vec![ret(0x4030)],
+                },
+            ],
+        };
+        assert_eq!(
+            fp_argument_read_before_write(&function, &[XMM1]),
+            Some(0x4020)
+        );
+
+        let mut written_then_returned = function.clone();
+        written_then_returned.blocks[2].ops =
+            vec![op(0x4020, PcodeOpcode::Load, Some(xmm0()), vec![ram()])];
+        assert_eq!(
+            fp_return_written_unread(&written_then_returned, &[XMM0]),
+            Some(0x4020)
+        );
+    }
 }

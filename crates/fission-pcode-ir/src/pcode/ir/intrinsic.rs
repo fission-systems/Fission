@@ -13,11 +13,14 @@ use std::fmt;
 /// Immutable language + specification version identifying the table a `CallOther` index belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct IntrinsicScope {
+    /// Language identifier of this scope.
     pub language_id: String,
+    /// Specification version of this scope.
     pub spec_version: String,
 }
 
 impl IntrinsicScope {
+    /// Build a scope from a language identifier and specification version.
     #[must_use]
     pub fn new(language_id: impl Into<String>, spec_version: impl Into<String>) -> Self {
         Self {
@@ -30,32 +33,47 @@ impl IntrinsicScope {
 /// Canonical identity of a declared SLEIGH userop (`CALLOTHER` target).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IntrinsicIdentity {
+    /// Scope this identity belongs to.
     pub scope: IntrinsicScope,
+    /// Numeric userop identifier.
     pub userop_id: u32,
+    /// Userop name.
     pub name: String,
 }
 
 /// High-level scalar/value kind carried by a userop operand or return value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IntrinsicValueKind {
+    /// A raw bit vector.
     BitVector,
+    /// A signed integer.
     SignedInt,
+    /// An unsigned integer.
     UnsignedInt,
+    /// A floating-point value.
     Float,
+    /// A boolean value.
     Bool,
+    /// A pointer.
     Pointer,
+    /// An opaque bit pattern.
     OpaqueBits,
 }
 
 /// Width constraint (in bytes, matching [`Varnode::size`]) for an intrinsic operand or output.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IntrinsicWidthConstraint {
+    /// Width must equal exactly this many bytes.
     ExactBytes(u32),
+    /// Width must be one of the listed byte widths.
     OneOfBytes(Vec<u32>),
     /// Width must match the resolved byte width of input `index` (excluding the userop ID slot).
     MatchesOperand(usize),
+    /// Width must fall within the inclusive byte range `min..=max`.
     RangeBytes {
+        /// Minimum width in bytes, inclusive.
         min: u32,
+        /// Maximum width in bytes, inclusive.
         max: u32,
     },
 }
@@ -99,6 +117,7 @@ impl IntrinsicWidthConstraint {
         }
     }
 
+    /// Whether `actual_bytes` satisfies this constraint given the resolved input widths.
     #[must_use]
     pub fn matches(&self, actual_bytes: u32, resolved_input_widths: &[u32]) -> bool {
         if actual_bytes == 0 {
@@ -118,19 +137,25 @@ impl IntrinsicWidthConstraint {
 /// Typed declaration for a single userop input or output slot.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OperandDecl {
+    /// Name of the operand slot.
     pub name: String,
+    /// Value kind carried by this operand.
     pub kind: IntrinsicValueKind,
+    /// Width constraint for this operand.
     pub width: IntrinsicWidthConstraint,
 }
 
 /// Signature of a userop (excluding slot 0, which carries the SLEIGH userop ID constant).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IntrinsicSignature {
+    /// Declared input operands.
     pub inputs: Vec<OperandDecl>,
+    /// Optional declared output operand.
     pub output: Option<OperandDecl>,
 }
 
 impl IntrinsicSignature {
+    /// Check that the input and output width constraints are internally consistent.
     pub fn validate(&self) -> Result<(), ContractViolation> {
         let input_count = self.inputs.len();
         for (idx, input) in self.inputs.iter().enumerate() {
@@ -156,11 +181,16 @@ impl IntrinsicSignature {
     }
 }
 
+/// Memory effect of an intrinsic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum IntrinsicMemoryEffect {
+    /// No memory effect.
     None,
+    /// Reads global memory.
     ReadsGlobal,
+    /// Writes global memory.
     WritesGlobal,
+    /// Reads and writes global memory.
     ReadsAndWritesGlobal,
     /// The memory effect is unknown.
     Unknown,

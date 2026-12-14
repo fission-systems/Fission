@@ -3500,7 +3500,7 @@ impl<'a> PreviewBuilder<'a> {
         if op.inputs.len() < 2 || !self.is_x86_64_rsp(&op.inputs[0]) {
             return None;
         }
-        let value = const_offset(&op.inputs[1])?;
+        let value = signed_const_displacement(&op.inputs[1])?;
         match op.opcode {
             PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd => Some(value),
             PcodeOpcode::IntSub | PcodeOpcode::PtrSub => value.checked_neg(),
@@ -4634,6 +4634,43 @@ mod writes_merge_tests {
             .recover_call_args_from_block(&pcode.blocks[0], 0)
             .expect("recover call args");
         assert_eq!(args, Some(vec![PreHirExpr::Var("param_1".to_string())]));
+    }
+
+    #[test]
+    fn x64_rsp_adjustment_sign_extends_width_four_displacement() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let mut options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            format: "ELF64".to_string(),
+            calling_convention: CallingConvention::SystemVAmd64,
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let rsp = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x20,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let displacement = Varnode::constant(0xffff_fbd4, 4);
+        let add = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::IntAdd,
+            address: 0x1000,
+            output: Some(rsp.clone()),
+            inputs: vec![rsp.clone(), displacement.clone()],
+            asm_mnemonic: None,
+        };
+        let sub = PcodeOp {
+            opcode: PcodeOpcode::IntSub,
+            ..add.clone()
+        };
+
+        assert_eq!(builder.x86_64_rsp_constant_adjustment(&add), Some(-0x42c));
+        assert_eq!(builder.x86_64_rsp_constant_adjustment(&sub), Some(0x42c));
     }
 
     fn u64_ty() -> NirType {

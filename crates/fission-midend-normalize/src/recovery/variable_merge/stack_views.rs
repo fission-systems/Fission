@@ -17,6 +17,7 @@ pub(super) fn get_stack_span_from_parts(
         NirType::Int { bits, .. } => bits / 8,
         NirType::Ptr(_) => 8,
         NirType::Aggregate { size, .. } => *size,
+        NirType::Vector(shape) => shape.bytes() as u32,
         NirType::Float { bits } => bits / 8,
         NirType::Unknown => 4,
     };

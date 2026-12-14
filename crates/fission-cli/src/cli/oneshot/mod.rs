@@ -1254,6 +1254,23 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let binary_path = args.binary.as_ref().ok_or_else(|| {
         anyhow::anyhow!("sandbox requires BINARY (or use --srd-diff LEFT RIGHT for offline SRD)")
     })?;
+    let stdin_bytes = if let Some(path) = &args.stdin_file {
+        if path == std::path::Path::new("-") {
+            let mut bytes = Vec::new();
+            io::Read::read_to_end(&mut io::stdin(), &mut bytes)
+                .context("read binary stdin from this process")?;
+            Some(bytes)
+        } else {
+            Some(
+                fs::read(path)
+                    .with_context(|| format!("read sandbox stdin file {}", path.display()))?,
+            )
+        }
+    } else {
+        args.stdin_mock
+            .as_ref()
+            .map(|text| text.as_bytes().to_vec())
+    };
 
     // A loader or library directory that is not there would quietly fall back
     // to emulated imports, and the run would not be the one asked for.
@@ -1367,7 +1384,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         fmt => anyhow::bail!("Unsupported binary format for sandbox: {}", fmt),
     };
 
-    let trace_stdin = args.stdin_mock.clone();
+    let trace_stdin = stdin_bytes.clone();
 
     // Create Emulator and Run
     let mut emu = fission_emulator::core::Emulator::new(state, binary, sleigh, arch, os)?
@@ -1380,10 +1397,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         // person is at it. Piped or backgrounded, an open stdin that never
         // closes would block the run forever on the first REPL prompt.
         .with_host_stdin(
-            args.stdin_mock.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin()),
+            stdin_bytes.is_none() && std::io::IsTerminal::is_terminal(&std::io::stdin()),
         )
-        .with_stdin_mock(args.stdin_mock)
         .with_ttd(args.ttd_record.unwrap_or(0));
+    if let Some(bytes) = &stdin_bytes {
+        emu.seed_stdin(bytes);
+    }
     // Protocol stdout is one JSON document. The guest bytes remain in VFS
     // and are attached to the typed report; text mode keeps console echo.
     emu.set_host_stdout_echo(!args.json);
@@ -1453,7 +1472,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         if let Some(path) = &args.indirect_trace_out {
             let inputs = fission_analysis_kernel::record::inputs_digest(
                 &args.args,
-                trace_stdin.as_deref().map(str::as_bytes),
+                trace_stdin.as_deref(),
                 args.max_inst,
             );
             let error = outcome.as_ref().err().map(|error| format!("{error:#}"));

@@ -172,8 +172,13 @@ pub(super) fn infer_entry_stack_layout(
             if matches!(output_name.as_deref(), Some("esp") | Some("rsp"))
                 && matches!(base_name.as_deref(), Some("esp") | Some("rsp"))
             {
-                let delta = const_offset(&op.inputs[1])
-                    .or_else(|| known_consts.get(&VarnodeKey::from(&op.inputs[1])).copied());
+                let delta = signed_const_displacement(&op.inputs[1]).or_else(|| {
+                    known_consts
+                        .get(&VarnodeKey::from(&op.inputs[1]))
+                        .and_then(|&value| {
+                            signed_const_displacement(&Varnode::constant(value, op.inputs[1].size))
+                        })
+                });
                 if let Some(delta) = delta {
                     rsp_delta -= delta;
                 }
@@ -1710,7 +1715,7 @@ fn scan_prologue_from_pcode(
             && let Some(output) = op.output.as_ref()
             && is_stack_pointer(register_namer, output)
             && is_stack_pointer(register_namer, &op.inputs[0])
-            && let Some(delta) = const_offset(&op.inputs[1])
+            && let Some(delta) = signed_const_displacement(&op.inputs[1]).filter(|delta| *delta > 0)
         {
             this_instruction_sets_up = true;
             pending_delta += delta;
@@ -2370,6 +2375,48 @@ mod tests {
             infer_entry_stack_layout(&pcode, &x86_32_options(), None, false);
         assert!(established);
         assert_eq!(bias, -0x42c + 4);
+    }
+
+    #[test]
+    fn copied_negative_width_four_stack_delta_stays_signed() {
+        let esp = reg(0x10, 4);
+        let ebp = reg(0x14, 4);
+        let eax = reg(0x00, 4);
+        let pcode = pcode(vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(eax.clone()),
+                vec![imm(0xffff_fbd4, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntSub,
+                Some(esp.clone()),
+                vec![esp.clone(), eax],
+            ),
+            op(2, PcodeOpcode::Copy, Some(ebp), vec![esp]),
+        ]);
+
+        let (_, established, bias, _) =
+            infer_entry_stack_layout(&pcode, &x86_32_options(), None, false);
+
+        assert!(established);
+        assert_eq!(bias, 0x42c + 4);
+    }
+
+    #[test]
+    fn negative_stack_sub_immediate_is_not_a_positive_frame_allocation() {
+        let esp = reg(0x10, 4);
+        let namer = RegisterNamer::from_options(&x86_32_options());
+        let ops = vec![op(
+            0,
+            PcodeOpcode::IntSub,
+            Some(esp.clone()),
+            vec![esp, imm(0xffff_fbd4, 4)],
+        )];
+
+        assert_eq!(scan_prologue_from_pcode(&ops, &namer, 4), (0, false));
     }
 
     #[test]

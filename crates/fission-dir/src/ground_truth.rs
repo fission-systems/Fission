@@ -906,6 +906,42 @@ fn run_ground_truth_suite(
         }
     };
 
+    if hir.return_type.contains_vector()
+        || prehir.return_type.contains_vector()
+        || hir.params.iter().any(|p| p.ty.contains_vector())
+        || prehir.params.iter().any(|p| p.ty.contains_vector())
+    {
+        return early_unsupported(
+            UnsupportedReason::Construct("vector ABI in scalar ground-truth"),
+            Some(UnresolvedEffect {
+                kind: UnresolvedEffectKind::UnsupportedOpcode,
+                description: "vector parameter or return ABI requires a lane-typed verifier"
+                    .to_string(),
+            }),
+        );
+    }
+
+    // The tree's declared signature is the thing being tested. Machine
+    // evidence must also be checked, otherwise a lost SIMD signature
+    // (e.g. pxor xmm1,xmm0 printed as void f(void)) vacuously agrees.
+    if let Some(site) = grounding
+        .flow
+        .as_ref()
+        .and_then(|flow| flow.fp_boundary_site)
+    {
+        return early_unsupported(
+            UnsupportedReason::Construct(
+                "floating-point/vector machine operations in ground-truth",
+            ),
+            Some(UnresolvedEffect {
+                kind: UnresolvedEffectKind::UnsupportedOpcode,
+                description: format!(
+                    "machine operation at {site:#x} moves floating-point/vector state across the function boundary (an argument read before it is written, or a result left unread in a return register); the integer-only verifier cannot observe it"
+                ),
+            }),
+        );
+    }
+
     if is_floating_abi_type(&hir.return_type, hir.surface_return_type_name.as_deref())
         || hir
             .params

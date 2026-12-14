@@ -2,7 +2,7 @@
 
 use crate::RegisterNamer;
 use fission_pcode_ir::pcode::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
-use fission_pcode_ir::space::is_register_space_id;
+use fission_pcode_ir::space::{UNIQUE_SPACE_ID, is_register_space_id};
 use std::collections::{HashMap as StdHashMap, HashSet as StdHashSet, VecDeque};
 
 type HashMap<K, V> = StdHashMap<K, V, rustc_hash::FxBuildHasher>;
@@ -292,6 +292,47 @@ fn input_is_overwritten_without_read(op: &PcodeOp, input: &Varnode) -> bool {
     }
 }
 
+/// The bytes of an ABI integer-parameter slot touched by a p-code register
+/// varnode. `None` means the varnode is not a mappable range inside one slot.
+fn integer_param_byte_mask(namer: &RegisterNamer, vn: &Varnode) -> Option<(usize, u64)> {
+    let param_index = namer.integer_param_slot_for_varnode(vn)?;
+    let (offset, size) = if is_register_space_id(vn.space_id) {
+        (vn.offset, vn.size)
+    } else if vn.space_id == UNIQUE_SPACE_ID {
+        let name = namer.hw_name_cow(vn)?;
+        namer.model.as_ref()?.lookup_name(name.as_ref())?
+    } else {
+        return None;
+    };
+    let slot_start = *namer.int_param_offsets.get(param_index)?;
+    let byte_offset = offset.checked_sub(slot_start)?;
+    let slot_size = namer.param_slot_size();
+    if size == 0
+        || size > 8
+        || byte_offset
+            .checked_add(u64::from(size))
+            .is_none_or(|end| end > u64::from(slot_size))
+    {
+        return None;
+    }
+    let width_bits = u32::from(size) * 8;
+    let width_mask = if width_bits == u64::BITS {
+        u64::MAX
+    } else {
+        (1_u64 << width_bits) - 1
+    };
+    Some((param_index, width_mask << (byte_offset * 8)))
+}
+
+fn full_param_byte_mask(namer: &RegisterNamer) -> u64 {
+    let width_bits = namer.param_slot_size() * 8;
+    if width_bits == u64::BITS {
+        u64::MAX
+    } else {
+        (1_u64 << width_bits) - 1
+    }
+}
+
 fn is_dead_epilogue_restore(
     block: &fission_pcode_ir::pcode::PcodeBasicBlock,
     op_idx: usize,
@@ -358,6 +399,7 @@ pub enum ArgumentTransfer {
 /// Argument slots that reach one [`ArgumentTransfer`] untouched since entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardedArgumentSlots {
+    /// Transfer kind and destination for these argument slots.
     pub transfer: ArgumentTransfer,
     /// Ascending integer-argument slot indices.
     pub slots: Vec<usize>,
@@ -373,6 +415,7 @@ pub struct ForwardedArgumentSlots {
 /// question about the receiver, so it is left to a caller that can ask it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EntryRegisterParamUse {
+    /// Number of integer ABI argument registers read by the body, when known.
     pub read_arity: Option<usize>,
     /// One entry per transfer, in transfer order (`Direct` by address, then
     /// `Indirect`, then `Opaque`); only transfers that receive at least one
@@ -613,20 +656,22 @@ pub fn infer_entry_register_param_use(
     //    read-back / escape verification).
     let mut confirmed_params: HashSet<usize> = HashSet::default();
     let mut stack_spills: Vec<StackSpill> = Vec::new();
-    let mut visited_active_params: HashMap<u32, HashSet<usize>> = HashMap::default();
+    let mut visited_active_bytes: HashMap<u32, HashMap<usize, u64>> = HashMap::default();
     let mut queue = VecDeque::new();
 
-    let initial_active: HashSet<usize> = (0..num_params).collect();
-    visited_active_params.insert(entry.index, initial_active.clone());
+    let full_bytes = full_param_byte_mask(namer);
+    let initial_active: HashMap<usize, u64> =
+        (0..num_params).map(|index| (index, full_bytes)).collect();
+    visited_active_bytes.insert(entry.index, initial_active.clone());
     queue.push_back((entry.index, initial_active));
 
-    while let Some((block_idx, active_params)) = queue.pop_front() {
+    while let Some((block_idx, active_bytes)) = queue.pop_front() {
         let Some(block) = block_map.get(&block_idx) else {
             continue;
         };
 
         let mut env = block_in_envs.get(&block_idx).cloned().unwrap_or_default();
-        let mut current_active = active_params;
+        let mut current_bytes = active_bytes;
         for (op_idx, op) in block.ops.iter().enumerate() {
             let store_value_idx = matches!(op.opcode, PcodeOpcode::Store)
                 .then(|| op.inputs.len().checked_sub(1))
@@ -636,10 +681,13 @@ pub fn infer_entry_register_param_use(
                 if input.is_constant || input_is_overwritten_without_read(op, input) {
                     continue;
                 }
-                let Some(param_index) = namer.integer_param_slot_for_varnode(input) else {
+                let Some((param_index, read_mask)) = integer_param_byte_mask(namer, input) else {
                     continue;
                 };
-                if !current_active.contains(&param_index) {
+                if current_bytes
+                    .get(&param_index)
+                    .is_none_or(|live_bytes| live_bytes & read_mask == 0)
+                {
                     continue;
                 }
                 if store_value_idx == Some(i) {
@@ -694,23 +742,31 @@ pub fn infer_entry_register_param_use(
                 _ => None,
             };
             if let Some(transfer) = transfer
-                && !current_active.is_empty()
+                && current_bytes
+                    .values()
+                    .any(|live_bytes| *live_bytes == full_bytes)
             {
                 forwarded
                     .entry(transfer)
                     .or_default()
-                    .extend(current_active.iter().copied());
+                    .extend(current_bytes.iter().filter_map(|(&index, &live_bytes)| {
+                        (live_bytes == full_bytes).then_some(index)
+                    }));
             }
 
             if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
-                current_active.clear();
+                current_bytes.clear();
             }
 
             if let Some(output) = &op.output
                 && !output.is_constant
-                && let Some(param_index) = namer.integer_param_slot_for_varnode(output)
+                && let Some((param_index, written_mask)) = integer_param_byte_mask(namer, output)
+                && let Some(live_bytes) = current_bytes.get_mut(&param_index)
             {
-                current_active.remove(&param_index);
+                *live_bytes &= !written_mask;
+                if *live_bytes == 0 {
+                    current_bytes.remove(&param_index);
+                }
             }
 
             step_stack_env(&mut env, block_idx, op_idx, op, &sp_keys, &fp_keys);
@@ -719,7 +775,9 @@ pub fn infer_entry_register_param_use(
         // A block with no successor that does not end in a control transfer
         // runs off the end of what was decoded -- past a window that ended
         // before the code did. Whatever runs next receives the live slots.
-        if !current_active.is_empty()
+        if current_bytes
+            .values()
+            .any(|live_bytes| *live_bytes == full_bytes)
             && block_successors.get(&block_idx).is_none_or(Vec::is_empty)
             && block
                 .ops
@@ -729,23 +787,25 @@ pub fn infer_entry_register_param_use(
             forwarded
                 .entry(ArgumentTransfer::Opaque)
                 .or_default()
-                .extend(current_active.iter().copied());
+                .extend(current_bytes.iter().filter_map(|(&index, &live_bytes)| {
+                    (live_bytes == full_bytes).then_some(index)
+                }));
         }
 
         if let Some(succs) = block_successors.get(&block_idx) {
             for &succ_idx in succs {
-                let succ_visited = visited_active_params.entry(succ_idx).or_default();
-                let mut new_active = HashSet::default();
-                for &param in &current_active {
-                    if !succ_visited.contains(&param) {
-                        new_active.insert(param);
+                let succ_visited = visited_active_bytes.entry(succ_idx).or_default();
+                let mut changed = false;
+                for (&param, &live_bytes) in &current_bytes {
+                    let visited_bytes = succ_visited.entry(param).or_default();
+                    let joined_bytes = *visited_bytes | live_bytes;
+                    if joined_bytes != *visited_bytes {
+                        *visited_bytes = joined_bytes;
+                        changed = true;
                     }
                 }
-                if !new_active.is_empty() {
-                    for &param in &new_active {
-                        succ_visited.insert(param);
-                    }
-                    queue.push_back((succ_idx, new_active));
+                if changed {
+                    queue.push_back((succ_idx, succ_visited.clone()));
                 }
             }
         }
@@ -1150,6 +1210,88 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn partial_write_keeps_unmodified_entry_register_bytes_live() {
+        let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
+        let (edi, esi, eax, dl, edx) = (
+            reg(0x38, 4),
+            reg(0x30, 4),
+            reg(0x00, 4),
+            reg(0x10, 1),
+            reg(0x10, 4),
+        );
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![edi]),
+                    op(
+                        1,
+                        PcodeOpcode::IntAdd,
+                        Some(eax.clone()),
+                        vec![eax.clone(), esi],
+                    ),
+                    // `xor dl, dl` clears one byte of the incoming RDX slot.
+                    op(
+                        2,
+                        PcodeOpcode::IntXor,
+                        Some(dl.clone()),
+                        vec![dl.clone(), dl],
+                    ),
+                    // The remaining bytes still come from the third argument.
+                    op(
+                        3,
+                        PcodeOpcode::IntAdd,
+                        Some(eax.clone()),
+                        vec![eax.clone(), edx],
+                    ),
+                    op(4, PcodeOpcode::Return, None, vec![eax]),
+                ],
+            }],
+        };
+
+        assert_eq!(infer_entry_register_param_arity(&func, &namer), Some(3));
+    }
+
+    #[test]
+    fn overwritten_low_byte_alone_does_not_keep_an_entry_parameter_live() {
+        let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
+        let (edi, esi, eax, dl) = (reg(0x38, 4), reg(0x30, 4), reg(0x00, 4), reg(0x10, 1));
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![edi]),
+                    op(
+                        1,
+                        PcodeOpcode::IntAdd,
+                        Some(eax.clone()),
+                        vec![eax.clone(), esi],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntXor,
+                        Some(dl.clone()),
+                        vec![dl.clone(), dl.clone()],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::IntAdd,
+                        Some(eax.clone()),
+                        vec![eax.clone(), dl],
+                    ),
+                    op(4, PcodeOpcode::Return, None, vec![eax]),
+                ],
+            }],
+        };
+
+        assert_eq!(infer_entry_register_param_arity(&func, &namer), Some(2));
     }
 
     #[test]

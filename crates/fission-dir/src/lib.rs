@@ -47,6 +47,9 @@ pub mod product;
 pub mod report;
 pub(crate) mod scalar_semantics;
 pub mod symbolic;
+pub mod typed_scalar;
+pub mod vector_tree;
+pub mod vector_value;
 
 #[cfg(test)]
 mod scalar_contract_tests;
@@ -61,7 +64,7 @@ pub use diff::{
 pub use emu_driver::{
     CallOutcome, CallStub, EmulatorHarness, EscapedFramePointer, FrameExclusionAudit,
     FrameExclusionJustification, FrameExclusionSpec, MemoryAccessAudit, ObservedCall, ReturnPair,
-    StubbedEnd, StubbedRun,
+    StubbedEnd, StubbedRun, TypedByteCallOutcome, TypedCallOutcome,
 };
 pub use eval::{
     hir_free_names, interpret_hir, interpret_hir_with_memory, interpret_hir_with_state,

@@ -209,6 +209,7 @@ fn array_element_index(byte_offset: i64, element_ty: &NirType) -> i64 {
         NirType::Int { bits, .. } | NirType::Float { bits } => (*bits / 8).max(1),
         NirType::Ptr(_) => 8,
         NirType::Aggregate { size, .. } => (*size).max(1),
+        NirType::Vector(shape) => shape.bytes() as u32,
         NirType::Unknown => 1,
     };
     byte_offset / i64::from(element_size)
@@ -217,6 +218,18 @@ fn array_element_index(byte_offset: i64, element_ty: &NirType) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vector_element_index_uses_the_full_vector_carrier() {
+        let v4f32 = NirType::Vector(
+            fission_midend_core::vector::VectorType::new(
+                fission_midend_core::vector::LaneType::F32,
+                4,
+            )
+            .unwrap(),
+        );
+        assert_eq!(array_element_index(32, &v4f32), 2);
+    }
 
     #[test]
     fn rewrites_scalar_view_assign_and_addr_to_array_element() {
