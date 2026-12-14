@@ -358,6 +358,7 @@ pub enum ArgumentTransfer {
 /// Argument slots that reach one [`ArgumentTransfer`] untouched since entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardedArgumentSlots {
+    /// Transfer kind and destination for these argument slots.
     pub transfer: ArgumentTransfer,
     /// Ascending integer-argument slot indices.
     pub slots: Vec<usize>,
@@ -373,6 +374,7 @@ pub struct ForwardedArgumentSlots {
 /// question about the receiver, so it is left to a caller that can ask it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EntryRegisterParamUse {
+    /// Number of integer ABI argument registers read by the body, when known.
     pub read_arity: Option<usize>,
     /// One entry per transfer, in transfer order (`Direct` by address, then
     /// `Indirect`, then `Opaque`); only transfers that receive at least one

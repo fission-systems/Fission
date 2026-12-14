@@ -94,6 +94,8 @@ pub enum CspecPentry {
         offset: i64,
     },
     /// Register pieces of an output located in the join space.
+    ///
+    /// The names are taken from the register elements in the `.cspec` file.
     OutputJoin { register_names: Vec<String> },
 }
 
