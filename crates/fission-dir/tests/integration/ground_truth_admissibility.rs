@@ -2105,7 +2105,9 @@ fn mxcsr_control_clobber_is_not_agreement_but_status_is_volatile() {
         // add rsp,8; mov eax,edi; ret
         let mut code = vec![0x48, 0x83, 0xec, 0x08, 0xc7, 0x04, 0x24];
         code.extend(mxcsr.to_le_bytes());
-        code.extend([0x0f, 0xae, 0x14, 0x24, 0x48, 0x83, 0xc4, 0x08, 0x89, 0xf8, 0xc3]);
+        code.extend([
+            0x0f, 0xae, 0x14, 0x24, 0x48, 0x83, 0xc4, 0x08, 0x89, 0xf8, 0xc3,
+        ]);
         let elf = build_x86_64_elf(tag, &code);
         let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
         let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
