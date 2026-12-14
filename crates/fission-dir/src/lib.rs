@@ -58,6 +58,7 @@ pub use decompile::{DecompileError, PreHirHirPair, decompile_one};
 pub use diff::{
     ConcreteDiffReport, ConcreteDiffStatus, ConcreteSampleCounts, SampleErrorKind, default_samples,
     diff_prehir_hir, diff_prehir_hir_declared, diff_prehir_hir_detailed,
+    diff_prehir_hir_with_return_policy,
 };
 pub use emu_driver::{
     CallOutcome, CallStub, EmulatorHarness, EscapedFramePointer, FrameExclusionAudit,

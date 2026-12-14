@@ -103,6 +103,13 @@ impl SleighCompile {
     /// Scan, parse and process `filein`. `false` when it did not compile; the
     /// diagnostics have been printed.
     fn compile_source(&mut self, filein: &str) -> SlaResult<bool> {
+        self.scanner_error = None;
+        // A parser error can leave the current source and nested include
+        // frames on these stacks. They describe only the active parse, so a
+        // later compile on the same compiler must start with an empty stack.
+        self.filename.clear();
+        self.relpath.clear();
+        self.lineno.clear();
         self.parse_from_new_file(filein.as_bytes());
         let Some(src) = self.read_source(filein) else {
             self.emit(format!("Unable to open specfile: {filein}"));
@@ -396,6 +403,33 @@ impl SleighCompile {
         let mut p = self.relpath.last().cloned().unwrap_or_default();
         p.extend_from_slice(self.filename.last().map(|f| f.as_slice()).unwrap_or(b""));
         p
+    }
+
+    /// Return the normalized target path if an include would re-enter a source
+    /// file that is still active. Completed includes are absent from these
+    /// stacks, so including the same file again later remains valid.
+    pub(super) fn active_include_cycle(&self, fname: &[u8]) -> Option<String> {
+        let (path, base) = split_path(fname);
+        let mut target = if self.relpath.is_empty() || is_absolute_path(&path) {
+            path
+        } else {
+            let mut target = self.relpath.last().cloned().unwrap_or_default();
+            target.extend_from_slice(&path);
+            target
+        };
+        target.extend_from_slice(&base);
+        let target = normalize_source_path(&target);
+
+        let active = self.filename.iter().zip(&self.relpath).any(|(name, dir)| {
+            if name.ends_with(b":macro") {
+                return false;
+            }
+            let mut path = dir.clone();
+            path.extend_from_slice(name);
+            normalize_source_path(&path) == target
+        });
+
+        active.then(|| String::from_utf8_lossy(&target).into_owned())
     }
 
     /// `getPreprocValue` (slgh_compile.cc:2597).
