@@ -15,6 +15,25 @@
 #
 # runs=<n> sets the ground-truth tier's runs per function (default 256).
 
+# Slowest fixtures first so long static-musl / loop runs start immediately.
+# libc-shaped runtime fixture (source: testdata/src/printf_malloc.c, rebuild
+# command at the top of that file; zig cc, musl, static). String, malloc and
+# printf paths: the shapes where the ground-truth tier's call, frame and
+# synthetic-memory models are exercised hardest. Added because the fixture was
+# not gated while carrying live divergences -- 30 diverged, 7 equivalent, 14
+# inconclusive, 11 unsupported and 6 suspect of its 68 functions on a macOS
+# x86-64 host at the default run count, and nothing watched them.
+crates/fission-emulator/testdata/x64_static_printf_malloc.elf x86_64 tier=ground-truth
+
+# Static musl -O2 fixtures (sources in crates/fission-causal/testdata/)
+crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64
+crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64
+
+# #1986: clang's unroll-by-8 remainder loop (`xor edx, edx` zeroing on two
+# paths into the join); built from unrolled_remainder_clang18.c.
+crates/fission-dir/testdata/unrolled_remainder_clang18_x64_o2.elf x86_64 tier=ground-truth
+crates/fission-dir/testdata/unrolled_remainder_clang18_x86_o2.elf x86 tier=ground-truth
+
 # fission-dir's own verification fixtures (sources in crates/fission-dir/testdata/)
 crates/fission-dir/testdata/ground_truth_fixture.elf x86_64
 crates/fission-dir/testdata/metamorphic_x64_layout.elf x86_64
@@ -47,19 +66,6 @@ crates/fission-sleigh/testdata/riscv64_llvm_local_labels.elf riscv64
 crates/fission-emulator/testdata/indirect_dispatch_x64.elf x86_64
 crates/fission-emulator/testdata/indirect_dispatch_aarch64.elf aarch64
 
-# libc-shaped runtime fixture (source: testdata/src/printf_malloc.c, rebuild
-# command at the top of that file; zig cc, musl, static). String, malloc and
-# printf paths: the shapes where the ground-truth tier's call, frame and
-# synthetic-memory models are exercised hardest. Added because the fixture was
-# not gated while carrying live divergences -- 30 diverged, 7 equivalent, 14
-# inconclusive, 11 unsupported and 6 suspect of its 68 functions on a macOS
-# x86-64 host at the default run count, and nothing watched them.
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf x86_64 tier=ground-truth
-
-# Static musl -O2 fixtures (sources in crates/fission-causal/testdata/)
-crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64
-crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64
-
 # Unsymbolized globals (source in crates/fission-dir/testdata/global_access_fixture.c).
 # On aarch64 the accesses are loads/stores through constant addresses, which
 # the C names `DAT_<hex>`; on x86-64 the builder names them `tmp_<hex>`. Of
@@ -72,7 +78,3 @@ crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64
 # (0x201330), on main as well -- a harness asymmetry, not a decompiler fault.
 crates/fission-dir/testdata/global_access_fixture_aarch64.elf aarch64
 crates/fission-dir/testdata/global_access_fixture.elf x86_64 tier=ground-truth
-# #1986: clang's unroll-by-8 remainder loop (`xor edx, edx` zeroing on two
-# paths into the join); built from unrolled_remainder_clang18.c.
-crates/fission-dir/testdata/unrolled_remainder_clang18_x64_o2.elf x86_64 tier=ground-truth
-crates/fission-dir/testdata/unrolled_remainder_clang18_x86_o2.elf x86 tier=ground-truth
