@@ -42,6 +42,33 @@ pub(super) fn is_absolute_path(p: &[u8]) -> bool {
     p.first() == Some(&b'/')
 }
 
+/// Normalize a source path lexically for active-include cycle checks. This
+/// intentionally does not resolve symlinks, since a caller-supplied
+/// `SourceReader` may serve virtual paths that do not exist on the host.
+pub(super) fn normalize_source_path(path: &[u8]) -> Vec<u8> {
+    use std::path::{Component, Path, PathBuf};
+
+    let path = String::from_utf8_lossy(path);
+    let input = Path::new(path.as_ref());
+    let mut normalized = PathBuf::new();
+    for component in input.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if normalized.file_name().is_some() {
+                    normalized.pop();
+                } else if !normalized.is_absolute() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                normalized.push(component.as_os_str());
+            }
+        }
+    }
+    normalized.to_string_lossy().as_bytes().to_vec()
+}
+
 // ===========================================================================
 // CompilerHost callbacks for SleighPcode and MacroBuilder
 // ===========================================================================
