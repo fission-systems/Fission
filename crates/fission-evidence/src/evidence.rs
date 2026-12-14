@@ -142,9 +142,11 @@ pub enum VerificationStatus {
     ProvenUnderAssumptions,
     /// Checking refuted the claim.
     Refuted,
-    /// The checking outcome is unknown.
+    /// Checking ran but reached no verdict (for example, it ran out of
+    /// budget). This is not evidence either way.
     Unknown,
-    /// The claim is not supported by checking.
+    /// The checker cannot check this kind of claim. This is not evidence
+    /// either way, and in particular not a refutation.
     Unsupported,
 }
 
