@@ -6876,14 +6876,23 @@ fn a_definition_whose_input_is_rewritten_before_its_use_is_not_inlined() {
         .expect("an assignment")
         .trim();
     // Whatever the load dereferences, it is not the variable that already
-    // holds the advanced pointer.
+    // holds the advanced pointer. Names are compared whole: `*ptr` is not a
+    // dereference of `p`.
+    let forms = [
+        format!("*{incremented}"),
+        format!("*({incremented})"),
+        format!("*(unsigned long long *)({incremented})"),
+        format!("*(unsigned long long *){incremented}"),
+    ];
     assert!(
-        !lines[increment + 1..]
-            .iter()
-            .any(|line| line.contains(&format!("*{incremented}"))
-                || line.contains(&format!("*({incremented})"))
-                || line.contains(&format!("*(unsigned long long *)({incremented})"))
-                || line.contains(&format!("*(unsigned long long *){incremented}"))),
+        !lines[increment + 1..].iter().any(|line| {
+            forms.iter().any(|form| {
+                line.match_indices(form.as_str()).any(|(at, found)| {
+                    !line[at + found.len()..]
+                        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+        }),
         "the load reads the pointer after its increment:\n{code}"
     );
 }
