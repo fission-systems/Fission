@@ -36,10 +36,7 @@ pub struct VectorTreeResult {
 #[derive(Debug, Clone)]
 pub enum VectorTreeInput {
     Vector(VectorValue),
-    Pointer {
-        address: u64,
-        pointee: VectorType,
-    },
+    Pointer { address: u64, pointee: VectorType },
 }
 
 /// Effects for a bounded leaf observation; not a whole-function proof.
@@ -435,9 +432,9 @@ pub fn observe_integer_vector_return(
 #[derive(Debug)]
 pub enum VectorEffectObservation {
     Returned {
-        machine: VectorMemoryEffects,
-        prehir: VectorMemoryEffects,
-        hir: VectorMemoryEffects,
+        machine: Box<VectorMemoryEffects>,
+        prehir: Box<VectorMemoryEffects>,
+        hir: Box<VectorMemoryEffects>,
     },
     NonReturning(RunOutcome),
 }
@@ -489,8 +486,12 @@ pub fn observe_integer_vector_effects(
             .context("invalid vector memory ABI carrier")
         })
         .collect::<Result<Vec<_>>>()?;
-    let (outcome, written, read) =
-        harness.call_typed_bytes_observed_leaf(address, &raw, abi_type(return_shape), &addresses)?;
+    let (outcome, written, read) = harness.call_typed_bytes_observed_leaf(
+        address,
+        &raw,
+        abi_type(return_shape),
+        &addresses,
+    )?;
     match outcome {
         TypedByteCallOutcome::Returned(Some(returned)) => {
             ensure!(
@@ -500,18 +501,20 @@ pub fn observe_integer_vector_effects(
             let mut memory = BTreeMap::new();
             for &addr in &addresses {
                 let bytes = harness.read_memory(addr, 1)?;
-                let byte = *bytes.first().context("missing observed vector memory byte")?;
+                let byte = *bytes
+                    .first()
+                    .context("missing observed vector memory byte")?;
                 memory.insert(addr, byte);
             }
             Ok(VectorEffectObservation::Returned {
-                machine: VectorMemoryEffects {
+                machine: Box::new(VectorMemoryEffects {
                     returned: VectorValue::new(return_shape, returned.bytes().to_vec())?,
                     memory,
                     written,
                     read,
-                },
-                prehir,
-                hir,
+                }),
+                prehir: Box::new(prehir),
+                hir: Box::new(hir),
             })
         }
         TypedByteCallOutcome::Returned(None) => bail!("machine returned no vector"),
