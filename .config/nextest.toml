@@ -11,6 +11,12 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter = "binary(native_differential)"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+# The decode differential runs ~25x its pull-request case count nightly
+# (.github/workflows/decode-differential.yml), in a debug build.
+[[profile.default.overrides]]
+filter = "package(fission-sleigh) & test(=decode_differential::decoders_agree)"
+slow-timeout = { period = "300s", terminate-after = 4 }
+
 # Start the longest tests first. A part of the CI run finished its 2,217
 # tests in 242 s, with a 98 s test scheduled 2,216th: its tail was the
 # part's tail. Started first, a long test overlaps the short tests instead.

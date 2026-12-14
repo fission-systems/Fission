@@ -36,10 +36,7 @@ pub struct VectorTreeResult {
 #[derive(Debug, Clone)]
 pub enum VectorTreeInput {
     Vector(VectorValue),
-    Pointer {
-        address: u64,
-        pointee: VectorType,
-    },
+    Pointer { address: u64, pointee: VectorType },
 }
 
 /// Effects for a bounded leaf observation; not a whole-function proof.
@@ -435,9 +432,9 @@ pub fn observe_integer_vector_return(
 #[derive(Debug)]
 pub enum VectorEffectObservation {
     Returned {
-        machine: VectorMemoryEffects,
-        prehir: VectorMemoryEffects,
-        hir: VectorMemoryEffects,
+        machine: Box<VectorMemoryEffects>,
+        prehir: Box<VectorMemoryEffects>,
+        hir: Box<VectorMemoryEffects>,
     },
     NonReturning(RunOutcome),
 }
@@ -489,8 +486,12 @@ pub fn observe_integer_vector_effects(
             .context("invalid vector memory ABI carrier")
         })
         .collect::<Result<Vec<_>>>()?;
-    let (outcome, written, read) =
-        harness.call_typed_bytes_observed_leaf(address, &raw, abi_type(return_shape), &addresses)?;
+    let (outcome, written, read) = harness.call_typed_bytes_observed_leaf(
+        address,
+        &raw,
+        abi_type(return_shape),
+        &addresses,
+    )?;
     match outcome {
         TypedByteCallOutcome::Returned(Some(returned)) => {
             ensure!(
@@ -500,18 +501,20 @@ pub fn observe_integer_vector_effects(
             let mut memory = BTreeMap::new();
             for &addr in &addresses {
                 let bytes = harness.read_memory(addr, 1)?;
-                let byte = *bytes.first().context("missing observed vector memory byte")?;
+                let byte = *bytes
+                    .first()
+                    .context("missing observed vector memory byte")?;
                 memory.insert(addr, byte);
             }
             Ok(VectorEffectObservation::Returned {
-                machine: VectorMemoryEffects {
+                machine: Box::new(VectorMemoryEffects {
                     returned: VectorValue::new(return_shape, returned.bytes().to_vec())?,
                     memory,
                     written,
                     read,
-                },
-                prehir,
-                hir,
+                }),
+                prehir: Box::new(prehir),
+                hir: Box::new(hir),
             })
         }
         TypedByteCallOutcome::Returned(None) => bail!("machine returned no vector"),
@@ -648,11 +651,44 @@ mod tests {
         for (op, expected) in [
             (HirBinaryOp::Shl, [1, 0, 0, 0x8000_0000, 0, 0, 64, 28]),
             (HirBinaryOp::Shr, [1, 0x4000_0000, 0, 0, 0, 0, 0, 1]),
-            (HirBinaryOp::Sar, [1, 0xc000_0000, u32::MAX, 0, 0, u32::MAX, 0, 1]),
-            (HirBinaryOp::Le, [0, 0, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0]),
-            (HirBinaryOp::SLe, [0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0]),
-            (HirBinaryOp::Ge, [u32::MAX, u32::MAX, u32::MAX, 0, 0, u32::MAX, u32::MAX, u32::MAX]),
-            (HirBinaryOp::SGe, [u32::MAX, 0, 0, 0, 0, u32::MAX, u32::MAX, u32::MAX]),
+            (
+                HirBinaryOp::Sar,
+                [1, 0xc000_0000, u32::MAX, 0, 0, u32::MAX, 0, 1],
+            ),
+            (
+                HirBinaryOp::Le,
+                [0, 0, 0, u32::MAX, u32::MAX, u32::MAX, u32::MAX, 0],
+            ),
+            (
+                HirBinaryOp::SLe,
+                [
+                    0,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    0,
+                ],
+            ),
+            (
+                HirBinaryOp::Ge,
+                [
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                    0,
+                    0,
+                    u32::MAX,
+                    u32::MAX,
+                    u32::MAX,
+                ],
+            ),
+            (
+                HirBinaryOp::SGe,
+                [u32::MAX, 0, 0, 0, 0, u32::MAX, u32::MAX, u32::MAX],
+            ),
         ] {
             let (hir, pre) = pair(shape, op);
             let args = [a.clone(), b.clone()];
@@ -669,8 +705,14 @@ mod tests {
         let (mut hir, mut pre) = pair(shape, HirBinaryOp::Add);
         let a = VectorValue::new(shape, (0..16).collect()).unwrap();
         for (op, expected) in [
-            (HirUnaryOp::Neg, (0..16u8).map(|x| 0u8.wrapping_sub(x)).collect::<Vec<_>>()),
-            (HirUnaryOp::BitNot, (0..16u8).map(|x| !x).collect::<Vec<_>>()),
+            (
+                HirUnaryOp::Neg,
+                (0..16u8).map(|x| 0u8.wrapping_sub(x)).collect::<Vec<_>>(),
+            ),
+            (
+                HirUnaryOp::BitNot,
+                (0..16u8).map(|x| !x).collect::<Vec<_>>(),
+            ),
         ] {
             hir.body = vec![HirStmt::Return(
                 Some(HirExpr::Unary {
@@ -688,7 +730,11 @@ mod tests {
         }
         let fp_shape = VectorType::new(LaneType::F32, 2).unwrap();
         let raw = [0x7fa0_0001u32, 0x8000_0000];
-        let fp = VectorValue::new(fp_shape, raw.into_iter().flat_map(u32::to_le_bytes).collect()).unwrap();
+        let fp = VectorValue::new(
+            fp_shape,
+            raw.into_iter().flat_map(u32::to_le_bytes).collect(),
+        )
+        .unwrap();
         assert!(fp.bit_not().is_err());
         assert_eq!(fp.negate().unwrap().extract(0).unwrap(), 0xffa0_0001);
         assert_eq!(fp.negate().unwrap().extract(1).unwrap(), 0);

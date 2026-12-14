@@ -35,7 +35,10 @@ pub(in crate::arch::vector) fn answer(
 ) -> Option<Result<()>> {
     let (_, fmt, lane_bytes, operation) = descriptor(name)?;
     Some((|| {
-        ensure!(emu.arch.name.starts_with("x86:"), "packed VEX FP requires x86");
+        ensure!(
+            emu.arch.name.starts_with("x86:"),
+            "packed VEX FP requires x86"
+        );
         ensure!(
             op.opcode == PcodeOpcode::CallOther
                 && op.inputs.len() == 3
@@ -64,8 +67,7 @@ pub(in crate::arch::vector) fn answer(
             // A denormal input does not always raise DE: e.g. division
             // by zero takes precedence. Do not invent exception priority.
             ensure!(
-                !is_subnormal(lane_bytes as u32, lhs)
-                    && !is_subnormal(lane_bytes as u32, rhs),
+                !is_subnormal(lane_bytes as u32, lhs) && !is_subnormal(lane_bytes as u32, rhs),
                 "packed VEX FP denormal-operand exception priority not implemented"
             );
             let bits = softfloat::binop_with_context(
@@ -84,7 +86,13 @@ pub(in crate::arch::vector) fn answer(
         // particular, an unmasked exception in the last lane cannot leave
         // an earlier lane committed or let SLEIGH zero the upper register.
         let status = env.finish(ctx.flags, false)?;
-        apply_vector_write(emu, out, &result, VectorIsa::X86, UpperBitsPolicy::PreserveUpper)?;
+        apply_vector_write(
+            emu,
+            out,
+            &result,
+            VectorIsa::X86,
+            UpperBitsPolicy::PreserveUpper,
+        )?;
         if status != mxcsr {
             emu.write_register_u64("MXCSR", status)?;
         }

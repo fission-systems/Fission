@@ -14,6 +14,7 @@ pub mod harness;
 pub mod minimize;
 pub mod mutate;
 pub mod rng;
+pub mod winsnap;
 
-pub use engine::{Feedback, FuzzConfig, FuzzReport, REPORT_SCHEMA, fuzz};
-pub use harness::{ArgSpec, CrashKind, HarnessSpec, ProgramInput, parse_u64};
+pub use engine::{Feedback, FuzzConfig, FuzzReport, REPORT_SCHEMA, fuzz, fuzz_snapshot};
+pub use harness::{ArgSpec, CrashKind, FuzzTarget, HarnessSpec, ProgramInput, parse_u64};
