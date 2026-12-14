@@ -135,17 +135,25 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
         let (Ok(a), Ok(b)) = (read_bytes(emu, op, 1), read_bytes(emu, op, 2)) else {
             return false;
         };
+        // The predicate is one byte. SLEIGH exports imm8 3/7 as a constant,
+        // but the named forms (EQ/LT/LE/NE/NLT/NLE) export a `local tmp:1`
+        // through `*[const]:1 tmp`, which reaches the userop as a unique.
         let imm = if immediate {
-            let Some(imm) = read_const_u64(op, 3).and_then(|v| u8::try_from(v).ok()) else {
-                return false;
-            };
-            Some(imm)
+            match read_bytes(emu, op, 3) {
+                Ok(bytes) if bytes.len() == 1 => Some(bytes[0]),
+                _ => return false,
+            }
         } else {
             None
         };
         // The temporary is a full 64-bit mask, not an XMM/YMM/ZMM value.
         return opmask::evaluate(name, &a, &b, imm).is_some_and(|mask| {
-            write_sse_result(emu, out, &mask.to_le_bytes(), UpperBitsPolicy::PreserveUpper)
+            write_sse_result(
+                emu,
+                out,
+                &mask.to_le_bytes(),
+                UpperBitsPolicy::PreserveUpper,
+            )
         });
     }
     if let Some((_, widths, operands)) = wide_integer::descriptor(name) {

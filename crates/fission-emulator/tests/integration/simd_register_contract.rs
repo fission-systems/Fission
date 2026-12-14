@@ -846,7 +846,10 @@ fn sysv_x87_extended_argument_and_return_preserve_ten_payload_bytes() {
     emu.set_typed_byte_call_frame(std::slice::from_ref(&input), 0)
         .unwrap();
     assert_eq!(emu.state.read_space(ram, sp + 18, 6).unwrap(), [0xa5; 6]);
-    assert_eq!(emu.read_typed_byte_args(&[ty]).unwrap(), [input.clone()]);
+    assert_eq!(
+        emu.read_typed_byte_args(&[ty]).unwrap(),
+        std::slice::from_ref(&input)
+    );
     assert!(emu.read_typed_return(ty).is_err());
     assert!(matches!(
         emu.run_until_pc(0).unwrap(),
@@ -1034,7 +1037,11 @@ fn avx_variable_shifts_saturate_per_lane_and_preserve_evex_mask() {
     // vpsravq zmm0{k1}{z},zmm1,zmm2
     let mut emu = x64_machine(&[0x62, 0xf2, 0xf5, 0xc9, 0x46, 0xc2], 1);
     write_reg(&mut emu, "zmm0", &[0x5a; 64]);
-    write_reg(&mut emu, "zmm1", &qwords(&[1 << 63, 1, u64::MAX, 0, 16, 8, 1 << 63, 4]));
+    write_reg(
+        &mut emu,
+        "zmm1",
+        &qwords(&[1 << 63, 1, u64::MAX, 0, 16, 8, 1 << 63, 4]),
+    );
     write_reg(&mut emu, "zmm2", &qwords(&[64, 0, u64::MAX, 0, 2, 1, 1, 1]));
     emu.write_register_u64("K1", 0x55).unwrap();
     emu.run().unwrap();

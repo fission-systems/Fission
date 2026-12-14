@@ -223,7 +223,6 @@ impl Default for LinuxProcessCapabilities {
 pub struct LinuxTaskScheduler {
     process_identity: GuestProcessIdentity,
     lifecycle: GuestProcessLifecycle,
-    process_pending_signals: u64,
     current_tid: Option<u64>,
     root_tid: Option<u64>,
     next_tid: u64,
@@ -264,10 +263,6 @@ impl LinuxTaskScheduler {
 
     pub fn capabilities(&self) -> LinuxProcessCapabilities {
         LinuxProcessCapabilities::SUPPORTED
-    }
-
-    pub fn process_pending_signals(&self) -> u64 {
-        self.process_pending_signals
     }
 
     /// Validate that this Linux scheduler is within the single-task subset
@@ -453,7 +448,7 @@ impl LinuxTaskScheduler {
                 if u64::from(current) != (value & u64::from(u32::MAX)) {
                     return set_errno(emu, EAGAIN);
                 }
-                if emu.signals.pending & !emu.signals.blocked != 0 {
+                if emu.signals.peek_deliverable().is_some() {
                     return set_errno(emu, EINTR);
                 }
                 let timeout_ptr = emu.syscall_arg(3);
@@ -612,24 +607,23 @@ impl LinuxTaskScheduler {
         }
 
         let bit = 1u64 << (signo as u32 - 1);
+        emu.signals.queue_shared(signo);
         let uncatchable = signo == 9 || signo == 19;
         if uncatchable || emu.signals.blocked & bit == 0 {
-            emu.raise_signal(signo);
             return Ok(HleResult::Continue);
         }
 
+        // Wake an eligible waiter, but do not transfer ownership of the signal.
+        // Any eligible active task may dequeue it from shared_pending later.
         let current_tid = self.current_tid.unwrap_or(0);
-        let candidate_tid = self.tasks.iter().find_map(|(&tid, task)| {
+        let candidate = self.tasks.iter().find_map(|(&tid, task)| {
             (tid != current_tid
                 && !matches!(task.status, TaskStatus::Exited(_))
                 && task.context.signals.blocked & bit == 0)
-                .then_some(tid)
+                .then_some((tid, matches!(task.status, TaskStatus::FutexWait { .. })))
         });
-
-        if let Some(target_tid) = candidate_tid {
-            self.queue_task_signal(target_tid, signo, emu);
-        } else {
-            self.process_pending_signals |= bit;
+        if let Some((tid, true)) = candidate {
+            self.make_runnable(tid, (-EINTR) as u64, emu);
         }
         Ok(HleResult::Continue)
     }
@@ -649,16 +643,6 @@ impl LinuxTaskScheduler {
         self.lifecycle = GuestProcessLifecycle::Exited { status: code };
         tracing::info!("exit_group({}) terminated guest process", code);
         Ok(HleResult::Halt(code))
-    }
-
-    /// Move any pending process-directed signals now unblocked on the active task
-    /// into its pending mask (delivered once per signal bit).
-    pub fn deliver_unblocked_process_signals(&mut self, emu: &mut Emulator) {
-        let deliverable = self.process_pending_signals & !emu.signals.blocked;
-        if deliverable != 0 {
-            self.process_pending_signals &= !deliverable;
-            emu.signals.pending |= deliverable;
-        }
     }
 
     /// Return the identity of the currently running guest task.
@@ -831,7 +815,6 @@ impl LinuxTaskScheduler {
         let context = task.context.clone();
         self.current_tid = Some(tid);
         context.restore(tid, emu)?;
-        self.deliver_unblocked_process_signals(emu);
         emu.pc_override = Some(context.registers.pc);
         Ok(HleResult::Schedule)
     }
