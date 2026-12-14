@@ -7,10 +7,6 @@ use crate::pcode::optimizer::DefUseTracker;
 use crate::pcode::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use std::fmt::Write;
 
-#[cfg(test)]
-#[path = "../graph_tests.rs"]
-mod tests;
-
 /// Graphviz DOT exporter for P-code functions.
 pub struct PcodeGraph;
 

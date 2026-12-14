@@ -7,6 +7,15 @@ zig cc -target x86_64-linux-musl -Os -dynamic -s \
   -o testdata/x64_dyn_printf_malloc.elf testdata/src/printf_malloc.c
 ```
 
+`x64_dyn_open_read_close.elf` imports libc `open`, `fstat`, `lseek`, `read`,
+and `close`; it checks the opened file's length and contents. The integration
+test seeds `pass.txt` in the guest VFS, so it does not read a host file.
+
+```bash
+zig cc -target x86_64-linux-musl -Os -dynamic -s \
+  -o testdata/x64_dyn_open_read_close.elf testdata/src/open_read_close.c
+```
+
 The AArch64 dynamic fixture is a safe shared-object image that calls the HLE
 `puts` procedure and exits. It is only executed by Fission's emulator test; it
 is not intended to run on the host.

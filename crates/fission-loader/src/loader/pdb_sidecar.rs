@@ -182,6 +182,8 @@ fn extract_pdb_struct_types(
             fields: members,
             size: u32::try_from(class.size).unwrap_or(0),
             metadata_address: 0,
+            vtables: Vec::new(),
+            bases: Vec::new(),
         });
     }
     Ok(types)
@@ -617,13 +619,10 @@ fn resolve_pdb_sidecar_path(
     let mut candidates = Vec::new();
 
     if let Some(path_hint) = debug.path_hint.as_deref() {
-        let hinted = PathBuf::from(path_hint);
-        candidates.push(hinted.clone());
-        if let Some(file_name) = hinted.file_name() {
+        if let Some(file_name) = pdb_hint_file_name(path_hint) {
+            // CodeView paths come from the input PE. Honor only the filename
+            // and search beside the image; never open the path the PE names.
             candidates.push(binary_path.with_file_name(file_name));
-            if let Some(parent) = binary_path.parent() {
-                candidates.push(parent.join(file_name));
-            }
         }
     }
 
@@ -634,6 +633,16 @@ fn resolve_pdb_sidecar_path(
         .into_iter()
         .filter(|path| seen.insert(path.clone()))
         .find(|path| path.is_file())
+}
+
+/// Extract a safe sibling filename from a PE's CodeView path. PE paths may
+/// use Windows separators even when inspected on a Unix host, so split both.
+fn pdb_hint_file_name(path_hint: &str) -> Option<&str> {
+    let file_name = path_hint.rsplit(['/', '\\']).next()?;
+    if file_name.is_empty() || matches!(file_name, "." | "..") || file_name.contains(':') {
+        return None;
+    }
+    Some(file_name)
 }
 
 fn pdb_matches_image(debug: Option<&PdbDebugInfo>, pdb_info: &pdb::PDBInformation<'_>) -> bool {
@@ -974,7 +983,65 @@ fn resolve_type_data_name(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loader::LoadedBinary;
+    use crate::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder};
+
+    fn binary_with_pdb_path_hint(binary_path: &Path, path_hint: &str) -> LoadedBinary {
+        LoadedBinaryBuilder::new(
+            binary_path.to_string_lossy().into_owned(),
+            DataBuffer::Heap(Vec::new()),
+        )
+        .pdb_debug_info(Some(PdbDebugInfo {
+            path_hint: Some(path_hint.to_string()),
+            guid_hex: None,
+            age: None,
+            has_codeview: true,
+        }))
+        .build()
+        .expect("build path-resolution test binary")
+    }
+
+    #[test]
+    fn an_absolute_pdb_hint_cannot_open_a_file_outside_the_image_directory() {
+        let root = fission_util::tempdir::tempdir().expect("tempdir");
+        let image_dir = root.path().join("image");
+        let outside_dir = root.path().join("outside");
+        std::fs::create_dir(&image_dir).expect("create image directory");
+        std::fs::create_dir(&outside_dir).expect("create outside directory");
+
+        let binary_path = image_dir.join("sample.exe");
+        let outside_pdb = outside_dir.join("renamed.pdb");
+        std::fs::write(&outside_pdb, b"not parsed by this resolver test").expect("write PDB");
+
+        let binary = binary_with_pdb_path_hint(&binary_path, &outside_pdb.to_string_lossy());
+
+        assert_eq!(
+            resolve_pdb_sidecar_path(binary.inner(), &binary_path),
+            None,
+            "the CodeView path may name a sibling, not an arbitrary host file"
+        );
+
+        let sibling_pdb = image_dir.join("renamed.pdb");
+        std::fs::write(&sibling_pdb, b"sibling PDB").expect("write sibling PDB");
+        assert_eq!(
+            resolve_pdb_sidecar_path(binary.inner(), &binary_path),
+            Some(sibling_pdb),
+            "a PDB with the hinted filename beside the image remains supported"
+        );
+    }
+
+    #[test]
+    fn a_windows_pdb_hint_uses_its_basename() {
+        let root = fission_util::tempdir::tempdir().expect("tempdir");
+        let binary_path = root.path().join("sample.exe");
+        let sibling_pdb = root.path().join("renamed.pdb");
+        std::fs::write(&sibling_pdb, b"sibling PDB").expect("write sibling PDB");
+        let binary = binary_with_pdb_path_hint(&binary_path, r"C:\build\release\renamed.pdb");
+
+        assert_eq!(
+            resolve_pdb_sidecar_path(binary.inner(), &binary_path),
+            Some(sibling_pdb)
+        );
+    }
 
     fn debug_record(guid_hex: Option<&str>, age: Option<u32>) -> PdbDebugInfo {
         PdbDebugInfo {
