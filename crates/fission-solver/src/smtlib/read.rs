@@ -1043,7 +1043,9 @@ impl Reader {
                     .map(|a| self.boolean(a))
                     .collect::<Result<Vec<_>, _>>()?;
                 if op == "=>" {
-                    let mut result = terms.pop().unwrap();
+                    let Some(mut result) = terms.pop() else {
+                        return error(at, "implication requires at least two operands");
+                    };
                     for a in terms.into_iter().rev() {
                         result = Or(Box::new(SymExpr::new_not(a)), Box::new(result));
                     }
@@ -1054,12 +1056,13 @@ impl Reader {
                         "or" => Or,
                         _ => Xor,
                     };
-                    Ok(Term::Bool(
-                        terms
-                            .into_iter()
-                            .reduce(|a, b| make(Box::new(a), Box::new(b)))
-                            .unwrap(),
-                    ))
+                    let Some(combined) = terms
+                        .into_iter()
+                        .reduce(|a, b| make(Box::new(a), Box::new(b)))
+                    else {
+                        return error(at, "Boolean connective requires at least one operand");
+                    };
+                    Ok(Term::Bool(combined))
                 }
             }
             "!" => {
@@ -1293,7 +1296,10 @@ impl Reader {
                 })
                 .collect();
         }
-        Ok(Term::Bool(clauses.pop().unwrap()))
+        let Some(root) = clauses.pop() else {
+            return error(at, "relation produced no clauses");
+        };
+        Ok(Term::Bool(root))
     }
 
     /// `=` between bitvectors is a Bool comparison; `(= T #b1)` with a
@@ -1474,12 +1480,16 @@ impl Reader {
             }
             (_, [a]) => {
                 let (a, w) = self.fp(a)?;
+                let unsupported = || ReadError {
+                    offset: at,
+                    message: format!("unsupported float width {w}"),
+                };
                 let expr = match op {
                     "fp.isNaN" => FIsNan(Box::new(a)),
-                    "fp.isInfinite" => SymExpr::new_fisinf(a).unwrap(),
-                    "fp.isZero" => SymExpr::new_fiszero(a).unwrap(),
-                    "fp.isNormal" => SymExpr::new_fisnormal(a).unwrap(),
-                    "fp.isSubnormal" => SymExpr::new_fissubnormal(a).unwrap(),
+                    "fp.isInfinite" => SymExpr::new_fisinf(a).ok_or_else(unsupported)?,
+                    "fp.isZero" => SymExpr::new_fiszero(a).ok_or_else(unsupported)?,
+                    "fp.isNormal" => SymExpr::new_fisnormal(a).ok_or_else(unsupported)?,
+                    "fp.isSubnormal" => SymExpr::new_fissubnormal(a).ok_or_else(unsupported)?,
                     "fp.isNegative" | "fp.isPositive" => {
                         let sign = Extract {
                             expr: Box::new(bitcast(a.clone(), false)),
@@ -1625,7 +1635,9 @@ impl Reader {
                 };
                 let (a, w) = self.bv(a)?;
                 let k = numeral(k, "indexed BV count")?;
-                let op = n.atom().unwrap();
+                let Some(op) = n.atom() else {
+                    return error(at, "expected indexed BV op name");
+                };
                 let extract = |a: SymExpr, lsb, size| SymExpr::Extract {
                     expr: Box::new(a),
                     lsb,
@@ -1671,7 +1683,9 @@ impl Reader {
                                 })
                                 .collect();
                         }
-                        let value = copies.pop().unwrap();
+                        let Some(value) = copies.pop() else {
+                            return error(at, "repeat count must be positive");
+                        };
                         Ok(Term::Bv(value, w * k as u32))
                     }
                     _ => {
