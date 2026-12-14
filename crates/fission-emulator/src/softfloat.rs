@@ -1376,24 +1376,55 @@ mod tests {
         let just_above = x(0x3fff, 0x8000_0000_0000_0401);
         let halfway = x(0x3fff, 0x8000_0000_0000_0400);
         for (mode, half, above) in [
-            (RoundingMode::NearestEven, 0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0001),
-            (RoundingMode::TowardNegative, 0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
-            (RoundingMode::TowardPositive, 0x3ff0_0000_0000_0001, 0x3ff0_0000_0000_0001),
-            (RoundingMode::TowardZero, 0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (
+                RoundingMode::NearestEven,
+                0x3ff0_0000_0000_0000,
+                0x3ff0_0000_0000_0001,
+            ),
+            (
+                RoundingMode::TowardNegative,
+                0x3ff0_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+            ),
+            (
+                RoundingMode::TowardPositive,
+                0x3ff0_0000_0000_0001,
+                0x3ff0_0000_0000_0001,
+            ),
+            (
+                RoundingMode::TowardZero,
+                0x3ff0_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+            ),
         ] {
-            let mut ctx = FpContext { rounding: mode, ..Default::default() };
-            assert_eq!(convert_with_context(Format::X87, Format::Double, halfway, &mut ctx), Some(half));
+            let mut ctx = FpContext {
+                rounding: mode,
+                ..Default::default()
+            };
+            assert_eq!(
+                convert_with_context(Format::X87, Format::Double, halfway, &mut ctx),
+                Some(half)
+            );
             assert!(ctx.flags.inexact);
             ctx.flags = FpFlags::default();
-            assert_eq!(convert_with_context(Format::X87, Format::Double, just_above, &mut ctx), Some(above));
+            assert_eq!(
+                convert_with_context(Format::X87, Format::Double, just_above, &mut ctx),
+                Some(above)
+            );
             assert!(ctx.flags.inexact);
             ctx.flags = FpFlags::default();
-            assert_eq!(uint_to_float_with_context(Format::X87, u64::MAX, &mut ctx),
-                Some(x(0x403e, u64::MAX as u128)));
-            assert_eq!(int_to_float_with_context(Format::X87, i64::MIN, &mut ctx),
-                Some(x(0xc03e, 0x8000_0000_0000_0000)));
-            assert_eq!(convert_with_context(Format::Double, Format::X87, 0x3ff0_0000_0000_0001, &mut ctx),
-                Some(x(0x3fff, 0x8000_0000_0000_0800)));
+            assert_eq!(
+                uint_to_float_with_context(Format::X87, u64::MAX, &mut ctx),
+                Some(x(0x403e, u64::MAX as u128))
+            );
+            assert_eq!(
+                int_to_float_with_context(Format::X87, i64::MIN, &mut ctx),
+                Some(x(0xc03e, 0x8000_0000_0000_0000))
+            );
+            assert_eq!(
+                convert_with_context(Format::Double, Format::X87, 0x3ff0_0000_0000_0001, &mut ctx),
+                Some(x(0x3fff, 0x8000_0000_0000_0800))
+            );
             assert_eq!(ctx.flags, FpFlags::default());
         }
     }
@@ -1404,7 +1435,10 @@ mod tests {
         ctx.flags.inexact = true;
         let before = ctx;
         let invalid_encoding = (0x3fffu128 << 64) | 1;
-        assert_eq!(convert_with_context(Format::X87, Format::Double, invalid_encoding, &mut ctx), None);
+        assert_eq!(
+            convert_with_context(Format::X87, Format::Double, invalid_encoding, &mut ctx),
+            None
+        );
         assert_eq!(ctx, before);
     }
 
