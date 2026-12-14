@@ -174,10 +174,11 @@ pub struct TypedScalarEffects {
 
 #[derive(Debug)]
 pub enum TypedScalarEffectObservation {
+    // Boxed: three byte maps dwarf the non-returning variant.
     Returned {
-        machine: TypedScalarEffects,
-        prehir: TypedScalarEffects,
-        hir: TypedScalarEffects,
+        machine: Box<TypedScalarEffects>,
+        prehir: Box<TypedScalarEffects>,
+        hir: Box<TypedScalarEffects>,
     },
     NonReturning(RunOutcome),
 }
@@ -309,9 +310,9 @@ pub fn observe_typed_scalar_effects(
                 read,
             };
             Ok(TypedScalarEffectObservation::Returned {
-                machine,
-                prehir,
-                hir,
+                machine: Box::new(machine),
+                prehir: Box::new(prehir),
+                hir: Box::new(hir),
             })
         }
         TypedCallOutcome::Returned(None) => anyhow::bail!("typed memory machine returned no value"),
