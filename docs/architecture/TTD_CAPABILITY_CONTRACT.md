@@ -117,9 +117,9 @@ view of the current timeline.
   (`SYNCHRONOUS_MASK`: `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP`, `SIGFPE`,
   `SIGSYS`), then the lowest number; a later one is delivered before the
   first handler's first instruction (its frame returns to the handler's
-  entry), as Linux does; none is left for a later boundary. (Linux also takes
-  the thread's private pending set before the process's shared one; the
-  emulator keeps one pending set per task, so it has the one order.) No run
+  entry), as Linux does; none is left for a later boundary. The thread-private
+  pending set is dequeued before the process-shared set; each uses the same
+  synchronous-first ordering. No run
   except an `Interrupted` one (next bullet) stops with a signal deliverable:
   that includes a debugger's single step onto an HLE stub, which delivers what the stub left deliverable before it
   stops, and a seek whose target step is the current step (it delivers, then

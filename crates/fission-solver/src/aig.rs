@@ -1,10 +1,14 @@
-use crate::ast::{bitvector_mask, Sort, SymExpr, SymNodeId};
+use crate::ast::{
+    bitvector_mask, FloatLayout, FpConversion, FpOperation, Sort, SymExpr, SymNodeId,
+};
 use crate::validate::{
     sort_bit_width, validate_expr, DagNodeId, DagOp, ValidationError, MAX_EXPR_DEPTH,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::time::Instant;
+
+mod fp;
 
 /// Default maximum AST visits allowed during [`AigManager::lower_expr`].
 pub const DEFAULT_MAX_LOWERING_EXPR_VISITS: usize = 1_000_000;
@@ -292,6 +296,10 @@ impl AigManager {
     }
 
     #[must_use]
+    pub(crate) fn smt_nodes(&self) -> &[AigNode] {
+        &self.nodes
+    }
+
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
@@ -1041,11 +1049,16 @@ impl AigManager {
             }
 
             let next_child_expr = match (cur, frame.next_child) {
+                (SymExpr::FpEval { mode, .. }, 0) => Some(mode.as_ref()),
+                (SymExpr::FpEval { a, .. }, 1) => Some(a.as_ref()),
+                (SymExpr::FpEval { b: Some(b), .. }, 2) => Some(b.as_ref()),
                 (
                     SymExpr::FNeg(a)
                     | SymExpr::FAbs(a)
                     | SymExpr::FSqrt(a)
                     | SymExpr::FIsNan(a)
+                    | SymExpr::FConvert { expr: a, .. }
+                    | SymExpr::FpBitcast { expr: a, .. }
                     | SymExpr::Extract { expr: a, .. },
                     0,
                 ) => Some(a.as_ref()),
@@ -1238,6 +1251,46 @@ impl AigManager {
                 };
                 (op, sort, false)
             }
+            SymExpr::FpEval { op, flags, .. } => {
+                let (mode, a, b) = (c0.unwrap(), c1.unwrap(), c2);
+                let sort = if *flags {
+                    Sort::BitVector(5)
+                } else {
+                    op.result_sort(&self.dag_nodes[a.0 as usize].sort)
+                };
+                (
+                    DagOp::FpEval {
+                        op: *op,
+                        mode,
+                        a,
+                        b,
+                        flags: *flags,
+                    },
+                    sort,
+                    false,
+                )
+            }
+            SymExpr::FpBitcast { to_float, .. } => {
+                let a = c0.unwrap();
+                let w = sort_bit_width(&self.dag_nodes[a.0 as usize].sort);
+                (
+                    DagOp::FpBitcast(a, *to_float),
+                    if *to_float {
+                        Sort::Float(w)
+                    } else {
+                        Sort::BitVector(w)
+                    },
+                    false,
+                )
+            }
+            SymExpr::FConvert { conversion, .. } => {
+                let a = c0.unwrap();
+                (
+                    DagOp::FConvert(a, *conversion),
+                    conversion.result_sort(),
+                    false,
+                )
+            }
             SymExpr::FIsNan(..) => {
                 let a = c0.unwrap();
                 (DagOp::FIsNan(a), Sort::BitVector(1), false)
@@ -1390,11 +1443,17 @@ impl AigManager {
                             self.record_dag_entry(id, bits, prior_unsupported);
                             continue;
                         }
-                        Sort::BitVector(width) | Sort::Float(width)
-                            if *width == 0 || *width > 64 =>
+                        sort @ (Sort::BitVector(width) | Sort::Float(width))
+                            if *width == 0
+                                || *width
+                                    > match sort {
+                                        Sort::BitVector(_) => crate::ast::MAX_BITVECTOR_WIDTH,
+                                        Sort::Float(80 | 128) => *width,
+                                        _ => 64,
+                                    } =>
                         {
                             self.note_unsupported(format!(
-                                "bitvector width {width} is outside the supported 1..=64-bit range"
+                                "scalar width {width} is outside the supported range for {node_sort:?}"
                             ));
                             let bits = self.fresh_bits((*width).clamp(1, 64) as usize);
                             self.record_dag_entry(id, bits, prior_unsupported);
@@ -1467,23 +1526,6 @@ impl AigManager {
                             let bits = self.lower_var_node(var_id, &sort);
                             self.record_dag_entry(id, bits, prior_unsupported);
                         }
-                        DagOp::FEq(..) => {
-                            self.note_unsupported("FEq IEEE semantics".to_string());
-                            let bits = self.fresh_bits(1);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                        }
-                        DagOp::FNeq(..) => {
-                            self.note_unsupported("FNeq IEEE semantics".to_string());
-                            let bits = self.fresh_bits(1);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                        }
-                        DagOp::FLt(..) | DagOp::FLe(..) => {
-                            self.note_unsupported(
-                                "ordered float comparison IEEE semantics".to_string(),
-                            );
-                            let bits = self.fresh_bits(1);
-                            self.record_dag_entry(id, bits, prior_unsupported);
-                        }
                         DagOp::ArraySelect { index, .. } => {
                             stack.push(Phase::Finish {
                                 id,
@@ -1507,6 +1549,8 @@ impl AigManager {
                         | DagOp::FAbs(a)
                         | DagOp::FSqrt(a)
                         | DagOp::FIsNan(a)
+                        | DagOp::FConvert(a, _)
+                        | DagOp::FpBitcast(a, _)
                         | DagOp::Extract { expr: a, .. } => {
                             stack.push(Phase::Finish {
                                 id,
@@ -1550,13 +1594,28 @@ impl AigManager {
                         | DagOp::FAdd(a, b)
                         | DagOp::FSub(a, b)
                         | DagOp::FMul(a, b)
-                        | DagOp::FDiv(a, b) => {
+                        | DagOp::FDiv(a, b)
+                        | DagOp::FEq(a, b)
+                        | DagOp::FNeq(a, b)
+                        | DagOp::FLt(a, b)
+                        | DagOp::FLe(a, b) => {
                             stack.push(Phase::Finish {
                                 id,
                                 prior_unsupported,
                             });
                             stack.push(Phase::Enter { id: b });
                             stack.push(Phase::Enter { id: a });
+                        }
+                        DagOp::FpEval { mode, a, b, .. } => {
+                            stack.push(Phase::Finish {
+                                id,
+                                prior_unsupported,
+                            });
+                            if let Some(b) = b {
+                                stack.push(Phase::Enter { id: b });
+                            }
+                            stack.push(Phase::Enter { id: a });
+                            stack.push(Phase::Enter { id: mode });
                         }
                         DagOp::Ite { cond, t, f } => {
                             stack.push(Phase::Finish {
@@ -1683,6 +1742,15 @@ impl AigManager {
                 let idx_sort = self.dag_nodes[index.0 as usize].sort.clone();
                 match (&arr_sort, &idx_sort) {
                     (Sort::Array { domain, range }, idx_sort) => {
+                        if !matches!(domain.as_ref(), Sort::BitVector(w) | Sort::Float(w) if (1..=64).contains(w))
+                            || !matches!(range.as_ref(), Sort::BitVector(w) | Sort::Float(w) if (1..=64).contains(w))
+                        {
+                            self.note_unsupported(
+                                format!("ArraySelect over an array of sort {arr_sort:?}; requires 1..=64-bit index and element"),
+                            );
+                            return self.fresh_bits(1);
+                        }
+
                         if idx_sort != domain.as_ref() {
                             self.note_unsupported(format!(
                                 "ArraySelect index sort mismatch: expected {domain:?}, got {idx_sort:?}"
@@ -1928,31 +1996,140 @@ impl AigManager {
             DagOp::FIsNan(a) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
                 let bits = self.float_operand_bits(a_bits);
-                let (exp, mant) = Self::float_fields(&bits);
-                let mut exp_all1 = AigLit::TRUE;
-                for b in exp {
-                    exp_all1 = self.add_and(exp_all1, b);
+                vec![self.add_float_is_nan(&bits)]
+            }
+            DagOp::FEq(a, b) | DagOp::FNeq(a, b) | DagOp::FLt(a, b) | DagOp::FLe(a, b) => {
+                let a = self.float_operand_bits(bits_of(&self.dag_lowered, a));
+                let b = self.float_operand_bits(bits_of(&self.dag_lowered, b));
+                if a.len() != b.len() || FloatLayout::from_width(a.len() as u32).is_none() {
+                    self.note_unsupported(
+                        "float predicate operand formats differ or are unsupported".into(),
+                    );
+                    return self.fresh_bits(1);
                 }
-                let mut mant_nz = AigLit::FALSE;
-                for b in mant {
-                    mant_nz = self.add_or(mant_nz, b);
-                }
-                vec![self.add_and(exp_all1, mant_nz)]
+                let a_nan = self.add_float_is_nan(&a);
+                let b_nan = self.add_float_is_nan(&b);
+                let a_invalid = self.add_float_invalid(&a);
+                let b_invalid = self.add_float_invalid(&b);
+                let nan = self.add_or(a_nan, b_nan);
+                let invalid = self.add_or(a_invalid, b_invalid);
+                let ordered = self.add_or(nan, invalid).not();
+                let a = self.float_numeric_payload(&a);
+                let b = self.float_numeric_payload(&b);
+                let a_zero = self.add_eq(&a[..a.len() - 1], &[]);
+                let b_zero = self.add_eq(&b[..b.len() - 1], &[]);
+                let both_zero = self.add_and(a_zero, b_zero);
+                let raw_equal = self.add_eq(&a, &b);
+                let equal_or_zero = self.add_or(raw_equal, both_zero);
+                let equal = self.add_and(ordered, equal_or_zero);
+                let result = match op {
+                    DagOp::FEq(..) => equal,
+                    DagOp::FNeq(..) => equal.not(),
+                    _ => {
+                        let a_key = self.float_order_key(&a);
+                        let b_key = self.float_order_key(&b);
+                        let key_lt = self.add_ult(&a_key, &b_key);
+                        let nonzero_lt = self.add_and(key_lt, both_zero.not());
+                        let less = self.add_and(ordered, nonzero_lt);
+                        if matches!(op, DagOp::FLe(..)) {
+                            self.add_or(less, equal)
+                        } else {
+                            less
+                        }
+                    }
+                };
+                vec![result]
             }
             DagOp::FAdd(a, b) | DagOp::FSub(a, b) | DagOp::FMul(a, b) | DagOp::FDiv(a, b) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let a_len = self.float_operand_bits(a_bits).len();
-                let b_bits = bits_of(&self.dag_lowered, b);
-                let b_len = self.float_operand_bits(b_bits).len();
-                let width = a_len.max(b_len);
-                self.note_unsupported("symbolic float arithmetic".to_string());
-                self.fresh_bits(width.max(1))
+                let a = self.float_operand_bits(bits_of(&self.dag_lowered, a));
+                let b = self.float_operand_bits(bits_of(&self.dag_lowered, b));
+                let Some(layout) =
+                    FloatLayout::from_width(a.len() as u32).filter(|_| a.len() == b.len())
+                else {
+                    self.note_unsupported("unsupported/mismatched FP arithmetic operands".into());
+                    return self.fresh_bits(a.len().max(b.len()).max(1));
+                };
+                let op = match op {
+                    DagOp::FAdd(..) => fp::BinaryOp::Add,
+                    DagOp::FSub(..) => fp::BinaryOp::Sub,
+                    DagOp::FMul(..) => fp::BinaryOp::Mul,
+                    _ => fp::BinaryOp::Div,
+                };
+                self.fp_binary(layout, &a, &b, op)
+            }
+            DagOp::FpEval {
+                op,
+                mode,
+                a,
+                b,
+                flags,
+            } => {
+                let mode = bits_of(&self.dag_lowered, mode);
+                let aa = bits_of(&self.dag_lowered, a);
+                let out_width = if flags {
+                    5
+                } else {
+                    sort_bit_width(&self.dag_nodes[id.0 as usize].sort).clamp(1, 128) as usize
+                };
+                if mode.len() != 3 || op.binary() != b.is_some() {
+                    self.note_unsupported("invalid FpEval mode or arity".into());
+                    return self.fresh_bits(out_width);
+                }
+                let result = match op {
+                    FpOperation::Convert(c) => self.fp_convert_mode(&aa, c, &mode),
+                    _ => {
+                        let Some(layout) = FloatLayout::from_width(aa.len() as u32) else {
+                            self.note_unsupported("invalid FpEval width".into());
+                            return self.fresh_bits(out_width);
+                        };
+                        if let Some(b) = b {
+                            let bb = bits_of(&self.dag_lowered, b);
+                            if bb.len() != aa.len() {
+                                self.note_unsupported("mismatched FpEval widths".into());
+                                return self.fresh_bits(out_width);
+                            }
+                            let binary = match op {
+                                FpOperation::Add => fp::BinaryOp::Add,
+                                FpOperation::Sub => fp::BinaryOp::Sub,
+                                FpOperation::Mul => fp::BinaryOp::Mul,
+                                _ => fp::BinaryOp::Div,
+                            };
+                            self.fp_binary_mode(layout, &aa, &bb, binary, &mode)
+                        } else {
+                            self.fp_sqrt_mode(layout, &aa, &mode)
+                        }
+                    }
+                };
+                if flags {
+                    result.flags.to_vec()
+                } else {
+                    result.value
+                }
+            }
+            DagOp::FpBitcast(a, to_float) => {
+                let bits = bits_of(&self.dag_lowered, a);
+                let valid = match (&self.dag_nodes[a.0 as usize].sort, to_float) {
+                    (Sort::BitVector(w), true) | (Sort::Float(w), false) => {
+                        FloatLayout::from_width(*w).is_some()
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    self.note_unsupported("invalid FP bitcast sort".into());
+                    return self.fresh_bits(bits.len().max(1));
+                }
+                bits
+            }
+            DagOp::FConvert(a, conversion) => {
+                let bits = bits_of(&self.dag_lowered, a);
+                self.fp_convert(&bits, conversion)
             }
             DagOp::FSqrt(a) => {
-                let a_bits = bits_of(&self.dag_lowered, a);
-                let width = self.float_operand_bits(a_bits).len();
-                self.note_unsupported("symbolic FSqrt".to_string());
-                self.fresh_bits(width.max(1))
+                let bits = self.float_operand_bits(bits_of(&self.dag_lowered, a));
+                let Some(layout) = FloatLayout::from_width(bits.len() as u32) else {
+                    return self.fresh_bits(bits.len().max(1));
+                };
+                self.fp_sqrt(layout, &bits)
             }
             DagOp::Mul(a, b) => {
                 let a_bits = bits_of(&self.dag_lowered, a);
@@ -2005,30 +2182,18 @@ impl AigManager {
                     })
                     .collect()
             }
-            DagOp::Const { .. }
-            | DagOp::Var { .. }
-            | DagOp::FEq(..)
-            | DagOp::FNeq(..)
-            | DagOp::FLt(..)
-            | DagOp::FLe(..)
-            | DagOp::ArrayStore { .. } => {
+            DagOp::Const { .. } | DagOp::Var { .. } | DagOp::ArrayStore { .. } => {
                 unreachable!("leaf/short-circuit nodes finish directly in Phase::Enter")
             }
         }
     }
 
-    /// The IEEE bit pattern of a float operand, as lowered. Only binary32 and
-    /// binary64 have circuits, so any other width is noted. The bits always
-    /// match the operand's sort unless something was noted already -- a width
-    /// outside 1..=64 bits, a variable aliased at two sorts, `Ite` branches of
-    /// different float formats -- and a noted answer is `Unknown`, so they
-    /// need no repair here.
+    /// Bit pattern of a supported symbolic float operand. Unsupported widths
+    /// taint the query; callers must never treat the placeholder as a verdict.
     fn float_operand_bits(&mut self, bits: Vec<AigLit>) -> Vec<AigLit> {
         let width = bits.len();
-        if width != 32 && width != 64 {
-            self.note_unsupported(format!(
-                "IEEE bit-pattern width {width} is not 32 or 64 bits"
-            ));
+        if FloatLayout::from_width(width as u32).is_none() {
+            self.note_unsupported(format!("unsupported float bit-pattern width {width}"));
         }
         bits
     }
@@ -2260,14 +2425,68 @@ impl AigManager {
         acc.unwrap_or_else(|| vec![AigLit::FALSE; w])
     }
 
-    /// Exponent and mantissa of a binary32 or binary64 pattern. Any other
-    /// width was noted by [`Self::float_operand_bits`], so it gets no fields.
-    fn float_fields(bits: &[AigLit]) -> (Vec<AigLit>, Vec<AigLit>) {
-        match bits.len() {
-            32 => (bits[23..31].to_vec(), bits[..23].to_vec()),
-            64 => (bits[52..63].to_vec(), bits[..52].to_vec()),
-            _ => (Vec::new(), Vec::new()),
+    fn add_float_is_nan(&mut self, bits: &[AigLit]) -> AigLit {
+        let Some(layout) = FloatLayout::from_width(bits.len() as u32) else {
+            return AigLit::FALSE; // unsupported was recorded by float_operand_bits
+        };
+        let exponent = &bits[layout.exponent_lsb() as usize..bits.len() - 1];
+        let fraction = &bits[..layout.fraction_bits as usize];
+        let exp_all1 = exponent
+            .iter()
+            .copied()
+            .fold(AigLit::TRUE, |acc, bit| self.add_and(acc, bit));
+        let mant_nz = fraction
+            .iter()
+            .copied()
+            .fold(AigLit::FALSE, |acc, bit| self.add_or(acc, bit));
+        let nan = self.add_and(exp_all1, mant_nz);
+        if layout.explicit_integer_bit {
+            self.add_and(nan, bits[layout.fraction_bits as usize])
+        } else {
+            nan
         }
+    }
+
+    /// x87 encodings with nonzero exponent and J=0 are unsupported. They
+    /// produce an unordered result in the masked-invalid value abstraction,
+    /// not a genuine NaN classification. Actual traps/flags are not modeled.
+    fn add_float_invalid(&mut self, bits: &[AigLit]) -> AigLit {
+        if bits.len() != 80 {
+            return AigLit::FALSE;
+        }
+        let exponent_nonzero = bits[64..79]
+            .iter()
+            .copied()
+            .fold(AigLit::FALSE, |acc, bit| self.add_or(acc, bit));
+        self.add_and(exponent_nonzero, bits[63].not())
+    }
+
+    /// Canonical numerical payload: x87 pseudo-denormals (E=0,J=1)
+    /// have the same value as E=1,J=1. Drop the explicit integer bit after
+    /// canonicalization; the remaining 79 bits order like an implicit format.
+    fn float_numeric_payload(&mut self, bits: &[AigLit]) -> Vec<AigLit> {
+        if bits.len() != 80 {
+            return bits.to_vec();
+        }
+        let exponent_zero = self.add_eq(&bits[64..79], &[]);
+        let pseudo = self.add_and(exponent_zero, bits[63]);
+        let mut normalized = bits[..63].to_vec();
+        normalized.push(self.add_or(bits[64], pseudo));
+        normalized.extend_from_slice(&bits[65..80]);
+        normalized
+    }
+
+    /// For non-NaNs, complement negative encodings and flip the sign bit
+    /// of nonnegative encodings. Unsigned ordering then matches IEEE
+    /// numerical order, except -0/+0 which the predicate handles separately.
+    fn float_order_key(&mut self, bits: &[AigLit]) -> Vec<AigLit> {
+        let (&sign, magnitude) = bits.split_last().expect("validated float width");
+        let mut key: Vec<_> = magnitude
+            .iter()
+            .map(|&bit| self.add_xor(bit, sign))
+            .collect();
+        key.push(sign.not());
+        key
     }
 
     /// Converts the entire AIG into a CNF formula.
@@ -2283,13 +2502,12 @@ impl AigManager {
     }
 }
 
-/// The bits of a constant of a supported width (1 to 64 bits; a constant
-/// outside that range is noted and lowered to free bits instead).
+/// Zero-extend the u64 payload to the supported scalar width.
 fn const_to_bits(val: u64, size: u32) -> Vec<AigLit> {
-    debug_assert!(size <= 64, "a {size}-bit constant has no bit pattern here");
+    debug_assert!(size <= crate::ast::MAX_BITVECTOR_WIDTH);
     (0..size)
         .map(|i| {
-            if (val >> i) & 1 == 1 {
+            if i < 64 && (val >> i) & 1 == 1 {
                 AigLit::TRUE
             } else {
                 AigLit::FALSE
@@ -2475,19 +2693,18 @@ mod tests {
     }
 
     #[test]
-    fn symbolic_float_equality_is_unknown_until_ieee_semantics_are_encoded() {
+    fn symbolic_float_equality_is_satisfiable() {
         let x = SymExpr::new_float_var("a", 32);
         let y = SymExpr::new_float_var("b", 32);
         let eq = SymExpr::FEq(Box::new(x), Box::new(y));
         let mut solver = Solver::new();
         solver.assert(eq);
-        assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Unknown);
+        assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Sat);
     }
 
     #[test]
     fn test_float_flt_bitblast_is_bool() {
-        // Unsupported symbolic float comparisons still have a one-bit result
-        // shape, but the solver records that it cannot decide their semantics.
+        // Symbolic float comparisons have a one-bit result.
         let x = SymExpr::new_float_var("p", 32);
         let y = SymExpr::new_float_var("q", 32);
         let lt = SymExpr::FLt(Box::new(x), Box::new(y));
@@ -2509,11 +2726,11 @@ mod tests {
     }
 
     #[test]
-    fn symbolic_float_arithmetic_is_unknown_until_encoded() {
-        let a = SymExpr::new_float_var("fa", 32);
-        let b = SymExpr::new_float_var("fb", 32);
+    fn unsupported_float_arithmetic_width_is_unknown() {
+        let a = SymExpr::new_float_var("fa", 24);
+        let b = SymExpr::new_float_var("fb", 24);
         let sum = SymExpr::FAdd(Box::new(a), Box::new(b));
-        let differs_from_zero = SymExpr::Neq(Box::new(sum), Box::new(SymExpr::new_const(0, 32)));
+        let differs_from_zero = SymExpr::Neq(Box::new(sum), Box::new(SymExpr::new_const(0, 24)));
         let mut solver = Solver::new();
         solver.assert(differs_from_zero);
         assert_eq!(solver.check_sat().expect("check_sat"), SatResult::Unknown);
