@@ -504,19 +504,19 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::Load => self.resolve_relocated_load_pointer(op, budget - 1),
             PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
                 let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
-                let delta = const_offset(op.inputs.get(1)?)?;
+                let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 base.byte_offset = base.byte_offset.checked_add(delta)?;
                 Some(base)
             }
             PcodeOpcode::IntSub => {
                 let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
-                let delta = const_offset(op.inputs.get(1)?)?;
+                let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 base.byte_offset = base.byte_offset.checked_sub(delta)?;
                 Some(base)
             }
             PcodeOpcode::PtrAdd => {
                 let mut base = self.resolve_relocated_pointer(op.inputs.first()?, budget - 1)?;
-                let index = const_offset(op.inputs.get(1)?)?;
+                let index = signed_const_displacement(op.inputs.get(1)?)?;
                 let scale = const_offset(op.inputs.get(2)?)?;
                 let delta = index.checked_mul(scale)?;
                 base.byte_offset = base.byte_offset.checked_add(delta)?;
@@ -842,7 +842,7 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
                 let base =
                     self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
-                let delta = const_offset(op.inputs.get(1)?)?;
+                let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 if delta >= 0 {
                     base.checked_add(delta as u64)
                 } else {
@@ -852,7 +852,7 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::IntSub => {
                 let base =
                     self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
-                let delta = const_offset(op.inputs.get(1)?)?;
+                let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 if delta >= 0 {
                     base.checked_sub(delta as u64)
                 } else {
@@ -899,7 +899,7 @@ impl<'a> PreviewBuilder<'a> {
             PcodeOpcode::PtrAdd => {
                 let base =
                     self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
-                let index = const_offset(op.inputs.get(1)?)?;
+                let index = signed_const_displacement(op.inputs.get(1)?)?;
                 let scale = const_offset(op.inputs.get(2)?)?;
                 let delta = index.checked_mul(scale)?;
                 if delta >= 0 {
@@ -2797,5 +2797,184 @@ mod incoming_stack_param_bounds_tests {
         assert!(binding.is_some());
         assert!(builder.params.is_empty());
         assert!(builder.locals.contains_key(&offset));
+    }
+}
+
+#[cfg(test)]
+mod signed_global_displacement_tests {
+    use super::*;
+
+    fn resolve_global(opcode: PcodeOpcode, inputs: Vec<Varnode>) -> Option<u64> {
+        let target = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x100,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode,
+                    address: 0x1000,
+                    output: Some(target.clone()),
+                    inputs,
+                    asm_mnemonic: None,
+                }],
+            }],
+        };
+        let options = MlilPreviewOptions::default();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.resolve_global_address(&target, 16)
+    }
+
+    #[test]
+    fn global_address_arithmetic_sign_extends_width_four_offsets() {
+        let base = Varnode::constant(0x4000_0000, 4);
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+        assert_eq!(
+            resolve_global(PcodeOpcode::IntAdd, vec![base.clone(), negative.clone()]),
+            Some(0x3fff_fbd4)
+        );
+        assert_eq!(
+            resolve_global(PcodeOpcode::IntSub, vec![base.clone(), negative]),
+            Some(0x4000_042c)
+        );
+        assert_eq!(
+            resolve_global(
+                PcodeOpcode::PtrAdd,
+                vec![base, Varnode::constant(-1, 4), Varnode::constant(4, 4)],
+            ),
+            Some(0x3fff_fffc)
+        );
+    }
+
+    #[test]
+    fn relocated_pointer_retains_negative_width_four_byte_offset() {
+        let base = 0x0040_1000_u64;
+        let target = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x100,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x1000,
+                    output: Some(target.clone()),
+                    inputs: vec![
+                        Varnode::constant(base as i64, 4),
+                        Varnode::constant(0xffff_fbd4, 4),
+                    ],
+                    asm_mnemonic: None,
+                }],
+            }],
+        };
+        let mut options = MlilPreviewOptions::default();
+        options
+            .relocation_names
+            .insert(base, "global_object".to_string());
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+
+        assert_eq!(
+            builder.resolve_relocated_pointer(&target, 16),
+            Some(ResolvedGlobalPointer {
+                name: "global_object".to_string(),
+                byte_offset: -0x42c,
+                global_size: None,
+            })
+        );
+    }
+
+    #[test]
+    fn relocated_pointer_signed_displacements_cover_sub_and_scaled_add() {
+        fn resolve(opcode: PcodeOpcode, inputs: Vec<Varnode>, base: u64) -> Option<i64> {
+            let target = Varnode {
+                space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+                offset: 0x100,
+                size: 4,
+                is_constant: false,
+                constant_val: 0,
+            };
+            let pcode = PcodeFunction {
+                blocks: vec![crate::pcode::PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: Vec::new(),
+                    ops: vec![PcodeOp {
+                        seq_num: 0,
+                        opcode,
+                        address: 0x1000,
+                        output: Some(target.clone()),
+                        inputs,
+                        asm_mnemonic: None,
+                    }],
+                }],
+            };
+            let mut options = MlilPreviewOptions::default();
+            options
+                .relocation_names
+                .insert(base, "global_object".to_string());
+            let builder = PreviewBuilder::new(&pcode, &options, None);
+            builder
+                .resolve_relocated_pointer(&target, 16)
+                .map(|pointer| pointer.byte_offset)
+        }
+
+        let base = 0x0040_1000_u64;
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+        assert_eq!(
+            resolve(
+                PcodeOpcode::IntSub,
+                vec![Varnode::constant(base as i64, 4), negative.clone()],
+                base,
+            ),
+            Some(0x42c)
+        );
+        assert_eq!(
+            resolve(
+                PcodeOpcode::PtrSub,
+                vec![Varnode::constant(base as i64, 4), negative],
+                base,
+            ),
+            Some(-0x42c)
+        );
+        assert_eq!(
+            resolve(
+                PcodeOpcode::PtrAdd,
+                vec![
+                    Varnode::constant(base as i64, 4),
+                    Varnode::constant(-1, 4),
+                    Varnode::constant(16, 4),
+                ],
+                base,
+            ),
+            Some(-16)
+        );
+    }
+
+    #[test]
+    fn global_ptr_sub_sign_extends_width_four_negative_displacement() {
+        assert_eq!(
+            resolve_global(
+                PcodeOpcode::PtrSub,
+                vec![
+                    Varnode::constant(0x4000_0000, 4),
+                    Varnode::constant(0xffff_fbd4, 4),
+                ],
+            ),
+            Some(0x3fff_fbd4)
+        );
     }
 }
