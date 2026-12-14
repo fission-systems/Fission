@@ -674,8 +674,37 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         rhs: &PreHirExpr,
     ) -> Option<StableRepresentativeOwnerProof> {
+        self.describe_stable_representative_owner_proof_with_uses(
+            block,
+            op_idx,
+            terminator_index,
+            output,
+            rhs,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn describe_stable_representative_owner_proof_with_uses<'b>(
+        &self,
+        block: &'b crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        terminator_index: Option<usize>,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+        cached_uses: Option<&[(usize, &'b PcodeOp)]>,
+        cached_nonlocal: Option<bool>,
+    ) -> Option<StableRepresentativeOwnerProof> {
         let rhs_kind = Self::classify_disallowed_single_consumer_rhs_kind(rhs);
-        let use_sites = Self::collect_output_use_sites_in_block(block, op_idx, output);
+        let owned_uses;
+        let use_sites: &[(usize, &PcodeOp)] = match cached_uses {
+            Some(uses) => uses,
+            None => {
+                owned_uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
+                &owned_uses
+            }
+        };
         let output_key = VarnodeKey::from(output);
         let first_use = use_sites.first().map(|(_, op)| *op);
         let mut consumer_kind = DisallowedSingleConsumerConsumerKind::OtherData;
@@ -728,11 +757,11 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
 
-        let nonlocal_reason = self
-            .output_has_nonlocal_use(block, op_idx, output)
-            .then(|| {
-                self.classify_nonlocal_materialization_rejection_reason(block, op_idx, output, rhs)
-            });
+        let has_nonlocal =
+            cached_nonlocal.unwrap_or_else(|| self.output_has_nonlocal_use(block, op_idx, output));
+        let nonlocal_reason = has_nonlocal.then(|| {
+            self.classify_nonlocal_materialization_rejection_reason(block, op_idx, output, rhs)
+        });
         let overlaps_representative_root_attribution =
             nonlocal_reason == Some(MaterializationRejectionReason::RepresentativeRootAttribution);
         let overlaps_temp_only_lifecycle = matches!(
@@ -771,18 +800,42 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         rhs: &PreHirExpr,
     ) -> Option<AliasStableRequiredProof> {
-        let proof = self.describe_stable_representative_owner_proof(
+        let uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
+        self.describe_alias_stable_required_proof_with_uses(
             block,
             op_idx,
             terminator_index,
             output,
             rhs,
+            &uses,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn describe_alias_stable_required_proof_with_uses<'b>(
+        &self,
+        block: &'b crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        terminator_index: Option<usize>,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+        uses: &[(usize, &'b PcodeOp)],
+        cached_nonlocal: Option<bool>,
+    ) -> Option<AliasStableRequiredProof> {
+        let proof = self.describe_stable_representative_owner_proof_with_uses(
+            block,
+            op_idx,
+            terminator_index,
+            output,
+            rhs,
+            Some(uses),
+            cached_nonlocal,
         )?;
         if proof.reason != StableRepresentativeOwnerReason::AliasStableRequired {
             return None;
         }
-        let same_block_use_count =
-            Self::collect_output_use_sites_in_block(block, op_idx, output).len();
+        let same_block_use_count = uses.len();
         let rhs_has_load = proof.rhs_kind == DisallowedSingleConsumerRhsKind::LoadLike;
         let rhs_has_call = proof.rhs_kind == DisallowedSingleConsumerRhsKind::CallLike;
         let requires_preserved_expr = Self::should_preserve_materialized_expr(rhs);
@@ -811,12 +864,37 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         rhs: &PreHirExpr,
     ) -> Option<AddressStableRequiredProof> {
-        let proof = self.describe_alias_stable_required_proof(
+        let uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
+        self.describe_address_stable_required_proof_with_uses(
             block,
             op_idx,
             terminator_index,
             output,
             rhs,
+            &uses,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn describe_address_stable_required_proof_with_uses<'b>(
+        &self,
+        block: &'b crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        terminator_index: Option<usize>,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+        uses: &[(usize, &'b PcodeOp)],
+        cached_nonlocal: Option<bool>,
+    ) -> Option<AddressStableRequiredProof> {
+        let proof = self.describe_alias_stable_required_proof_with_uses(
+            block,
+            op_idx,
+            terminator_index,
+            output,
+            rhs,
+            uses,
+            cached_nonlocal,
         )?;
         if !matches!(
             proof.reason,
@@ -825,9 +903,8 @@ impl<'a> PreviewBuilder<'a> {
         ) {
             return None;
         }
-        let uses = Self::collect_output_use_sites_in_block(block, op_idx, output);
         let (has_intervening_store, has_intervening_call) =
-            Self::scan_intervening_address_stability_hazards(block, op_idx, &uses);
+            Self::scan_intervening_address_stability_hazards(block, op_idx, uses);
         let address_base_kind = Self::classify_address_stable_required_base_kind(rhs);
         let address_expr_kind = Self::classify_address_stable_required_expr_kind(rhs);
         let reason = Self::classify_address_stable_required_family(
@@ -859,12 +936,38 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         rhs: &PreHirExpr,
     ) -> Option<StackAddressStabilityProof> {
-        let proof = self.describe_address_stable_required_proof(
+        let uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
+        let nonlocal_use_exists = self.output_has_nonlocal_use(block, op_idx, output);
+        self.describe_stack_address_stability_proof_with_uses(
             block,
             op_idx,
             terminator_index,
             output,
             rhs,
+            &uses,
+            nonlocal_use_exists,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn describe_stack_address_stability_proof_with_uses<'b>(
+        &self,
+        block: &'b crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        terminator_index: Option<usize>,
+        output: &Varnode,
+        rhs: &PreHirExpr,
+        uses: &[(usize, &'b PcodeOp)],
+        nonlocal_use_exists: bool,
+    ) -> Option<StackAddressStabilityProof> {
+        let proof = self.describe_address_stable_required_proof_with_uses(
+            block,
+            op_idx,
+            terminator_index,
+            output,
+            rhs,
+            uses,
+            Some(nonlocal_use_exists),
         )?;
         if proof.reason != AddressStableRequiredFamily::AddressExprStackRelative {
             return None;
@@ -876,14 +979,12 @@ impl<'a> PreviewBuilder<'a> {
         ) {
             return None;
         }
-        let uses = Self::collect_output_use_sites_in_block(block, op_idx, output);
         let same_block_use_count = uses.len();
-        let nonlocal_use_exists = self.output_has_nonlocal_use(block, op_idx, output);
         let base_reg = Self::classify_stack_address_base_reg(rhs);
         let offset = Self::extract_stack_address_offset(rhs);
         let frame_relative_candidate = Self::stack_address_frame_relative_candidate(rhs);
         let rsp_redefined_before_use =
-            self.stack_base_reg_redefined_before_use(block, op_idx, &uses, base_reg);
+            self.stack_base_reg_redefined_before_use(block, op_idx, uses, base_reg);
         let reason = Self::classify_stack_address_stability_reason(
             same_block_use_count,
             nonlocal_use_exists,
@@ -915,10 +1016,19 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         rhs: &PreHirExpr,
     ) -> Result<StackAddressStabilityProof, StackAddrFrameStableTrialReason> {
-        let proof = self
-            .describe_stack_address_stability_proof(block, op_idx, terminator_index, output, rhs)
-            .ok_or(StackAddrFrameStableTrialReason::RejectedNonFrameStable)?;
+        let uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
         let nonlocal_use_exists = self.output_has_nonlocal_use(block, op_idx, output);
+        let proof = self
+            .describe_stack_address_stability_proof_with_uses(
+                block,
+                op_idx,
+                terminator_index,
+                output,
+                rhs,
+                &uses,
+                nonlocal_use_exists,
+            )
+            .ok_or(StackAddrFrameStableTrialReason::RejectedNonFrameStable)?;
         Self::classify_stack_addr_frame_stable_trial_reason(&proof, nonlocal_use_exists)?;
         Ok(proof)
     }
@@ -2044,7 +2154,7 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let (_, args) = Self::first_call_expr_in_materialize_expr(rhs)?;
-        let uses = Self::collect_output_use_sites_in_block(block, op_idx, output);
+        let uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
         let (consumer_idx, consumer_op) = *uses.first()?;
         let bool_chain_role = Self::classify_carry_intrinsic_predicate_use_family(consumer_op);
         let args_side_effect_free = args.iter().all(|arg| {
@@ -2055,8 +2165,11 @@ impl<'a> PreviewBuilder<'a> {
         let (final_predicate_context, boolor_downstream_use) =
             if consumer_op.opcode == PcodeOpcode::BoolOr {
                 if let Some(boolor_output) = consumer_op.output.as_ref() {
-                    let downstream_uses =
-                        Self::collect_output_use_sites_in_block(block, consumer_idx, boolor_output);
+                    let downstream_uses = self.collect_output_use_sites_in_block_indexed(
+                        block,
+                        consumer_idx,
+                        boolor_output,
+                    );
                     let (cross_block_consumers, _) = self
                         .collect_output_use_sites_outside_block(block.start_address, boolor_output);
                     if downstream_uses.is_empty() && cross_block_consumers == 0 {
@@ -2168,7 +2281,7 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let (_, args) = Self::first_call_expr_in_materialize_expr(rhs)?;
-        let uses = Self::collect_output_use_sites_in_block(block, op_idx, output);
+        let uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
         let (_, consumer_op) = *uses.first()?;
         let compare_const = consumer_op
             .inputs
@@ -2407,11 +2520,11 @@ impl<'a> PreviewBuilder<'a> {
         if popcount.downstream_consumer_opcode != Some(PcodeOpcode::IntAnd) {
             return None;
         }
-        let uses = Self::collect_output_use_sites_in_block(block, op_idx, output);
+        let uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
         let (consumer_idx, consumer_op) = *uses.first()?;
         let popcount_output = consumer_op.output.as_ref()?;
         let downstream_uses =
-            Self::collect_output_use_sites_in_block(block, consumer_idx, popcount_output);
+            self.collect_output_use_sites_in_block_indexed(block, consumer_idx, popcount_output);
         let (intand_idx, intand_op) = *downstream_uses.first()?;
         if intand_op.opcode != PcodeOpcode::IntAnd {
             return None;
@@ -2443,7 +2556,7 @@ impl<'a> PreviewBuilder<'a> {
             intand_op.output.as_ref()
         {
             let intand_output_uses =
-                Self::collect_output_use_sites_in_block(block, intand_idx, intand_output);
+                self.collect_output_use_sites_in_block_indexed(block, intand_idx, intand_output);
             let (cross_block_consumers, _) =
                 self.collect_output_use_sites_outside_block(block.start_address, intand_output);
             if intand_output_uses.len() == 1 && cross_block_consumers == 0 {
@@ -2556,7 +2669,7 @@ impl<'a> PreviewBuilder<'a> {
         producer_idx: usize,
         output: &Varnode,
     ) -> Result<(usize, &'b PcodeOp, u64), ParityChainKeepReason> {
-        let uses = Self::collect_output_use_sites_in_block(block, producer_idx, output);
+        let uses = self.collect_output_use_sites_in_block_indexed(block, producer_idx, output);
         let (cross_block_consumers, _) =
             self.collect_output_use_sites_outside_block(block.start_address, output);
         if uses.len() != 1 || cross_block_consumers != 0 {
@@ -2619,7 +2732,7 @@ impl<'a> PreviewBuilder<'a> {
                 if Self::materialize_expr_contains_call(input_expr) {
                     return Some(Err(ParityChainKeepReason::RhsHasCall));
                 }
-                let uses = Self::collect_output_use_sites_in_block(block, op_idx, output);
+                let uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
                 let (cross_block_consumers, _) =
                     self.collect_output_use_sites_outside_block(block.start_address, output);
                 if uses.len() != 1 || cross_block_consumers != 0 {
@@ -2734,7 +2847,7 @@ impl<'a> PreviewBuilder<'a> {
             _ => {}
         }
 
-        let uses = Self::collect_output_use_sites_in_block(block, op_idx, output);
+        let uses = self.collect_output_use_sites_in_block_indexed(block, op_idx, output);
         let (cross_block_consumers, _) =
             self.collect_output_use_sites_outside_block(block.start_address, output);
         let Some((popcount_idx, popcount_op)) = uses.first().copied() else {
@@ -2763,7 +2876,8 @@ impl<'a> PreviewBuilder<'a> {
             return Some(Err(ParityChainKeepReason::IntAndMaskNotOne));
         }
         let popcount_output = popcount_op.output.as_ref()?;
-        let uses = Self::collect_output_use_sites_in_block(block, popcount_idx, popcount_output);
+        let uses =
+            self.collect_output_use_sites_in_block_indexed(block, popcount_idx, popcount_output);
         let (cross_block_consumers, _) =
             self.collect_output_use_sites_outside_block(block.start_address, popcount_output);
         if uses.len() != 1 || cross_block_consumers != 0 {
@@ -3216,7 +3330,7 @@ impl<'a> PreviewBuilder<'a> {
         op_idx: usize,
         output: &Varnode,
     ) -> Vec<(usize, &'b PcodeOp)> {
-        Self::collect_output_use_sites_in_block(block, op_idx, output)
+        self.collect_output_use_sites_in_block_indexed(block, op_idx, output)
     }
 
     pub(super) fn output_used_only_by_single_store(

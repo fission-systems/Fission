@@ -1,6 +1,7 @@
 //! Audits initial-state admissibility, observable-frame exclusions,
 //! termination/fault mismatches, and report denominators in `fission-dir`.
 
+use fission_dir::product::UnresolvedEffectKind;
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
     AdmissibleCase, BUDGET_STOP_RUNS, ConstraintKind, EmulatorHarness, EscapedFramePointer,
@@ -238,6 +239,9 @@ fn to_prehir_expr(expr: &HirExpr) -> PreHirExpr {
         },
         HirExpr::Binary { op, lhs, rhs, ty } => PreHirExpr::Binary {
             op: match op {
+                HirBinaryOp::Add => PreHirBinaryOp::Add,
+                HirBinaryOp::Sub => PreHirBinaryOp::Sub,
+                HirBinaryOp::Mul => PreHirBinaryOp::Mul,
                 HirBinaryOp::Div => PreHirBinaryOp::Div,
                 other => panic!("unsupported binary op in test helper: {other:?}"),
             },
@@ -2187,6 +2191,109 @@ fn inferred_extent_too_small_with_callee_escape_is_never_equivalent() {
         ),
     }
     assert_eq!(report.denominators.agreed_runs, 0);
+    assert!(report.denominators.unknown_runs > 0);
+    assert_eq!(report.denominators.unjustified_frame_runs, 0);
+    assert!(report.unresolved_effects.iter().any(|effect| {
+        effect.kind == UnresolvedEffectKind::MemoryAlias
+            && effect
+                .description
+                .contains("escaped-frame memory is unknown")
+    }));
+    assert_denominators_consistent(&report);
+}
+
+/// A callee receives a pointer into an inferred stack object, but the run
+/// cannot tell whether a machine-only byte is a missing decompiler store or
+/// machine-private state. Keep the run unknown without mislabeling the
+/// bounded escape as an unjustified frame exclusion.
+#[test]
+fn machine_only_byte_in_inferred_escaped_object_is_unknown_memory() {
+    // Freestanding -O0 shape: one-byte local store, then a helper call that
+    // receives another pointer into the same local object, then a one-byte
+    // read back. The helper body is ret because ground-truth stubs calls.
+    let code = [
+        0x55, // push rbp
+        0x48, 0x89, 0xe5, // mov rbp, rsp
+        0x48, 0x83, 0xec, 0x30, // sub rsp, 0x30
+        0xc6, 0x45, 0xe0, 0x00, // mov byte [rbp-0x20], 0
+        0x48, 0x8d, 0x75, 0xd8, // lea rsi, [rbp-0x28]
+        0x48, 0x83, 0xc6, 0x10, // add rsi, 0x10
+        0x31, 0xff, // xor edi, edi
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8
+        0xe8, 0x10, 0x00, 0x00, 0x00, // call helper at +0x30
+        0x0f, 0xbe, 0x45, 0xe0, // movsx eax, byte [rbp-0x20]
+        0x48, 0x83, 0xc4, 0x30, // add rsp, 0x30
+        0x5d, 0xc3, // pop rbp; ret
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // pad to helper
+        0xc3, // helper: ret
+    ];
+    let elf = build_x86_64_elf("inferred_escape_unknown_byte", &code);
+    let call_site = TEST_CODE_VADDR + 0x1b;
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let frame_offsets: BTreeMap<String, i64> = [("buf".to_string(), -0x38)].into_iter().collect();
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, frame_offsets);
+    let byte_ptr = |offset| HirExpr::PtrOffset {
+        base: Box::new(local("buf")),
+        offset,
+    };
+    let hir = make_hir(
+        "inferred_escape_unknown_byte",
+        Vec::new(),
+        vec![binding("buf", aggregate_ty(40))],
+        int_ty(32, true),
+        vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(byte_ptr(8)),
+                    ty: int_ty(8, false),
+                },
+                rhs: HirExpr::Const(0, int_ty(8, false)),
+            },
+            call_stmt(
+                call_site,
+                vec![
+                    HirExpr::Const(0, int_ty(32, true)),
+                    byte_ptr(16),
+                    HirExpr::Const(8, int_ty(32, false)),
+                ],
+            ),
+            HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: int_ty(32, true),
+                    expr: Box::new(HirExpr::Load {
+                        ptr: Box::new(byte_ptr(8)),
+                        ty: int_ty(8, true),
+                    }),
+                }),
+                Default::default(),
+            ),
+        ],
+    );
+    let report = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &RunPlan {
+            runs: 4,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+
+    assert!(
+        matches!(report.outcome, VerifyOutcome::Inconclusive { .. }),
+        "unobserved escaped-object memory must never yield agreement: {report:?}"
+    );
+    assert!(report.denominators.unknown_runs > 0);
+    assert_eq!(report.denominators.unjustified_frame_runs, 0);
+    assert!(report.unresolved_effects.iter().any(|effect| {
+        effect.kind == UnresolvedEffectKind::MemoryAlias
+            && effect
+                .description
+                .contains("escaped-frame memory is unknown")
+    }));
     assert_denominators_consistent(&report);
 }
 
@@ -2529,26 +2636,33 @@ fn sysv_wide_vector_call_observes_every_return_byte() {
     use fission_dir::TypedByteCallOutcome;
     use fission_emulator::arch::typed_abi::{AbiBytes, AbiType};
 
-    for (name, ty, code) in [
+    // The emulator models VEX vmovdqa but no EVEX move yet, so the ZMM
+    // callee returns its first argument untouched (a bare `ret`): zmm0 must
+    // come back with all 64 distinct bytes, none dropped or zero-filled.
+    for (name, ty, code, returns_second) in [
         (
             "ymm_abi",
             AbiType::Vector256,
+            // vmovdqa ymm0,ymm1; ret
             &[0xc5, 0xfd, 0x6f, 0xc1, 0xc3][..],
+            true,
         ),
-        (
-            "zmm_abi",
-            AbiType::Vector512,
-            &[0x62, 0xf1, 0xfd, 0x48, 0x6f, 0xc1, 0xc3][..],
-        ),
+        ("zmm_abi", AbiType::Vector512, &[0xc3][..], false),
     ] {
-        // vmovdqa ymm0,ymm1 / vmovdqa64 zmm0,zmm1; ret
         let elf = build_x86_64_elf(name, code);
         let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
-        let a = AbiBytes::new(ty, vec![0x7b; ty.bytes()]).unwrap();
+        let a = AbiBytes::new(
+            ty,
+            (0..ty.bytes())
+                .map(|i| (i as u8).wrapping_mul(7) | 1)
+                .collect(),
+        )
+        .unwrap();
         let b = AbiBytes::new(ty, (0..ty.bytes()).map(|i| (i as u8) ^ 0x9f).collect()).unwrap();
+        let expected = if returns_second { b.clone() } else { a.clone() };
         assert!(matches!(
-            harness.call_typed_bytes(TEST_CODE_VADDR, &[a,b.clone()], Some(ty)).unwrap(),
-            TypedByteCallOutcome::Returned(Some(value)) if value == b
+            harness.call_typed_bytes(TEST_CODE_VADDR, &[a, b], Some(ty)).unwrap(),
+            TypedByteCallOutcome::Returned(Some(value)) if value == expected
         ));
     }
 }
@@ -2594,7 +2708,8 @@ fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return(
             AbiValue::new(AbiType::I64, scratch.into()).unwrap(),
             AbiValue::new(AbiType::F64, bits).unwrap(),
         ];
-        let ranges = [scratch..scratch + 8];
+        let range = scratch..scratch + 8;
+        let ranges = std::slice::from_ref(&range);
         assert!(
             observe_typed_scalar_effects(
                 &mut harness,
@@ -2603,7 +2718,7 @@ fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return(
                 &hir,
                 &args,
                 AbiType::F64,
-                &ranges
+                ranges
             )
             .unwrap()
             .observed_effects_agree()
@@ -2616,7 +2731,7 @@ fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return(
                 &omitted,
                 &args,
                 AbiType::F64,
-                &ranges
+                ranges
             )
             .unwrap()
             .observed_effects_agree()
@@ -2629,7 +2744,7 @@ fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return(
                 &omitted,
                 &args,
                 AbiType::F64,
-                &[scratch + 8..scratch + 16]
+                std::slice::from_ref(&(scratch + 8..scratch + 16))
             )
             .is_err()
         );

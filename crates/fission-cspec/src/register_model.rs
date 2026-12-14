@@ -1331,6 +1331,8 @@ impl RegisterNamer {
         out
     }
 
+    /// Returns the GPR family index for the register slot identified by `offset` and `size`.
+    /// For x86 calling conventions, uses the x86 GPR mapping when the register model has no entry.
     pub fn gpr_family_index_at(&self, offset: u64, size: u32) -> Option<usize> {
         let hw_name = self.hw_name_at(offset, size)?;
         self.model
@@ -1348,6 +1350,8 @@ impl RegisterNamer {
             })
     }
 
+    /// Returns the GPR family index associated with `name`, if it can be resolved.
+    /// For x86 calling conventions, uses the x86 GPR name mapping when the model has no entry.
     pub fn gpr_family_index_for_name(&self, name: &str) -> Option<usize> {
         self.model
             .as_ref()
@@ -1364,6 +1368,7 @@ impl RegisterNamer {
             })
     }
 
+    /// Returns whether the register slot identified by `offset` and `size` has a GPR family index.
     pub fn is_known_gpr(&self, offset: u64, size: u32) -> bool {
         self.gpr_family_index_at(offset, size).is_some()
     }
