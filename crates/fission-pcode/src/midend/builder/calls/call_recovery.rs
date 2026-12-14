@@ -4275,8 +4275,10 @@ impl<'a> PreviewBuilder<'a> {
                     self.recover_unclobbered_predecessor_arg(&vn, block.index as usize, call_idx)
                 {
                     recovered[param_index] = Some(expr);
-                } else if let Some(expr) =
-                    self.entry_register_arg_at_exact_call(block, call_idx, &vn, param_index)
+                }
+                if recovered[param_index].is_none()
+                    && let Some(expr) =
+                        self.entry_register_arg_at_exact_call(block, call_idx, &vn, param_index)
                 {
                     recovered[param_index] = Some(expr);
                 }
@@ -4548,6 +4550,90 @@ mod writes_merge_tests {
             resolve_add_op_stack_address(&builder, &add),
             Some((base, offset - 0x42c))
         );
+    }
+
+    #[test]
+    fn proven_min_arity_recovers_entry_arg_before_later_redef_in_block() {
+        let rdi = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x38,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let edi = Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 0x38,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let pcode = PcodeFunction {
+            blocks: vec![crate::pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    PcodeOp {
+                        seq_num: 0,
+                        opcode: PcodeOpcode::Call,
+                        address: 0x1000,
+                        output: None,
+                        inputs: vec![Varnode::constant(0x2000, 8)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 1,
+                        opcode: PcodeOpcode::Copy,
+                        address: 0x1005,
+                        output: Some(edi),
+                        inputs: vec![Varnode::constant(0x1002, 4)],
+                        asm_mnemonic: None,
+                    },
+                    PcodeOp {
+                        seq_num: 2,
+                        opcode: PcodeOpcode::Return,
+                        address: 0x100a,
+                        output: None,
+                        inputs: vec![rdi],
+                        asm_mnemonic: None,
+                    },
+                ],
+            }],
+        };
+        let mut options = MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::SystemVAmd64,
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+        let mut context = crate::midend::ir::PreviewTypeContext::default();
+        context.call_target_refs.insert(
+            0x2000,
+            crate::midend::ir::CallTargetRef {
+                address: Some(0x2000),
+                symbol: "helper".to_string(),
+                provenance: crate::midend::ir::CallTargetProvenance::Fact,
+                edge_kind: crate::midend::ir::CallEdgeKind::Reference,
+                confidence: 255,
+            },
+        );
+        context.call_prototype_summaries.insert(
+            "helper".to_string(),
+            crate::midend::ir::NirCallPrototypeSummary {
+                min_arity: 1,
+                max_arity: 1,
+                proven_min_arity: Some(1),
+                ..Default::default()
+            },
+        );
+        let mut builder = PreviewBuilder::new(&pcode, &options, Some(&context));
+        builder.entry_arity = 1;
+        let args = builder
+            .recover_call_args_from_block(&pcode.blocks[0], 0)
+            .expect("recover call args");
+        assert_eq!(args, Some(vec![PreHirExpr::Var("param_1".to_string())]));
     }
 
     #[test]

@@ -581,6 +581,18 @@ pub(super) fn frame_pointer_holds_frame(
     })
 }
 
+pub(super) fn writes_frame_pointer(pcode: &PcodeFunction, options: &MlilPreviewOptions) -> bool {
+    let namer = RegisterNamer::from_options(options);
+    pcode.blocks.iter().any(|block| {
+        block.ops.iter().any(|op| {
+            op.output.as_ref().is_some_and(|vn| {
+                register_name(&namer, vn)
+                    .is_some_and(|name| matches!(name.as_str(), "rbp" | "ebp" | "bp" | "bpl"))
+            })
+        })
+    })
+}
+
 /// What one source instruction does to the stack pointer as a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallStackEffect {

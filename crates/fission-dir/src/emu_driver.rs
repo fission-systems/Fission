@@ -1938,7 +1938,11 @@ impl EmulatorHarness {
                 {
                     *calls_before_unanswered = Some(n);
                 }
-                let writes = (stub.writes)(n, &args);
+                let stub_args = match flow.call_arities.get(&pc) {
+                    Some(&arity) if arity <= args.len() => &args[..arity],
+                    _ => &args[..],
+                };
+                let writes = (stub.writes)(n, stub_args);
                 calls.push(ObservedCall { site: pc, args });
                 if is_call && flow.calls[&pc].is_none() {
                     break StubbedEnd::NoReturnCall(pc);

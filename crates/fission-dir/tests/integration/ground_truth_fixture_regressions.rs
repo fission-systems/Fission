@@ -25,6 +25,15 @@ fn ground_truth_at(fixture: &str, address: u64) -> (VerifyOutcome, usize, usize)
 }
 
 fn ground_truth_at_path(path: &std::path::Path, address: u64) -> (VerifyOutcome, usize, usize) {
+    ground_truth_at_path_with(path, address, STEP_BUDGET, RunPlan::default())
+}
+
+fn ground_truth_at_path_with(
+    path: &std::path::Path,
+    address: u64,
+    step_budget: u64,
+    plan: RunPlan,
+) -> (VerifyOutcome, usize, usize) {
     let fixture = path.display();
     let binary = LoadedBinary::from_file(path).unwrap_or_else(|e| panic!("load {fixture}: {e}"));
     let facts = FactStore::from_binary(&binary);
@@ -36,14 +45,14 @@ fn ground_truth_at_path(path: &std::path::Path, address: u64) -> (VerifyOutcome,
         .clone();
     let pair = decompile_one(&binary, &facts, &func)
         .unwrap_or_else(|e| panic!("{fixture} {address:#x}: decompile: {e}"));
-    let mut harness = EmulatorHarness::build(path, Some(STEP_BUDGET))
+    let mut harness = EmulatorHarness::build(path, Some(step_budget))
         .unwrap_or_else(|e| panic!("{fixture}: emulator: {e}"));
     let report = check_ground_truth_report(
         &mut harness,
         address,
         &pair.prehir,
         &pair.hir,
-        &RunPlan::default(),
+        &plan,
         &Grounding::for_function(&binary, address, &pair),
     );
     let d = report.denominators;
@@ -197,6 +206,166 @@ fn cmov_default_join_does_not_change_the_width_of_the_guarded_value() {
                 "{name}: unexpected {outcome:?}"
             );
         }
+    }
+}
+
+fn assert_causal_fixture_ground_truth(
+    fixture: &str,
+    address: u64,
+    label: &str,
+    step_budget: u64,
+    plan: RunPlan,
+    min_checked: usize,
+) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("fission-causal")
+        .join("testdata")
+        .join(fixture);
+    let (outcome, checked, planned) = ground_truth_at_path_with(&path, address, step_budget, plan);
+    assert!(
+        !matches!(
+            outcome,
+            VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+        ),
+        "{fixture} {label} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+    );
+    assert!(
+        checked >= min_checked,
+        "{fixture} {label} {address:#x}: only {checked}/{planned} runs executed"
+    );
+}
+
+/// Family B value-identity, >64-bit store/copy, callee-arity, and return-join
+/// regressions across static musl `-O2` routines (`__init_tp`, `memset`,
+/// `memcpy`, `__copy_tls` in `x64_rfc_auth_o2.elf` and `x64_xor_gate_o2.elf`).
+#[test]
+fn family_b_rfc_auth_init_tp_matches_the_machine() {
+    assert_causal_fixture_ground_truth(
+        "x64_rfc_auth_o2.elf",
+        0x10015c3,
+        "__init_tp",
+        STEP_BUDGET,
+        RunPlan::default(),
+        9,
+    );
+}
+
+#[test]
+fn family_b_rfc_auth_memset_matches_the_machine() {
+    assert_causal_fixture_ground_truth(
+        "x64_rfc_auth_o2.elf",
+        0x1001880,
+        "memset",
+        25_000,
+        RunPlan {
+            runs: 48,
+            ..Default::default()
+        },
+        2,
+    );
+}
+
+#[test]
+fn family_b_rfc_auth_copy_tls_matches_the_machine() {
+    assert_causal_fixture_ground_truth(
+        "x64_rfc_auth_o2.elf",
+        0x1001629,
+        "__copy_tls",
+        STEP_BUDGET,
+        RunPlan::default(),
+        9,
+    );
+}
+
+#[test]
+fn family_b_rfc_auth_memcpy_matches_the_machine() {
+    assert_causal_fixture_ground_truth(
+        "x64_rfc_auth_o2.elf",
+        0x1001a00,
+        "memcpy",
+        25_000,
+        RunPlan {
+            runs: 32,
+            ..Default::default()
+        },
+        1,
+    );
+}
+
+#[test]
+fn family_b_xor_gate_init_tp_matches_the_machine() {
+    assert_causal_fixture_ground_truth(
+        "x64_xor_gate_o2.elf",
+        0x100159a,
+        "__init_tp",
+        STEP_BUDGET,
+        RunPlan::default(),
+        9,
+    );
+}
+
+#[test]
+fn family_b_xor_gate_memset_matches_the_machine() {
+    assert_causal_fixture_ground_truth(
+        "x64_xor_gate_o2.elf",
+        0x1001858,
+        "memset",
+        25_000,
+        RunPlan {
+            runs: 48,
+            ..Default::default()
+        },
+        2,
+    );
+}
+
+#[test]
+fn family_b_xor_gate_copy_tls_matches_the_machine() {
+    assert_causal_fixture_ground_truth(
+        "x64_xor_gate_o2.elf",
+        0x1001600,
+        "__copy_tls",
+        STEP_BUDGET,
+        RunPlan::default(),
+        9,
+    );
+}
+
+#[test]
+fn family_b_xor_gate_memcpy_matches_the_machine() {
+    assert_causal_fixture_ground_truth(
+        "x64_xor_gate_o2.elf",
+        0x10019e0,
+        "memcpy",
+        25_000,
+        RunPlan {
+            runs: 32,
+            ..Default::default()
+        },
+        1,
+    );
+}
+
+/// Family B regression for `metamorphic_host_gcc13_x64_{layout,o2}.elf` `0x10c0`:
+/// post-`__printf_chk` `xor eax, eax` sets the live-out return to `0` instead of
+/// leaving the prior helper return in `rax`. (`Suspect` on `__printf_chk`
+/// variadic arg 2 is tracked separately from `Diverged` per `verify_gate.py`.)
+#[test]
+fn family_b_metamorphic_host_gcc13_match_the_machine() {
+    for fixture in [
+        "metamorphic_host_gcc13_x64_layout.elf",
+        "metamorphic_host_gcc13_x64_o2.elf",
+    ] {
+        let (outcome, checked, planned) = ground_truth_at(fixture, 0x10c0);
+        assert!(
+            !matches!(outcome, VerifyOutcome::Diverged(_)),
+            "{fixture} 0x10c0: {outcome:?} ({checked}/{planned} runs)"
+        );
+        assert_eq!(
+            checked, planned,
+            "{fixture} 0x10c0: only {checked}/{planned} runs executed"
+        );
     }
 }
 

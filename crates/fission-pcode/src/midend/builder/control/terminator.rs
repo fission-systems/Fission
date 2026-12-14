@@ -527,6 +527,16 @@ impl<'a> PreviewBuilder<'a> {
                     .filter(|output| {
                         self.register_namer().is_primary_return_register(output)
                             && !self.is_return_target_copy(op, output)
+                            // A SIMD/float register write (e.g. `movups ..., xmm0`
+                            // in a block copy) whose value is immediately stored
+                            // to memory is a copy scratch, not a scalar float return.
+                            && !(matches!(
+                                self.options.calling_convention,
+                                CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
+                            ) && self.register_namer().is_float_return_register(output)
+                                && self.primary_return_value_flows_to_later_store(
+                                    block, op_idx, term_idx, output,
+                                ))
                     })
                     .map(|output| (op_idx, output.clone()))
             })
@@ -756,6 +766,13 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if matches!(
+            self.options.calling_convention,
+            CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64
+        ) && self.primary_return_value_flows_to_later_store(block, ret_op_idx, term_idx, &ret_vn)
+        {
+            return Ok(None);
+        }
         let ret_vn = self
             .narrow_zero_extended_primary_return_source(block, ret_op_idx, &ret_vn)
             .unwrap_or(ret_vn);
@@ -941,7 +958,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         block.ops.iter().take(term_idx).any(|op| {
             matches!(op.opcode, PcodeOpcode::Store)
-                && op.inputs.iter().skip(1).any(|input| {
+                && op.inputs.get(2).into_iter().any(|input| {
                     ret_regs.iter().any(|ret_reg| {
                         self.varnode_aliases_value(ret_reg, input)
                             || self.varnode_aliases_value(input, ret_reg)
@@ -963,8 +980,8 @@ impl<'a> PreviewBuilder<'a> {
             matches!(op.opcode, PcodeOpcode::Store)
                 && op
                     .inputs
-                    .iter()
-                    .skip(1)
+                    .get(2)
+                    .into_iter()
                     .any(|input| ret_regs.iter().any(|ret_reg| input == ret_reg))
         })
     }
@@ -984,7 +1001,7 @@ impl<'a> PreviewBuilder<'a> {
             .skip(ret_op_idx + 1)
             .any(|(op_idx, op)| {
                 matches!(op.opcode, PcodeOpcode::Store)
-                    && op.inputs.iter().skip(1).any(|input| {
+                    && op.inputs.get(2).into_iter().any(|input| {
                         self.varnode_derives_from_varnode_before(block, op_idx, input, ret_vn, 0)
                     })
             })

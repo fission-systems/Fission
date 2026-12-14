@@ -360,3 +360,62 @@ fn store_target_handles_field_access_lvalue() {
     let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
     assert_eq!(val, Some(99));
 }
+
+#[test]
+fn wide_128bit_load_store_preserves_high_bytes() {
+    let agg_ty = NirType::Aggregate {
+        size: 16,
+        fields: vec![],
+    };
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let ptr_ty = NirType::Ptr(Box::new(agg_ty.clone()));
+    let params = vec![
+        NirBinding {
+            name: "dst".to_string(),
+            ty: ptr_ty.clone(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        },
+        NirBinding {
+            name: "src".to_string(),
+            ty: ptr_ty,
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        },
+    ];
+    let body = vec![
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Deref {
+                ptr: Box::new(HirExpr::Var("dst".to_string())),
+                ty: agg_ty.clone(),
+            },
+            rhs: HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("src".to_string())),
+                ty: agg_ty,
+            },
+        },
+        HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Binary {
+                    op: HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("dst".to_string())),
+                    rhs: Box::new(HirExpr::Const(8, u64_ty.clone())),
+                    ty: u64_ty.clone(),
+                }),
+                ty: u64_ty,
+            }),
+            Default::default(),
+        ),
+    ];
+    let image: Vec<(u64, u8)> = (0..16u64).map(|i| (0x3000 + i, (0x10 + i) as u8)).collect();
+    let ret = hir::interpret_with_memory(&body, &params, &[], &[0x4000, 0x3000], &image)
+        .expect("run 128-bit copy");
+    let expected_high = i64::from_le_bytes([0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f]);
+    assert_eq!(ret, Some(expected_high));
+}

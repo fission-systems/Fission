@@ -514,28 +514,31 @@ impl<'a> PreviewBuilder<'a> {
         // cannot see this block's temporaries. A value consumed only inside
         // the block keeps its own name, so constant folding still composes
         // the two halves (`return 0x64104`, not `0x4104`-then-merge).
-        let current_definition_reads_prior_value = block.ops[op_idx]
-            .inputs
-            .iter()
-            .any(|input| self.varnode_aliases_value(input, output))
-            || (self
-                .first_output_use_site_outside_block_by_index(
-                    self.lowering_block_index(block),
-                    op_idx,
-                    output,
-                )
-                .is_some()
-                // Cross-block lowering can materialize this definition before
-                // its own block is lowered, when the reader in the other
-                // block asks for it. That reader has then already been given
-                // this definition's name; renaming it to the prior
-                // definition's name now would leave the reader naming a
-                // variable nothing assigns. A definition that already carries
-                // a name keeps it.
-                && !self
-                    .materialized_vns
-                    .contains_key(&MaterializedVarnodeKey::new(output, &block.ops[op_idx]))
-                && self.definition_keeps_unwritten_bits_of_prior_value(block, op_idx, output));
+        let self_cancelling_zero =
+            super::super::expr::binary_op_folds_to_constant_zero(&block.ops[op_idx]);
+        let current_definition_reads_prior_value = !self_cancelling_zero
+            && (block.ops[op_idx]
+                .inputs
+                .iter()
+                .any(|input| self.varnode_aliases_value(input, output))
+                || (self
+                    .first_output_use_site_outside_block_by_index(
+                        self.lowering_block_index(block),
+                        op_idx,
+                        output,
+                    )
+                    .is_some()
+                    // Cross-block lowering can materialize this definition before
+                    // its own block is lowered, when the reader in the other
+                    // block asks for it. That reader has then already been given
+                    // this definition's name; renaming it to the prior
+                    // definition's name now would leave the reader naming a
+                    // variable nothing assigns. A definition that already carries
+                    // a name keeps it.
+                    && !self
+                        .materialized_vns
+                        .contains_key(&MaterializedVarnodeKey::new(output, &block.ops[op_idx]))
+                    && self.definition_keeps_unwritten_bits_of_prior_value(block, op_idx, output)));
         // A plain same-block register rewrite is not a value join. In
         // particular, call argument registers are consumed by the ABI even
         // though the P-code CALL itself does not list those registers as
@@ -577,10 +580,12 @@ impl<'a> PreviewBuilder<'a> {
             // names the value it updates, and ending the search at an ISA-mode
             // switch left ARM's `pc = load; setISAMode; pc &= ~1` with two
             // names and `pc` undeclared.
-            if !current_definition_reads_prior_value
-                && prior_op.output.is_none()
-                && (prior_op.opcode == PcodeOpcode::CallOther
-                    || self.call_clobbers_register_varnode(output, prior_op))
+            if prior_op.output.is_none()
+                && ((matches!(prior_op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    && self.call_clobbers_register_varnode(output, prior_op))
+                    || (!current_definition_reads_prior_value
+                        && (prior_op.opcode == PcodeOpcode::CallOther
+                            || self.call_clobbers_register_varnode(output, prior_op))))
             {
                 return None;
             }
@@ -642,22 +647,30 @@ impl<'a> PreviewBuilder<'a> {
                 .materialized_vns
                 .get(&MaterializedVarnodeKey::new(prior_out, prior_op))
                 .cloned()?;
+            let binding_width = match self.temps.get(&name).map(|binding| &binding.ty) {
+                Some(NirType::Int { bits, .. }) => Some(bits / 8),
+                _ => None,
+            };
+            if binding_width.is_some_and(|width| width < output.size)
+                && !matches!(
+                    block.ops[op_idx].opcode,
+                    PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+                )
+            {
+                return None;
+            }
             let mut widen_to_bytes = None;
             if require_same_width {
-                // The width that matters is the one the variable is declared
-                // at as well as the writing varnode's: a 64-bit write into a
-                // 32-bit variable truncates it, and a 32-bit write into a
-                // 64-bit one extends it (sign-extends where the machine
-                // zero-extends).
-                let binding_width = match self.temps.get(&name).map(|binding| &binding.ty) {
-                    Some(NirType::Int { bits, .. }) => Some(bits / 8),
-                    _ => None,
-                };
                 if binding_width.is_some_and(|width| width < output.size)
                     || prior_out.size < output.size
                 {
                     return None;
                 }
+                // The width that matters is the one the variable is declared
+                // at as well as the writing varnode's: a 64-bit write into a
+                // 32-bit variable truncates it, and a 32-bit write into a
+                // 64-bit one extends it (sign-extends where the machine
+                // zero-extends).
                 let prior_width = binding_width.unwrap_or(0).max(prior_out.size);
                 if prior_width > output.size {
                     // A wider default is the select's other half only when it
@@ -885,7 +898,14 @@ impl<'a> PreviewBuilder<'a> {
                     | DisallowedSingleConsumerConsumerKind::Predicate
                     | DisallowedSingleConsumerConsumerKind::StoreValue
             );
-        if !live_register_join && !live_register_loop_carried {
+        let entry_param_split_update = !live_register_join
+            && !live_register_loop_carried
+            && !proof.has_existing_binding
+            && self
+                .abi_state()
+                .param_slot_for_varnode(output)
+                .is_some_and(|slot| slot < self.named_entry_param_arity());
+        if !live_register_join && !live_register_loop_carried && !entry_param_split_update {
             return None;
         }
         let definition_block_idx = self.lowering_block_index(block);
@@ -902,8 +922,34 @@ impl<'a> PreviewBuilder<'a> {
         );
         debug_assert_eq!(reach_proof.target_block(), merge_block_idx);
         let output_key = VarnodeKey::from(output);
-        if !live_register_loop_carried {
+        if !live_register_loop_carried && !entry_param_split_update {
             self.gpr_family_index_for_key(&output_key)?;
+        }
+        if entry_param_split_update {
+            if self
+                .dom_tree
+                .dominates(definition_block_idx, merge_block_idx)
+                || self.cover_proves_block_entry_reuse_unsafe(
+                    definition_block_idx,
+                    op_idx,
+                    output,
+                    merge_block_idx,
+                )
+                || self.cover_proves_entry_input_interferes(definition_block_idx, op_idx, output)
+            {
+                return None;
+            }
+            let param_index = self.abi_state().param_slot_for_varnode(output)?;
+            let name = self.abi_state().param_name(param_index);
+            self.trace_path_sensitive_register_merge(
+                block.start_address,
+                op.seq_num,
+                output,
+                proof.relation,
+                proof.consumer_kind,
+                name.as_str(),
+            );
+            return Some((name, output.size));
         }
         if self.options.calling_convention == CallingConvention::AArch64
             && output.size == 8

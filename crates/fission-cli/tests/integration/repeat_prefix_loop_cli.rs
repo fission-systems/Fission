@@ -83,14 +83,20 @@ fn code_after_a_repeat_prefix_loop_survives() {
 #[test]
 fn a_repeat_prefix_loop_advances_its_pointers() {
     let functions = decompile_all("x64_dyn_split_debug_test.elf");
-    // `rep stosq` writes through rdi and steps it by 8 (or -8 with DF set);
-    // the step must be in the loop, or every iteration stores to one slot.
+    // `rep stosq` writes through rdi and steps it by 8 (`DF=0` from `.pspec`
+    // folds `8 - 16 * df` down to `+ 8`); the step must be in the loop, or
+    // every iteration stores to one slot.
     let init = &functions["__init_libc"];
-    assert_eq!(count(init, " + 8 - 16 * df"), 1, "{init}");
+    assert!(!init.contains("* df"), "{init}");
+    assert!(
+        count(init, " + 8;") + count(init, " += 8;") >= 1 && init.contains("*addr = 0;"),
+        "{init}"
+    );
     // `rep movsq` steps both rsi and rdi.
     let memcpy = &functions["memcpy"];
+    assert!(!memcpy.contains("* df"), "{memcpy}");
     assert_eq!(
-        count(memcpy, " + 8 - 16 * df") + count(memcpy, "-(16 * df)) + 8"),
+        count(memcpy, " + 8;") + count(memcpy, " += 8;"),
         2,
         "{memcpy}"
     );

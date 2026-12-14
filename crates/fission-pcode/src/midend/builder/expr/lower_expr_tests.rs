@@ -8055,3 +8055,45 @@ fn a_stack_pointer_read_past_entry_is_offset_upward() {
     );
     assert_eq!(read, entry_relative("rsp", -8, 8));
 }
+
+#[test]
+fn pspec_tracked_context_folds_unwritten_direction_flag_to_constant() {
+    let df = register(0x20a, 1);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::IntZExt,
+            Some(register(0x00, 8)),
+            vec![df.clone()],
+        )],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    options.pspec_tracked_context = vec![("DF".to_string(), 0)];
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let expr = builder
+        .with_lowering_site(
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 0,
+            },
+            |builder| {
+                let mut visiting = HashSet::default();
+                builder.lower_varnode(&df, &mut visiting)
+            },
+        )
+        .expect("lower tracked context df");
+    assert_eq!(
+        expr,
+        PreHirExpr::Const(
+            0,
+            NirType::Int {
+                bits: 8,
+                signed: false,
+            }
+        )
+    );
+}

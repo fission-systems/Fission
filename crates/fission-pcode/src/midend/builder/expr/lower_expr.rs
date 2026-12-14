@@ -895,7 +895,7 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(address);
         }
 
-        if vn.space_id == REGISTER_SPACE_ID
+        if is_register_space_id(vn.space_id)
             && vn.size >= 16
             && let Some(site) = self.current_lowering_site
         {
@@ -1137,6 +1137,24 @@ impl<'a> PreviewBuilder<'a> {
                 self.ensure_live_register_binding(&name, vn.size);
                 self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
+            }
+            if is_register_space_id(vn.space_id)
+                && !self.options.pspec_tracked_context.is_empty()
+                && self
+                    .lookup_candidate_def_keys(&key)
+                    .iter()
+                    .all(|candidate| !self.def_sites.contains_key(candidate))
+                && let Some(hw_name) = self.sla_hw_name(vn.offset, vn.size)
+                && let Some((_, tracked_value)) = self
+                    .options
+                    .pspec_tracked_context
+                    .iter()
+                    .find(|(tracked_name, _)| tracked_name.eq_ignore_ascii_case(&hw_name))
+            {
+                return Ok(PreHirExpr::Const(
+                    *tracked_value as i64,
+                    type_from_size(vn.size, false),
+                ));
             }
             // An entry alias (`mov ebx, edi`) names the register by the
             // parameter it was copied from, which is true until the first

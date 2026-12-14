@@ -506,7 +506,8 @@ impl<'a> PreviewBuilder<'a> {
                                         );
                                         err
                                     })?;
-                                if op.opcode != PcodeOpcode::CallOther
+                                if (op.opcode != PcodeOpcode::CallOther
+                                    || this.callother_is_syscall(op))
                                     && this.call_result_is_observed(block, op_idx)
                                 {
                                     let lhs = PreHirLValue::Var(
@@ -1369,7 +1370,13 @@ impl<'a> PreviewBuilder<'a> {
                     &rhs,
                     suppression_enabled,
                 );
-                if merge_lhs_name.is_none() && direct_successor_merge_lhs_name.is_none() {
+                if merge_lhs_name.is_none()
+                    && direct_successor_merge_lhs_name.is_none()
+                    && call_result_merge_lhs_name.is_none()
+                    && loop_carried_lhs_name.is_none()
+                    && primary_return_live_out_name.is_none()
+                    && !self.output_is_read_by_phi(block_idx_for_rhs, op_idx)
+                {
                     // A provably consumer-free pure temporary op is dead even
                     // when builder-side suppression is disabled (normalize DCE
                     // deletes it); do not let its speculative read lock an ABI
@@ -1531,7 +1538,15 @@ impl<'a> PreviewBuilder<'a> {
             self.ensure_live_register_binding(&name, binding_size);
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some(proof) = self.prove_same_block_register_join(block, op_idx, output) {
+        } else if let Some(proof) = self
+            .prove_same_block_register_join(block, op_idx, output)
+            .filter(|proof| {
+                !matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt)
+                    || primary_return_live_out_name
+                        .as_ref()
+                        .is_none_or(|ret_name| proof.binding_name == *ret_name)
+            })
+        {
             let name = proof.binding_name;
             guarded_join_widen_to = proof.widen_to_bytes;
             // Reuse the prior same-block binding for register redefs (cmov default
