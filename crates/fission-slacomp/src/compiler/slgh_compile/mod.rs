@@ -123,6 +123,8 @@ pub struct SleighCompile {
     /// Where diagnostics go: `None` prints them to stderr, as `sleigh` does;
     /// `Some` collects them for a library caller ([`Self::collect_diagnostics`]).
     diagnostics: Option<Vec<String>>,
+    /// Fatal scanner diagnostic pending delivery through `SleighScanner::next_token`.
+    scanner_error: Option<crate::base::error::SlaError>,
     /// How spec and `@include` files are read: `None` reads the host file
     /// system; `Some` is a library caller's reader ([`Self::set_source_reader`]).
     reader: Option<crate::SourceReader>,

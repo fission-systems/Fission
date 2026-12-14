@@ -39,6 +39,7 @@ mod interpreter_shadow;
 mod intra_instruction_branch;
 mod linux_guest_tasks;
 mod linux_libc_compare;
+mod linux_libc_files;
 mod linux_mmap_validation;
 mod linux_process_identity;
 mod metrics_unit;

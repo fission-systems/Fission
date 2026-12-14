@@ -70,3 +70,4 @@ mod pipeline;
 mod ram_space;
 mod rules_advanced;
 mod rules_basic;
+mod semantic_equivalence;
