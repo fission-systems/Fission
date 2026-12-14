@@ -288,8 +288,18 @@ fn round_pack(fmt: Format, sign: bool, e: i32, m: u128) -> u128 {
 /// were unbounded, lies below the smallest normal. Rounding at the subnormal
 /// floor instead can carry a value into the smallest normal that the
 /// unbounded rounding leaves below it, and that value still underflows.
-fn tiny_after_rounding(fmt: Format, sign: bool, e: i32, m: u128, rounding: RoundingMode) -> bool {
-    let p = fmt.precision() as i32;
+///
+/// `p` is the rounding precision: the format's, or for x87 the significand
+/// precision selected by the control word (SDM: "taking into account
+/// precision control").
+fn tiny_after_rounding(
+    fmt: Format,
+    p: i32,
+    sign: bool,
+    e: i32,
+    m: u128,
+    rounding: RoundingMode,
+) -> bool {
     let emin = 1 - fmt.bias();
     let n = bit_len(m);
     let lsb = e + n - p;
@@ -350,7 +360,7 @@ fn round_pack_context(fmt: Format, sign: bool, e: i32, m: u128, ctx: &mut FpCont
     };
     ctx.flags.inexact |= inexact;
     // Underflow is tiny and inexact; an exact subnormal is not underflow.
-    ctx.flags.underflow |= inexact && tiny_after_rounding(fmt, sign, e, m, ctx.rounding);
+    ctx.flags.underflow |= inexact && tiny_after_rounding(fmt, p, sign, e, m, ctx.rounding);
     if sig == 1u128 << p {
         sig >>= 1;
         lsb += 1;
@@ -1399,6 +1409,26 @@ mod tests {
             convert(Format::Single, Format::Half, f32_bits(65519.0)),
             0x7bff
         );
+    }
+
+    #[test]
+    fn x87_tininess_uses_the_precision_control_significand() {
+        // 2^-16382 * (1 - 2^-30): exact at 64 bits and below the smallest
+        // normal, but under single precision control it rounds up to
+        // exactly 2^-16382, so it is not tiny and must not raise UE.
+        let (m, e) = ((1u128 << 30) - 1, -16382 - 30);
+        let mut ctx = FpContext {
+            x87_precision: X87Precision::Single,
+            ..Default::default()
+        };
+        let bits = round_pack_context(Format::X87, false, e, m, &mut ctx);
+        assert_eq!(bits, (1u128 << 64) | (1u128 << 63));
+        assert!(ctx.flags.inexact);
+        assert!(!ctx.flags.underflow);
+        // Control: at full extended precision the same value is exact.
+        let mut ctx = FpContext::default();
+        round_pack_context(Format::X87, false, e, m, &mut ctx);
+        assert!(!ctx.flags.inexact && !ctx.flags.underflow);
     }
 
     #[test]
