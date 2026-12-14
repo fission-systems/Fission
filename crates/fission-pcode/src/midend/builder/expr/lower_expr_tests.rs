@@ -4437,6 +4437,65 @@ fn narrow_subtraction_reads_integer_view_of_full_register_carrier() {
     }
 }
 
+/// x86 `xor dl,dl; add eax,edx` on an incoming third argument: the `xor`
+/// clears only DL, so the wide read is the entry value of EDX with its low
+/// byte zeroed. Rebuilding the read from the entry parameter alone drops the
+/// clear; dropping the parameter loses the untouched upper bytes.
+#[test]
+fn partial_register_xor_preserves_unwritten_entry_bytes_in_wide_read() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use crate::midend::support::CallingConvention;
+
+    let (edi, esi, eax, dl, edx) = (
+        register(0x38, 4),
+        register(0x30, 4),
+        register(0x00, 4),
+        register(0x10, 1),
+        register(0x10, 4),
+    );
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![edi]),
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), esi],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntXor,
+                Some(dl.clone()),
+                vec![dl.clone(), dl],
+            ),
+            op(
+                3,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), edx],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![eax]),
+        ],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    apply_preview_cspec(&mut options);
+
+    let code = crate::midend::render_mechanical_preview(&pcode, "partial_dl", 0x1000, &options)
+        .expect("render");
+    assert!(
+        code.contains("param_3")
+            && (code.contains("4294967040")
+                || code.contains("0xffffff00")
+                || code.contains("% 16777216 << 8")),
+        "the low-byte clear must retain the incoming upper bytes of EDX:\n{code}"
+    );
+}
+
 /// x86 `xor edx,edx; cmp dil,sil; setz dl; add rax,rdx` -- the standard
 /// branchless "count matches" idiom. `setz dl` writes only the low byte of a
 /// register the `xor` just zeroed, and the add reads all of RDX. Losing the
