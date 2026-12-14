@@ -120,6 +120,115 @@ fn an_absolute_table_target_clears_the_arm_thumb_mode_bit() {
     );
 }
 
+/// Where the inline table sits: inside the function's own bytes, outside
+/// every read-only window.
+const INLINE_TABLE: u64 = ENTRY + 0x80;
+
+/// `table[index]` read as a 4-byte absolute target from `INLINE_TABLE`, with
+/// one-op blocks at each address in `instructions` so the resolver knows the
+/// decoded instruction starts.
+fn inline_table_dispatch(instructions: &[u64]) -> PcodeFunction {
+    let index = vn(REG, 0x1000, 4);
+    let scaled_index = vn(UNIQ, 0x100, 4);
+    let table_address = vn(UNIQ, 0x104, 4);
+    let branch_target = vn(UNIQ, 0x108, 4);
+    let mut blocks = vec![block(
+        0,
+        ENTRY,
+        vec![
+            op(
+                ENTRY,
+                PcodeOpcode::IntMult,
+                Some(scaled_index.clone()),
+                vec![index, konst(4, 4)],
+            ),
+            op(
+                ENTRY + 1,
+                PcodeOpcode::IntAdd,
+                Some(table_address.clone()),
+                vec![konst(INLINE_TABLE, 4), scaled_index],
+            ),
+            op(
+                ENTRY + 2,
+                PcodeOpcode::Load,
+                Some(branch_target.clone()),
+                vec![konst(3, 8), table_address],
+            ),
+            op(ENTRY + 3, PcodeOpcode::BranchInd, None, vec![branch_target]),
+        ],
+    )];
+    for (index, &address) in instructions.iter().enumerate() {
+        blocks.push(block(
+            u32::try_from(index + 1).unwrap(),
+            address,
+            vec![op(address, PcodeOpcode::Return, None, vec![vn(REG, 0, 4)])],
+        ));
+    }
+    PcodeFunction { blocks }
+}
+
+/// Function bytes with little-endian 4-byte `entries` written at
+/// `INLINE_TABLE`.
+fn function_bytes_with_inline_table(entries: &[u32]) -> Vec<u8> {
+    let mut bytes = vec![0u8; FUNCTION_LEN];
+    let start = usize::try_from(INLINE_TABLE - ENTRY).unwrap();
+    for (ordinal, entry) in entries.iter().enumerate() {
+        let at = start + ordinal * 4;
+        bytes[at..at + 4].copy_from_slice(&entry.to_le_bytes());
+    }
+    bytes
+}
+
+fn resolve_inline(function: &PcodeFunction, bytes: &[u8]) -> Option<Vec<u64>> {
+    resolve_indirect_branch_dispatches(
+        function,
+        ENTRY,
+        bytes,
+        &DecodeMemoryContext::default(),
+        true,
+    )
+    .get(&(ENTRY + 3))
+    .map(|dispatch| dispatch.targets.clone())
+}
+
+/// A table in the function's bytes is read when it ends exactly where
+/// decoded instructions resume and every entry is an instruction start.
+#[test]
+fn an_inline_table_that_ends_at_an_instruction_is_read() {
+    let function = inline_table_dispatch(&[0x1040, 0x1048, INLINE_TABLE + 8]);
+    let bytes = function_bytes_with_inline_table(&[0x1040, 0x1048]);
+
+    assert_eq!(
+        resolve_inline(&function, &bytes),
+        Some(vec![0x1040, 0x1048])
+    );
+}
+
+/// Entries that run to the end of the function without meeting a decoded
+/// instruction are not proven to be a table.
+#[test]
+fn an_inline_table_that_runs_off_the_function_is_not_read() {
+    let function = inline_table_dispatch(&[0x1040, 0x1048]);
+    let slots = (FUNCTION_LEN - usize::try_from(INLINE_TABLE - ENTRY).unwrap()) / 4;
+    let entries: Vec<u32> = (0..slots)
+        .map(|ordinal| if ordinal % 2 == 0 { 0x1040 } else { 0x1048 })
+        .collect();
+    let bytes = function_bytes_with_inline_table(&entries);
+
+    assert_eq!(resolve_inline(&function, &bytes), None);
+}
+
+/// An entry that lands inside an instruction, not on its start, means the
+/// bytes are not a table: the whole read is refused, not truncated to the
+/// entries before it.
+#[test]
+fn an_inline_entry_that_is_not_an_instruction_start_refuses_the_table() {
+    let function = inline_table_dispatch(&[0x1040, 0x1048, 0x1050, INLINE_TABLE + 12]);
+    let bytes = function_bytes_with_inline_table(&[0x1040, 0x1048, 0x1044]);
+
+    assert_eq!(resolve_inline(&function, &bytes), None);
+}
+
 // AArch64 registers, at their SLEIGH offsets.
 fn x0() -> Varnode {
     vn(REG, 0x4000, 8)
