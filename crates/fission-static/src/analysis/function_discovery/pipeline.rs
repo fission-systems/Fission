@@ -4,7 +4,9 @@ use fission_loader::{FunctionCandidateInfo, FunctionInfo, LoadedBinary};
 use fission_sleigh::runtime::{DecodeContract, RuntimeFrontendStatus, RuntimeSleighFrontend};
 use rayon::prelude::*;
 
-use super::candidate_validation::validate_subroutine_candidate;
+use super::candidate_validation::{
+    validate_subroutine_candidate, validate_subroutine_candidate_in_context,
+};
 use super::control_flow_scan::{ControlFlowReferences, scan_executable_sections};
 use super::data_references::scan_data_code_pointers;
 use super::discovery_diag_enabled;
@@ -89,14 +91,20 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         &thunk_entries,
         &decodes,
     );
+    let entry_runtime_main = entry_runtime_main.map(|(main_addr, low_bit_mode)| {
+        if low_bit_mode {
+            binary.mark_low_bit_mode_start(main_addr);
+        }
+        main_addr
+    });
     if let Some(main_addr) = entry_runtime_main {
         let mut renamed_existing = false;
         for func in &mut binary.functions {
+            // Only a nameless entry or the placeholder discovery itself spells
+            // for this address; a symbol or debug name is kept.
             if !func.is_import
                 && func.address == main_addr
-                && (func.name.is_empty()
-                    || func.name.starts_with("sub_")
-                    || func.name.starts_with("func_"))
+                && (func.name.is_empty() || func.name == format!("sub_{main_addr:x}"))
             {
                 func.name = "main".to_string();
                 renamed_existing = true;
@@ -544,7 +552,7 @@ fn discover_entry_runtime_main(
     thunk_abi: &ThunkAbi,
     thunk_entries: &[u64],
     decodes: &super::coverage_decode::DecodeCache,
-) -> Option<u64> {
+) -> Option<(u64, bool)> {
     if !binary.format.to_ascii_lowercase().starts_with("elf")
         || binary.entry_point == 0
         || binary
@@ -620,15 +628,25 @@ fn discover_entry_runtime_main(
         &libc_start_main_targets,
         None,
     )?;
+    // A Thumb `main` is passed with bit 0 set: the function starts at the
+    // even address, in the low-bit mode.
+    let callback_state = frontend.normalize_low_bit_code_address(callback);
+    let low_bit_mode = callback_state.context_override.is_some();
+    let callback = callback_state.address;
     if !is_in_executable_ranges(callback, executable_ranges) {
         return None;
     }
     if binary.function_addr_index.contains_key(&callback) {
-        return Some(callback);
+        return Some((callback, low_bit_mode));
     }
     let mut local_cache = HashMap::new();
     let empty_known = HashSet::new();
-    let (valid, _) = validate_subroutine_candidate(
+    let decode_context = if low_bit_mode {
+        callback_state.context_override
+    } else {
+        decode_context_for_address(binary, frontend, callback, None)
+    };
+    let (valid, _) = validate_subroutine_candidate_in_context(
         binary,
         frontend,
         callback,
@@ -638,9 +656,10 @@ fn discover_entry_runtime_main(
         &empty_known,
         &mut local_cache,
         None,
+        decode_context,
         decodes,
     );
-    valid.then_some(callback)
+    valid.then_some((callback, low_bit_mode))
 }
 
 fn split_import_identity(name: &str) -> (Option<String>, String) {

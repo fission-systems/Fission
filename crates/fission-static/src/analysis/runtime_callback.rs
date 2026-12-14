@@ -50,6 +50,17 @@ fn mask_for_size(value: u64, size: u32) -> u64 {
     }
 }
 
+/// `value`, read as a two's-complement number `size` bytes wide.
+fn sign_extend(value: u64, size: u32) -> u64 {
+    match size {
+        1..=7 => {
+            let shift = 64 - size * 8;
+            (((value << shift) as i64) >> shift) as u64
+        }
+        _ => value,
+    }
+}
+
 fn resolve_constant_before(
     ops: &[PcodeOp],
     before: usize,
@@ -68,9 +79,14 @@ fn resolve_constant_before(
         .as_ref()
         .map_or(value.size, |output| output.size);
     match definition.opcode {
-        PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+        PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt => {
             resolve_constant_before(ops, definition_index, definition.inputs.first()?, depth - 1)
                 .map(|v| mask_for_size(v, out_size))
+        }
+        PcodeOpcode::IntSExt => {
+            let input = definition.inputs.first()?;
+            let value = resolve_constant_before(ops, definition_index, input, depth - 1)?;
+            Some(mask_for_size(sign_extend(value, input.size), out_size))
         }
         PcodeOpcode::IntAdd => {
             let lhs = resolve_constant_before(
@@ -226,6 +242,42 @@ mod tests {
             is_constant: false,
             constant_val: 0,
         }
+    }
+
+    /// INT_SEXT of a narrow constant with its top bit set carries the sign
+    /// into the wide result; INT_ZEXT does not.
+    #[test]
+    fn a_sign_extended_constant_resolves_sign_extended() {
+        let narrow = uniq(0x200, 4);
+        let wide = uniq(0x210, 8);
+        let ops = |opcode| {
+            vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(narrow.clone()),
+                    inputs: vec![Varnode::constant(0xffff_f000, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode,
+                    address: 0x1004,
+                    output: Some(wide.clone()),
+                    inputs: vec![narrow.clone()],
+                    asm_mnemonic: None,
+                },
+            ]
+        };
+        assert_eq!(
+            resolve_constant_before(&ops(PcodeOpcode::IntSExt), 2, &wide, 8),
+            Some(0xffff_ffff_ffff_f000)
+        );
+        assert_eq!(
+            resolve_constant_before(&ops(PcodeOpcode::IntZExt), 2, &wide, 8),
+            Some(0x0000_0000_ffff_f000)
+        );
     }
 
     #[test]
