@@ -904,7 +904,8 @@ impl Project {
     #[deprecated(
         note = "use write_if_revision, create_if_absent, or commit_edit (or write_unconditional when overwriting unconditionally)"
     )]
-    /// Write the project to the specified path.
+    /// Overwrite the file at `path` unconditionally, with no revision or
+    /// existence check; the same as [`Self::write_unconditional`].
     pub fn write(&self, path: &Path) -> Result<(), ProjectError> {
         self.write_unconditional(path)
     }
