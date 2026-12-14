@@ -68,6 +68,58 @@ fn resolve(function: &PcodeFunction, table: &[u8]) -> BTreeMap<u64, ResolvedDisp
     resolve_indirect_branch_dispatches(function, ENTRY, &[0u8; FUNCTION_LEN], &memory(table), true)
 }
 
+#[test]
+fn an_absolute_table_target_clears_the_arm_thumb_mode_bit() {
+    let index = vn(REG, 0x1000, 4);
+    let scaled_index = vn(UNIQ, 0x100, 4);
+    let table_address = vn(UNIQ, 0x104, 4);
+    let loaded_target = vn(UNIQ, 0x108, 4);
+    let branch_target = vn(UNIQ, 0x10c, 4);
+    let function = PcodeFunction {
+        blocks: vec![block(
+            0,
+            ENTRY,
+            vec![
+                op(
+                    ENTRY,
+                    PcodeOpcode::IntMult,
+                    Some(scaled_index.clone()),
+                    vec![index, konst(4, 4)],
+                ),
+                op(
+                    ENTRY + 1,
+                    PcodeOpcode::IntAdd,
+                    Some(table_address.clone()),
+                    vec![konst(TABLE, 4), scaled_index],
+                ),
+                op(
+                    ENTRY + 2,
+                    PcodeOpcode::Load,
+                    Some(loaded_target.clone()),
+                    vec![konst(3, 8), table_address],
+                ),
+                op(
+                    ENTRY + 3,
+                    PcodeOpcode::IntAnd,
+                    Some(branch_target.clone()),
+                    vec![loaded_target, konst(0xffff_fffe, 4)],
+                ),
+                op(ENTRY + 4, PcodeOpcode::BranchInd, None, vec![branch_target]),
+            ],
+        )],
+    };
+    let table = [0x1041_u32.to_le_bytes(), 0x1049_u32.to_le_bytes()].concat();
+
+    let resolved = resolve(&function, &table);
+
+    assert_eq!(
+        resolved
+            .get(&(ENTRY + 4))
+            .map(|dispatch| dispatch.targets.as_slice()),
+        Some([0x1040, 0x1048].as_slice())
+    );
+}
+
 // AArch64 registers, at their SLEIGH offsets.
 fn x0() -> Varnode {
     vn(REG, 0x4000, 8)
