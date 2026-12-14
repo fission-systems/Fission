@@ -30,3 +30,6 @@ indexmap = "2"
 # Tests lift real instructions through the runtime SLEIGH frontend
 # (ssa_emission observable-use reachability tests). Tests only.
 fission-sleigh = { path = "../fission-sleigh" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
