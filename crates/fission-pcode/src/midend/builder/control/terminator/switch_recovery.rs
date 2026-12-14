@@ -6,6 +6,7 @@
 //! lowering pipeline and for direct conditional/return terminators.
 
 use super::*;
+use fission_pcode_ir::block_cfg::signed_const_displacement;
 
 impl<'a> PreviewBuilder<'a> {
     /// The switch's `default`: where the selector goes when no listed case
@@ -241,8 +242,8 @@ impl<'a> PreviewBuilder<'a> {
         lhs: &Varnode,
         rhs: &Varnode,
     ) -> Option<u64> {
-        let lhs_const = const_offset(lhs);
-        let rhs_const = const_offset(rhs);
+        let lhs_const = signed_const_displacement(lhs);
+        let rhs_const = signed_const_displacement(rhs);
         let (base_vn, delta) = match (lhs_const, rhs_const) {
             (Some(delta), None) => (rhs, delta),
             (None, Some(delta)) => (lhs, delta),
@@ -466,7 +467,68 @@ impl<'a> PreviewBuilder<'a> {
         Some(self.restore_table_base_literals(expr))
     }
 
+    /// the rebuilt expression for the value `vn` holds at `use_idx`, falling back to
+    /// the binding that value was emitted into when the rebuild declines.
+    ///
+    /// The rebuild declines where re-evaluating an expression at the dispatch
+    /// could read something that changed since (a frame slot rewritten after
+    /// the reload). A definition the SSA plan emitted into its own binding
+    /// has no such hazard: the binding was assigned at the definition and
+    /// holds that value wherever it is read, so naming it is exact. A value
+    /// with no binding still declines.
     fn rebuild_dispatch_value(
+        &mut self,
+        pcode_idx: usize,
+        use_idx: usize,
+        vn: &Varnode,
+        entry_constants: &[(Varnode, u64)],
+        visiting: &mut HashSet<VarnodeKey>,
+        depth: usize,
+    ) -> Option<PreHirExpr> {
+        if let Some(rebuilt) =
+            self.rebuild_dispatch_expr(pcode_idx, use_idx, vn, entry_constants, visiting, depth)
+        {
+            return Some(rebuilt);
+        }
+        if vn.is_constant {
+            return None;
+        }
+        let block = &self.pcode.blocks[pcode_idx];
+        let def_idx = block.ops[..use_idx].iter().rposition(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+        })?;
+        if block.ops[def_idx].output.as_ref() != Some(vn) {
+            return None;
+        }
+        // The name the definition was emitted under: its SSA binding, or the
+        // binding the builder materialized at the definition.
+        let binding_at = |this: &Self, idx: usize| {
+            this.ssa_emitted_definition(pcode_idx, idx).or_else(|| {
+                let op = &this.pcode.blocks[pcode_idx].ops[idx];
+                let output = op.output.as_ref()?;
+                this.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, op))
+                    .cloned()
+            })
+        };
+        let name = binding_at(self, def_idx)?;
+        // A later write of the same storage that shares the binding (one
+        // variable carried through the block) would overwrite the value
+        // before the dispatch reads it.
+        let block = &self.pcode.blocks[pcode_idx];
+        let shared = (def_idx + 1..block.ops.len()).any(|later| {
+            block.ops[later]
+                .output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+                && binding_at(self, later).as_ref() == Some(&name)
+        });
+        (!shared).then_some(PreHirExpr::Var(name))
+    }
+
+    fn rebuild_dispatch_expr(
         &mut self,
         pcode_idx: usize,
         use_idx: usize,
@@ -563,35 +625,45 @@ impl<'a> PreviewBuilder<'a> {
             // A read of a frame slot is the local that slot is, as it is
             // everywhere else; spelled as a load through the stack pointer it
             // would name a register nothing assigns. Only while the slot
-            // cannot have been rewritten between the read and the end of the block.
-            PcodeOpcode::Load
-                if def.inputs.len() == 2
-                    && !block.ops[def_idx + 1..].iter().any(|op| {
-                        matches!(
-                            op.opcode,
-                            PcodeOpcode::Store
-                                | PcodeOpcode::Call
-                                | PcodeOpcode::CallInd
-                                | PcodeOpcode::CallOther
-                        )
-                    })
-                    && let Some((slot, _)) = self.with_lowering_site(
-                        LoweringSite {
-                            block_idx: pcode_idx,
-                            op_idx: def_idx,
-                        },
-                        |this| {
-                            let slot_ty = this.memory_load_type_for_output(&def, vn);
-                            this.try_stack_slot_lvalue_for_memory_op(&def, &def.inputs[1], slot_ty)
-                        },
-                    ) =>
-            {
-                Some(PreHirExpr::Var(slot))
+            // cannot have been rewritten between the read and the end of the
+            // block: once something may have, the slot no longer holds the
+            // value this read produced, and nothing here proves a name the
+            // value was emitted under is not redefined or clobbered before the
+            // branch, so the rebuild declines.
+            PcodeOpcode::Load if def.inputs.len() == 2 => {
+                let site = LoweringSite {
+                    block_idx: pcode_idx,
+                    op_idx: def_idx,
+                };
+                let slot_may_change = block.ops[def_idx + 1..].iter().any(|op| {
+                    matches!(
+                        op.opcode,
+                        PcodeOpcode::Store
+                            | PcodeOpcode::Call
+                            | PcodeOpcode::CallInd
+                            | PcodeOpcode::CallOther
+                    )
+                });
+                if slot_may_change {
+                    let is_frame_slot = self.with_lowering_site(site, |this| {
+                        this.resolve_stack_address_from_memory_op(&def)
+                            .or_else(|| this.resolve_stack_address(&def.inputs[1]))
+                            .is_some()
+                    });
+                    if is_frame_slot {
+                        return None;
+                    }
+                } else if let Some((slot, _)) = self.with_lowering_site(site, |this| {
+                    let slot_ty = this.memory_load_type_for_output(&def, vn);
+                    this.try_stack_slot_lvalue_for_memory_op(&def, &def.inputs[1], slot_ty)
+                }) {
+                    return Some(PreHirExpr::Var(slot));
+                }
+                Some(PreHirExpr::Load {
+                    ptr: Box::new(operand(self, 1, visiting)?),
+                    ty,
+                })
             }
-            PcodeOpcode::Load if def.inputs.len() == 2 => Some(PreHirExpr::Load {
-                ptr: Box::new(operand(self, 1, visiting)?),
-                ty,
-            }),
             _ => lower_at_use(self, visiting),
         }
     }
@@ -830,6 +902,7 @@ impl<'a> PreviewBuilder<'a> {
             NirType::Ptr(_) => None,
             NirType::Aggregate { size, .. } => Some(*size * 8),
             NirType::Float { bits } => Some(*bits),
+            NirType::Vector(_) => None,
             NirType::Unknown => None,
         }
     }
@@ -1990,6 +2063,7 @@ pub(super) fn indirect_branches_own_their_successors(
 #[cfg(test)]
 mod tests {
     use super::indirect_branches_own_their_successors;
+    use crate::midend::builder::PreviewBuilder;
     use crate::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
     fn block(index: u32, opcode: PcodeOpcode, successors: Vec<u32>) -> PcodeBasicBlock {
@@ -2068,5 +2142,29 @@ mod tests {
         let mut detached = dispatch_and_another(vec![4]);
         detached.blocks[0].successors.clear();
         assert!(!indirect_branches_own_their_successors(&detached, 0));
+    }
+
+    #[test]
+    fn one_step_address_expression_sign_extends_width_four_displacements() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = crate::midend::builder::MlilPreviewOptions::default();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let base = Varnode {
+            space_id: 1,
+            offset: 0x0040_1000,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+
+        assert_eq!(
+            builder.eval_one_step_address_expr(PcodeOpcode::IntAdd, &base, &negative),
+            Some(0x0040_0bd4)
+        );
+        assert_eq!(
+            builder.eval_one_step_address_expr(PcodeOpcode::IntSub, &base, &negative),
+            Some(0x0040_142c)
+        );
     }
 }

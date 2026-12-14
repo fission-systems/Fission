@@ -95,7 +95,11 @@ pub(super) fn promote_pointer_return_from_casts(
     if surface_return_type_name.is_some()
         || matches!(
             return_type,
-            NirType::Bool | NirType::Ptr(_) | NirType::Aggregate { .. } | NirType::Float { .. }
+            NirType::Bool
+                | NirType::Ptr(_)
+                | NirType::Aggregate { .. }
+                | NirType::Float { .. }
+                | NirType::Vector(_)
         )
     {
         return false;

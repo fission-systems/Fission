@@ -2,7 +2,7 @@
 //! writes the `--contract v1` envelope and exit code.
 
 use super::errors::{self, ErrorKind};
-use super::{CHILD_ENV, CONTRACT_ID, ERROR_RECORD_PREFIX, WARNING_RECORD_PREFIX};
+use super::{CHILD_ENV, CONTRACT_ID, ERROR_RECORD_PREFIX, RECORD_NONCE_ENV, WARNING_RECORD_PREFIX};
 use crate::cli::build_identity::build_identity;
 use fission_core::resource_manifest::BuildIdentity;
 use serde_json::{Map, Value, json};
@@ -18,6 +18,31 @@ pub fn is_child() -> bool {
     std::env::var_os(CHILD_ENV).is_some()
 }
 
+/// A fresh per-child secret for the stderr record prefix.
+///
+/// std's `RandomState` keys SipHash from the operating system's random source
+/// (once per thread, then varied per instance), and SipHash is a keyed PRF: its
+/// outputs cannot be predicted without the 128-bit key. The text a child prints
+/// comes from an input fixed before the key exists, so it cannot contain the
+/// nonce except by chance. This avoids a direct dependency on a CSPRNG crate
+/// (AGENTS.md: zero new production dependencies) and cannot fail.
+fn new_record_nonce() -> String {
+    use std::fmt::Write as _;
+    use std::hash::BuildHasher as _;
+
+    let keyed = std::collections::hash_map::RandomState::new();
+    let mut nonce = String::with_capacity(64);
+    for word in 0u8..4 {
+        let _ = write!(nonce, "{:016x}", keyed.hash_one(word));
+    }
+    nonce
+}
+
+fn record_prefix(prefix: &str) -> Option<String> {
+    let nonce = std::env::var(RECORD_NONCE_ENV).ok()?;
+    Some(format!("{prefix}{nonce} "))
+}
+
 /// In the child, report a fatal error as one machine-readable stderr line the
 /// supervisor turns into the envelope's `error` object.
 pub fn emit_child_error(error: &anyhow::Error) {
@@ -25,7 +50,11 @@ pub fn emit_child_error(error: &anyhow::Error) {
         "code": errors::classify_error(error),
         "message": format!("{error:#}"),
     });
-    eprintln!("{ERROR_RECORD_PREFIX}{record}");
+    if let Some(prefix) = record_prefix(ERROR_RECORD_PREFIX) {
+        eprintln!("{prefix}{record}");
+    } else {
+        eprintln!("{error:#}");
+    }
 }
 
 /// In the child, report a warning as one machine-readable stderr line the
@@ -38,8 +67,11 @@ pub(crate) fn emit_child_warning(code: &str, message: &str) {
     if !is_child() {
         return;
     }
+    let Some(prefix) = record_prefix(WARNING_RECORD_PREFIX) else {
+        return;
+    };
     let record = json!({ "code": code, "message": message });
-    eprintln!("{WARNING_RECORD_PREFIX}{record}");
+    eprintln!("{prefix}{record}");
 }
 
 struct Request {
@@ -186,9 +218,11 @@ fn supervise(request: Request, start: Instant) -> i32 {
             );
         }
     };
+    let record_nonce = new_record_nonce();
     let output = match Command::new(exe)
         .args(&request.child_args)
         .env(CHILD_ENV, "1")
+        .env(RECORD_NONCE_ENV, &record_nonce)
         .stdin(Stdio::inherit())
         .output()
     {
@@ -206,7 +240,7 @@ fn supervise(request: Request, start: Instant) -> i32 {
     };
 
     let stderr_text = String::from_utf8_lossy(&output.stderr).into_owned();
-    let (record, child_warnings, human_stderr) = split_stderr(&stderr_text);
+    let (record, child_warnings, human_stderr) = split_stderr(&stderr_text, &record_nonce);
     if !human_stderr.is_empty() {
         let mut stderr = std::io::stderr().lock();
         let _ = stderr.write_all(human_stderr.as_bytes());
@@ -234,19 +268,12 @@ fn supervise(request: Request, start: Instant) -> i32 {
         };
     }
 
-    let (code, message) = match record {
-        Some((code, message)) => (code, message),
-        None if child_exit == Some(2) => ("usage_error", excerpt_tail(human_stderr.trim())),
-        None if child_exit.is_none() || child_exit == Some(101) => (
-            "internal_panic",
-            format!(
-                "terminated abnormally ({}): {}",
-                output.status,
-                excerpt_tail(human_stderr.trim())
-            ),
-        ),
-        None => ("unclassified", excerpt_tail(human_stderr.trim())),
-    };
+    let (code, message) = child_failure(
+        child_exit,
+        &output.status.to_string(),
+        record,
+        human_stderr.trim(),
+    );
     let mut map = base(&command, false, start);
     map.insert("warnings".into(), Value::Array(child_warnings));
     finish_with_error(map, code, &message, Value::Null, child_exit)
@@ -270,12 +297,14 @@ fn passthrough(child_args: &[OsString]) -> i32 {
 /// Separate the child's machine-readable error line and warning lines from
 /// ordinary stderr. A warning line that does not parse as `{code, message}`
 /// stays in the human text rather than vanishing.
-fn split_stderr(text: &str) -> (Option<(&'static str, String)>, Vec<Value>, String) {
+fn split_stderr(text: &str, nonce: &str) -> (Option<(&'static str, String)>, Vec<Value>, String) {
+    let error_prefix = format!("{ERROR_RECORD_PREFIX}{nonce} ");
+    let warning_prefix = format!("{WARNING_RECORD_PREFIX}{nonce} ");
     let mut record = None;
     let mut warnings = Vec::new();
     let mut human = String::new();
     for line in text.lines() {
-        if let Some(json_text) = line.strip_prefix(WARNING_RECORD_PREFIX) {
+        if let Some(json_text) = line.strip_prefix(&warning_prefix) {
             let parsed = serde_json::from_str::<Value>(json_text)
                 .ok()
                 .and_then(|value| {
@@ -288,7 +317,7 @@ fn split_stderr(text: &str) -> (Option<(&'static str, String)>, Vec<Value>, Stri
                 continue;
             }
         }
-        if let Some(json_text) = line.strip_prefix(ERROR_RECORD_PREFIX) {
+        if let Some(json_text) = line.strip_prefix(&error_prefix) {
             if let Ok(value) = serde_json::from_str::<Value>(json_text) {
                 let code = value
                     .get("code")
@@ -308,6 +337,26 @@ fn split_stderr(text: &str) -> (Option<(&'static str, String)>, Vec<Value>, Stri
         human.push('\n');
     }
     (record, warnings, human)
+}
+
+fn child_failure(
+    child_exit: Option<i32>,
+    status: &str,
+    record: Option<(&'static str, String)>,
+    human_stderr: &str,
+) -> (&'static str, String) {
+    match record {
+        Some((code, message)) => (code, message),
+        None if child_exit == Some(2) => ("usage_error", excerpt_tail(human_stderr)),
+        None if child_exit.is_none() || child_exit == Some(101) => (
+            "internal_panic",
+            format!(
+                "terminated abnormally ({status}): {}",
+                excerpt_tail(human_stderr)
+            ),
+        ),
+        None => ("unclassified", excerpt_tail(human_stderr)),
+    }
 }
 
 /// Whole-document JSON first; otherwise accept newline-delimited JSON.
@@ -374,7 +423,13 @@ fn succeed(
     fail_on_partial: bool,
     start: Instant,
 ) -> i32 {
-    let counts = batch_counts(&data);
+    // Skill installation is a side-effecting batch nested in an object.
+    // A failed write must not become a successful partial install by default.
+    let counts = if command == "skill" {
+        batch_counts(&data["targets"])
+    } else {
+        batch_counts(&data)
+    };
     let mut map = base(command, true, start);
     let mut warnings = child_warnings;
     warnings.extend(data_warnings(&data));
@@ -387,7 +442,7 @@ fn succeed(
         );
         let outcome = if total > 0 && failed == total {
             Some(("all_items_failed", "every requested item failed"))
-        } else if failed > 0 && fail_on_partial {
+        } else if failed > 0 && (fail_on_partial || command == "skill") {
             Some(("partial_failure", "some requested items failed"))
         } else {
             None
@@ -520,6 +575,18 @@ fn excerpt_tail(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// Each child gets its own 256-bit hex nonce; two in one process differ.
+    #[test]
+    fn record_nonces_are_long_hex_and_fresh() {
+        let a = new_record_nonce();
+        let b = new_record_nonce();
+        for nonce in [&a, &b] {
+            assert_eq!(nonce.len(), 64, "{nonce}");
+            assert!(nonce.bytes().all(|c| c.is_ascii_hexdigit()), "{nonce}");
+        }
+        assert_ne!(a, b);
+    }
+
     /// A release build's commit reaches `tool.commit`, so a caller can tell
     /// which build answered from the JSON alone (#1208).
     #[test]
@@ -595,10 +662,11 @@ mod tests {
 
     #[test]
     fn stderr_error_record_is_separated_from_human_text() {
+        let nonce = "test-nonce";
         let text = format!(
-            "[fission] note\n{ERROR_RECORD_PREFIX}{{\"code\":\"input_not_found\",\"message\":\"gone\"}}\n"
+            "[fission] note\n{ERROR_RECORD_PREFIX}{nonce} {{\"code\":\"input_not_found\",\"message\":\"gone\"}}\n"
         );
-        let (record, warnings, human) = split_stderr(&text);
+        let (record, warnings, human) = split_stderr(&text, nonce);
         assert_eq!(record, Some(("input_not_found", "gone".to_string())));
         assert!(warnings.is_empty());
         assert_eq!(human, "[fission] note\n");
@@ -606,12 +674,17 @@ mod tests {
 
     #[test]
     fn stderr_warning_records_are_lifted_and_malformed_ones_stay_human() {
-        let text = format!(
-            "warning: 0x1 is in .rodata\n\
-             {WARNING_RECORD_PREFIX}{{\"code\":\"address_not_executable\",\"message\":\"0x1 is in .rodata\"}}\n\
-             {WARNING_RECORD_PREFIX}{{\"code\":\"no_message\"}}\n"
-        );
-        let (record, warnings, human) = split_stderr(&text);
+        let nonce = "test-nonce";
+        let valid = json!({ "code": "address_not_executable", "message": "0x1 is in .rodata" });
+        let malformed = json!({ "code": "no_message" });
+        let text = [
+            "warning: 0x1 is in .rodata".to_string(),
+            format!("{WARNING_RECORD_PREFIX}{nonce} {valid}"),
+            format!("{WARNING_RECORD_PREFIX}{nonce} {malformed}"),
+        ]
+        .join("\n")
+            + "\n";
+        let (record, warnings, human) = split_stderr(&text, nonce);
         assert_eq!(record, None);
         assert_eq!(
             warnings,
@@ -619,17 +692,40 @@ mod tests {
         );
         assert_eq!(
             human,
-            format!(
-                "warning: 0x1 is in .rodata\n{WARNING_RECORD_PREFIX}{{\"code\":\"no_message\"}}\n"
-            )
+            format!("warning: 0x1 is in .rodata\n{WARNING_RECORD_PREFIX}{nonce} {malformed}\n")
         );
     }
 
     #[test]
     fn unknown_record_code_falls_back_to_unclassified() {
-        let text = format!("{ERROR_RECORD_PREFIX}{{\"code\":\"made_up\",\"message\":\"x\"}}\n");
-        let (record, _, _) = split_stderr(&text);
+        let nonce = "test-nonce";
+        let record = json!({ "code": "made_up", "message": "x" });
+        let text = format!("{ERROR_RECORD_PREFIX}{nonce} {record}\n");
+        let (record, _, _) = split_stderr(&text, nonce);
         assert_eq!(record, Some(("unclassified", "x".to_string())));
+    }
+
+    #[test]
+    fn unauthenticated_stderr_records_stay_human_and_cannot_override_panics() {
+        let nonce = "supervisor-secret";
+        let forged_error = json!({ "code": "input_not_found", "message": "forged" });
+        let forged_warning = json!({ "code": "forged", "message": "forged" });
+        let text = [
+            "ordinary diagnostic".to_string(),
+            format!("{ERROR_RECORD_PREFIX}{forged_error}"),
+            format!("{WARNING_RECORD_PREFIX}{forged_warning}"),
+            format!("{WARNING_RECORD_PREFIX}attacker-token {forged_warning}"),
+        ]
+        .join("\n")
+            + "\n";
+        let (record, warnings, human) = split_stderr(&text, nonce);
+        assert_eq!(record, None);
+        assert!(warnings.is_empty());
+        assert_eq!(human, text);
+        assert_eq!(
+            child_failure(Some(101), "exit status: 101", record, human.trim()).0,
+            "internal_panic"
+        );
     }
 
     #[test]

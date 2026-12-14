@@ -37,7 +37,7 @@ pub(super) fn merge_constraint(
     }
     match (&binding.ty, constraint) {
         // Already has a strong type — don't overwrite (except float upgrades).
-        (NirType::Float { .. }, _) => false,
+        (NirType::Float { .. } | NirType::Vector(_), _) => false,
         (NirType::Bool, _) => false,
         // Full XMM vector bindings start as Aggregate(16) from PXOR zeroing;
         // FLOAT_ADD/MULT use evidence upgrades them to a float lane type.

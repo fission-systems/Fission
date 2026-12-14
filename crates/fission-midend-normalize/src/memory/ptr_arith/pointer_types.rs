@@ -25,6 +25,7 @@ pub(super) fn pointee_ty(ty: &NirType) -> Option<&NirType> {
 pub(super) fn type_byte_size(ty: &NirType, pointer_layout: PointerLayout) -> Option<u64> {
     match ty {
         NirType::Int { bits, .. } | NirType::Float { bits } => Some(u64::from(*bits / 8)),
+        NirType::Vector(shape) => Some(shape.bytes() as u64),
         NirType::Bool => Some(1),
         NirType::Ptr(_) => Some(pointer_layout.bytes),
         _ => None,

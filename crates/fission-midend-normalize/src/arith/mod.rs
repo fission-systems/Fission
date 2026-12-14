@@ -48,3 +48,4 @@ pub use simplify_algebraic::{
 };
 pub use subfloat::apply_subfloat_flow_pass;
 pub use three_way::apply_three_way_compare_pass;
+pub(crate) use util::identity_operand;
