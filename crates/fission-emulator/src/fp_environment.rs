@@ -39,7 +39,10 @@ impl FpEnvironment {
             }
             FpRegisters::X87Store => {
                 ensure!(control & !0xffff == 0, "invalid x87 control-word width");
-                ensure!(status & (1 << 7) == 0, "pending x87 exception not implemented");
+                ensure!(
+                    status & (1 << 7) == 0,
+                    "pending x87 exception not implemented"
+                );
                 // Precision control is not the destination precision of FST:
                 // a memory store rounds to the width of its memory operand.
                 match (control >> 10) & 3 {

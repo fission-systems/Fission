@@ -697,7 +697,11 @@ impl Emulator {
             let status = self.read_register_u64("FPUStatusWord")?;
             // C1 is also a distinct register in the active SLEIGH model.
             self.read_register_u64("C1")?;
-            return Ok(Some(FpEnvironment::new(FpRegisters::X87Store, control, status)?));
+            return Ok(Some(FpEnvironment::new(
+                FpRegisters::X87Store,
+                control,
+                status,
+            )?));
         }
         let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
         if !(x86 || arm) || !ieee_size(out.size) {
@@ -1025,8 +1029,7 @@ impl Emulator {
             if enforce_page_faults
                 && fp_env.is_some_and(|env| env.registers == FpRegisters::X87Store)
             {
-                let (_, status_offset, status_size) =
-                    self.register_location("FPUStatusWord")?;
+                let (_, status_offset, status_size) = self.register_location("FPUStatusWord")?;
                 let (_, c1_offset, c1_size) = self.register_location("C1")?;
                 self.extend_instruction_checkpoint(&[
                     (status_offset, status_size),

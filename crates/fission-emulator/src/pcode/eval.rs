@@ -1439,27 +1439,21 @@ impl<'a> Evaluator<'a> {
                 let significand = a as u64;
                 anyhow::ensure!(
                     (exponent == 0 && significand == 0)
-                        || (exponent != 0
-                            && exponent != 0x7fff
-                            && significand & (1 << 63) != 0),
+                        || (exponent != 0 && exponent != 0x7fff && significand & (1 << 63) != 0),
                     "x87 narrowing store of a non-normal operand not implemented"
                 );
                 let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported ext80 encoding"))?;
                 anyhow::ensure!(
-                    !ctx.flags.overflow
-                        && !ctx.flags.underflow
-                        && !is_subnormal(out.size, result),
+                    !ctx.flags.overflow && !ctx.flags.underflow && !is_subnormal(out.size, result),
                     "x87 narrowing store overflow/underflow not implemented"
                 );
                 // x87 C1 denotes rounding up in magnitude, not toward +inf.
                 // Widening a finite normal/zero result is exact.
                 let widened = softfloat::convert(fmt, Format::X87, result);
                 let magnitude_mask = (1u128 << 79) - 1;
-                let rounded_up = ctx.flags.inexact
-                    && (widened & magnitude_mask) > (a & magnitude_mask);
-                self.fp_status = Some(
-                    env.finish(ctx.flags, false)? | (u64::from(rounded_up) << 9),
-                );
+                let rounded_up =
+                    ctx.flags.inexact && (widened & magnitude_mask) > (a & magnitude_mask);
+                self.fp_status = Some(env.finish(ctx.flags, false)? | (u64::from(rounded_up) << 9));
                 Some(result)
             } else {
                 // A signed integer bit pattern is not a floating-point denormal.
