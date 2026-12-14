@@ -171,7 +171,26 @@ impl<'a> PreviewBuilder<'a> {
                 // A 32-bit signed SUBPIECE (or signed arithmetic result) must
                 // be interpreted as unsigned at 32 bits before widening. A
                 // cast directly to u64 would instead sign-extend in C.
-                let expr = Self::view_zext_source_as_unsigned(expr, input.size, output.size);
+                // The exception is a register widened into itself (x86-64
+                // `rax = zext(eax)` after a 32-bit write): the storage already
+                // names that lane, and the register-width merge reads the
+                // plain widening as the register's own value.
+                let low_lane_offset = if self.options.is_big_endian {
+                    output
+                        .offset
+                        .saturating_add(u64::from(output.size.saturating_sub(input.size)))
+                } else {
+                    output.offset
+                };
+                let own_low_lane = !input.is_constant
+                    && !output.is_constant
+                    && input.space_id == output.space_id
+                    && input.offset == low_lane_offset;
+                let expr = if own_low_lane {
+                    expr
+                } else {
+                    Self::view_zext_source_as_unsigned(expr, input.size, output.size)
+                };
                 Ok(PreHirExpr::Cast {
                     ty: pcode_output_type_from_size(op.opcode, output.size),
                     expr: Box::new(expr),
