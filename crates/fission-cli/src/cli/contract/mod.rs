@@ -13,6 +13,7 @@ mod supervisor;
 
 pub(crate) use errors::{
     AddressUnmapped, FunctionNotFoundAt, FunctionSelectorError, QualityBudgetExceeded,
+    mark_input_read_error, mark_input_read_io_error,
 };
 pub use errors::{ERROR_CODES, ErrorKind, classify_error};
 pub use schema::run_schema;

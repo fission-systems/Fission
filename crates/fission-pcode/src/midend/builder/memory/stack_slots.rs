@@ -618,9 +618,9 @@ impl<'a> PreviewBuilder<'a> {
     /// `FUN_0x140002700(5368725523, x)` -- both are two- and three-byte
     /// strings the blind scan is right to skip and this is right to read.
     ///
-    /// Deliberately strict: read-only storage, a terminator immediately before
-    /// so the run is a whole string rather than somebody's suffix, and
-    /// printable characters all the way to the terminator.
+    /// Deliberately strict: read-only storage and printable characters all the
+    /// way to a NUL terminator. The address may be inside a longer literal:
+    /// compilers merge strings and reuse their NUL-terminated suffixes.
     ///
     /// The same bytes can also be UTF-16. `L"path"` is `70 00 61 00 ...`, and
     /// read a byte at a time it stops after one character: the call printed
@@ -809,6 +809,17 @@ impl<'a> PreviewBuilder<'a> {
         ptr: &Varnode,
         budget: usize,
     ) -> Option<u64> {
+        self.resolve_global_address_at(ptr, budget, self.current_lowering_site)
+    }
+
+    /// Resolve definitions at their use sites so an in-place register update
+    /// reads the prior value instead of recursively selecting itself.
+    fn resolve_global_address_at(
+        &self,
+        ptr: &Varnode,
+        budget: usize,
+        use_site: Option<LoweringSite>,
+    ) -> Option<u64> {
         if ptr.is_constant {
             return if ptr.offset != 0 {
                 Some(ptr.offset)
@@ -821,13 +832,15 @@ impl<'a> PreviewBuilder<'a> {
         if budget == 0 {
             return None;
         }
-        let (_, op) = self.lookup_def_site(ptr)?;
+        let (site, op) = self.lookup_def_site_at(ptr, use_site)?;
+        let input_use_site = Some(site);
         match op.opcode {
             PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
-                self.resolve_global_address(op.inputs.first()?, budget - 1)
+                self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)
             }
             PcodeOpcode::IntAdd | PcodeOpcode::PtrSub => {
-                let base = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
+                let base =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
                 let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 if delta >= 0 {
                     base.checked_add(delta as u64)
@@ -836,7 +849,8 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
             PcodeOpcode::IntSub => {
-                let base = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
+                let base =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
                 let delta = signed_const_displacement(op.inputs.get(1)?)?;
                 if delta >= 0 {
                     base.checked_sub(delta as u64)
@@ -845,36 +859,45 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
             PcodeOpcode::IntOr => {
-                let lhs = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
-                let rhs = self.resolve_global_address(op.inputs.get(1)?, budget - 1)?;
+                let lhs =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
+                let rhs =
+                    self.resolve_global_address_at(op.inputs.get(1)?, budget - 1, input_use_site)?;
                 Some(lhs | rhs)
             }
             PcodeOpcode::IntAnd => {
-                let lhs = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
-                let rhs = self.resolve_global_address(op.inputs.get(1)?, budget - 1)?;
+                let lhs =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
+                let rhs =
+                    self.resolve_global_address_at(op.inputs.get(1)?, budget - 1, input_use_site)?;
                 Some(lhs & rhs)
             }
             PcodeOpcode::IntXor => {
-                let lhs = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
-                let rhs = self.resolve_global_address(op.inputs.get(1)?, budget - 1)?;
+                let lhs =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
+                let rhs =
+                    self.resolve_global_address_at(op.inputs.get(1)?, budget - 1, input_use_site)?;
                 Some(lhs ^ rhs)
             }
             PcodeOpcode::IntLeft => {
-                let value = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
+                let value =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
                 let shift = const_offset(op.inputs.get(1)?)?;
                 u32::try_from(shift)
                     .ok()
                     .map(|shift| value.checked_shl(shift).unwrap_or(0))
             }
             PcodeOpcode::IntRight => {
-                let value = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
+                let value =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
                 let shift = const_offset(op.inputs.get(1)?)?;
                 u32::try_from(shift)
                     .ok()
                     .map(|shift| value.checked_shr(shift).unwrap_or(0))
             }
             PcodeOpcode::PtrAdd => {
-                let base = self.resolve_global_address(op.inputs.first()?, budget - 1)?;
+                let base =
+                    self.resolve_global_address_at(op.inputs.first()?, budget - 1, input_use_site)?;
                 let index = signed_const_displacement(op.inputs.get(1)?)?;
                 let scale = const_offset(op.inputs.get(2)?)?;
                 let delta = index.checked_mul(scale)?;
@@ -2652,12 +2675,9 @@ mod slot_param_name_tests {
 }
 
 /// The NUL-terminated byte string starting at `start`: printable ASCII (and
-/// tab/newline/return) up to a terminator within `max_len` bytes, preceded by
-/// a NUL so it is not the tail of a longer string.
+/// tab/newline/return) up to a terminator within `max_len` bytes. `start` may
+/// point into a longer literal when the suffix is independently NUL-terminated.
 fn read_narrow_string(bytes: &[u8], start: usize, max_len: usize) -> Option<String> {
-    if start == 0 || bytes.get(start - 1) != Some(&0) {
-        return None;
-    }
     let limit = bytes.len().min(start.saturating_add(max_len));
     let mut end = start;
     while end < limit {
