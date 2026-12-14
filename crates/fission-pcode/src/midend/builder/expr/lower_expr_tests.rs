@@ -3826,6 +3826,102 @@ fn int_sext_views_its_source_as_signed_at_the_input_width() {
     );
 }
 
+/// A SUBPIECE of a sign extension has the upper sign bits, but INT_ZEXT
+/// must discard anything outside that SUBPIECE's own width.
+#[test]
+fn int_zext_views_signed_subpiece_as_unsigned_at_its_own_width() {
+    let wide = unique_sized(0x500, 8);
+    let high = unique_sized(0x510, 4);
+    let result = unique_sized(0x520, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntSExt,
+                Some(wide.clone()),
+                vec![register(0x38, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::SubPiece,
+                Some(high.clone()),
+                vec![wide, constant_sized(4, 4)],
+            ),
+            op(2, PcodeOpcode::IntZExt, Some(result.clone()), vec![high]),
+            op(
+                3,
+                PcodeOpcode::Return,
+                None,
+                vec![constant(0), result.clone()],
+            ),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 3,
+    });
+    let lowered = builder
+        .lower_varnode(&result, &mut HashSet::default())
+        .expect("lower the zero-extended subpiece");
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, type_from_size(8, false));
+    assert!(
+        matches!(expr.as_ref(), PreHirExpr::Cast { ty, .. } if *ty == type_from_size(4, false)),
+        "zero-extension needs the unsigned source-width view: {lowered:?}"
+    );
+}
+
+/// `rax = zext(eax)` widens a register into itself: the storage already has
+/// the lane's width, and a source-width cast there would hide the idiom from
+/// the register-width merge (a CMOV's untaken path then reads a signed lane
+/// without its zero extension).
+#[test]
+fn int_zext_of_a_register_into_itself_stays_a_plain_widening() {
+    let rax = register(0x0, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntXor,
+                Some(register(0x0, 4)),
+                vec![register(0x38, 4), constant_sized(0x55, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntZExt,
+                Some(rax.clone()),
+                vec![register(0x0, 4)],
+            ),
+            op(2, PcodeOpcode::Return, None, vec![constant(0), rax.clone()]),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    let lowered = builder
+        .lower_varnode(&rax, &mut HashSet::default())
+        .expect("lower the widened register");
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, type_from_size(8, false));
+    assert!(
+        !matches!(expr.as_ref(), PreHirExpr::Cast { .. }),
+        "a register widened into itself needs no source-width cast: {lowered:?}"
+    );
+}
+
 fn render_x64(ops: Vec<PcodeOp>, name: &str) -> String {
     let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
     render_mlil_preview(&pcode, name, 0x1000, &test_options()).expect("preview")
