@@ -1,8 +1,7 @@
 //! The scalar semantic contract every DIR evaluator implements.
 //!
-//! Three evaluators read the same IR: the concrete interpreter
-//! ([`crate::eval`]), the symbolic lowering ([`crate::lower_sym`]) and the
-//! native P-code reconstruction ([`crate::native`]). A symbolic `Unsat` is a
+//! The two evaluators read the same IR: the concrete interpreter
+//! ([`crate::eval`]) and the symbolic lowering ([`crate::lower_sym`]). A symbolic `Unsat` is a
 //! proof about the lowered formula; it says something about the IR only when
 //! the lowering computes what the concrete interpreter computes. This module
 //! is where the operations the two used to disagree on are defined once, and

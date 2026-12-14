@@ -19,7 +19,7 @@ pub use assignment_cleanup::{
 };
 pub use binding_liveness::{prune_unused_dead_local_bindings, prune_unused_temp_bindings};
 pub use binding_recovery::rescue_undeclared_bindings;
-pub use inline_temps::inline_single_use_temps;
+pub use inline_temps::{inline_single_use_temps, inline_single_use_temps_with_bindings};
 pub use param_aliases::hoist_param_alias_copies_before_first_use;
 pub use pointer_bitops::coerce_ptr_typed_bitop_vars;
 pub use popcount::elide_unused_popcount_assigns;
