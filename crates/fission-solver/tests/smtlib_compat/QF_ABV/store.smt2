@@ -1,0 +1,6 @@
+(set-logic QF_ABV)
+(set-info :status sat)
+(set-info :source "Fission synthetic compatibility regression")
+(declare-const a (Array (_ BitVec 8) (_ BitVec 8)))
+(assert (= (select (store a #x01 #x42) #x02) #x00))
+(check-sat)
