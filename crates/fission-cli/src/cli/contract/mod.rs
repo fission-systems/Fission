@@ -25,6 +25,9 @@ pub const CONTRACT_ID: &str = "fission-cli/1";
 /// Marks the re-executed child of a contract-mode run.
 pub(crate) const CHILD_ENV: &str = "FISSION_CONTRACT_CHILD";
 
+/// Per-invocation secret that authenticates records emitted by the child.
+pub(crate) const RECORD_NONCE_ENV: &str = "FISSION_CONTRACT_RECORD_NONCE";
+
 /// Prefix of the single machine-readable error line a child writes to stderr.
 pub(crate) const ERROR_RECORD_PREFIX: &str = "@fission-error ";
 
