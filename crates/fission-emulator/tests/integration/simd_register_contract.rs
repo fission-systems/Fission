@@ -1103,7 +1103,6 @@ fn vex_packed_fp_refuses_unmodeled_trap_without_register_write() {
     assert_eq!(emu.read_register_u64("MXCSR").unwrap(), 0x1d80);
 }
 
-
 #[test]
 fn avx512_rotate_and_ternary_logic_follow_lane_counts_and_masks() {
     let dwords = |v: &[u32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
