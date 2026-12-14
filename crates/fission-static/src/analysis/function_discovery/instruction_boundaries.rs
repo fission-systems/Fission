@@ -324,7 +324,7 @@ fn walk_function(
                     CoverageFlow::Call(target) => {
                         let target = normalize_target(binary, target);
                         call_targets.push(target);
-                        if decodes.is_no_return_target(binary, target) {
+                        if decodes.is_no_return_target(binary, frontend, target) {
                             break;
                         }
                     }
@@ -445,7 +445,7 @@ fn ends_without_fallthrough(
         match instruction.flow_kind {
             DecodedFlowKind::Return | DecodedFlowKind::Jump => true,
             DecodedFlowKind::Call => instruction.call_target().is_some_and(|target| {
-                decodes.is_no_return_target(binary, normalize_target(binary, target))
+                decodes.is_no_return_target(binary, frontend, normalize_target(binary, target))
             }),
             _ => false,
         }

@@ -53,6 +53,8 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
     // A call into an import thunk whose import does not return (a PLT stub of
     // `__stack_chk_fail`) ends its block. The thunk is named only once it is
     // accepted below, so every walk and boundary check before then asks here.
+    // A call the sweep could not decode (a Thumb `blx` into an ARM stub) is
+    // probed when a walk first meets it.
     let mut thunk_entries: Vec<u64> = call_targets
         .iter()
         .chain(jump_targets.iter())
@@ -69,7 +71,9 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
                 .is_some_and(|(slot, _)| is_target_no_return(binary, slot))
         })
         .collect();
-    let decodes = decodes.with_no_return_thunks(no_return_thunks);
+    let decodes = decodes
+        .with_no_return_thunks(no_return_thunks)
+        .with_thunk_probe(thunk_abi.clone());
     if discovery_diag_enabled() {
         eprintln!(
             "DISCOVERY_DIAG: no_return_thunks={}",

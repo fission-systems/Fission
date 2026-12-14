@@ -1953,3 +1953,24 @@ fn discover_functions_names_main_from_libc_start_main_and_skips_interior_pattern
         );
     }
 }
+
+/// `main` of `arm_dyn_plt.c` in the Thumb build starts at 0x710, right after
+/// `copy_and_print`'s `blx __stack_chk_fail`, a `nop` and a 12-byte literal
+/// pool: no instruction boundary the plausibility check recognises comes
+/// before it. A pattern hit there is a real function, so the walk of the
+/// function before it must not swallow it.
+#[test]
+fn a_pattern_hit_after_a_no_return_call_and_a_literal_pool_is_kept() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = arm_mixed_mode_fixture("arm_dyn_plt_thumb.elf");
+    discover_functions_with_runtime(&mut binary);
+    assert!(
+        binary.function_at(0x710).is_some(),
+        "main at 0x710 was dropped: {:x?}",
+        binary
+            .functions
+            .iter()
+            .map(|f| (f.address, f.name.as_str()))
+            .collect::<Vec<_>>()
+    );
+}
