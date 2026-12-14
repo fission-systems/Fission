@@ -353,6 +353,27 @@ fn align_offset(offset: u64, alignment: u64, entry_bias: u64) -> u64 {
 }
 
 impl TypedAbi {
+    /// Registers whose low lanes carry FP/vector arguments, in ABI order.
+    /// A wider alias (`ymm0`, `zmm0`) shares these low bytes.
+    pub fn fp_argument_registers(self) -> &'static [&'static str] {
+        match self {
+            Self::SysV64 => XMM,
+            Self::Win64 => &XMM[..4],
+            Self::Aapcs64 => Q,
+        }
+    }
+
+    /// Registers an FP/vector return value can occupy: SysV also returns an
+    /// x87 `long double` in `st0`, and AAPCS64 returns up to four HFA/HVA
+    /// members in `q0`..`q3`.
+    pub fn fp_return_registers(self) -> &'static [&'static str] {
+        match self {
+            Self::SysV64 => &["xmm0", "xmm1", "st0"],
+            Self::Win64 => &["xmm0"],
+            Self::Aapcs64 => &["q0", "q1", "q2", "q3"],
+        }
+    }
+
     /// Preserved SIMD register slices and ordinary x86 FP control bits.
     /// SysV: all vector registers volatile. Win64: low 128 bits of XMM6–15.
     /// AAPCS64: only low 64 bits of V8–15. FPSR is volatile; FPCR has a

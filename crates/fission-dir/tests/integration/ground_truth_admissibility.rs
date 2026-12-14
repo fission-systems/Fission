@@ -2567,7 +2567,7 @@ fn erased_vector_signature_cannot_validate_as_a_bare_return() {
     let elf = build_x86_64_elf("erased_vector", &[0x66, 0x0f, 0xef, 0xc1, 0xc3]);
     let binary = LoadedBinary::from_file(&elf.path).expect("load vector fixture");
     let flow = call_sites(&binary, TEST_CODE_VADDR).expect("decode vector fixture");
-    assert_eq!(flow.unmodeled_fp_site, Some(TEST_CODE_VADDR));
+    assert_eq!(flow.fp_boundary_site, Some(TEST_CODE_VADDR));
     let hir = make_hir(
         "erased_vector",
         Vec::new(),
@@ -2595,14 +2595,14 @@ fn erased_vector_signature_cannot_validate_as_a_bare_return() {
     assert!(report.unresolved_effects.iter().any(|effect| {
         effect
             .description
-            .contains("touches floating-point/vector state")
+            .contains("floating-point/vector state across the function boundary")
     }));
     assert_denominators_consistent(&report);
 
     let scalar = build_x86_64_elf("scalar_ret", &[0xc3]);
     let binary = LoadedBinary::from_file(&scalar.path).expect("load scalar fixture");
     let flow = call_sites(&binary, TEST_CODE_VADDR).expect("decode scalar fixture");
-    assert_eq!(flow.unmodeled_fp_site, None);
+    assert_eq!(flow.fp_boundary_site, None);
 }
 
 #[test]

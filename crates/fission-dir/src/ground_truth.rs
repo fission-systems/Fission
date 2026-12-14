@@ -927,7 +927,7 @@ fn run_ground_truth_suite(
     if let Some(site) = grounding
         .flow
         .as_ref()
-        .and_then(|flow| flow.unmodeled_fp_site)
+        .and_then(|flow| flow.fp_boundary_site)
     {
         return early_unsupported(
             UnsupportedReason::Construct(
@@ -936,7 +936,7 @@ fn run_ground_truth_suite(
             Some(UnresolvedEffect {
                 kind: UnresolvedEffectKind::UnsupportedOpcode,
                 description: format!(
-                    "decoded machine operation at {site:#x} touches floating-point/vector state; the integer-only ABI observation is incomplete"
+                    "machine operation at {site:#x} moves floating-point/vector state across the function boundary (an argument read before it is written, or a result left unread in a return register); the integer-only verifier cannot observe it"
                 ),
             }),
         );
