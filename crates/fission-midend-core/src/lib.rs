@@ -28,6 +28,7 @@ pub mod abi_param;
 pub mod fast_hash;
 pub mod ir;
 pub mod labels;
+pub mod operand_metatypes;
 pub mod util;
 pub mod wave_stats;
 
