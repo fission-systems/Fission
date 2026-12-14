@@ -24,6 +24,7 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
     let dictionary = match &args.dict {
         Some(path) => parse_dictionary(
             &std::fs::read_to_string(path)
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("failed to read {}", path.display()))?,
         )?,
         None => Vec::new(),
@@ -51,6 +52,7 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
     // clap requires exactly one of the two.
     let (label, report) = match (&args.snapshot, &args.binary) {
         (Some(snapshot), _) => {
+            validate_input_file(snapshot)?;
             let files = match &args.sibling_dir {
                 Some(dir) => read_dir_files(dir)?,
                 None => Vec::new(),
@@ -65,6 +67,7 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
             (snapshot, report)
         }
         (None, Some(binary)) => {
+            validate_input_file(binary)?;
             let spec = if args.is_function() {
                 let address = match (args.addr, args.name.as_deref()) {
                     (Some(address), _) => address,
@@ -135,11 +138,33 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
     Ok(())
 }
 
+/// The fuzz engine owns binary loading, but input-path classification belongs
+/// to the CLI contract. Check the path at this boundary so missing files and
+/// directories retain their input error code before the engine wraps them.
+#[cfg(feature = "fuzz")]
+fn validate_input_file(path: &std::path::Path) -> Result<()> {
+    use anyhow::Context;
+
+    let metadata = std::fs::metadata(path)
+        .map_err(crate::cli::contract::mark_input_read_error)
+        .with_context(|| format!("failed to read input `{}`", path.display()))?;
+    if metadata.is_dir() {
+        return Err(
+            crate::cli::contract::mark_input_read_error(std::io::Error::from(
+                std::io::ErrorKind::IsADirectory,
+            ))
+            .context(format!("failed to read input `{}`", path.display())),
+        );
+    }
+    Ok(())
+}
+
 /// Every regular file in `dir`, in file-name order.
 #[cfg(feature = "fuzz")]
 fn read_seed_dir(dir: &std::path::Path) -> Result<Vec<Vec<u8>>> {
     use anyhow::Context;
     let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .map_err(crate::cli::contract::mark_input_read_error)
         .with_context(|| format!("failed to read {}", dir.display()))?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|path| path.is_file())
@@ -148,7 +173,9 @@ fn read_seed_dir(dir: &std::path::Path) -> Result<Vec<Vec<u8>>> {
     paths
         .iter()
         .map(|path| {
-            std::fs::read(path).with_context(|| format!("failed to read {}", path.display()))
+            std::fs::read(path)
+                .map_err(crate::cli::contract::mark_input_read_error)
+                .with_context(|| format!("failed to read {}", path.display()))
         })
         .collect()
 }
@@ -167,6 +194,7 @@ const MAX_SIBLING_BYTES: u64 = 256 * 1024 * 1024;
 fn read_dir_files_within(dir: &std::path::Path, cap: u64) -> Result<Vec<(String, Vec<u8>)>> {
     use anyhow::Context;
     let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .map_err(crate::cli::contract::mark_input_read_error)
         .with_context(|| format!("failed to read {}", dir.display()))?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
         .filter(|path| path.is_file())
@@ -189,6 +217,7 @@ fn read_dir_files_within(dir: &std::path::Path, cap: u64) -> Result<Vec<(String,
                         &mut bytes,
                     )
                 })
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("failed to read {}", path.display()))?;
             left = left
                 .checked_sub(bytes.len() as u64)
