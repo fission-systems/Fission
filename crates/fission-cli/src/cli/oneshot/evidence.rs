@@ -54,6 +54,7 @@ pub(super) fn run(args: &EvidenceArgs) -> Result<()> {
                 let mut imported = Vec::with_capacity(traces.len());
                 for path in traces {
                     let text = std::fs::read_to_string(path)
+                        .map_err(crate::cli::contract::mark_input_read_error)
                         .with_context(|| format!("failed to read trace at {}", path.display()))?;
                     let trace = RuntimeTrace::from_json(&text)
                         .with_context(|| format!("failed to read trace at {}", path.display()))?;
