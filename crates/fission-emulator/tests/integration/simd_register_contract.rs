@@ -846,7 +846,10 @@ fn sysv_x87_extended_argument_and_return_preserve_ten_payload_bytes() {
     emu.set_typed_byte_call_frame(std::slice::from_ref(&input), 0)
         .unwrap();
     assert_eq!(emu.state.read_space(ram, sp + 18, 6).unwrap(), [0xa5; 6]);
-    assert_eq!(emu.read_typed_byte_args(&[ty]).unwrap(), [input.clone()]);
+    assert_eq!(
+        emu.read_typed_byte_args(&[ty]).unwrap(),
+        std::slice::from_ref(&input)
+    );
     assert!(emu.read_typed_return(ty).is_err());
     assert!(matches!(
         emu.run_until_pc(0).unwrap(),

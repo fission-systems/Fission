@@ -1227,17 +1227,27 @@ struct ListArgs {
 }
 
 #[derive(Args, Debug)]
+#[command(group(
+    clap::ArgGroup::new("disasm_target")
+        .required(true)
+        .args(["addr", "name"])
+))]
 #[command(
-    long_about = "Disassemble instructions at a specific address or decode the full containing function.\n\nUse `--function` when you want function boundaries rather than a fixed instruction window.",
-    after_help = "Examples:\n  fission_cli disasm app.exe --addr 0x140001000\n  fission_cli disasm app.exe --addr 0x140001000 --count 64\n  fission_cli disasm app.exe --addr 0x140001000 --function --json"
+    long_about = "Disassemble instructions at a specific address or decode the full containing function.\n\nUse `--function` when you want function boundaries rather than a fixed instruction window. `--name` selects a function by its exact name, as `list` prints it, the same way `decomp --name` does.",
+    after_help = "Examples:\n  fission_cli disasm app.exe --addr 0x140001000\n  fission_cli disasm app.exe --addr 0x140001000 --count 64\n  fission_cli disasm app.exe --addr 0x140001000 --function --json\n  fission_cli disasm app.exe --name main --function"
 )]
 struct DisasmArgs {
     /// Path to the binary file to analyze
     binary: PathBuf,
 
     /// Address to disassemble
-    #[arg(long, value_parser = parse_hex_address, required = true)]
-    addr: u64,
+    #[arg(long, value_parser = parse_hex_address)]
+    addr: Option<u64>,
+
+    /// Disassemble the function with this exact name (see `list`); a name
+    /// that is not found, or that stands for several addresses, is an error
+    #[arg(long, value_name = "NAME", conflicts_with = "addr")]
+    name: Option<String>,
 
     /// Disassemble the full function instead of a fixed instruction count
     #[arg(long)]
@@ -1402,8 +1412,8 @@ struct PatchArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Find where a byte pattern, a string, or a value occurs.\n\nEvery other command starts from an address; this is the one that finds it. A magic constant, a crypto table, a signature's bytes, or a pointer to an address you already know.",
-    after_help = "Examples:\n  fission_cli search app.exe --bytes \"48 8b ?? 24\"\n  fission_cli search app.exe --text \"password\"\n  fission_cli search app.exe --value 0x140004000 --xrefs\n  fission_cli search app.exe --bytes 4889e5 --section .text --limit 20"
+    long_about = "Find where a byte pattern, a string, or a value occurs.\n\nEvery other command starts from an address; this is the one that finds it. A magic constant, a crypto table, a signature's bytes, or a pointer to an address you already know. `--crypto` looks for the constants of well-known ciphers, hashes and checksums for you.",
+    after_help = "Examples:\n  fission_cli search app.exe --crypto --xrefs\n  fission_cli search app.exe --bytes \"48 8b ?? 24\"\n  fission_cli search app.exe --text \"password\"\n  fission_cli search app.exe --value 0x140004000 --xrefs\n  fission_cli search app.exe --bytes 4889e5 --section .text --limit 20"
 )]
 struct SearchArgs {
     /// Path to the binary file to analyze
@@ -1436,6 +1446,11 @@ struct SearchArgs {
     /// Also report which functions reference each match (runs disassembly)
     #[arg(long)]
     xrefs: bool,
+
+    /// Find the constants of well-known ciphers, hashes and checksums
+    /// (AES, SHA-1/256, MD5, CRC-32, ChaCha, TEA, MT19937, Base64)
+    #[arg(long)]
+    crypto: bool,
 
     #[command(flatten)]
     common: CommonBinaryOutputArgs,
@@ -2102,10 +2117,16 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.count = disasm.count;
                     args.json = disasm.common.json;
                     args.verbose = disasm.common.verbose;
-                    if disasm.function {
-                        args.disasm_function = Some(disasm.addr);
-                    } else {
-                        args.disasm = Some(disasm.addr);
+                    // `--name` is resolved to an address once the binary is
+                    // loaded (see `execute_command`); until then the target is
+                    // carried in `function_name`, as `decomp --name` does.
+                    args.function_name = disasm.name;
+                    args.disasm_by_name = args.function_name.is_some();
+                    args.disasm_whole_function = disasm.function;
+                    match (disasm.addr, disasm.function) {
+                        (Some(addr), true) => args.disasm_function = Some(addr),
+                        (Some(addr), false) => args.disasm = Some(addr),
+                        (None, _) => {}
                     }
                     args
                 }
@@ -2199,6 +2220,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         sections: search.sections,
                         limit: search.limit,
                         with_xrefs: search.xrefs,
+                        crypto: search.crypto,
                     });
                     args.json = search.common.json;
                     args.verbose = search.common.verbose;
@@ -2801,6 +2823,52 @@ mod tests {
         assert_eq!(parsed.disasm, Some(0x1400));
         assert_eq!(parsed.disasm_function, None);
         assert_eq!(parsed.count, 32);
+        assert_eq!(parsed.function_name, None);
+        assert!(!parsed.disasm_by_name);
+    }
+
+    #[test]
+    fn disasm_name_is_carried_until_the_binary_is_loaded() {
+        let parsed = parse_canonical(&["fission_cli", "disasm", "bin.exe", "--name", "main"]);
+        // No address yet: the name is resolved once the binary is loaded,
+        // so neither address field may hold a placeholder.
+        assert_eq!(parsed.disasm, None);
+        assert_eq!(parsed.disasm_function, None);
+        assert_eq!(parsed.function_name.as_deref(), Some("main"));
+        assert!(parsed.disasm_by_name);
+        assert!(!parsed.disasm_whole_function);
+
+        let whole = parse_canonical(&[
+            "fission_cli",
+            "disasm",
+            "bin.exe",
+            "--name",
+            "main",
+            "--function",
+        ]);
+        assert_eq!(whole.disasm, None);
+        assert_eq!(whole.disasm_function, None);
+        assert!(whole.disasm_by_name);
+        assert!(whole.disasm_whole_function);
+    }
+
+    #[test]
+    fn disasm_requires_exactly_one_of_addr_and_name() {
+        let neither = CliArgs::try_parse_from(["fission_cli", "disasm", "bin.exe"])
+            .expect_err("disasm with no target must be refused");
+        assert_eq!(neither.kind(), ErrorKind::MissingRequiredArgument);
+
+        let both = CliArgs::try_parse_from([
+            "fission_cli",
+            "disasm",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--name",
+            "main",
+        ])
+        .expect_err("--addr and --name name two targets");
+        assert_eq!(both.kind(), ErrorKind::ArgumentConflict);
     }
 
     #[test]
