@@ -14,8 +14,9 @@ const FIXTURE: &str = concat!(
 const ENTRY: &str = "0x140001000";
 
 /// The single JSON row `decomp --addr ENTRY --json` prints, with the fields
-/// that measure elapsed time removed.
-fn decomp_row(extra: &[&str]) -> serde_json::Value {
+/// that measure elapsed time removed. An exhausted budget is an error row,
+/// so a single-row batch must exit 1 while retaining its diagnostic JSON.
+fn decomp_row(extra: &[&str], expected_exit: i32) -> serde_json::Value {
     let dir = fission_util::tempdir::tempdir().expect("temp dir");
     let path = dir.path().join("sample.exe");
     std::fs::copy(FIXTURE, &path).expect("copy fixture");
@@ -26,8 +27,9 @@ fn decomp_row(extra: &[&str]) -> serde_json::Value {
         .args(extra)
         .output()
         .expect("run the CLI");
-    assert!(
-        output.status.success(),
+    assert_eq!(
+        output.status.code(),
+        Some(expected_exit),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -81,7 +83,11 @@ fn each_stage_budget_fails_the_function_closed_with_its_stage_and_limit() {
         ("normalize_work=1", "normalize"),
         ("render_work=1", "render"),
     ] {
-        let row = decomp_row(&["--work-limit", flag]);
+        let row = decomp_row(&["--work-limit", flag], 1);
+        assert!(
+            row["error"].as_str().is_some_and(|error| !error.is_empty()),
+            "{flag}: {row}"
+        );
         assert_eq!(row["analysis_status"], "budget_exhausted", "{flag}: {row}");
         assert_eq!(row["failure_domain"], "analysis", "{flag}");
         assert_eq!(row["budget_exhausted"]["stage"], stage, "{flag}");
@@ -94,7 +100,7 @@ fn each_stage_budget_fails_the_function_closed_with_its_stage_and_limit() {
 
 #[test]
 fn the_default_budgets_leave_a_small_function_decompiled() {
-    let row = decomp_row(&[]);
+    let row = decomp_row(&[], 0);
     assert_eq!(row["fell_back"], false, "{row}");
     assert!(row.get("analysis_status").is_none(), "{row}");
     let stats = &row["preview_build_stats"];
@@ -119,7 +125,7 @@ fn the_watchdog_setting_does_not_change_the_row() {
             if let Some(budget) = budget {
                 extra.extend(["--work-limit", budget]);
             }
-            decomp_row(&extra)
+            decomp_row(&extra, i32::from(budget.is_some()))
         };
         let off = outcome(&with(Some("0")));
         assert_eq!(outcome(&with(Some("600000"))), off, "{budget:?}");

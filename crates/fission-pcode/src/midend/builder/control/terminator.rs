@@ -2627,8 +2627,8 @@ impl<'a> PreviewBuilder<'a> {
         {
             // The snapshot statement prints the condition the prelude
             // lowered, before any web was named. A rebuild whose own
-            // lowering of this condition reads a web, or differs from that
-            // text, would emit a stale one.
+            // lowering of this condition reads a web, or is structurally
+            // unequal to that expression, would emit a stale one.
             let stale = !self.join_web.applied_is_empty()
                 && (self.join_web.web_reads != web_reads_before
                     || self.ssa_conditional_edge_condition(idx) != Some(&*cond));

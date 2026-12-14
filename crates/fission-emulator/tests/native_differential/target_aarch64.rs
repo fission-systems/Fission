@@ -25,6 +25,7 @@ pub static ISA: Isa = Isa {
         "q27", "q28", "q29", "q30", "q31",
     ],
     control: ("fpcr", 0),
+    status: Some("fpsr"),
     // macOS reserves x18 for the platform and may zero it at any context
     // switch, so its native value is not the instruction's.
     ignored_gprs: if cfg!(target_os = "macos") {
