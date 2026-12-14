@@ -1,0 +1,3 @@
+# Orca workspace setup: runs in every new workspace.
+scripts:
+  setup: bash scripts/orca/setup.sh

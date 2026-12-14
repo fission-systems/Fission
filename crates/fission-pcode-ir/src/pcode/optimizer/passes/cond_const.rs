@@ -808,7 +808,7 @@ fn eval_pure(opcode: PcodeOpcode, ins: &[(u64, u32)], out_size: u32) -> Option<u
 
 /// Entry point used by [`tests`] to reach the evaluator without the driver.
 #[cfg(test)]
-pub(super) fn eval_pure_for_tests(
+pub(crate) fn eval_pure_for_tests(
     opcode: PcodeOpcode,
     ins: &[(u64, u32)],
     out_size: u32,
