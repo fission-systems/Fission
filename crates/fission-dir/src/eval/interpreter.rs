@@ -1591,6 +1591,9 @@ macro_rules! define_interp {
                 run_observing(&func.body, &func.params, &func.locals, args, world, true, Some(&func.return_type))
             }
 
+            // Vector lanes are refused here too: the integer tier would
+            // otherwise carry them as one i64 (the typed tier refuses them
+            // where reached).
             // A static check, not a reached-expression check: sampled integer
             // inputs may never take a branch with an FP operation. Reporting
             // those samples as equivalent would be just as misleading as
@@ -1601,9 +1604,9 @@ macro_rules! define_interp {
                 locals: &[$Binding],
                 global_types: Option<&std::collections::HashMap<String, NirType>>,
             ) -> Result<()> {
-                let is_float = |ty: &NirType| matches!(ty, NirType::Float { .. });
+                let is_float = |ty: &NirType| matches!(ty, NirType::Float { .. } | NirType::Vector(_));
                 if params.iter().chain(locals).any(|b| is_float(&b.ty)) {
-                    bail!("interp: floating-point value is unsupported");
+                    bail!("interp: floating-point value (or vector lanes) is unsupported");
                 }
                 let float_global = |name: &str| {
                     global_types
@@ -1617,13 +1620,13 @@ macro_rules! define_interp {
                     })
                 }) || body.iter().any(|stmt| stmt_has_float(stmt, &float_global))
                 {
-                    bail!("interp: floating-point expression is unsupported");
+                    bail!("interp: floating-point expression (or vector lanes) is unsupported");
                 }
                 Ok(())
             }
 
             fn expr_has_float(expr: &$Expr, float_global: &impl Fn(&str) -> bool) -> bool {
-                let is_float = |ty: &NirType| matches!(ty, NirType::Float { .. });
+                let is_float = |ty: &NirType| matches!(ty, NirType::Float { .. } | NirType::Vector(_));
                 let child = |e: &$Expr| expr_has_float(e, float_global);
                 match expr {
                     $Expr::Var(name) => float_global(name),
@@ -1650,7 +1653,7 @@ macro_rules! define_interp {
             }
 
             fn stmt_has_float(stmt: &$Stmt, float_global: &impl Fn(&str) -> bool) -> bool {
-                let is_float = |ty: &NirType| matches!(ty, NirType::Float { .. });
+                let is_float = |ty: &NirType| matches!(ty, NirType::Float { .. } | NirType::Vector(_));
                 let expr = |e: &$Expr| expr_has_float(e, float_global);
                 let body_has_float = |body: &[$Stmt]| {
                     body.iter().any(|s| stmt_has_float(s, float_global))
