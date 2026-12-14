@@ -34,10 +34,12 @@
         "description": "True when `name` was made from the address alone (`sub_<hex>`, or PE `.pdata`'s `FUN_0x<hex>`) rather than read from a symbol, debug info or a signature match."
       },
       "origin": {
-        "type": "string"
+        "type": ["string", "null"],
+        "description": "Loader or discovery source when known; null when the function start has no recorded source."
       },
       "kind": {
-        "type": "string"
+        "type": ["string", "null"],
+        "description": "Function classification when known; null when the function is unclassified."
       },
       "source_section": {
         "type": [

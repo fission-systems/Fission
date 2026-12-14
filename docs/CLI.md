@@ -897,7 +897,11 @@ Outcomes include `equivalent` when every planned sample agreed, `diverged`
 when a difference was found, and `inconclusive` when the tier has insufficient
 evidence, including agreement across only part of the planned samples.
 `unsupported` reports an interpreter or model limitation and `harness`
-reports a failed emulator setup or run. A batch prints one JSON line per
+reports a failed emulator setup or run. The ground-truth emulator accepts
+ELF, PE, Raw Binary, Intel HEX, Motorola S-record, and UF2 images. Other
+formats, including Mach-O, report category `harness` with an emulator setup
+reason naming the unsupported format; `inconclusive` means the emulator ran
+but produced insufficient evidence. A batch prints one JSON line per
 function and a summary of outcomes and the most common reasons on stderr.
 Include the `unsupported` count alongside the `diverged` count.
 
