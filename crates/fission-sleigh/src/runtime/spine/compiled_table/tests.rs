@@ -888,6 +888,28 @@ fn generated_runtime_decodes_fninit_without_decode_no_match() {
     assert!(matches!(decoded.flow_kind, DecodedFlowKind::None));
 }
 
+/// `BSF`/`BSR` scan bits with a loop over labels of their own constructor
+/// (`goto <start>`, `goto <done>`). Those branches stay inside the
+/// instruction, so it is not a branch: the next instruction follows it, and
+/// discovery, xrefs and the FID hash see an ordinary instruction.
+#[test]
+fn a_loop_inside_an_instruction_is_not_control_flow() {
+    require_packaged_ghidra_sla!();
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    for (bytes, mnemonic) in [([0x0f, 0xbc, 0xc1], "bsf"), ([0x0f, 0xbd, 0xc1], "bsr")] {
+        let decoded = decode_instruction(&compiled, &bytes, 0x1000).expect("decode");
+        assert_eq!(decoded.mnemonic, mnemonic);
+        assert!(
+            matches!(decoded.flow_kind, DecodedFlowKind::None),
+            "{mnemonic}: {:?}",
+            decoded.flow_kind
+        );
+    }
+    // A conditional branch to an address is still one.
+    let jne = decode_instruction(&compiled, &[0x75, 0x02], 0x1000).expect("decode jne");
+    assert!(matches!(jne.flow_kind, DecodedFlowKind::ConditionalJump));
+}
+
 #[test]
 fn generated_runtime_lifts_fninit_without_compatibility_emitter() {
     require_packaged_ghidra_sla!();
