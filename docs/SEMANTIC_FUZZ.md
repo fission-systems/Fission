@@ -186,10 +186,11 @@ refused. `corpus` checks every program for strict C again and fails if one
 is not.
 
 The first entries are three minimized programs, each with the builds where
-it fails and some where it round-trips:
+it fails (or failed) and some where it round-trips:
 
-- `sign-extend-compare`: at gcc -O2 and clang -O1 and -O2, an `int8_t`
-  compared as unsigned is zero-extended where it should be sign-extended;
+- `sign-extend-compare`: an `int8_t` compared as unsigned was zero-extended
+  where it should be sign-extended at gcc -O2 and clang -O1 and -O2; fixed
+  on main, so all its entries now guard the fix;
 - `stale-quotient`: at gcc -O2, a quotient is re-evaluated after the
   variable holding its divisor was overwritten, so the reconstruction
   divides by zero;
