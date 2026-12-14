@@ -79,10 +79,10 @@ Comparable coverage:
   - Expected signal: pass.
 - [x] Focused real-binary row:
   - Command: rerun the `check` and `/bin/ls` addresses above with caches disabled where supported.
-  - Result: the generated `check` function now declares `secret` as `char *`, emits exact `open`/`read`/`close`/`strcmp` prototypes, and has no conflicting declarations against the source headers. Clang reports no errors, but one remaining incompatible-pointer warning on the recovered stack buffer passed to the second `strcmp` call.
+  - Result: against an untouched CLI built from the same `origin/main` (`f42d06175`), compiling the generated function with its source headers and Fission typedef prelude went from 4 conflicting external prototypes and 1 pointer-to-integer error (plus 1 pointer warning) to no conflicting prototypes, no errors, and 1 remaining incompatible-pointer warning on the recovered stack buffer passed to the second `strcmp` call.
 - [x] Smoke or automation sample:
   - Command: rerun the first-20-functions `/bin/ls` compile probe.
-  - Result: on the same first 20 non-empty `/bin/ls` functions, the pointer diagnostic count rose from the earlier 9/20-function baseline to 13 across 7/20 functions. Exact API prototypes expose existing mismatches in inferred caller parameter types, including the `strcoll` case; that parameter-type loss is tracked separately in #2061 and remains unresolved here. This is a documented limitation, not a claim of corpus-wide improvement.
+  - Result: against an untouched CLI built from the same `origin/main` (`f42d06175`), the same first 20 non-empty `/bin/ls` functions had 9 pointer/integer diagnostics across 5 functions both before and after. The `strcoll` mismatch changed from hard pointer-to-integer errors against an inferred integer prototype to pointer warnings against the trusted `const char *` prototype. The separate caller-parameter type loss remains unresolved here, so this is not a corpus-wide improvement claim.
 - [x] Optional related checks:
   - Command: `cargo check -p fission-pcode && cargo check -p fission-decompiler`.
   - Result: `cargo check -p fission-pcode` and `cargo check -p fission-decompiler` passed.
