@@ -304,7 +304,7 @@ mod tests {
         let mask = a.compare(&b, LanePredicate::Equal).unwrap();
         assert_eq!(mask.ty(), ty.mask_type());
         assert_eq!(mask.extract(0).unwrap(), 0);
-        assert_eq!(mask.extract(3).unwrap(), u32::MAX.into());
+        assert_eq!(mask.extract(3).unwrap(), u64::from(u32::MAX));
         assert!(a.compare(&b, LanePredicate::SignedLess).is_err());
     }
     #[test]

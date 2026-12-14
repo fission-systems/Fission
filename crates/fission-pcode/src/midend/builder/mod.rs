@@ -597,7 +597,7 @@ impl<'a> PreviewBuilder<'a> {
     /// Push operand-side metatype evidence onto the builder's own slots.
     fn apply_operand_metatypes_to_slots(&mut self, body: &mut [PreHirStmt]) {
         if self.operand_metatypes.is_empty() {
-            fission_midend_normalize::set_operand_metatype_names(HashSet::default());
+            fission_midend_core::operand_metatypes::set_operand_metatype_names(HashSet::default());
             return;
         }
         let evidence = std::mem::take(&mut self.operand_metatypes);
@@ -670,7 +670,7 @@ impl<'a> PreviewBuilder<'a> {
         // Always set, never conditionally: an empty set has to overwrite the
         // previous function's names, or a function with no evidence of its own
         // inherits them.
-        fission_midend_normalize::set_operand_metatype_names(refined_names);
+        fission_midend_core::operand_metatypes::set_operand_metatype_names(refined_names);
         if diag {
             eprintln!(
                 "[METATYPE] evidence={} matched={} refined={} r_param={} r_local={} r_temp={}",

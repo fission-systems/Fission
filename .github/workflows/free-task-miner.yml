@@ -18,7 +18,7 @@ name: Free-task miner
 #   applies the lint to that crate only) and rustdoc lint warnings (`cargo doc
 #   --no-deps -p <crate>`). Those issues carry the hidden marker
 #   `free-task-kind:comment-only`, so free-model-draft.yml refuses any draft that
-#   changes a Rust line that is not a comment. That is why the Rust toolchain is
+#   changes more than comments and docs of Rust files. That is why the Rust toolchain is
 #   installed in this job only.
 #
 # Each finding has a hidden `free-task-item` key (no line number); a finding
