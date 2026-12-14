@@ -464,3 +464,36 @@ fn hir_binary_op_to_prehir_binary_op(op: HirBinaryOp) -> PreHirBinaryOp {
         HirBinaryOp::SGe => PreHirBinaryOp::SGe,
     }
 }
+
+#[cfg(test)]
+mod vector_type_tests {
+    use super::*;
+    use fission_midend_core::ir::NirType;
+    use fission_midend_core::vector::{LaneType, VectorType};
+
+    #[test]
+    fn explicit_vector_shape_survives_real_pre_hir_hir_roundtrip() {
+        let ty = NirType::Vector(VectorType::new(LaneType::F32, 8).unwrap());
+        let expr = PreHirExpr::Call {
+            origin: None,
+            target: "vector_test".into(),
+            args: vec![PreHirExpr::Var("arg".into())],
+            ty: ty.clone(),
+        };
+        let hir = prehir_expr_to_hir_expr(expr.clone());
+        assert_eq!(fission_midend_core::expr_type(&hir), ty);
+        assert_eq!(hir_expr_to_prehir_expr(hir), expr);
+        assert!(NirType::Ptr(Box::new(ty.clone())).contains_vector());
+        assert_ne!(
+            ty,
+            NirType::Vector(VectorType::new(LaneType::I32, 8).unwrap())
+        );
+        assert_ne!(
+            ty,
+            NirType::Aggregate {
+                size: 32,
+                fields: vec![]
+            }
+        );
+    }
+}

@@ -53,24 +53,37 @@ pub fn is_vector_userop(op: &PcodeOp, userop_map: &BTreeMap<u32, String>) -> boo
 
 /// Answer a vector/SIMD `CALLOTHER`. Returns whether it was one this knows.
 pub fn answer_vector_userop(emu: &mut Emulator, op: &PcodeOp) -> bool {
+    answer_vector_userop_checked(emu, op).unwrap_or(false)
+}
+
+/// Unlike an unknown legacy userop, a recognized FP operation with an
+/// unsupported environment must stop execution, not continue with stale
+/// result bytes (e.g. an enabled but unimplemented FP trap).
+pub(crate) fn answer_vector_userop_checked(
+    emu: &mut Emulator,
+    op: &PcodeOp,
+) -> anyhow::Result<bool> {
     if emu.arch.endian != crate::arch::Endianness::Little {
-        return false;
+        return Ok(false);
     }
     let Some(id) = op.inputs.first().map(|vn| vn.constant_val as u32) else {
-        return false;
+        return Ok(false);
     };
     let Some(name) = emu.userop_map.get(&id).cloned() else {
-        return false;
+        return Ok(false);
     };
     let Some(out) = op.output.clone() else {
-        return false;
+        return Ok(false);
     };
 
-    if name.starts_with("NEON_") {
+    if let Some(result) = x86::answer_packed_fp(emu, &name, op, &out) {
+        return result.map(|()| true);
+    }
+    Ok(if name.starts_with("NEON_") {
         aarch64::answer(emu, &name, op, &out)
     } else {
         x86::answer(emu, &name, op, &out)
-    }
+    })
 }
 
 pub(super) fn read_bytes(

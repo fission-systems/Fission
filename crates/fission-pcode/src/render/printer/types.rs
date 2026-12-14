@@ -38,6 +38,7 @@ pub(crate) fn type_byte_size(ty: &NirType) -> Option<u32> {
         }
         NirType::Ptr(_) => Some(8),
         NirType::Aggregate { size, .. } => Some(*size),
+        NirType::Vector(shape) => Some(shape.bytes() as u32),
         NirType::Unknown => None,
         NirType::Int { .. } | NirType::Float { .. } => None,
     }
@@ -213,6 +214,20 @@ pub(crate) fn print_type(ty: &NirType) -> String {
         NirType::Aggregate { size, fields } => {
             aggregate_variant_type_name(*size, aggregate_variant_of(*size, fields))
         }
+        NirType::Vector(shape) => {
+            use fission_midend_core::vector::LaneType;
+            // Integer lanes carry raw bits; signed interpretations belong to
+            // the operation (not the storage declaration).
+            let lane = match shape.lane() {
+                LaneType::I8 => "unsigned char",
+                LaneType::I16 => "unsigned short",
+                LaneType::I32 => "unsigned int",
+                LaneType::I64 => "unsigned long long",
+                LaneType::F32 => "float",
+                LaneType::F64 => "double",
+            };
+            format!("{lane} __attribute__((vector_size({})))", shape.bytes())
+        }
         NirType::Float { bits } => match *bits {
             32 => "float".to_string(),
             64 => "double".to_string(),
@@ -317,4 +332,24 @@ pub fn is_aggregate_type_name(name: &str) -> bool {
         .strip_prefix("undefined")
         .or_else(|| name.strip_prefix('s'));
     digits.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod explicit_vector_type_tests {
+    use super::*;
+    use fission_midend_core::vector::{LaneType, VectorType};
+
+    #[test]
+    fn vector_lane_shape_is_not_an_opaque_scalar_width() {
+        let float = NirType::Vector(VectorType::new(LaneType::F32, 8).unwrap());
+        let int = NirType::Vector(VectorType::new(LaneType::I32, 8).unwrap());
+        assert_eq!(type_byte_size(&float), Some(32));
+        assert_eq!(type_byte_size(&int), Some(32));
+        assert_eq!(print_type(&float), "float __attribute__((vector_size(32)))");
+        assert_eq!(
+            print_type(&int),
+            "unsigned int __attribute__((vector_size(32)))"
+        );
+        assert_ne!(float, int);
+    }
 }

@@ -29,9 +29,8 @@
 //!   resolved_symbol(args...)
 //!   ```
 
-use crate::HashMap;
 use crate::prelude::*;
-use std::collections::HashSet;
+use crate::{HashMap, HashSet};
 
 /// Traverse and statically resolve indirect calls in a function.
 ///
@@ -42,7 +41,7 @@ pub fn apply_deindirect_pass(func: &mut PreHirFunction) -> bool {
     // 1. Gather all variables that are assigned or mutated anywhere in the function body.
     // If a variable is reassigned in the body, its declaration initializer cannot be trusted
     // as an invariant value across indirect call sites.
-    let mut modified_vars = HashSet::new();
+    let mut modified_vars = HashSet::default();
     collect_assigned_vars(&func.body, &mut modified_vars);
 
     // 2. Gather all local variable initializers representing constants or global symbol addresses

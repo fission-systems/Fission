@@ -13,6 +13,7 @@
 
 use anyhow::{Context, Result, bail};
 use fission_emulator::arch::Endianness;
+use fission_emulator::arch::typed_abi::{AbiBytes, AbiType, AbiValue, TypedCallLayout};
 use fission_emulator::pcode::page_map::{AccessKind, PageFault, prot};
 use fission_emulator::{
     ArchInfo, Emulator, LinuxEnv, MachineState, OsEnvironment, RunOutcome, WindowsEnv,
@@ -44,6 +45,22 @@ pub enum CallOutcome {
     ProcessExited,
     /// Execution stopped for a reason that isn't a normal return (fault,
     /// unsupported instruction, symbolic gate, interrupt, etc).
+    Other(RunOutcome),
+}
+
+/// Outcome of executing a real guest call using a trusted fixed prototype.
+/// Unlike the integer call path, the returned value retains its ABI class
+/// and full width. A non-returning run has no value at all.
+#[derive(Debug)]
+pub enum TypedCallOutcome {
+    Returned(Option<AbiValue>),
+    Other(RunOutcome),
+}
+
+/// A byte-exact fixed-prototype machine return, including wide SIMD values.
+#[derive(Debug)]
+pub enum TypedByteCallOutcome {
+    Returned(Option<AbiBytes>),
     Other(RunOutcome),
 }
 
@@ -346,6 +363,10 @@ struct ActiveRunObservers {
     first_undefined_read: Option<u64>,
     writes: Vec<(u64, u32)>,
     read_pages: BTreeMap<u64, u64>,
+    /// Only typed leaf observations collect byte ranges; legacy verify
+    /// keeps its existing low-cost page observer.
+    typed_reads: Option<Vec<(u64, u32)>>,
+    typed_return_slot: Option<std::ops::Range<u64>>,
     /// The seeded zero-initialized ranges of this run (empty when unseeded).
     seeded: Vec<std::ops::Range<u64>>,
     /// Whether the run read any byte of `seeded`.
@@ -384,6 +405,9 @@ impl fission_emulator::observe::Observer for HarnessObserver {
         if write {
             run.writes.push((addr, size));
         } else if size > 0 {
+            if let Some(reads) = &mut run.typed_reads {
+                reads.push((addr, size));
+            }
             if !run.read_seeded && !run.seeded.is_empty() {
                 let end = addr.saturating_add(u64::from(size));
                 run.read_seeded = run.seeded.iter().any(|r| addr < r.end && r.start < end);
@@ -1202,6 +1226,285 @@ impl EmulatorHarness {
         self.finish_outcome(outcome)
     }
 
+    /// Execute a call with an independently known fixed prototype.
+    /// This is a machine-side primitive, not an equivalence judgment: the
+    /// HIR interpreter and machine-derived signature evidence must also
+    /// model the same typed values before ground truth can use it.
+    pub fn call_typed(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        return_type: Option<AbiType>,
+    ) -> Result<TypedCallOutcome> {
+        self.call_typed_with_prefix(address, args, return_type, None)
+    }
+
+    /// Machine-side variadic call with an independently known fixed prefix.
+    /// The unnamed tail must already have been promoted by the caller.
+    pub fn call_typed_variadic(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        fixed_count: usize,
+        return_type: Option<AbiType>,
+    ) -> Result<TypedCallOutcome> {
+        self.call_typed_with_prefix(address, args, return_type, Some(fixed_count))
+    }
+
+    fn call_typed_with_prefix(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        return_type: Option<AbiType>,
+        fixed_count: Option<usize>,
+    ) -> Result<TypedCallOutcome> {
+        self.emu.clear_all_breakpoints();
+        self.restore_baseline();
+        let types: Vec<_> = args.iter().map(|arg| arg.ty).collect();
+        let layout = match fixed_count {
+            Some(count) => self.emu.typed_variadic_call_layout(&types, count)?.frame,
+            None => self.emu.typed_call_layout(&types)?,
+        };
+        if let Some(ty) = return_type {
+            self.emu.typed_call_layout(&[ty])?;
+        }
+        self.reserve_typed_stack(&layout)?;
+        match fixed_count {
+            Some(count) => self
+                .emu
+                .set_typed_variadic_call_frame(args, count, SENTINEL_RET)?,
+            None => self.emu.set_typed_call_frame(args, SENTINEL_RET)?,
+        }
+        let outcome = self.run_typed_machine(address)?;
+        match outcome {
+            RunOutcome::Returned => Ok(TypedCallOutcome::Returned(
+                return_type
+                    .map(|ty| self.emu.read_typed_return(ty))
+                    .transpose()?,
+            )),
+            outcome => Ok(TypedCallOutcome::Other(outcome)),
+        }
+    }
+
+    /// Byte-exact machine-side call for a trusted fixed prototype. This also
+    /// supports the SysV AMD64 wide vector carriers without truncation.
+    pub fn call_typed_bytes(
+        &mut self,
+        address: u64,
+        args: &[AbiBytes],
+        return_type: Option<AbiType>,
+    ) -> Result<TypedByteCallOutcome> {
+        self.emu.clear_all_breakpoints();
+        self.restore_baseline();
+        let types: Vec<_> = args.iter().map(AbiBytes::ty).collect();
+        let layout = self.emu.typed_byte_call_layout(&types)?;
+        if let Some(ty) = return_type {
+            self.emu.typed_byte_call_layout(&[ty])?;
+        }
+        self.reserve_typed_stack(&layout)?;
+        self.emu.set_typed_byte_call_frame(args, SENTINEL_RET)?;
+        match self.run_typed_machine(address)? {
+            RunOutcome::Returned => Ok(TypedByteCallOutcome::Returned(
+                return_type
+                    .map(|ty| self.emu.read_typed_byte_return(ty))
+                    .transpose()?,
+            )),
+            other => Ok(TypedByteCallOutcome::Other(other)),
+        }
+    }
+
+    fn reserve_typed_stack(&mut self, layout: &TypedCallLayout) -> Result<()> {
+        let sp_reg = self.emu.arch.sp_reg;
+        let sp = self.emu.read_register_u64(sp_reg)?;
+        let bias = layout.entry_sp_remainder();
+        let entry = sp
+            .checked_sub(layout.stack_bytes)
+            .and_then(|top| top.checked_sub(bias))
+            .context("typed call stack reservation underflow")?
+            & !(layout.entry_sp_alignment - 1);
+        self.emu.write_register_u64(sp_reg, entry + bias)
+    }
+
+    fn run_typed_machine(&mut self, address: u64) -> Result<RunOutcome> {
+        // The typed harness constructs an ordinary ABI caller. Seed saved
+        // SIMD slices so a callee clearing a previously zero register cannot
+        // accidentally pass the preservation check.
+        // The synthetic x86 return address is caller bookkeeping, not a
+        // tree memory input. Capture its exact slot before the machine runs.
+        let return_slot = if self.emu.arch.cc.return_addr_reg().is_none() {
+            let sp = self.emu.read_register_u64(self.emu.arch.sp_reg)?;
+            Some(
+                sp..sp
+                    .checked_add(u64::from(self.emu.arch.pointer_size))
+                    .context("return slot wraps")?,
+            )
+        } else {
+            None
+        };
+        if let Some(run) = self.harness_observer().run.as_mut() {
+            if run.typed_reads.is_some() {
+                run.typed_return_slot = return_slot;
+            }
+        }
+        self.emu.seed_preserved_simd()?;
+        let fp_entry = self.emu.snapshot_preserved_fp()?;
+        self.emu.pc = address;
+        let before = unanswered_counts(&self.emu.metrics);
+        let unimplemented_before = self.emu.metrics.unimplemented_opcodes.clone();
+        let outcome = self.emu.run_until_pc(SENTINEL_RET)?;
+        let mut unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        for (opcode, count) in unanswered_since(
+            &unimplemented_before,
+            &self.emu.metrics.unimplemented_opcodes,
+        ) {
+            unanswered.insert(format!("{opcode} (unimplemented p-code opcode)"), count);
+        }
+        if !unanswered.is_empty() {
+            bail!("typed call reached unanswered guest operations: {unanswered:?}");
+        }
+        if matches!(outcome, RunOutcome::Returned) {
+            let changed = fp_entry.changed(&self.emu.snapshot_preserved_fp()?)?;
+            if !changed.is_empty() {
+                bail!("typed ordinary call changed preserved FP/SIMD state: {changed:?}");
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// Read mapped bytes of the unseeded baseline for a bounded typed
+    /// observation. Clear any seed left by an earlier independent run.
+    pub(crate) fn typed_observation_image(
+        &mut self,
+        addresses: &BTreeSet<u64>,
+    ) -> Result<Vec<(u64, u8)>> {
+        self.restore_baseline();
+        addresses
+            .iter()
+            .map(|&addr| {
+                self.baseline_byte(addr)
+                    .map(|byte| (addr, byte))
+                    .with_context(|| {
+                        format!("typed observation: unreadable initial byte {addr:#x}")
+                    })
+            })
+            .collect()
+    }
+
+    /// Strict leaf-only machine-side observation. No stack-frame exclusion,
+    /// calls, userops or syscalls are admitted by this initial memory tier.
+    /// Any reported write outside the independent address set refuses the
+    /// observation rather than silently ignoring a potential side effect.
+    pub(crate) fn call_typed_observed_leaf(
+        &mut self,
+        address: u64,
+        args: &[AbiValue],
+        return_type: AbiType,
+        addresses: &BTreeSet<u64>,
+    ) -> Result<(TypedCallOutcome, BTreeSet<u64>, BTreeSet<u64>)> {
+        self.observe_typed_leaf(
+            address,
+            addresses,
+            |harness| harness.call_typed(address, args, Some(return_type)),
+            |outcome| matches!(outcome, TypedCallOutcome::Returned(_)),
+        )
+    }
+
+    pub(crate) fn call_typed_bytes_observed_leaf(
+        &mut self,
+        address: u64,
+        args: &[AbiBytes],
+        return_type: AbiType,
+        addresses: &BTreeSet<u64>,
+    ) -> Result<(TypedByteCallOutcome, BTreeSet<u64>, BTreeSet<u64>)> {
+        self.observe_typed_leaf(
+            address,
+            addresses,
+            |harness| harness.call_typed_bytes(address, args, Some(return_type)),
+            |outcome| matches!(outcome, TypedByteCallOutcome::Returned(_)),
+        )
+    }
+
+    fn observe_typed_leaf<T>(
+        &mut self,
+        address: u64,
+        addresses: &BTreeSet<u64>,
+        call: impl FnOnce(&mut Self) -> Result<T>,
+        returned: impl FnOnce(&T) -> bool,
+    ) -> Result<(T, BTreeSet<u64>, BTreeSet<u64>)> {
+        let flow = crate::call_sites::call_sites(&self.emu.binary, address)?;
+        anyhow::ensure!(
+            flow.calls.is_empty() && flow.tail_jumps.is_empty() && !flow.instructions.is_empty(),
+            "typed memory observation requires a decoded leaf function"
+        );
+        self.harness_observer().run = Some(ActiveRunObservers {
+            below_entry: 0..0,
+            frame_written: BTreeSet::new(),
+            first_undefined_read: None,
+            writes: Vec::new(),
+            read_pages: BTreeMap::new(),
+            typed_reads: Some(Vec::new()),
+            typed_return_slot: None,
+            seeded: Vec::new(),
+            read_seeded: false,
+        });
+        self.emu
+            .set_allowed_code_pcs(Some(Arc::new(flow.instructions)));
+        let userops_before = self.emu.metrics.userops.clone();
+        let syscalls_before = self.emu.metrics.syscalls.clone();
+        let result = call(self);
+        let observer = self.release_run().expect("typed leaf observer installed");
+        let outcome = result?;
+        anyhow::ensure!(
+            unanswered_since(&userops_before, &self.emu.metrics.userops).is_empty()
+                && self.emu.metrics.syscalls == syscalls_before,
+            "typed memory observation refuses userops or syscalls"
+        );
+        let mut written = BTreeSet::new();
+        let mut read = BTreeSet::new();
+        if returned(&outcome) {
+            if let Some(slot) = &observer.typed_return_slot {
+                anyhow::ensure!(
+                    !addresses.iter().any(|addr| slot.contains(addr)),
+                    "typed observation ranges overlap synthetic return address"
+                );
+            }
+            for (start, size) in observer.typed_reads.unwrap_or_default() {
+                let end = start
+                    .checked_add(u64::from(size))
+                    .context("typed observed read wraps address space")?;
+                // Only a complete access inside the exact synthetic slot is
+                // exempt. Stack args/private spills are not silently excluded.
+                if observer
+                    .typed_return_slot
+                    .as_ref()
+                    .is_some_and(|slot| start >= slot.start && end <= slot.end)
+                {
+                    continue;
+                }
+                for addr in start..end {
+                    anyhow::ensure!(
+                        addresses.contains(&addr),
+                        "typed memory observation: read outside declared ranges at {addr:#x}"
+                    );
+                    read.insert(addr);
+                }
+            }
+            for (start, size) in observer.writes {
+                let end = start
+                    .checked_add(u64::from(size))
+                    .context("typed observed write wraps address space")?;
+                for addr in start..end {
+                    anyhow::ensure!(
+                        addresses.contains(&addr),
+                        "typed memory observation: write outside declared ranges at {addr:#x}"
+                    );
+                    written.insert(addr);
+                }
+            }
+        }
+        Ok((outcome, written, read))
+    }
+
     /// Read `len` bytes of RAM as the last [`Self::call`] left them -- the
     /// state a caller sees after the function returns, before the next call
     /// restores the baseline.
@@ -1564,6 +1867,10 @@ impl EmulatorHarness {
             .filter_map(|&name| self.emu.read_register_u64(name).ok().map(|val| (name, val)))
             .collect();
 
+        // Use the same ABI-owned FP/SIMD preservation masks as the typed
+        // harness, without modifying the caller's actual initial state.
+        let entry_fp = self.emu.snapshot_preserved_fp_if_supported()?;
+
         let below_entry = frame_spec.private_below.clone();
         let instructions_arc = Arc::new(flow.instructions.clone());
         {
@@ -1573,6 +1880,8 @@ impl EmulatorHarness {
                 first_undefined_read: None,
                 writes: Vec::new(),
                 read_pages: BTreeMap::new(),
+                typed_reads: None,
+                typed_return_slot: None,
                 seeded: if self.seeded.is_some() {
                     self.zero_init.clone()
                 } else {
@@ -1711,6 +2020,10 @@ impl EmulatorHarness {
                 {
                     clobbered.push((*name).to_string());
                 }
+            }
+            if let Some(before) = entry_fp {
+                let after = self.emu.snapshot_preserved_fp()?;
+                clobbered.extend(before.changed(&after)?.into_iter().map(str::to_string));
             }
             (delta, clobbered)
         } else {
@@ -1999,472 +2312,4 @@ impl EmulatorHarness {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        CallOutcome, EmulatorHarness, EscapedFramePointer, FrameExclusionJustification,
-        FrameExclusionSpec, MAX_AUDIT_SAMPLES, ObservedCall, SENTINEL_RET, call_frame_sp,
-        collect_escaped_frame_pointers, encode_word, justify_frame_exclusion,
-        link_reg_call_frame_sp, read_pointer, read_written_spans,
-    };
-    use fission_emulator::arch::Endianness;
-    use fission_emulator::os::vfs::HostFiles;
-    use std::collections::BTreeMap;
-
-    /// Where the callee finds stack argument `n`, as `call` writes it:
-    /// `new_sp + stack_arg_offset(n)` with `stack_arg_offset(n) = ptr + shadow
-    /// + n * ptr` (SysV/cdecl have `shadow == 0`, Win64 has 32).
-    fn arg_slot(new_sp: u64, ptr: u64, shadow: u64, n: u64) -> u64 {
-        new_sp + ptr + shadow + n * ptr
-    }
-
-    /// A run of written bytes that crosses into a page the guest cannot read
-    /// must still report the bytes on the readable side: the span is split at
-    /// the page boundary so one unreadable page does not drop its neighbour.
-    #[test]
-    fn written_span_crossing_into_an_unreadable_page_keeps_the_readable_part() {
-        use fission_emulator::pcode::page_map::prot;
-        use fission_emulator::pcode::state::MachineState;
-        use std::collections::BTreeSet;
-
-        let mut state = MachineState::new();
-        let ram = state.ram_space();
-        state.page_map.map_region(0x10000, 0x1000, prot::RW, true);
-        state
-            .write_space(ram, 0x10ff8, &[0xaa; 8])
-            .expect("write the mapped page");
-        state.enforce_page_faults = true;
-
-        let written: BTreeSet<u64> = (0x10ff8..0x11008).collect();
-        let (all, observable) = read_written_spans(&mut state, ram, &written, &written);
-        let readable: Vec<u64> = (0x10ff8..0x11000).collect();
-        assert_eq!(all.keys().copied().collect::<Vec<_>>(), readable);
-        assert_eq!(observable.len(), readable.len());
-        assert!(all.values().all(|b| *b == 0xaa));
-    }
-
-    #[test]
-    fn stack_arguments_live_below_the_baseline_sp() {
-        for (ptr, shadow) in [(8u64, 0u64), (8, 32), (4, 0)] {
-            for stack_args in [0u64, 1, 2, 5, 9] {
-                let sp = 0x7fff_ffff_e000u64;
-                let new_sp = call_frame_sp(sp, ptr, shadow, stack_args);
-                for n in 0..stack_args {
-                    let slot = arg_slot(new_sp, ptr, shadow, n);
-                    assert!(
-                        slot + ptr <= sp,
-                        "ptr {ptr} shadow {shadow}: argument {n} of {stack_args} at {slot:#x} reaches the baseline sp {sp:#x}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn the_entry_stack_pointer_keeps_its_abi_alignment() {
-        // At function entry (return address just pushed) `sp + ptr` is 16-byte
-        // aligned on SysV and Win64, whatever the number of stack arguments.
-        for (ptr, shadow) in [(8u64, 0u64), (8, 32)] {
-            for stack_args in 0..12u64 {
-                let new_sp = call_frame_sp(0x7fff_ffff_e000, ptr, shadow, stack_args);
-                assert_eq!(
-                    (new_sp + ptr) % 16,
-                    0,
-                    "ptr {ptr} shadow {shadow} stack_args {stack_args}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_call_without_stack_arguments_is_unchanged() {
-        assert_eq!(call_frame_sp(0x1000, 8, 0, 0), 0x1000 - 8);
-        assert_eq!(call_frame_sp(0x1000, 8, 32, 0), 0x1000 - 8 - 32);
-    }
-
-    #[test]
-    fn link_register_stack_args_reserve_aligned_frame_below_baseline_sp() {
-        let sp = 0x7fff_ffff_e000u64;
-        for (ptr, base) in [(8u64, 0u64), (4, 0), (4, 0x10), (4, 0x08)] {
-            for stack_args in 1..=6u64 {
-                let new_sp = link_reg_call_frame_sp(sp, ptr, base, stack_args);
-                assert_eq!(new_sp % 16, 0);
-                for n in 0..stack_args {
-                    let slot = new_sp + base + n * ptr;
-                    assert!(
-                        slot + ptr <= sp,
-                        "ptr={ptr} base={base:#x} arg {n}: {slot:#x} reaches {sp:#x}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn encode_word_respects_endianness_and_pointer_width() {
-        assert_eq!(
-            encode_word(0x1234_5678, 4, Endianness::Little),
-            vec![0x78, 0x56, 0x34, 0x12]
-        );
-        assert_eq!(
-            encode_word(0x1234_5678, 4, Endianness::Big),
-            vec![0x12, 0x34, 0x56, 0x78]
-        );
-        assert_eq!(
-            encode_word(0x0102_0304_0506_0708, 8, Endianness::Big),
-            vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
-        );
-    }
-
-    /// The time-stamp counter is the emulator's own state, not the machine
-    /// state's: `rdtsc` reads `instructions * 4 + reads so far`. Each call
-    /// starts from the baseline, so two calls of `rdtsc; ret` return the
-    /// same count; a read count kept from the first call made the second
-    /// one return one more.
-    #[test]
-    fn a_call_does_not_see_the_time_stamp_reads_of_the_call_before() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/testdata/ground_truth_fixture.elf"
-        );
-        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(1000))
-            .expect("build harness from fixture");
-        // sum_bytes, rewritten in the baseline as `rdtsc; ret` (its page
-        // made writable for the patch, then read/execute again).
-        use fission_emulator::pcode::page_map::prot;
-        let function = 0x201470;
-        let page = function & !0xfff;
-        let map = &mut harness.baseline_state.page_map;
-        map.mprotect(page, 0x1000, prot::READ | prot::WRITE | prot::EXEC);
-        harness
-            .write_baseline(function, &[0x0f, 0x31, 0xc3])
-            .expect("patch the baseline");
-        let map = &mut harness.baseline_state.page_map;
-        map.mprotect(page, 0x1000, prot::READ | prot::EXEC);
-        let first = harness.call(function, &[]).expect("first call");
-        let second = harness.call(function, &[]).expect("second call");
-        let (CallOutcome::Returned(first), CallOutcome::Returned(second)) = (&first, &second)
-        else {
-            panic!("both calls return: {first:?}, {second:?}");
-        };
-        assert_eq!(first, second);
-    }
-
-    #[test]
-    fn install_scratch_expands_or_rewrites_when_buffer_grows() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../fission-emulator/testdata/win_x64_write.exe"
-        );
-        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(1000))
-            .expect("build harness from fixture");
-        let small = vec![0xAAu8; 128];
-        let addr_small = harness.install_scratch(&small).expect("install 128B");
-        assert_eq!(harness.baseline_byte(addr_small + 127), Some(0xAA));
-
-        let large = vec![0x55u8; 512];
-        let addr_large = harness.install_scratch(&large).expect("install 512B");
-        assert_eq!(harness.baseline_byte(addr_large + 511), Some(0x55));
-    }
-
-    #[test]
-    fn frame_exclusion_spec_respects_abi_boundaries_and_aliases() {
-        let entry_sp = 0x7fff_0000_u64;
-        // SysV64: 8B return address at [entry_sp..entry_sp+8), 0 shadow space,
-        // arg6 at [entry_sp+8..entry_sp+16).
-        let sysv = FrameExclusionSpec::from_abi(entry_sp, 8, false, 8, 6, &[1, 2, 3, 4, 5, 6, 7]);
-        assert!(sysv.is_excluded(entry_sp - 4));
-        assert!(!sysv.is_excluded(entry_sp));
-        assert!(!sysv.is_excluded(entry_sp + 4));
-        assert!(!sysv.is_excluded(entry_sp + 8));
-        assert!(!sysv.is_excluded(entry_sp + 16));
-        assert!(sysv.is_caller_stack(entry_sp + 16));
-        assert!(sysv.is_caller_stack(entry_sp));
-
-        // Win64: 8B return address at [entry_sp..entry_sp+8), 32B shadow space at
-        // [entry_sp+8..entry_sp+0x28), stack arg at [entry_sp+0x28..entry_sp+0x30).
-        let win64 = FrameExclusionSpec::from_abi(entry_sp, 8, false, 0x28, 4, &[1, 2, 3, 4, 5]);
-        assert!(win64.is_excluded(entry_sp - 16));
-        assert!(!win64.is_excluded(entry_sp));
-        assert!(win64.is_excluded(entry_sp + 8));
-        assert!(win64.is_excluded(entry_sp + 0x20));
-        assert!(!win64.is_excluded(entry_sp + 0x28));
-        assert!(!win64.is_caller_stack(entry_sp + 8));
-        assert!(win64.is_caller_stack(entry_sp + 0x28));
-
-        // An input pointer into the private frame is recorded, not given a
-        // guessed observable window: the ground-truth check bounds it by a
-        // known object or reports it unbounded.
-        let alias_ptr = entry_sp - 0x200;
-        let aliased = FrameExclusionSpec::from_abi(entry_sp, 8, false, 8, 6, &[7, alias_ptr]);
-        assert!(aliased.in_private_frame(alias_ptr));
-        assert_eq!(aliased.aliased_inputs, vec![(1, alias_ptr)]);
-        assert!(aliased.is_excluded(alias_ptr + 0x100));
-        assert!(aliased.is_excluded(entry_sp - 4));
-    }
-
-    fn sysv_spec() -> FrameExclusionSpec {
-        FrameExclusionSpec::from_abi(0x7fff_0000, 8, false, 8, 6, &[])
-    }
-
-    #[test]
-    fn escape_collection_is_not_truncated_by_the_audit_sample_cap() {
-        let spec = sysv_spec();
-        let frame_ptr = spec.entry_sp - 0x80;
-        let calls: Vec<ObservedCall> = (0..(MAX_AUDIT_SAMPLES as u64 + 4))
-            .map(|n| ObservedCall {
-                site: 0x1000 + n,
-                args: vec![frame_ptr],
-            })
-            .collect();
-        let global = 0x60_0000_u64;
-        let writes: BTreeMap<u64, u8> = frame_ptr
-            .to_le_bytes()
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (global + i as u64, *b))
-            .collect();
-        let escaped =
-            collect_escaped_frame_pointers(None, &calls, &writes, &spec, 8, Endianness::Little);
-        assert_eq!(
-            escaped
-                .iter()
-                .filter(|e| matches!(e, EscapedFramePointer::PassedToCall { .. }))
-                .count(),
-            calls.len()
-        );
-        assert!(escaped.contains(&EscapedFramePointer::StoredExternally {
-            at: global,
-            target: frame_ptr
-        }));
-        assert!(matches!(
-            justify_frame_exclusion(&escaped, Some(0), &[]),
-            FrameExclusionJustification::Unjustified { .. }
-        ));
-    }
-
-    #[test]
-    fn callee_and_input_escapes_require_object_bounds() {
-        let spec = FrameExclusionSpec::from_abi(0x7fff_0000, 8, false, 8, 6, &[0x7fff_0000 - 0x40]);
-        let calls = vec![ObservedCall {
-            site: 0x1000,
-            args: vec![0x7fff_0000 - 0x80],
-        }];
-        let escaped = collect_escaped_frame_pointers(
-            Some(1),
-            &calls,
-            &BTreeMap::new(),
-            &spec,
-            8,
-            Endianness::Little,
-        );
-        assert_eq!(escaped.len(), 2);
-        assert_eq!(
-            justify_frame_exclusion(&escaped, Some(0), &[]),
-            FrameExclusionJustification::RequiresObjectBounds { count: 2 }
-        );
-        assert_eq!(
-            justify_frame_exclusion(&[], Some(0), &[]),
-            FrameExclusionJustification::JustifiedPrivateFrame
-        );
-        assert!(matches!(
-            justify_frame_exclusion(&[], Some(8), &[]),
-            FrameExclusionJustification::Unjustified { .. }
-        ));
-    }
-
-    #[test]
-    fn read_pointer_needs_every_byte_and_respects_width() {
-        let bytes: BTreeMap<u64, u8> = (0..8u64).map(|i| (0x100 + i, i as u8 + 1)).collect();
-        assert_eq!(
-            read_pointer(&bytes, 0x100, 8, Endianness::Little),
-            Some(0x0807_0605_0403_0201)
-        );
-        assert_eq!(
-            read_pointer(&bytes, 0x100, 4, Endianness::Big),
-            Some(0x0102_0304)
-        );
-        assert_eq!(read_pointer(&bytes, 0x101, 8, Endianness::Little), None);
-        assert_eq!(read_pointer(&bytes, 0x100, 2, Endianness::Little), None);
-    }
-
-    #[test]
-    fn repeated_call_stubbed_reuses_hot_block_cache() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../fission-emulator/testdata/win_x64_write.exe"
-        );
-        let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
-            .expect("load win_x64_write");
-        let entry = binary.entry_point;
-        let flow = crate::call_sites(&binary, entry).expect("decode entry call_sites");
-        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(20_000))
-            .expect("build harness");
-
-        let _ = harness
-            .call_stubbed(entry, &[], &flow, &|_| 0)
-            .expect("first call_stubbed");
-        let hits_before = harness.emu.metrics.tbs_cache_hits;
-
-        let _ = harness
-            .call_stubbed(entry, &[], &flow, &|_| 0)
-            .expect("second call_stubbed");
-        assert!(
-            harness.emu.metrics.tbs_cache_hits > hits_before,
-            "expected block cache hits to increase across unchanged-flow calls (before={hits_before}, after={})",
-            harness.emu.metrics.tbs_cache_hits
-        );
-    }
-
-    #[test]
-    fn nonreturning_exit_in_musl_fixture_halts_before_stray_runaway() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../fission-causal/testdata/x64_xor_gate_o2.elf"
-        );
-        let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
-            .expect("load x64_xor_gate_o2");
-        let exit_addr = binary
-            .functions
-            .iter()
-            .find(|f| f.name == "exit")
-            .expect("exit function in fixture")
-            .address;
-        let flow = crate::call_sites(&binary, exit_addr).expect("decode exit call_sites");
-        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(200_000))
-            .expect("build harness");
-        let state = crate::initial_state::InitialState::new(crate::initial_state::DEFAULT_SEED, 1);
-        harness
-            .begin_run(exit_addr, &[0], &state)
-            .expect("begin_run on exit");
-
-        let run = harness
-            .run_prepared(&flow, &super::CallStub::returning(&|_| 0))
-            .expect("run_prepared on exit");
-        assert!(
-            matches!(
-                run.end,
-                super::StubbedEnd::LeftDecodedCode(_) | super::StubbedEnd::NoReturnCall(_)
-            ),
-            "expected exit to halt on no-return or leaving decoded code, got {:?}",
-            run.end
-        );
-        assert!(
-            harness.emu.inst_count < 1000,
-            "expected exit to stop immediately without stray execution, executed {} instructions",
-            harness.emu.inst_count
-        );
-    }
-
-    fn tiny_elf_harness() -> EmulatorHarness {
-        let mut elf32 = vec![0u8; 84 + 20];
-        elf32[0..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        elf32[16..18].copy_from_slice(&2u16.to_be_bytes());
-        elf32[18..20].copy_from_slice(&189u16.to_be_bytes());
-        elf32[20..24].copy_from_slice(&1u32.to_be_bytes());
-        elf32[24..28].copy_from_slice(&0x0040_0054u32.to_be_bytes());
-        elf32[28..32].copy_from_slice(&52u32.to_be_bytes());
-        elf32[40..42].copy_from_slice(&52u16.to_be_bytes());
-        elf32[42..44].copy_from_slice(&32u16.to_be_bytes());
-        elf32[44..46].copy_from_slice(&1u16.to_be_bytes());
-        elf32[52..56].copy_from_slice(&1u32.to_be_bytes());
-        elf32[60..64].copy_from_slice(&0x0040_0000u32.to_be_bytes());
-        elf32[64..68].copy_from_slice(&0x0040_0000u32.to_be_bytes());
-        elf32[68..72].copy_from_slice(&(84u32 + 20).to_be_bytes());
-        elf32[72..76].copy_from_slice(&(84u32 + 20).to_be_bytes());
-        elf32[76..80].copy_from_slice(&7u32.to_be_bytes());
-        elf32[80..84].copy_from_slice(&0x1000u32.to_be_bytes());
-        elf32[84..].copy_from_slice(&[
-            0x30, 0x60, 0x12, 0x34, 0x30, 0x80, 0xff, 0xf9, 0x00, 0xa3, 0x20, 0x00, 0xb6, 0x0f,
-            0x00, 0x08, 0x80, 0x00, 0x00, 0x00,
-        ]);
-        let binary =
-            fission_loader::loader::LoadedBinary::from_bytes(elf32, "microblaze_be.elf".into())
-                .expect("load ELF32");
-        EmulatorHarness::from_binary(binary, Some(128)).expect("from_binary ELF32")
-    }
-
-    fn host_secret(tag: &str) -> (std::path::PathBuf, String) {
-        let dir =
-            std::env::temp_dir().join(format!("fission_harness_{tag}_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("secret.txt");
-        std::fs::write(&file, b"TOPSECRET").unwrap();
-        let name = file.to_str().unwrap().to_string();
-        (dir, name)
-    }
-
-    /// A harness (what `verify`'s ground-truth tier runs on) starts with no
-    /// host-file access, and keeps none across the per-call restore.
-    #[test]
-    fn a_fresh_harness_denies_host_files_across_the_call_restore() {
-        let (dir, name) = host_secret("fresh");
-        let mut harness = tiny_elf_harness();
-        assert_eq!(harness.host_files(), HostFiles::Deny);
-        assert!(!harness.guest_path_known(&name));
-        harness.restore_process_baseline_for_test();
-        assert_eq!(harness.host_files(), HostFiles::Deny);
-        assert!(!harness.guest_path_known(&name));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// `set_host_files` reaches the stored baseline too, so the policy holds
-    /// through the restore `call` does, in both directions.
-    #[test]
-    fn set_host_files_survives_the_baseline_restore_both_ways() {
-        let (dir, name) = host_secret("both");
-        let mut harness = tiny_elf_harness();
-        harness.set_host_files(HostFiles::Allow);
-        harness.restore_process_baseline_for_test();
-        assert!(harness.guest_path_known(&name));
-        harness.set_host_files(HostFiles::Deny);
-        // Dirty the live policy as a hostile restore would, then restore.
-        harness.restore_process_baseline_for_test();
-        assert_eq!(harness.baseline_process.vfs.host_files, HostFiles::Deny);
-        assert!(!harness.guest_path_known(&name));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn elf32_promoted_architectures_build_emulator_harness() {
-        let mut elf32 = vec![0u8; 84 + 20];
-        elf32[0..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        elf32[16..18].copy_from_slice(&2u16.to_be_bytes()); // ET_EXEC
-        elf32[18..20].copy_from_slice(&189u16.to_be_bytes()); // EM_MICROBLAZE
-        elf32[20..24].copy_from_slice(&1u32.to_be_bytes());
-        elf32[24..28].copy_from_slice(&0x0040_0054u32.to_be_bytes());
-        elf32[28..32].copy_from_slice(&52u32.to_be_bytes());
-        elf32[40..42].copy_from_slice(&52u16.to_be_bytes());
-        elf32[42..44].copy_from_slice(&32u16.to_be_bytes());
-        elf32[44..46].copy_from_slice(&1u16.to_be_bytes());
-        // PT_LOAD
-        elf32[52..56].copy_from_slice(&1u32.to_be_bytes());
-        elf32[60..64].copy_from_slice(&0x0040_0000u32.to_be_bytes());
-        elf32[64..68].copy_from_slice(&0x0040_0000u32.to_be_bytes());
-        elf32[68..72].copy_from_slice(&(84u32 + 20).to_be_bytes());
-        elf32[72..76].copy_from_slice(&(84u32 + 20).to_be_bytes());
-        elf32[76..80].copy_from_slice(&7u32.to_be_bytes());
-        elf32[80..84].copy_from_slice(&0x1000u32.to_be_bytes());
-        elf32[84..].copy_from_slice(&[
-            0x30, 0x60, 0x12, 0x34, 0x30, 0x80, 0xff, 0xf9, 0x00, 0xa3, 0x20, 0x00, 0xb6, 0x0f,
-            0x00, 0x08, 0x80, 0x00, 0x00, 0x00,
-        ]);
-
-        let binary =
-            fission_loader::loader::LoadedBinary::from_bytes(elf32, "microblaze_be.elf".into())
-                .expect("load ELF32");
-        assert!(matches!(binary.format.as_str(), "ELF" | "ELF32"));
-        let mut harness =
-            EmulatorHarness::from_binary(binary, Some(128)).expect("from_binary ELF32");
-        // The call the verifier makes: the callee's `rtsd r15, 8` must reach
-        // the sentinel return address.
-        harness
-            .setup_call(0x0040_0054, &[])
-            .expect("set up the call");
-        let outcome = harness.emu.run_until_pc(SENTINEL_RET).expect("run ELF32");
-        assert!(
-            matches!(outcome, fission_emulator::core::RunOutcome::Returned),
-            "{outcome:?}"
-        );
-        assert_eq!(harness.emu.read_register_u64("r5").unwrap(), 0x122d);
-    }
-}
+mod tests;

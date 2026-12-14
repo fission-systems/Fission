@@ -96,7 +96,7 @@ pub const ERROR_CODES: &[CodeInfo] = &[
         code: "partial_failure",
         kind: ErrorKind::Partial,
         retryable: false,
-        summary: "Some batch items failed and --fail-on-partial was given; data has all.",
+        summary: "Some batch items failed and --fail-on-partial was given (or skill installation failed in part); data has all.",
     },
     CodeInfo {
         code: "output_not_json",
@@ -163,6 +163,31 @@ pub fn registry_json() -> Value {
     json!({ "contract": super::CONTRACT_ID, "error_codes": codes })
 }
 
+/// A file read initiated for user-supplied input, preserving its I/O source.
+#[derive(Debug)]
+pub(crate) struct InputFileReadError(std::io::Error);
+
+impl std::fmt::Display for InputFileReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for InputFileReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+pub(crate) fn mark_input_read_error(error: std::io::Error) -> anyhow::Error {
+    anyhow::Error::new(InputFileReadError(error))
+}
+
+pub(crate) fn mark_input_read_io_error(error: std::io::Error) -> std::io::Error {
+    let kind = error.kind();
+    std::io::Error::new(kind, InputFileReadError(error))
+}
+
 /// A `--fail-on-budget` sandbox run went over its HLE or opcode budget.
 ///
 /// Carried as a typed error so the code does not depend on the message text.
@@ -224,6 +249,26 @@ impl std::error::Error for FunctionSelectorError {}
 /// matching is a stopgap until each source returns a typed error; anything
 /// unrecognised maps to `unclassified` rather than guessing.
 pub fn classify_error(error: &anyhow::Error) -> &'static str {
+    let input_read = error.chain().any(|cause| {
+        cause.downcast_ref::<InputFileReadError>().is_some()
+            || cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(|io| io.get_ref())
+                .is_some_and(|inner| inner.downcast_ref::<InputFileReadError>().is_some())
+    });
+    if input_read
+        && error.chain().any(|cause| {
+            cause.downcast_ref::<std::io::Error>().is_some_and(|io| {
+                matches!(
+                    io.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::IsADirectory
+                )
+            })
+        })
+    {
+        return "input_not_found";
+    }
+
     for cause in error.chain() {
         if let Some(io) = cause.downcast_ref::<std::io::Error>() {
             // `io::Error::source` skips the wrapped error itself, so the
@@ -236,9 +281,6 @@ pub fn classify_error(error: &anyhow::Error) -> &'static str {
                 if inner.downcast_ref::<FunctionNotFoundAt>().is_some() {
                     return "function_not_found";
                 }
-            }
-            if io.kind() == std::io::ErrorKind::NotFound {
-                return "input_not_found";
             }
         }
         if cause.downcast_ref::<AddressUnmapped>().is_some() {
@@ -292,10 +334,7 @@ pub fn classify_error(error: &anyhow::Error) -> &'static str {
 
 pub(crate) fn classify_message(message: &str) -> &'static str {
     let lower = message.to_lowercase();
-    if lower.contains("does not exist")
-        || lower.contains("no such file")
-        || lower.contains("is not a directory")
-    {
+    if lower.contains("does not exist") || lower.contains("is not a directory") {
         "input_not_found"
     } else if lower.contains("not in recognized object file format")
         || lower.contains("unknown file magic")
@@ -346,6 +385,10 @@ mod tests {
         assert_eq!(
             classify_message("binary path does not exist: C:\\nope.exe"),
             "input_not_found"
+        );
+        assert_eq!(
+            classify_message("No such file or directory (os error 2)"),
+            "unclassified"
         );
         assert_eq!(
             classify_message("not in recognized object file format: Unknown file magic"),
@@ -414,10 +457,19 @@ mod tests {
     }
 
     #[test]
-    fn io_not_found_is_input_not_found() {
-        let error = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound))
+    fn only_typed_input_reads_are_input_not_found() {
+        let unmarked = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound))
+            .context("writing output");
+        assert_eq!(classify_error(&unmarked), "unclassified");
+
+        let missing = mark_input_read_error(std::io::Error::from(std::io::ErrorKind::NotFound))
             .context("opening binary");
-        assert_eq!(classify_error(&error), "input_not_found");
+        assert_eq!(classify_error(&missing), "input_not_found");
+
+        let directory = anyhow::Error::new(mark_input_read_io_error(std::io::Error::from(
+            std::io::ErrorKind::IsADirectory,
+        )));
+        assert_eq!(classify_error(&directory), "input_not_found");
     }
 
     #[test]

@@ -128,6 +128,11 @@ fn hash_nir_type(ty: &NirType, h: &mut FxHasher) {
                 name.hash(h);
             }
         }
+        NirType::Vector(shape) => {
+            6u8.hash(h);
+            shape.lane().tag().hash(h);
+            shape.lanes().hash(h);
+        }
         NirType::Float { bits } => {
             5u8.hash(h);
             bits.hash(h);
