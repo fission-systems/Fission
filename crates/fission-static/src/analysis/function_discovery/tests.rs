@@ -174,7 +174,7 @@ fn discovery_candidate_targets_exclude_jump_only() {
 #[test]
 fn discover_accepts_call_target_inside_executable_when_not_known() {
     let binary = pe64_executable_shell();
-    assert!(binary.function_addr_index.get(&SAMPLE_RIP_TARGET).is_none());
+    assert!(!binary.function_addr_index.contains_key(&SAMPLE_RIP_TARGET));
 
     let mut calls = Vec::new();
     let mut jumps = Vec::new();

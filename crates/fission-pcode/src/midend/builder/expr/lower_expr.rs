@@ -861,6 +861,19 @@ impl<'a> PreviewBuilder<'a> {
             ));
         }
 
+        // A pointer can be materialized as arithmetic over a literal's base
+        // (for example, `lea rdi, [literal]; add rdi, 5`). When the complete
+        // definition chain resolves to an address in read-only string data,
+        // use the NUL-terminated suffix at that address just as for a direct
+        // constant pointer.
+        if let Some(address) = self.resolve_global_address(vn, 16)
+            && !self.options.global_names.contains_key(&address)
+            && let Some(literal) = self.read_string_literal_from_binary(address)
+        {
+            self.record_string_literal_address(&literal, address);
+            return Ok(PreHirExpr::AddressOfGlobal(literal));
+        }
+
         // A temporary carried around a loop inside one instruction lives in a
         // variable; SSA, which cannot see that loop, would hand back the
         // definition before it in op order instead.
