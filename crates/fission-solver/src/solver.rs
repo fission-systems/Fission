@@ -92,6 +92,15 @@ pub enum ModelLookup {
     Absent(AbsentModelReason),
 }
 
+/// A full-width bitvector witness. Bytes are least-significant first;
+/// padding bits are zero. `exact` distinguishes SAT assignment from zero completion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WideModelValue {
+    pub width_bits: u32,
+    pub le_bytes: Vec<u8>,
+    pub exact: bool,
+}
+
 /// Immutable witness snapshot published strictly after a supported `Sat` verdict.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishedModel {
@@ -103,6 +112,7 @@ pub struct PublishedModel {
     /// for the assertion set it was found under.
     assertion_revision: u64,
     pub entries: HashMap<SymNodeId, ModelValue>,
+    pub wide_entries: HashMap<SymNodeId, WideModelValue>,
 }
 
 impl PublishedModel {
@@ -417,6 +427,11 @@ impl Solver {
         &self.sat
     }
 
+    /// Enable SAT conflict-analysis telemetry for benchmarking.
+    pub fn set_analysis_profiling(&mut self, enabled: bool) {
+        self.sat.set_analysis_profiling(enabled);
+    }
+
     /// The variable identity table the backend is checked against.
     #[must_use]
     pub fn identity(&self) -> &VarSortEnv {
@@ -440,7 +455,9 @@ impl Solver {
     fn rebuild_backend(&mut self) {
         self.bv_theory = Self::fresh_bv_theory(self.lowering_budget);
         self.array_theory = self.fresh_array_theory();
+        let analysis_profiling = self.sat.analysis_profiling();
         self.sat = crate::sat::SatSolver::new();
+        self.sat.set_analysis_profiling(analysis_profiling);
         self.sat.set_conflict_budget(self.conflict_budget);
         self.sat.set_restart_unit(self.restart_unit);
         self.lowered_assertions = 0;
@@ -1272,6 +1289,7 @@ impl Solver {
             let candidate_entries = self
                 .bv_theory
                 .extract_model_with_status(&self.sat, &self.nodes);
+            let wide_entries = self.bv_theory.extract_wide_model(&self.sat, &self.nodes);
             if !self.bv_theory.unsupported().is_empty() {
                 self.invalidate_model();
                 return Ok(SatResult::Unknown);
@@ -1309,6 +1327,7 @@ impl Solver {
                 assumptions: extra.to_vec(),
                 assertion_revision: self.assertion_revision,
                 entries: candidate_entries,
+                wide_entries,
             });
             return Ok(SatResult::Sat);
         }
@@ -1356,6 +1375,12 @@ impl Solver {
             Some(_) => ModelLookup::Absent(AbsentModelReason::UnextractableSortOrWidth),
             None => ModelLookup::Absent(AbsentModelReason::UnregisteredNode),
         }
+    }
+
+    /// Retrieve the full-width witness of a registered 65..=512-bit BV or FP80/FP128 variable.
+    /// Never truncates or returns a stale model.
+    pub fn get_wide_model_value(&self, var_id: SymNodeId) -> Option<&WideModelValue> {
+        self.published_model()?.wide_entries.get(&var_id)
     }
 
     /// Retrieve a model value for `var_id` iff the current model is valid and
@@ -1452,6 +1477,18 @@ impl Solver {
         self.invalidate_model();
         if let Err(err) = self.validate_scalar_query_expr(expr, false) {
             let reason = UnknownReason::InvalidExpression(vec![err]);
+            self.last_unknown = Some(reason.clone());
+            return EvalReport {
+                values: Vec::new(),
+                witnesses: Vec::new(),
+                termination: EvalTermination::Unknown(reason),
+                base_satisfiable: false,
+            };
+        }
+        if expr.get_bit_width() > 64 {
+            let reason = UnknownReason::Unsupported(vec![
+                "scalar enumeration requires at most 64 bits".to_string(),
+            ]);
             self.last_unknown = Some(reason.clone());
             return EvalReport {
                 values: Vec::new(),

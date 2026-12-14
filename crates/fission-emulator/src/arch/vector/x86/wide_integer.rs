@@ -284,7 +284,12 @@ pub(super) fn descriptor(name: &str) -> Option<(&'static str, &'static [usize], 
     let (base, family) = name.split_once('_')?;
     let widths: &[usize] = match family {
         "avx" => &[16],
-        "avx2" if matches!(base, "vpsllvd" | "vpsllvq" | "vpsrlvd" | "vpsrlvq" | "vpsravd") => {
+        "avx2"
+            if matches!(
+                base,
+                "vpsllvd" | "vpsllvq" | "vpsrlvd" | "vpsrlvq" | "vpsravd"
+            ) =>
+        {
             &[16, 32]
         }
         "avx2" => &[32],
