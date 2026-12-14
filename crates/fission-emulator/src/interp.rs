@@ -681,6 +681,34 @@ impl Emulator {
         };
         let x86 = self.arch.name.starts_with("x86:");
         let arm = self.arch.name.starts_with("AARCH64");
+        // Extended-width arithmetic and narrowing conversions belong to
+        // x87, independently of the SSE MXCSR control/status register.
+        let x87_domain = match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::FloatFloat2Float, [a]) if matches!(out.size, 4 | 8) && a.size == 10 => {
+                Some(FpRegisters::X87Store)
+            }
+            (
+                PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv,
+                [a, b],
+            ) if out.size == 10 && a.size == 10 && b.size == 10 => Some(FpRegisters::X87Arithmetic),
+            (PcodeOpcode::FloatSqrt, [a]) if out.size == 10 && a.size == 10 => {
+                Some(FpRegisters::X87Arithmetic)
+            }
+            _ => None,
+        };
+        if x86 && let Some(domain) = x87_domain {
+            anyhow::ensure!(
+                !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
+                "symbolic x87 dynamic rounding not implemented"
+            );
+            let control = self.read_register_u64("FPUControlWord")?;
+            let status = self.read_register_u64("FPUStatusWord")?;
+            self.read_register_u64("C1")?;
+            return Ok(Some(FpEnvironment::new(domain, control, status)?));
+        }
         let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
         if !(x86 || arm) || !ieee_size(out.size) {
             return Ok(None);
@@ -997,9 +1025,28 @@ impl Emulator {
 
             // IEEE arithmetic on x86 SSE and AArch64 reads live guest
             // control/status registers, including generic signed-integer and
-            // IEEE format conversions. Explicit rounding instructions and
-            // x87-width conversions retain their separate behavior.
+            // IEEE format conversions. Explicit rounding is separate.
+            // x87 arithmetic and narrowing stores use FCW instead of MXCSR;
+            // physical x87 stack management remains separate.
             let fp_env = self.ieee_fp_environment(op)?;
+            // The x87 status writes are interpreter-side effects rather than
+            // explicit p-code outputs. Save them before a potentially faulting
+            // direct memory conversion or the following STORE.
+            if enforce_page_faults
+                && fp_env.is_some_and(|env| {
+                    matches!(
+                        env.registers,
+                        FpRegisters::X87Store | FpRegisters::X87Arithmetic
+                    )
+                })
+            {
+                let (_, status_offset, status_size) = self.register_location("FPUStatusWord")?;
+                let (_, c1_offset, c1_size) = self.register_location("C1")?;
+                self.extend_instruction_checkpoint(&[
+                    (status_offset, status_size),
+                    (c1_offset, c1_size),
+                ]);
+            }
             let (step, unimplemented, fp_status) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy)
@@ -1019,8 +1066,15 @@ impl Emulator {
                     let name = match env.registers {
                         FpRegisters::Mxcsr => "MXCSR",
                         FpRegisters::Arm => "FPSR",
+                        FpRegisters::X87Store | FpRegisters::X87Arithmetic => "FPUStatusWord",
                     };
                     self.write_register_u64(name, status)?;
+                }
+                if matches!(
+                    env.registers,
+                    FpRegisters::X87Store | FpRegisters::X87Arithmetic
+                ) {
+                    self.write_register_u64("C1", (status >> 9) & 1)?;
                 }
             }
             if let Some(opcode) = unimplemented {
@@ -1176,7 +1230,7 @@ impl Emulator {
                 } => {
                     if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
                         let op = flat[idx].clone();
-                        if !crate::arch::vector::answer_vector_userop(self, &op) {
+                        if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
                             let name = self
                                 .userop_map
                                 .get(&userop_id)

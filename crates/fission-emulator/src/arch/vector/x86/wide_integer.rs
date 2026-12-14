@@ -189,6 +189,22 @@ const SUPPORTED: &[&str] = &[
     "vpord_avx512vl",
     "vporq_avx512f",
     "vporq_avx512vl",
+    "vprold_avx512f",
+    "vprold_avx512vl",
+    "vprolq_avx512f",
+    "vprolq_avx512vl",
+    "vprolvd_avx512f",
+    "vprolvd_avx512vl",
+    "vprolvq_avx512f",
+    "vprolvq_avx512vl",
+    "vprord_avx512f",
+    "vprord_avx512vl",
+    "vprorq_avx512f",
+    "vprorq_avx512vl",
+    "vprorvd_avx512f",
+    "vprorvd_avx512vl",
+    "vprorvq_avx512f",
+    "vprorvq_avx512vl",
     "vpsadbw_avx",
     "vpsadbw_avx2",
     "vpsadbw_avx512bw",
@@ -215,6 +231,29 @@ const SUPPORTED: &[&str] = &[
     "vpsignd_avx2",
     "vpsignw_avx",
     "vpsignw_avx2",
+    "vpsllvd_avx2",
+    "vpsllvd_avx512f",
+    "vpsllvd_avx512vl",
+    "vpsllvq_avx2",
+    "vpsllvq_avx512f",
+    "vpsllvq_avx512vl",
+    "vpsllvw_avx512bw",
+    "vpsllvw_avx512vl",
+    "vpsravd_avx2",
+    "vpsravd_avx512f",
+    "vpsravd_avx512vl",
+    "vpsravq_avx512f",
+    "vpsravq_avx512vl",
+    "vpsravw_avx512bw",
+    "vpsravw_avx512vl",
+    "vpsrlvd_avx2",
+    "vpsrlvd_avx512f",
+    "vpsrlvd_avx512vl",
+    "vpsrlvq_avx2",
+    "vpsrlvq_avx512f",
+    "vpsrlvq_avx512vl",
+    "vpsrlvw_avx512bw",
+    "vpsrlvw_avx512vl",
     "vpsubsb_avx",
     "vpsubsb_avx2",
     "vpsubsb_avx512bw",
@@ -245,6 +284,14 @@ pub(super) fn descriptor(name: &str) -> Option<(&'static str, &'static [usize], 
     let (base, family) = name.split_once('_')?;
     let widths: &[usize] = match family {
         "avx" => &[16],
+        "avx2"
+            if matches!(
+                base,
+                "vpsllvd" | "vpsllvq" | "vpsrlvd" | "vpsrlvq" | "vpsravd"
+            ) =>
+        {
+            &[16, 32]
+        }
         "avx2" => &[32],
         "avx512vl" => &[16, 32],
         "avx512f" | "avx512bw" => &[64],
@@ -252,7 +299,9 @@ pub(super) fn descriptor(name: &str) -> Option<(&'static str, &'static [usize], 
     };
     let operands = match base {
         "vpabsb" | "vpabsw" | "vpabsd" | "vpabsq" => Operands::Unary,
-        "vpshufd" | "vpshufhw" | "vpshuflw" => Operands::Immediate,
+        "vpshufd" | "vpshufhw" | "vpshuflw" | "vprold" | "vprolq" | "vprord" | "vprorq" => {
+            Operands::Immediate
+        }
         _ => Operands::Binary,
     };
     Some((name, widths, operands))
@@ -316,6 +365,11 @@ pub(super) fn evaluate(name: &str, a: &[u8], b: Option<&[u8]>, imm: Option<u8>) 
             | "pminuq" | "pmaxsb" | "pmaxsw" | "pmaxsd" | "pmaxsq" | "pmaxub" | "pmaxuw"
             | "pmaxud" | "pmaxuq" | "pcmpeqb" | "pcmpeqw" | "pcmpeqd" | "pcmpgtb" | "pcmpgtw"
             | "pcmpgtd" | "pcmpgtq" => compare_lanes(a, b, op),
+            "psllvw" | "psllvd" | "psllvq" | "psrlvw" | "psrlvd" | "psrlvq" | "psravw"
+            | "psravd" | "psravq" => variable_shift(a, b, op),
+            "prold" | "prolq" | "prord" | "prorq" | "prolvd" | "prolvq" | "prorvd" | "prorvq" => {
+                rotate_lanes(a, b, imm, op)
+            }
             "pand" | "pandd" | "pandq" => Some(a.iter().zip(b).map(|(&a, &b)| a & b).collect()),
             "pandn" | "pandnd" | "pandnq" => Some(a.iter().zip(b).map(|(&a, &b)| !a & b).collect()),
             "por" | "pord" | "porq" => Some(a.iter().zip(b).map(|(&a, &b)| a | b).collect()),
@@ -327,6 +381,86 @@ pub(super) fn evaluate(name: &str, a: &[u8], b: Option<&[u8]>, imm: Option<u8>) 
         result.extend(lane);
     }
     Some(result)
+}
+
+// Unlike packed shifts, rotates reduce the unsigned count modulo the
+// element width. Native integer rotate primitives implement exactly that.
+fn rotate_lanes(a: &[u8], b: &[u8], imm: Option<u8>, op: &str) -> Option<Vec<u8>> {
+    let width = element_width(op)?;
+    let left = op.starts_with("prol");
+    let mut out = vec![0; a.len()];
+    for i in 0..a.len() / width {
+        let value = read_elem_u64(a, i, width);
+        let count = imm.map_or_else(|| read_elem_u64(b, i, width), u64::from) as u32;
+        let rotated = match (width, left) {
+            (4, true) => u64::from((value as u32).rotate_left(count)),
+            (4, false) => u64::from((value as u32).rotate_right(count)),
+            (8, true) => value.rotate_left(count),
+            (8, false) => value.rotate_right(count),
+            _ => return None,
+        };
+        write_elem_u64(&mut out, i, width, rotated);
+    }
+    Some(out)
+}
+
+/// The SLEIGH ternary operations take three complete source vectors (the
+/// first is the old destination) and an imm8. The immediate indexes bits
+/// as (A << 2) | (B << 1) | C, identically for dword and qword forms.
+pub(super) fn ternary_shape(name: &str) -> Option<(&'static str, &'static [usize])> {
+    Some(match name {
+        "vpternlogd_avx512vl" => ("vpternlogd_avx512vl", &[16, 32]),
+        "vpternlogq_avx512vl" => ("vpternlogq_avx512vl", &[16, 32]),
+        "vpternlogd_avx512f" => ("vpternlogd_avx512f", &[64]),
+        "vpternlogq_avx512f" => ("vpternlogq_avx512f", &[64]),
+        _ => return None,
+    })
+}
+
+pub(super) fn ternary_logic(name: &str, a: &[u8], b: &[u8], c: &[u8], imm: u8) -> Option<Vec<u8>> {
+    let (_, widths) = ternary_shape(name)?;
+    if !widths.contains(&a.len()) || a.len() != b.len() || a.len() != c.len() {
+        return None;
+    }
+    Some(
+        a.iter()
+            .zip(b)
+            .zip(c)
+            .map(|((&a, &b), &c)| {
+                let mut result = 0;
+                for bit in 0..8 {
+                    let index = ((a >> bit) & 1) * 4 + ((b >> bit) & 1) * 2 + ((c >> bit) & 1);
+                    result |= ((imm >> index) & 1) << bit;
+                }
+                result
+            })
+            .collect(),
+    )
+}
+
+// Each element has its own *unsigned* count. Counts at least as wide as
+// the element produce zero (logical) or sign fill (arithmetic); unlike
+// scalar x86 shifts the count is never reduced modulo the lane width.
+fn variable_shift(a: &[u8], b: &[u8], op: &str) -> Option<Vec<u8>> {
+    let width = element_width(op)?;
+    let bits = (width * 8) as u64;
+    let mut out = vec![0; a.len()];
+    for i in 0..a.len() / width {
+        let value = read_elem_u64(a, i, width);
+        let count = read_elem_u64(b, i, width);
+        let shifted = if op.starts_with("psrav") {
+            let count = count.min(bits - 1) as u32;
+            (sign_extend_esize(value, width) >> count) as u64
+        } else if count >= bits {
+            0
+        } else if op.starts_with("psllv") {
+            value << count
+        } else {
+            value >> count
+        };
+        write_elem_u64(&mut out, i, width, shifted);
+    }
+    Some(out)
 }
 
 // A VEX compare writes an all-ones or zero *vector lane*. EVEX compares
@@ -464,6 +598,117 @@ mod tests {
             evaluate("vpminub_avx", &a, Some(&b), None),
             Some([0, 0xff, 0, 0x7f].repeat(4))
         );
+    }
+
+    #[test]
+    fn variable_shifts_use_full_unsigned_counts_at_every_width() {
+        for &name in SUPPORTED.iter().filter(|name| {
+            name.starts_with("vpsllv") || name.starts_with("vpsrlv") || name.starts_with("vpsrav")
+        }) {
+            let (base, _) = name.split_once('_').unwrap();
+            let lane = element_width(base).unwrap();
+            let bits = (lane * 8) as u64;
+            let mask = u64::MAX >> (64 - bits);
+            let input = 1u64 << (bits - 1) | 1;
+            let cases = [0, 1, bits - 1, bits, bits + 1, mask];
+            for &width in descriptor(name).unwrap().1 {
+                for count in cases {
+                    let a = input.to_le_bytes()[..lane].repeat(width / lane);
+                    let b = count.to_le_bytes()[..lane].repeat(width / lane);
+                    let expected = if base.starts_with("vpsrav") {
+                        match count {
+                            0 => input,
+                            1 => mask ^ (mask >> 2),
+                            _ => mask,
+                        }
+                    } else if base.starts_with("vpsllv") {
+                        match count {
+                            0 => input,
+                            1 => 2,
+                            c if c == bits - 1 => 1 << (bits - 1),
+                            _ => 0,
+                        }
+                    } else {
+                        match count {
+                            0 => input,
+                            1 => 1 << (bits - 2),
+                            c if c == bits - 1 => 1,
+                            _ => 0,
+                        }
+                    };
+                    assert_eq!(
+                        evaluate(name, &a, Some(&b), None),
+                        Some(expected.to_le_bytes()[..lane].repeat(width / lane)),
+                        "{name}/{width}/{count}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rotates_reduce_full_counts_modulo_lane_width() {
+        for &name in SUPPORTED.iter().filter(|n| n.starts_with("vpro")) {
+            let (base, _) = name.split_once('_').unwrap();
+            let lane = element_width(base).unwrap();
+            let bits = (lane * 8) as u64;
+            let value = 1u64 << (bits - 1) | 1;
+            let mask = u64::MAX >> (64 - bits);
+            let (_, widths, operands) = descriptor(name).unwrap();
+            for &width in widths {
+                let a = value.to_le_bytes()[..lane].repeat(width / lane);
+                for count in [0, 1, bits - 1, bits, bits + 1, 255, mask] {
+                    let k = count % bits;
+                    let expected = if k == 0 {
+                        value
+                    } else if base.starts_with("vprol") {
+                        ((value << k) | (value >> (bits - k))) & mask
+                    } else {
+                        ((value >> k) | (value << (bits - k))) & mask
+                    };
+                    let b = count.to_le_bytes()[..lane].repeat(width / lane);
+                    let actual = match operands {
+                        Operands::Binary => evaluate(name, &a, Some(&b), None),
+                        Operands::Immediate if count <= 255 => {
+                            evaluate(name, &a, None, Some(count as u8))
+                        }
+                        _ => continue,
+                    };
+                    assert_eq!(
+                        actual,
+                        Some(expected.to_le_bytes()[..lane].repeat(width / lane))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ternary_logic_implements_all_256_truth_tables_and_shapes() {
+        for name in [
+            "vpternlogd_avx512vl",
+            "vpternlogq_avx512vl",
+            "vpternlogd_avx512f",
+            "vpternlogq_avx512f",
+        ] {
+            for &width in ternary_shape(name).unwrap().1 {
+                for imm in 0..=u8::MAX {
+                    // These three bit patterns enumerate the entire truth
+                    // table in bit order: A is high, C is low significance.
+                    assert_eq!(
+                        ternary_logic(
+                            name,
+                            &vec![0xf0; width],
+                            &vec![0xcc; width],
+                            &vec![0xaa; width],
+                            imm
+                        ),
+                        Some(vec![imm; width])
+                    );
+                }
+            }
+        }
+        assert!(ternary_logic("vpternlogd_avx512f", &[0; 16], &[0; 16], &[0; 16], 0).is_none());
     }
 
     #[test]

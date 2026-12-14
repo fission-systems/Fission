@@ -246,7 +246,9 @@ pub fn describe_vector_op(name: &str, out_size: usize) -> Option<VectorOpContrac
             supports_src_dst_alias: true,
         });
     }
-    if let Some((name, allowed_total_bytes)) = super::x86::wide_integer_shape(name) {
+    if let Some((name, allowed_total_bytes)) =
+        super::x86::wide_integer_shape(name).or_else(|| super::x86::packed_fp_shape(name))
+    {
         return allowed_total_bytes
             .contains(&out_size)
             .then_some(VectorOpContract {
