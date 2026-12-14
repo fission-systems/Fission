@@ -378,8 +378,9 @@ fn product_precision_compared_with_the_two_domains_run_separately() {
 
 // ------------------------------------------------------------------------
 // The existing interval domain, checked the same way. The first test covers
-// exactly the operations the product relies on; the two ignored ones record
-// why `meet` and wrapping `shr_const` are not among them.
+// exactly the operations the product relies on. `meet` and wrapping
+// `shr_const` were unsound when it was written, which is why they were left
+// out; #1517 fixed both, so the two exhaustive checks below now run too.
 
 #[test]
 fn existing_circle_range_operations_used_by_the_product_are_sound_at_4_bits() {
@@ -435,7 +436,6 @@ fn existing_circle_range_operations_used_by_the_product_are_sound_at_4_bits() {
 }
 
 #[test]
-#[ignore = "fails: CircleRange::meet drops common members when two arcs overlap at both ends"]
 fn existing_circle_range_meet_keeps_every_common_member() {
     for a in &all_ranges(4) {
         for b in &all_ranges(4) {
@@ -447,7 +447,6 @@ fn existing_circle_range_meet_keeps_every_common_member() {
 }
 
 #[test]
-#[ignore = "fails: CircleRange::shr_const drops members of arcs that wrap past zero"]
 fn existing_circle_range_shr_const_is_sound_on_wrapping_arcs() {
     for a in &all_ranges(4) {
         for k in 0..=4u32 {

@@ -16,8 +16,3 @@
 #   fission_cli verify <binary> --addr <address> --tier <tier with -> --json
 #
 # Families A-E are described in #1549.
-
-crates/fission-sleigh/testdata/a64_csel_select.so 0x103dc concrete #1549 D PreHIR uint vs HIR int return type
-crates/fission-sleigh/testdata/a64_csel_select.so 0x103dc symbolic #1549 D solver counterexample (csel)
-crates/fission-sleigh/testdata/a64_csel_select.so 0x103e8 concrete #1549 D PreHIR uint vs HIR int return type
-crates/fission-sleigh/testdata/a64_csel_select.so 0x103e8 symbolic #1549 D solver counterexample (csel)

@@ -91,6 +91,14 @@ impl LinuxEnv {
         simos.register_procedure("snprintf", Box::new(libc::Snprintf));
         simos.register_procedure("__snprintf_chk", Box::new(libc::Snprintf));
         simos.register_procedure("stat", Box::new(libc::Stat::Plain));
+        simos.register_procedure("open", Box::new(libc::Open));
+        simos.register_procedure("open64", Box::new(libc::Open));
+        simos.register_procedure("close", Box::new(libc::Close));
+        simos.register_procedure("fstat", Box::new(libc::Fstat::Plain));
+        simos.register_procedure("fstat64", Box::new(libc::Fstat::LargeFile));
+        simos.register_procedure("__fxstat", Box::new(libc::Fstat::Versioned));
+        simos.register_procedure("__fxstat64", Box::new(libc::Fstat::Versioned64));
+        simos.register_procedure("lseek", Box::new(libc::Lseek));
         // glibc: __xstat(ver, path, buf).
         simos.register_procedure("__xstat", Box::new(libc::Stat::Versioned));
         simos.register_procedure("__xstat64", Box::new(libc::Stat::Versioned64));
