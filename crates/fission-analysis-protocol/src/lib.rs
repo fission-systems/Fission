@@ -214,18 +214,26 @@ pub struct Observation {
     pub producer: String,
     pub producer_version: String,
     pub run: Option<String>,
+    /// Optional process identifier associated with the observation.
     pub process: Option<u32>,
+    /// Optional thread identifier associated with the observation.
     pub thread: Option<u32>,
+    /// Optional epoch value associated with the observation.
     pub epoch: Option<u64>,
     /// Artifact records the claim was read from, as `schema digest#record`.
     pub artifacts: Vec<String>,
+    /// Assumptions associated with the observation.
     pub assumptions: Vec<String>,
 }
 
+/// Evidence excluded from an evidence import.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExcludedEvidence {
+    /// Identifier of the excluded evidence.
     pub evidence_id: String,
+    /// Address of the site associated with the evidence.
     pub site_address: u64,
+    /// Reason the evidence was excluded.
     pub reason: String,
 }
 
@@ -234,15 +242,22 @@ pub struct ExcludedEvidence {
 pub struct EvidenceImport {
     /// Claims in the evidence file afterwards.
     pub claims: usize,
+    /// Traces included in the import result.
     pub traces: Vec<EvidenceImportedTrace>,
 }
 
+/// Summary of one trace included in an evidence import.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvidenceImportedTrace {
+    /// Name or identifier of the trace.
     pub trace: String,
+    /// Run associated with the trace.
     pub run: String,
+    /// Number of records added from the trace.
     pub added: usize,
+    /// Number of duplicate records found in the trace.
     pub duplicate: usize,
+    /// Number of sites without attribution in the trace.
     pub unattributed_sites: usize,
     pub complete: bool,
 }
