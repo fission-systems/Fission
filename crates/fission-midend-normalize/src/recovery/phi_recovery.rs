@@ -1016,8 +1016,14 @@ fn count_direct_linear_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
     let mut counts = HashMap::default();
     for stmt in stmts {
         if is_linear_propagation_stmt(stmt) {
-            for (name, count) in DefUseMap::build(std::slice::from_ref(stmt)).use_count {
-                *counts.entry(name).or_default() += count;
+            for (name, count) in
+                crate::analysis::defuse::DefUseRefMap::build_uses(std::slice::from_ref(stmt))
+            {
+                if let Some(entry) = counts.get_mut(name) {
+                    *entry += count;
+                } else {
+                    counts.insert(name.to_owned(), count);
+                }
             }
         }
     }

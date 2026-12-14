@@ -64,13 +64,13 @@ use fission_solver::{SatResult, Solver};
 
 #[test]
 fn unknown_from_an_unencoded_operation_cannot_prove_dir_equivalence() {
-    let a = SymExpr::new_float_var("a", 32);
-    let b = SymExpr::new_float_var("b", 32);
+    let a = SymExpr::new_float_var("a", 24);
+    let b = SymExpr::new_float_var("b", 24);
     let unsupported = SymExpr::FAdd(Box::new(a), Box::new(b));
     let mut solver = Solver::new();
     solver.assert(SymExpr::Neq(
         Box::new(unsupported),
-        Box::new(SymExpr::new_const(0, 32)),
+        Box::new(SymExpr::new_const(0, 24)),
     ));
 
     let result = solver.check_sat().expect("solver result");
