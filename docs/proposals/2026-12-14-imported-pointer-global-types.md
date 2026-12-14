@@ -84,7 +84,7 @@ Comparable coverage:
   - Result: against an untouched CLI built from the same `origin/main` (`f42d06175`), compiling the generated function with its source headers and Fission typedef prelude went from 4 conflicting external prototypes and 1 pointer-to-integer error (plus 1 pointer warning) to no conflicting prototypes, no errors, and 1 remaining incompatible-pointer warning on the recovered stack buffer passed to the second `strcmp` call.
 - [x] Smoke or automation sample:
   - Command: rerun the first-20-functions `/bin/ls` compile probe.
-- Result: against an untouched CLI built from the same `origin/main` (`f42d06175`), the same first 20 non-empty `/bin/ls` functions improved from 13 pointer/integer diagnostics across 7 functions to 1 diagnostic in 1 function. Six functions' `strcoll` argument errors/warnings are removed by explicit casts at trusted import boundaries. The remaining diagnostic is a `warnx` function-pointer/integer mismatch, outside the pointer-parameter cases fixed here.
+  - Result: against an untouched CLI built from the same `origin/main` (`f42d06175`), the same first 20 non-empty `/bin/ls` functions improved from 13 pointer/integer diagnostics across 7 functions to 1 diagnostic in 1 function. Six functions' `strcoll` argument errors/warnings are removed by explicit casts at trusted import boundaries. The remaining diagnostic is a `warnx` function-pointer/integer mismatch, outside the pointer-parameter cases fixed here.
 - [x] Reproducer compile check:
   - Command: compile the generated minimal `check` function with its source headers and `clang -fsyntax-only -Wall -Wextra -Wconversion`.
   - Result: no conflicting declarations and no incompatible pointer or pointer/integer diagnostics. Remaining signedness and unused-value warnings are outside this issue's reported pointer diagnostics.
@@ -114,5 +114,5 @@ Comparable coverage:
   - [x] Confirmed.
 - Any new metric/pass/helper does not duplicate an existing owner:
   - [x] No new metric or pass planned.
-- Local validation on 2026-12-14: `cargo fmt --all --check`; full `cargo nextest run -p fission-pcode` (1,855 passed, 3 skipped); selected-crate Clippy; CLI quick-release build; minimal reproducer Clang check; matched first-20 `/bin/ls` probe; negative control confirmed the regression test fails without integer-address casting; `cargo xtask preflight --fast` (9 checks passed). `cargo check -p fission-pcode` passed; the dependent decompiler check and post-merge reruns remain.
-- Remaining gates: merge latest `origin/main`, rerun the affected checks, push the updated PR head, and inspect its CI.
+- Local validation on 2026-12-14, after merging `origin/main` at `428b225629ad`: `cargo fmt --all --check`; full `cargo nextest run -p fission-pcode` (1,856 passed, 3 skipped); `cargo check -p fission-pcode` and `cargo check -p fission-decompiler`; selected-crate Clippy; `cargo xtask preflight --fast` (9 checks passed); CLI quick-release build; minimal reproducer Clang check; matched first-20 `/bin/ls` probe; negative control confirmed the regression test fails without integer-address casting. Fast preflight skips full nextest, doctests, and optional-feature suites.
+- Remaining gate: inspect CI on the pushed PR head. Aggregate-layout pointer mismatches remain a separate limitation for follow-up.
