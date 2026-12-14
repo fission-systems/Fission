@@ -197,7 +197,9 @@ the exact native fault. Both can start from the same capture moment.
    not on the proprietary chain: **the 12/80 figure was not re-measured**
    (the snapshot and filter files of the original run were no longer
    available to this change), so what the loader does to that count is
-   unmeasured. Not modelled: thread-local storage, delay-load descriptors
+   unmeasured. A DLL mapped as a dependency of the loaded one stops the run
+   if it has an entry point (only the named DLL's `DllMain` runs; `--no-dllmain`
+   runs none). Not modelled: thread-local storage, delay-load descriptors
    beyond what the image's own helper does, `FreeLibrary` unmapping, a
    `DllMain` that returns FALSE unmapping the image, `LoadLibrary` search
    order beyond "beside the entry module", ASLR of the mapped base.

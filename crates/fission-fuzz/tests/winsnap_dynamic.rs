@@ -152,3 +152,58 @@ fn a_file_the_mapper_cannot_map_stops_the_run_instead_of_failing_the_load() {
     };
     assert!(msg.contains(PLUGIN), "the stop names the file: {msg}");
 }
+
+#[test]
+fn a_dependency_with_an_entry_point_stops_the_run_rather_than_skip_its_dllmain() {
+    // A process that has not loaded `winsnap_rt.dll` yet: the plugin's
+    // import of `Mix` maps the runtime from its file, as a dependency.
+    // Windows would run its `DllMain` before the plugin's; this loader runs
+    // only the plugin's, so it says so instead of answering without it.
+    let mut w = world();
+    let rt = w
+        .modules
+        .iter()
+        .position(|m| m.name == "winsnap_rt.dll")
+        .expect("the world has the runtime");
+    let rt = w.modules.remove(rt);
+    w.regions
+        .retain(|r| r.base < rt.base || r.base >= rt.base + rt.size);
+    let image = SnapImage::parse(fsnp(&w)).expect("the test snapshot parses");
+    let files = vec![
+        (PLUGIN.to_string(), fixture(PLUGIN)),
+        ("winsnap_rt.dll".to_string(), fixture("winsnap_rt.dll")),
+    ];
+    let opts = WinSnapOptions {
+        files: files.clone(),
+        ..WinSnapOptions::default()
+    };
+    let mut h = WinSnapHarness::build(&image, &opts).expect("builds");
+    let (status, _) = run(&mut h, b"Pab");
+    let ExecStatus::EmulatorStop(msg) = status else {
+        panic!("expected an explicit stop, got {status:?}");
+    };
+    assert!(
+        msg.contains("winsnap_rt.dll") && msg.contains("DllMain"),
+        "{msg}"
+    );
+    // With every entry point skipped the same load completes: `Filter` is
+    // then missing the plugin's `g_init`, which only its `DllMain` sets.
+    let opts = WinSnapOptions {
+        files,
+        skip_dll_main: true,
+        ..WinSnapOptions::default()
+    };
+    let mut h = WinSnapHarness::build(&image, &opts).expect("builds");
+    assert_eq!(
+        run(&mut h, b"Pab"),
+        (ExecStatus::Ok, Some(expected_p(b"ab") - 0x1000))
+    );
+    assert_eq!(
+        h.loaded_modules()
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect::<Vec<_>>(),
+        ["winsnap_rt.dll", PLUGIN],
+        "the dependency is mapped before the plugin finishes"
+    );
+}

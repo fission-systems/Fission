@@ -1462,10 +1462,22 @@ impl SnapOs {
         if known.is_some() {
             return Ok(known);
         }
-        match self.find_file(dll) {
-            Some(index) => Ok(Some(self.map_file(emu, index, depth, in_progress)?.0)),
-            None => Ok(None),
+        let Some(index) = self.find_file(dll) else {
+            return Ok(None);
+        };
+        let (base, entry) = self.map_file(emu, index, depth, in_progress)?;
+        // Windows runs a dependency's `DllMain` before the DLL that imports
+        // it. Only the DLL `LoadLibrary` named gets the guest thunk here, so
+        // a dependency with an entry point stops the run instead of running
+        // without its initialisation.
+        if entry != 0 && self.shared.run_dll_main {
+            bail!(
+                "{dll} is mapped as a dependency and has an entry point; running a \
+                 dependency's DllMain is not modelled (skip_dll_main / --no-dllmain runs \
+                 none of them)"
+            );
         }
+        Ok(Some(base))
     }
 
     /// The address of `what` in the module mapped at `base`, following

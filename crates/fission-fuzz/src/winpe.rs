@@ -219,6 +219,11 @@ impl PeImage {
             .copy_from_slice(&self.data[..self.size_of_headers as usize]);
         for s in &self.sections {
             let n = s.raw_size.min(s.vsize) as usize;
+            // A section with no file bytes is zero-filled: its raw offset
+            // means nothing and `parse` did not bound it.
+            if n == 0 {
+                continue;
+            }
             let (src, dst) = (s.raw_off as usize, s.rva as usize);
             image[dst..dst + n].copy_from_slice(&self.data[src..src + n]);
         }
@@ -396,14 +401,14 @@ pub fn find_export(
     if index >= nfuncs {
         return Ok(None);
     }
-    let target = u32_at(&read(at(funcs + 4 * index), 4)?, 0)?;
+    let target = u32_at(&read(at(funcs.wrapping_add(4 * index)), 4)?, 0)?;
     if target == 0 {
         return Ok(None);
     }
     if target >= exp_rva && target - exp_rva < exp_size {
         let mut bytes = Vec::new();
         for i in 0..256u32 {
-            let b = read(at(target + i), 1)?[0];
+            let b = read(at(target.wrapping_add(i)), 1)?[0];
             if b == 0 {
                 break;
             }
@@ -726,6 +731,57 @@ mod tests {
         let mut bad = good;
         bad[pe + 24 + 56..pe + 24 + 60].copy_from_slice(&0xFFFF_F000u32.to_le_bytes());
         reject(bad, "SizeOfImage");
+    }
+
+    /// File offset of section `n`'s 40-byte header.
+    fn section_at(file: &[u8], n: usize) -> usize {
+        let pe = u32_at(file, 0x3C).unwrap() as usize;
+        let opt_size = u16_at(file, pe + 20).unwrap() as usize;
+        pe + 24 + opt_size + 40 * n
+    }
+
+    #[test]
+    fn a_section_without_file_bytes_is_zero_whatever_its_raw_offset_says() {
+        // `.bss` has no raw bytes; give it a raw offset far past the file.
+        // The loader zero-fills such a section and never reads the offset.
+        let mut file = plug();
+        let bss = (0..8)
+            .map(|n| section_at(&file, n))
+            .find(|&at| file[at..at + 4] == *b".bss")
+            .expect("the fixture has a .bss");
+        assert_eq!(u32_of(&file, bss + 16), 0, ".bss has no raw bytes");
+        file[bss + 20..bss + 24].copy_from_slice(&0x0FFF_0000u32.to_le_bytes());
+        let pe = PeImage::parse(file).unwrap();
+        let image = pe.layout();
+        assert_eq!(image.len(), 0x7000);
+        assert!(image[0x3000..0x4000].iter().all(|&b| b == 0));
+        // The sections are laid out as before (the headers hold the patch).
+        assert_eq!(
+            image[0x1000..],
+            PeImage::parse(plug()).unwrap().layout()[0x1000..]
+        );
+    }
+
+    #[test]
+    fn an_export_table_near_the_top_of_the_address_space_is_no_panic() {
+        // `AddressOfFunctions` at RVA 0xFFFF_FFFF: the slot of the second
+        // export, RVA + 4, wraps the 32-bit space. Addresses wrap as the
+        // loader's 32-bit pointer arithmetic does (the slot lands at the
+        // image's byte 3), and the answer is whatever that slot holds, not
+        // the real export and not an overflow panic.
+        let pe = PeImage::parse(plug()).unwrap();
+        let mut image = pe.layout();
+        let exp = u32_of(&image, dir_at(&image, 0)) as usize;
+        image[exp + 28..exp + 32].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        let mut r = reader(&image, 0x1000_0000);
+        let garbage = 0x1000_0000 + u32_of(&image, 3);
+        for which in [ImportRef::Ordinal(2), ImportRef::Name("Second")] {
+            let got = find_export(&mut r, 0x1000_0000, which).unwrap();
+            assert!(
+                matches!(got, Some(Export::Address(a)) if a == garbage),
+                "{got:?}"
+            );
+        }
     }
 
     #[test]

@@ -46,6 +46,10 @@ const STREAM_MEMORY_INFO: u32 = 16;
 
 const MAX_STREAMS: u32 = 4096;
 const MAX_ENTRIES: u64 = 1 << 20;
+/// Modules a dump may list. Each carries a path of up to 1040 UTF-16 units,
+/// and many entries can name the same one, so the count is what bounds the
+/// memory the list costs; a 32-bit process has a few hundred.
+const MAX_MODULES: u64 = 4096;
 const MEM_COMMIT: u32 = 0x1000;
 const PAGE_NOACCESS: u32 = 0x01;
 const PAGE_GUARD: u32 = 0x100;
@@ -164,8 +168,8 @@ pub fn snapshot_from_minidump(data: &[u8], opts: &MinidumpOptions) -> Result<Sna
     // ---- modules
     let (rva, _) = stream(STREAM_MODULES).context("minidump has no ModuleListStream")?;
     let count = u64::from(f.u32(rva)?);
-    if count > MAX_ENTRIES {
-        bail!("minidump lists {count} modules");
+    if count > MAX_MODULES {
+        bail!("minidump lists {count} modules, more than the {MAX_MODULES} this reader accepts");
     }
     let mut modules = Vec::new();
     for i in 0..count {
@@ -246,6 +250,25 @@ pub fn snapshot_from_minidump(data: &[u8], opts: &MinidumpOptions) -> Result<Sna
     if runs.is_empty() {
         bail!("minidump has no memory (take it with full memory: `.dump /ma`)");
     }
+    // A dump stores each captured byte once, at one address. Descriptors
+    // that share file bytes would copy them once per descriptor, and ranges
+    // that share addresses would map a page twice: neither is a dump a
+    // Windows writer produces, and the first is how a small file asks for
+    // gigabytes.
+    runs.sort_by_key(|r| r.0);
+    for w in runs.windows(2) {
+        let end = u64::from(w[0].0) + w[0].1.len() as u64;
+        if end > u64::from(w[1].0) {
+            bail!("memory ranges at 0x{:x} and 0x{:x} overlap", w[0].0, w[1].0);
+        }
+    }
+    let captured: u64 = runs.iter().map(|r| r.1.len() as u64).sum();
+    if captured > data.len() as u64 {
+        bail!(
+            "memory ranges hold {captured} bytes but the file has {}: descriptors share bytes",
+            data.len()
+        );
+    }
     let infos = match stream(STREAM_MEMORY_INFO) {
         Some((rva, _)) => {
             let (head, entry, count) = (
@@ -267,10 +290,26 @@ pub fn snapshot_from_minidump(data: &[u8], opts: &MinidumpOptions) -> Result<Sna
                     });
                 }
             }
+            v.sort_by_key(|i: &Info| i.base);
+            for w in v.windows(2) {
+                if w[0].base.saturating_add(w[0].size) > w[1].base {
+                    bail!(
+                        "MemoryInfoList entries at 0x{:x} and 0x{:x} overlap",
+                        w[0].base,
+                        w[1].base
+                    );
+                }
+            }
             Some(v)
         }
         None => None,
     };
+    // Module images by base, for the dump that records no protections.
+    let mut images: Vec<(u64, u64)> = modules
+        .iter()
+        .map(|m| (u64::from(m.base), u64::from(m.base) + u64::from(m.size)))
+        .collect();
+    images.sort_unstable();
 
     // ---- regions: each captured run, cut at protection boundaries
     let mut regions: Vec<(u32, u32, Vec<u8>)> = Vec::new();
@@ -292,8 +331,12 @@ pub fn snapshot_from_minidump(data: &[u8], opts: &MinidumpOptions) -> Result<Sna
             }
         };
         match &infos {
+            // Both lists are sorted and neither overlaps itself: start at the
+            // first entry that ends above the run, stop at the first that
+            // starts at or past its end.
             Some(infos) => {
-                for i in infos {
+                let first = infos.partition_point(|i| i.base.saturating_add(i.size) <= lo);
+                for i in infos[first..].iter().take_while(|i| i.base < hi) {
                     piece(
                         i.base,
                         i.base.saturating_add(i.size),
@@ -305,9 +348,11 @@ pub fn snapshot_from_minidump(data: &[u8], opts: &MinidumpOptions) -> Result<Sna
             // No protections recorded: code cannot be told from data, so
             // module images are executable and everything else is not.
             None => {
-                let image = modules.iter().find(|m| {
-                    u64::from(m.base) <= lo && hi <= u64::from(m.base) + u64::from(m.size)
-                });
+                let below = images.partition_point(|m| m.0 <= lo);
+                let image = below
+                    .checked_sub(1)
+                    .map(|i| images[i])
+                    .filter(|m| hi <= m.1);
                 let protect = if image.is_some() {
                     PAGE_EXECUTE_READWRITE
                 } else {

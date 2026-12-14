@@ -184,3 +184,150 @@ fn what_it_cannot_read_it_refuses_by_name() {
         let _ = snapshot_from_minidump(&good[..n], &opts());
     }
 }
+
+// ---- hostile dumps: refused by name, never amplified
+
+fn le32(d: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(d[at..at + 4].try_into().unwrap())
+}
+
+/// File offset of stream `kind`'s directory entry (`type`, `size`, `rva`).
+fn dir_entry(d: &[u8], kind: u32) -> usize {
+    let (n, dir) = (le32(d, 8) as usize, le32(d, 12) as usize);
+    (0..n)
+        .map(|i| dir + 12 * i)
+        .find(|&at| le32(d, at) == kind)
+        .expect("the stream is in the dump")
+}
+
+/// Append `body` as the new stream `kind`, replacing the old one.
+fn replace_stream(d: &mut Vec<u8>, kind: u32, body: &[u8]) {
+    while d.len() % 4 != 0 {
+        d.push(0);
+    }
+    let at = dir_entry(d, kind);
+    let rva = d.len() as u32;
+    d.extend_from_slice(body);
+    d[at + 4..at + 8].copy_from_slice(&(body.len() as u32).to_le_bytes());
+    d[at + 8..at + 12].copy_from_slice(&rva.to_le_bytes());
+}
+
+const MEMORY_LIST_ONLY: DumpShape = DumpShape {
+    memory64: false,
+    memory_info: false,
+    arch: 0,
+};
+
+/// The `MemoryList` descriptors of `d`: `(base, size, data rva)`.
+fn memory_list(d: &[u8]) -> Vec<(u64, u32, u32)> {
+    let rva = le32(d, dir_entry(d, 5) + 8) as usize;
+    (0..le32(d, rva) as usize)
+        .map(|i| {
+            let at = rva + 4 + 16 * i;
+            (
+                u64::from(le32(d, at)) | (u64::from(le32(d, at + 4)) << 32),
+                le32(d, at + 8),
+                le32(d, at + 12),
+            )
+        })
+        .collect()
+}
+
+fn memory_list_body(descs: &[(u64, u32, u32)]) -> Vec<u8> {
+    let mut body = (descs.len() as u32).to_le_bytes().to_vec();
+    for (base, size, rva) in descs {
+        body.extend_from_slice(&base.to_le_bytes());
+        body.extend_from_slice(&size.to_le_bytes());
+        body.extend_from_slice(&rva.to_le_bytes());
+    }
+    body
+}
+
+fn refusal(d: &[u8]) -> String {
+    snapshot_from_minidump(d, &opts())
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default()
+}
+
+#[test]
+fn descriptors_that_share_file_bytes_are_refused_not_copied_once_each() {
+    // 64 descriptors at 64 distinct addresses over the same bytes of the
+    // file: a small file asking for 64 copies of its largest range.
+    let mut d = minidump(&dump_world(), MEMORY_LIST_ONLY, 1);
+    let &(_, size, rva) = memory_list(&d).iter().max_by_key(|m| m.1).unwrap();
+    let step = u64::from(size).div_ceil(0x1000) * 0x1000;
+    let descs: Vec<_> = (0..64u64)
+        .map(|i| (0x2000_0000 + i * step, size, rva))
+        .collect();
+    assert!(
+        64 * u64::from(size) > d.len() as u64,
+        "the copies outweigh the file"
+    );
+    replace_stream(&mut d, 5, &memory_list_body(&descs));
+    let why = refusal(&d);
+    assert!(why.contains("share bytes"), "{why}");
+}
+
+#[test]
+fn ranges_that_share_addresses_are_refused() {
+    // Two ranges at one address, each with its own bytes in the file.
+    let mut d = minidump(&dump_world(), MEMORY_LIST_ONLY, 1);
+    let mut descs = memory_list(&d);
+    descs[1].0 = descs[0].0;
+    replace_stream(&mut d, 5, &memory_list_body(&descs));
+    let why = refusal(&d);
+    assert!(why.contains("overlap"), "{why}");
+}
+
+#[test]
+fn overlapping_memory_info_entries_are_refused() {
+    // Each MemoryInfoList entry twice: every run would be cut into its
+    // pieces twice over, and mapped twice.
+    let mut d = minidump(&dump_world(), DumpShape::FULL, 1);
+    let rva = le32(&d, dir_entry(&d, 16) + 8) as usize;
+    let count = le32(&d, rva + 8) as usize;
+    let entries = d[rva + 16..rva + 16 + 48 * count].to_vec();
+    let mut body = d[rva..rva + 16].to_vec();
+    body[8..16].copy_from_slice(&(2 * count as u64).to_le_bytes());
+    for e in entries.chunks_exact(48) {
+        body.extend_from_slice(e);
+        body.extend_from_slice(e);
+    }
+    replace_stream(&mut d, 16, &body);
+    let why = refusal(&d);
+    assert!(why.contains("MemoryInfoList entries"), "{why}");
+}
+
+#[test]
+fn guard_and_no_access_pages_are_left_unmapped() {
+    // The two lowest stack pages: a guard page, then a no-access page. Both
+    // fault on any touch on Windows, so the snapshot leaves them out and the
+    // emulator faults on them too; the rest of the stack is there.
+    let mut w = dump_world();
+    let stack = w.regions.pop().expect("the stack is the last region");
+    assert_eq!(stack.base, STACK_BASE);
+    for (i, protect) in [(0usize, 0x104u32), (1, 0x01)] {
+        w.regions.push(Region {
+            base: STACK_BASE + 0x1000 * i as u32,
+            protect,
+            bytes: stack.bytes[0x1000 * i..0x1000 * (i + 1)].to_vec(),
+        });
+    }
+    w.regions.push(Region {
+        base: STACK_BASE + 0x2000,
+        protect: 0x04,
+        bytes: stack.bytes[0x2000..].to_vec(),
+    });
+    let snap = snapshot_from_minidump(&minidump(&w, DumpShape::FULL, 1), &opts()).unwrap();
+    assert_eq!(snap.read(STACK_BASE, 1), None, "guard page");
+    assert_eq!(snap.read(STACK_BASE + 0x1000, 1), None, "no-access page");
+    assert!(snap.read(STACK_BASE + 0x2000, 0x1000).is_some());
+    assert_eq!(
+        snap.args.first(),
+        Some(&PATH_ADDR),
+        "the frame is still read"
+    );
+    let mut h = harness_from(&snap);
+    assert_eq!(run(&mut h, b"Pab"), (ExecStatus::Ok, Some(4306)));
+}
