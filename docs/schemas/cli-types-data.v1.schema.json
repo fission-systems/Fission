@@ -14,9 +14,54 @@
       "name",
       "size",
       "source",
-      "verified"
+      "verified",
+      "bases",
+      "vtables"
     ],
     "properties": {
+      "vtables": {
+        "description": "Virtual function tables recovered for the type, empty when none.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["address", "offset", "col_address", "entries"],
+          "properties": {
+            "address": { "type": "string", "pattern": "^0x[0-9a-f]+$" },
+            "offset": { "type": "integer" },
+            "col_address": { "type": "string", "pattern": "^0x[0-9a-f]+$" },
+            "entries": { "type": "array", "items": { "type": "string", "pattern": "^0x[0-9a-f]+$" } }
+          },
+          "additionalProperties": true
+        }
+      },
+      "bases": {
+        "description": "Base classes from the runtime type information, empty when none.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "name",
+            "type_descriptor",
+            "direct",
+            "member_displacement",
+            "vbtable_displacement",
+            "vbtable_offset",
+            "num_contained_bases",
+            "attributes"
+          ],
+          "properties": {
+            "name": { "type": "string" },
+            "type_descriptor": { "type": "string", "pattern": "^0x[0-9a-f]+$" },
+            "direct": { "type": "boolean" },
+            "member_displacement": { "type": "integer" },
+            "vbtable_displacement": { "type": "integer" },
+            "vbtable_offset": { "type": "integer" },
+            "num_contained_bases": { "type": "integer" },
+            "attributes": { "type": "integer" }
+          },
+          "additionalProperties": true
+        }
+      },
       "fields": {
         "type": "array",
         "items": {

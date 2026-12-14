@@ -32,6 +32,7 @@ const DYN_ELF: &str = "crates/fission-loader/testdata/x64_dyn_puts.elf";
 const HLE_MISS: &str = "crates/fission-fuzz/testdata/hle_miss_x64.elf";
 const SEGV_GRANT: &str = "crates/fission-causal/testdata/x64_segv_grant.elf";
 const FID_DIR: &str = "crates/fission-decompiler/testdata";
+const FID_STRIPPED: &str = "crates/fission-decompiler/testdata/fid_program_stripped.elf";
 const LIST_IMPORTS: &str = "crates/fission-script/examples/list_imports.rhai";
 const DWARF5: &str = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
 const INDIRECT: &str = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf";
@@ -49,6 +50,7 @@ const COVERED: &[&str] = &[
     "inventory",
     "languages",
     "leads",
+    "list",
     "nir-stats",
     "patch",
     "pcode-stages",
@@ -414,6 +416,29 @@ fn every_contract_command_has_a_typed_payload() {
     for command in COVERED {
         assert!(typed.contains(command), "`{command}` is not typed");
     }
+}
+
+#[test]
+fn list_discovered_functions_allow_unknown_metadata() {
+    let listed = check(
+        "list",
+        &[
+            "list",
+            FID_STRIPPED,
+            "--include-nonuser-functions",
+            "--json",
+        ],
+    );
+    let rows = listed.as_array().expect("list data is an array");
+    assert!(
+        !rows.is_empty(),
+        "stripped fixture should have discovered functions"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["origin"].is_null() && row["kind"].is_null()),
+        "fixture should cover discovered rows with unknown metadata: {rows:?}"
+    );
 }
 
 #[test]
