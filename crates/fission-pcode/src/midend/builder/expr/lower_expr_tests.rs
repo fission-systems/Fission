@@ -4571,7 +4571,7 @@ fn high_byte_update_is_not_rebuilt_from_a_shared_variable() {
 /// (`*rdi = (uchar)(*rdi / 256) & 223`), which predates lane reassembly;
 /// fixing it needs the load's value at the use, not the reused variable.
 #[test]
-#[ignore = "pre-existing: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
+#[ignore = "#2124: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
 fn high_byte_update_keeps_the_other_bytes_of_the_loaded_word() {
     let (pcode, options) = high_byte_update_pcode();
     let code = render_nir_with_context_output(&pcode, "clear_bit", 0x1000, &options, None, None)
@@ -4662,7 +4662,7 @@ fn lane_reassembly_does_not_reach_across_a_call() {
 /// setcc (`return rax & 4608`); reaching definitions do not treat a call as
 /// clobbering caller-saved registers. Predates lane reassembly.
 #[test]
-#[ignore = "pre-existing: reaching definitions cross a call without clobbering caller-saved registers"]
+#[ignore = "#2124: reaching definitions cross a call without clobbering caller-saved registers"]
 fn setcc_after_a_call_reads_the_post_call_register() {
     let (pcode, options) = setcc_after_call_pcode();
     let code = render_nir_with_context_output(&pcode, "after_call", 0x1000, &options, None, None)

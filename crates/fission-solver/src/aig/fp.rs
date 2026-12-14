@@ -499,7 +499,7 @@ impl AigManager {
                 let delta = self
                     .add_subtracter(&a.exp, &Self::fp_exp_const(src, src.fraction_bits as i64))
                     .0;
-                let negative = *delta.last().unwrap();
+                let negative = *delta.last().expect("subtracter delta has sign bit");
                 let abs = self.add_neg(&delta);
                 let amount = self.mux_bits(negative, &abs, &delta);
                 let mut shift_amount = amount[..amount.len().min(work + 3)].to_vec();
@@ -569,7 +569,7 @@ impl AigManager {
         let p = l.fraction_bits as usize + 1;
         let odd = a.exp[0];
         let mut exponent = a.exp[1..].to_vec();
-        exponent.push(*a.exp.last().unwrap());
+        exponent.push(*a.exp.last().expect("float exponent is non-empty"));
         // Radicand = significand * 2^(p+5 + odd), so integer square
         // root gives p+3 bits (including G/R/S).
         let mut radicand = vec![F; p + 5];
