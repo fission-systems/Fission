@@ -399,6 +399,7 @@ fn yes() -> bool {
 /// in a diff, and this file exists to be read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
+    /// Version number of the project file schema.
     pub schema_version: u32,
     /// Content hash of the binary this describes -- the only thing that
     /// decides whether a project belongs to a file.
@@ -430,14 +431,20 @@ pub struct Project {
 /// Detailed report of decisions applied to a binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ProjectApplyReport {
+    /// Number of function names applied to the binary.
     pub names_applied: usize,
+    /// Number of signatures applied to the binary.
     pub signatures_applied: usize,
+    /// Number of comments applied to the binary.
     pub comments_applied: usize,
+    /// Number of breakpoints applied to the binary.
     pub breakpoints_applied: usize,
+    /// Number of watchpoints applied to the binary.
     pub watchpoints_applied: usize,
 }
 
 impl ProjectApplyReport {
+    /// Return the sum of all applied item counts.
     pub fn total_applied(&self) -> usize {
         self.names_applied
             + self.signatures_applied
@@ -897,6 +904,8 @@ impl Project {
     #[deprecated(
         note = "use write_if_revision, create_if_absent, or commit_edit (or write_unconditional when overwriting unconditionally)"
     )]
+    /// Overwrite the file at `path` unconditionally, with no revision or
+    /// existence check; the same as [`Self::write_unconditional`].
     pub fn write(&self, path: &Path) -> Result<(), ProjectError> {
         self.write_unconditional(path)
     }
@@ -1052,22 +1061,27 @@ impl Project {
         self.names.insert(address, name.into())
     }
 
+    /// Remove the name at `address` and return it if present.
     pub fn clear_name(&mut self, address: u64) -> Option<String> {
         self.names.remove(&address)
     }
 
+    /// Set the comment at `address` and return the previous comment if present.
     pub fn set_comment(&mut self, address: u64, text: impl Into<String>) -> Option<Comment> {
         self.comments.insert(address, Comment { text: text.into() })
     }
 
+    /// Remove the comment at `address` and return it if present.
     pub fn clear_comment(&mut self, address: u64) -> Option<Comment> {
         self.comments.remove(&address)
     }
 
+    /// Set the signature at `address` and return the previous signature if present.
     pub fn set_signature(&mut self, address: u64, signature: Signature) -> Option<Signature> {
         self.signatures.insert(address, signature)
     }
 
+    /// Remove the signature at `address` and return it if present.
     pub fn clear_signature(&mut self, address: u64) -> Option<Signature> {
         self.signatures.remove(&address)
     }
@@ -1082,6 +1096,7 @@ impl Project {
         true
     }
 
+    /// Remove the breakpoint at `address` and return whether one was present.
     pub fn remove_breakpoint(&mut self, address: u64) -> bool {
         let before = self.breakpoints.len();
         self.breakpoints.retain(|a| *a != address);
@@ -1095,6 +1110,7 @@ impl Project {
         self.watchpoints.sort_unstable_by_key(|w| w.address);
     }
 
+    /// Remove the watchpoint at `address` and return whether one was present.
     pub fn remove_watchpoint(&mut self, address: u64) -> bool {
         let before = self.watchpoints.len();
         self.watchpoints.retain(|w| w.address != address);
