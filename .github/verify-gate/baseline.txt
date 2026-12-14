@@ -61,3 +61,9 @@ crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x100616f ground_t
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1006754 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1006920 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1006aa0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
+
+# First measurements for the two fixtures added to the manifest beside these,
+# generated from this PR's verify-gate-results artifact. Untriaged on
+# purpose: a fix removes the line it fixes.
+crates/fission-dir/testdata/return_width_x64_o2.elf 0x201170 ground_truth #? untriaged: added with the manifest entry
+crates/fission-emulator/testdata/linux_hle_guard.elf 0x131f ground_truth #? untriaged: added with the manifest entry
