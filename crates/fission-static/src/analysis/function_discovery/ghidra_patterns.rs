@@ -391,16 +391,6 @@ fn pattern_selects_low_bit_mode(pattern: &fission_signatures::GhidraFuncPattern)
     })
 }
 
-/// Strict boundary gate for XML patterns that have no pre_bytes context.
-/// Requires the bytes immediately before `addr` to be padding (CC/90)
-/// or a terminator (RET variants, JMP near/short, CALL).
-///
-/// CALL-terminated boundaries: On x86, code can flow directly after a
-/// CALL sequence (e.g. `CALL rel32; <new function>`) when the compiler
-/// places adjacent subroutines with no padding. The CALL itself is a
-/// valid function-end because the next sequential address is either
-/// unreachable (tail-call) or a new function entry point.
-
 pub(super) fn matches_pattern_after_condition(
     binary: &LoadedBinary,
     addr: u64,

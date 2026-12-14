@@ -230,9 +230,23 @@ pub(super) fn print_expr_prec_ctx(
         }
         HirExpr::Binary { op, lhs, rhs, .. } => {
             let prec = binary_precedence(*op);
-            let mut lhs_str = print_expr_prec_ctx(lhs, prec, depth + 1, ctx);
             let rhs_parent_prec = binary_rhs_parent_precedence(*op, rhs, prec + 1);
-            let mut rhs_str = print_expr_prec_ctx(rhs, rhs_parent_prec, depth + 1, ctx);
+            let operand_ty = |operand: &HirExpr| {
+                compare_operand_type(operand, |name| ctx.var_types.get(name).copied())
+            };
+            let [lhs_cast, rhs_cast] = signed_compare_operand_casts(
+                *op,
+                [(lhs, &operand_ty(lhs)), (rhs, &operand_ty(rhs))],
+            );
+            let print_operand = |operand: &HirExpr, cast: Option<&str>, parent_prec| match cast {
+                Some(cast) => format!(
+                    "({cast}){}",
+                    print_expr_prec_ctx(operand, 110, depth + 1, ctx)
+                ),
+                None => print_expr_prec_ctx(operand, parent_prec, depth + 1, ctx),
+            };
+            let mut lhs_str = print_operand(lhs, lhs_cast, prec);
+            let mut rhs_str = print_operand(rhs, rhs_cast, rhs_parent_prec);
 
             // `if (local_4 == 258)` where local_4 holds WaitForSingleObject's
             // result: name the literal after the group that return carries.
@@ -303,7 +317,9 @@ pub(super) fn print_expr_prec_ctx(
             ..
         } => {
             let prec = 20;
-            let cond = print_expr_prec_ctx(cond, prec, depth + 1, ctx);
+            // The conditional operator is right-associative: its condition
+            // cannot itself be an unparenthesized conditional expression.
+            let cond = print_expr_prec_ctx(cond, prec + 1, depth + 1, ctx);
             let then_expr = print_expr_prec_ctx(then_expr, prec, depth + 1, ctx);
             let else_expr = print_expr_prec_ctx(else_expr, prec, depth + 1, ctx);
             (format!("{cond} ? {then_expr} : {else_expr}"), prec)
