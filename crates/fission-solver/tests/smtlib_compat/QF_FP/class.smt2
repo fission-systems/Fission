@@ -1,0 +1,7 @@
+(set-logic QF_FP)
+(set-info :status unsat)
+(set-info :source "Fission synthetic compatibility regression")
+(declare-const x Float128)
+(assert (fp.isNaN x))
+(assert (fp.isNegative x))
+(check-sat)

@@ -24,6 +24,7 @@
 // Core modules
 pub mod capabilities;
 pub mod forensics;
+pub(crate) mod isa;
 pub mod memory;
 pub mod platform;
 pub mod session_json;

@@ -15,14 +15,14 @@ impl WindowsDebugger {
             .into_iter()
             .next()
             .ok_or_else(|| FissionError::debug(format!("Failed to read byte at 0x{address:x}")))?;
-        if original_byte == 0xCC {
+        if original_byte == BREAKPOINT_BYTE {
             return Err(FissionError::debug(
                 "Breakpoint already exists at this address",
             ));
         }
 
         // Patch with INT3 (0xCC)
-        self.write_memory(address, &[0xCC])?;
+        self.write_memory(address, &[BREAKPOINT_BYTE])?;
 
         let bp = crate::debug::types::Breakpoint {
             address,
@@ -231,8 +231,8 @@ impl WindowsDebugger {
                     .ok_or_else(|| {
                         FissionError::debug(format!("Failed to read byte at 0x{next_rip:x}"))
                     })?;
-                if original_byte != 0xCC {
-                    self.write_memory(next_rip, &[0xCC])?;
+                if original_byte != BREAKPOINT_BYTE {
+                    self.write_memory(next_rip, &[BREAKPOINT_BYTE])?;
                     self.state.breakpoints.insert(
                         next_rip,
                         Breakpoint {
@@ -287,8 +287,8 @@ impl WindowsDebugger {
                 .ok_or_else(|| {
                     FissionError::debug(format!("Failed to read byte at 0x{ret_addr:x}"))
                 })?;
-            if original_byte != 0xCC {
-                self.write_memory(ret_addr, &[0xCC])?;
+            if original_byte != BREAKPOINT_BYTE {
+                self.write_memory(ret_addr, &[BREAKPOINT_BYTE])?;
                 self.state.breakpoints.insert(
                     ret_addr,
                     Breakpoint {
@@ -618,7 +618,7 @@ impl WindowsDebugger {
             .into_iter()
             .next()
             .ok_or_else(|| FissionError::debug(format!("Failed to read byte at 0x{address:x}")))?;
-        self.write_memory(address, &[0xCC])?;
+        self.write_memory(address, &[BREAKPOINT_BYTE])?;
         let bp = self
             .state
             .breakpoints
