@@ -315,6 +315,35 @@ fn zero_fixed_variadic_definition_uses_unknown_arity_declaration() {
 }
 
 #[test]
+fn nested_select_condition_preserves_c_associativity() {
+    let select = |cond, then_expr, else_expr| HirExpr::Select {
+        cond: Box::new(cond),
+        then_expr: Box::new(then_expr),
+        else_expr: Box::new(else_expr),
+        ty: u64_ty(),
+    };
+    let var = |name: &str| HirExpr::Var(name.to_string());
+    let inner = select(
+        var("c"),
+        HirExpr::Const(0, u64_ty()),
+        HirExpr::Const(1, u64_ty()),
+    );
+    let expr = select(inner.clone(), var("x"), var("y"));
+    let right = select(var("x"), var("y"), inner);
+    let middle = select(var("x"), right.clone(), var("y"));
+    let hir = HirFunction::default();
+    let ctx = PrintCtx::build(&hir);
+    for (expr, expected) in [
+        (expr, "(c ? 0 : 1) ? x : y"),
+        (right, "x ? y : c ? 0 : 1"),
+        (middle, "x ? x ? y : c ? 0 : 1 : y"),
+    ] {
+        assert_eq!(print_expr_prec(&expr, 0, 0), expected);
+        assert_eq!(print_expr_prec_ctx(&expr, 0, 0, &ctx), expected);
+    }
+}
+
+#[test]
 fn opaque_indirect_call_uses_c11_nonprototype_function_pointer() {
     let expr = HirExpr::Call {
         origin: None,
@@ -1486,4 +1515,200 @@ fn a_label_last_in_a_block_is_followed_by_an_empty_statement() {
             "a label with a statement after it is unchanged:\n{code}"
         );
     }
+}
+
+#[test]
+fn signed_compare_preserves_the_sign_of_a_narrow_unsigned_register_view() {
+    let int = |bits, signed| NirType::Int { bits, signed };
+    let narrow = HirExpr::Cast {
+        ty: int(32, false),
+        expr: Box::new(HirExpr::Var("wide".into())),
+    };
+    let cmp = |op| HirExpr::Binary {
+        op,
+        lhs: Box::new(narrow.clone()),
+        rhs: Box::new(HirExpr::Const(0, int(32, true))),
+        ty: NirType::Bool,
+    };
+    let mut function = HirFunction {
+        name: "signed_bound".into(),
+        params: vec![NirBinding {
+            name: "wide".into(),
+            ty: int(64, false),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Bool,
+        ..Default::default()
+    };
+    for (op, symbol) in [
+        (HirBinaryOp::SLt, "<"),
+        (HirBinaryOp::SLe, "<="),
+        (HirBinaryOp::SGt, ">"),
+        (HirBinaryOp::SGe, ">="),
+    ] {
+        let expr = cmp(op);
+        let expected = format!("(int)(uint)wide {symbol} 0");
+        assert_eq!(print_expr(&expr), expected);
+        function.body = vec![HirStmt::Return(Some(expr), Default::default())];
+        let printed = print_hir_function(&function);
+        assert!(printed.contains(&expected), "{printed}");
+    }
+    // A nonsigned relational opcode must not get the signed reinterpretation.
+    assert_eq!(print_expr(&cmp(HirBinaryOp::Ge)), "(uint)wide >= 0");
+    // Context knows an unsigned binding's own width even with a bare Var.
+    function.body = vec![HirStmt::Return(
+        Some(HirExpr::Binary {
+            op: HirBinaryOp::SLt,
+            lhs: Box::new(HirExpr::Var("wide".into())),
+            rhs: Box::new(HirExpr::Const(0, int(64, true))),
+            ty: NirType::Bool,
+        }),
+        Default::default(),
+    )];
+    let printed = print_hir_function(&function);
+    assert!(printed.contains("(long long)wide < 0"), "{printed}");
+}
+
+#[test]
+fn signed_compare_reads_a_narrower_unsigned_operand_at_the_comparison_width() {
+    // p-code `INT_SLESS(INT_ZEXT(b), 5:4)` lowered with the extension left
+    // implicit: the HIR operand is a `uchar` under a 32-bit comparison. The
+    // signed view must be the comparison's `int` (C zero-extends `b` into
+    // it, as the p-code did); `(signed char)b` would sign-extend b >= 0x80.
+    let int = |bits, signed| NirType::Int { bits, signed };
+    let narrow_cmp = |lhs: HirExpr| HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(lhs),
+        rhs: Box::new(HirExpr::Const(5, int(32, true))),
+        ty: NirType::Bool,
+    };
+    let function = HirFunction {
+        name: "narrow_bound".into(),
+        params: vec![NirBinding {
+            name: "b".into(),
+            ty: int(8, false),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Bool,
+        body: vec![HirStmt::Return(
+            Some(narrow_cmp(HirExpr::Var("b".into()))),
+            Default::default(),
+        )],
+        ..Default::default()
+    };
+    let printed = print_hir_function(&function);
+    assert!(printed.contains("(int)b < 5"), "{printed}");
+    assert!(!printed.contains("signed char"), "{printed}");
+
+    // The context-free printer reaches the same view through a typed node.
+    let typed_narrow = HirExpr::Cast {
+        ty: int(8, false),
+        expr: Box::new(HirExpr::Var("x".into())),
+    };
+    assert_eq!(print_expr(&narrow_cmp(typed_narrow)), "(int)(uchar)x < 5");
+
+    // Both operands unsigned, different widths: both read at the wider one.
+    let mixed = HirExpr::Binary {
+        op: HirBinaryOp::SGe,
+        lhs: Box::new(HirExpr::Cast {
+            ty: int(16, false),
+            expr: Box::new(HirExpr::Var("x".into())),
+        }),
+        rhs: Box::new(HirExpr::Cast {
+            ty: int(64, false),
+            expr: Box::new(HirExpr::Var("y".into())),
+        }),
+        ty: NirType::Bool,
+    };
+    assert_eq!(
+        print_expr(&mixed),
+        "(long long)(ushort)x >= (long long)(unsigned long long)y"
+    );
+
+    // An unsigned constant below the sign bit already prints as a signed
+    // literal with the value the p-code reads; one at or above it does not.
+    let against = |value| HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Cast {
+            ty: int(32, false),
+            expr: Box::new(HirExpr::Var("x".into())),
+        }),
+        rhs: Box::new(HirExpr::Const(value, int(32, false))),
+        ty: NirType::Bool,
+    };
+    assert_eq!(print_expr(&against(5)), "(int)(uint)x < 5");
+    assert_eq!(
+        print_expr(&against(0xffff_ffff)),
+        "(int)(uint)x < (int)4294967295"
+    );
+}
+
+#[test]
+fn signed_compare_casts_nothing_when_the_comparison_width_is_unknown() {
+    // A bare variable has no type without its binding, so the context-free
+    // printer cannot tell the comparison width and must not guess it from
+    // the other operand: `(int)` on a `uint` under a 64-bit comparison would
+    // sign-extend a value the p-code zero-extended.
+    let int = |bits, signed| NirType::Int { bits, signed };
+    let cmp = HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Cast {
+            ty: int(32, false),
+            expr: Box::new(HirExpr::Var("narrow".into())),
+        }),
+        rhs: Box::new(HirExpr::Var("wide".into())),
+        ty: NirType::Bool,
+    };
+    assert_eq!(print_expr(&cmp), "(uint)narrow < wide");
+
+    // An untyped constant (the builder's zero for a sign test of an operand
+    // it had no type for) has no width of its own: the other operand's is the
+    // comparison's. Out of the signed range it needs the view too.
+    let sign_test = |value| HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Cast {
+            ty: int(32, false),
+            expr: Box::new(HirExpr::Var("narrow".into())),
+        }),
+        rhs: Box::new(HirExpr::Const(value, NirType::Unknown)),
+        ty: NirType::Bool,
+    };
+    assert_eq!(print_expr(&sign_test(0)), "(int)(uint)narrow < 0");
+    assert_eq!(
+        print_expr(&sign_test(0xffff_ffff)),
+        "(int)(uint)narrow < (int)4294967295"
+    );
+    // Two untyped constants have no width at all.
+    let constants = HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Const(0xffff_ffff, NirType::Unknown)),
+        rhs: Box::new(HirExpr::Const(0, NirType::Unknown)),
+        ty: NirType::Bool,
+    };
+    assert_eq!(print_expr(&constants), "4294967295 < 0");
+
+    // With the binding the context printer knows the width (64), and reads
+    // the narrower operand at it.
+    let function = HirFunction {
+        name: "known_width".into(),
+        params: vec![NirBinding {
+            name: "wide".into(),
+            ty: int(64, true),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }],
+        return_type: NirType::Bool,
+        body: vec![HirStmt::Return(Some(cmp), Default::default())],
+        ..Default::default()
+    };
+    let printed = print_hir_function(&function);
+    assert!(
+        printed.contains("(long long)(uint)narrow < wide"),
+        "{printed}"
+    );
 }

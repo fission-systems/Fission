@@ -184,7 +184,7 @@ pub(super) fn apply_pre_hir_debug_array_hints(
 
     let mut recovered_scalar_names = HashSet::default();
     for (scalar_name, base_name, offset, element_ty) in scalar_views {
-        fission_midend_normalize::recovery::rewrite_stack_view_as_array_element(
+        fission_midend_prehir::util::rewrite_stack_view_as_array_element(
             &mut func.body,
             &scalar_name,
             &base_name,
