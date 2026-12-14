@@ -2089,10 +2089,31 @@ the exact native fault. Both can start from the same capture moment.</p>
    an unlisted name, so a stdcall call with arguments leaves the stack
    skewed (by reading <code>hle.rs</code> / <code>calling_convention.rs</code>; not reproduced on
    its own).</li>
-<li><strong>No dynamic mapping of a PE into a restored process.</strong> The filter loads
-   the next filter in its chain with <code>LoadLibrary</code> + <code>GetProcAddress</code>. 12 of
-   the 80 inputs stop there. Needs a PE mapper (sections, relocations, import
-   patching, export lookup by name and ordinal) inside the harness.</li>
+<li><strong>No dynamic mapping of a PE into a restored process. DONE</strong> (<code>src/winpe.rs</code>,
+   <code>SnapOs::load_library</code>). The filter loads the next filter in its chain with
+   <code>LoadLibrary</code> + <code>GetProcAddress</code>; 12 of the 80 inputs stopped there. A PE
+   among the files the process can see (<code>WinSnapOptions::files</code>, <code>--files</code>)
+   is now mapped when the target asks for it: sections at their RVAs, base
+   relocations for the address it lands at (its link base if that range is
+   free, else the next free hole), imports bound to a snapshot target module's
+   or another mapped DLL's real exports (a system DLL's to a trampoline into
+   the OS model), exports found by name or ordinal with forwarders followed,
+   page protections from the section flags, and <code>DllMain(DLL_PROCESS_ATTACH)</code>
+   called before <code>LoadLibrary</code> returns. A file that exists but cannot be mapped
+   (PE32+, a TLS directory, an unknown relocation type, an import its DLL does
+   not export) stops the run with the reason; a name that is not a file, not
+   in the snapshot and not a system DLL fails the load with
+   <code>ERROR_MOD_NOT_FOUND</code>, as on a machine without the file. Tested on
+   fixtures built from source (<code>crates/fission-fuzz/testdata/src/winsnap_*.c</code>),
+   not on the proprietary chain: <strong>the 12/80 figure was not re-measured</strong>
+   (the snapshot and filter files of the original run were no longer
+   available to this change), so what the loader does to that count is
+   unmeasured. A DLL mapped as a dependency of the loaded one stops the run
+   if it has an entry point (only the named DLL's <code>DllMain</code> runs; <code>--no-dllmain</code>
+   runs none). Not modelled: thread-local storage, delay-load descriptors
+   beyond what the image's own helper does, <code>FreeLibrary</code> unmapping, a
+   <code>DllMain</code> that returns FALSE unmapping the image, <code>LoadLibrary</code> search
+   order beyond "beside the entry module", ASLR of the mapped base.</li>
 <li><strong><code>Emulator::new</code> needs a <code>LoadedBinary</code> and patches that binary's import
    table</strong> even when the memory comes from a snapshot; <code>winsnap</code> had to put
    the original slot values back afterwards. <strong>Closed:</strong>
@@ -2109,11 +2130,23 @@ the exact native fault. Both can start from the same capture moment.</p>
    report with a <code>snapshot</code> harness (<code>docs/CLI.md</code>). A PE <em>file</em> is still
    refused: a PE has no process state to restore, and running it from its
    entry point needs the Windows loader model (gap 2), not this harness.</li>
-<li><strong>No minidump reader.</strong> The capture tool is in-process and its format is
-   private. A user-mode minidump (<code>cdb</code>/<code>procdump</code>/<code>MiniDumpWriteDump</code>) would
-   let the same harness start from the real application without a Windows
-   build step, subject to a hardware-breakpoint capture under the anti-exploit
-   module.</li>
+<li><strong>No minidump reader. DONE</strong> (<code>src/minidump.rs</code>, <code>winsnap --minidump</code>).
+   A user-mode minidump (<code>cdb</code> <code>.dump /ma</code>, <code>procdump -ma</code>,
+   <code>MiniDumpWriteDump</code> with full memory) becomes the same <code>SnapImage</code> the
+   <code>FSNP</code> file does: memory with page protections (<code>MemoryInfoList</code>; without
+   it module images are executable and the rest read-write), module list, the
+   chosen thread's TEB, <code>EIP</code>, and the dwords above the return address at
+   <code>ESP</code> as the stdcall arguments. Only x86 contexts: a 32-bit process dumped
+   by a 64-bit tool (a WOW64 dump) is refused by name. Only <code>ESP</code> and <code>EIP</code>
+   are restored (the call model is "enter this function with these stack
+   arguments"), so a function taking <code>this</code> in <code>ECX</code>, or a dump taken in the
+   middle of a function, is out of scope. Checked against fixtures only: the
+   dump is written by a test-side writer that follows <code>minidumpapiset.h</code>, and
+   its container offsets were compared with a real Crashpad dump; <strong>no dump
+   written by <code>cdb</code> or <code>MiniDumpWriteDump</code> on Windows has been read yet</strong>, so
+   the x86 <code>CONTEXT</code> offsets and a real <code>MemoryInfoList</code> are unverified
+   against a Windows producer. The hardware-breakpoint capture under an
+   anti-exploit module is not addressed.</li>
 <li><strong>Windows faults are not delivered to the guest</strong>
    (<code>delivers_fault_signals</code> is false outside Linux), so SEH
    <code>__try/__except</code> never runs in the emulator. Right for fuzzing
@@ -2200,9 +2233,13 @@ cleanup of the harness.</p>
 </span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>cargo build --profile quick-release -p fission-fuzz --examples
 </span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>target/quick-release/examples/winsnap replay --snapshot out.snap --files siblings/ --input sample.ext
 </span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>target/quick-release/examples/winsnap bench  --snapshot out.snap --files siblings/ --input sample.ext --execs 10000
-</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>
-</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a># the test fixture: built from source, no Windows machine
-</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>crates/fission-fuzz/testdata/src/build_winsnap.sh
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a># ... or from a user-mode minidump taken at the entry of the parser
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a># (cdb x86: `bp FILTER!&lt;parser entry&gt;; g; .dump /ma /u C:\snap\app.dmp`):
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>target/quick-release/examples/winsnap replay --minidump app.dmp --filespec 0x&lt;addr of the path&gt; \
+</span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>  --files siblings/ --input sample.ext
+</span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>
+</span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a># the test fixture: built from source, no Windows machine
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>crates/fission-fuzz/testdata/src/build_winsnap.sh
 </span></code></pre></div>
 <p><code>FISSION_WINSNAP_TRACE=1</code> prints every modelled API call with its first six
 stack arguments.</p>
