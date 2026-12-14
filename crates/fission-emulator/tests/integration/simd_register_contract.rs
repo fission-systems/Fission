@@ -1204,7 +1204,6 @@ fn x87_narrowing_store_refuses_unmasked_precision_exception() {
     assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0);
 }
 
-
 #[test]
 fn x87_arithmetic_uses_fcw_precision_and_rounding_without_narrowing_exponent() {
     // FADD ST0, ST1. A halfway increment at each selected precision,
@@ -1260,9 +1259,8 @@ fn x87_arithmetic_refuses_unmasked_precision_and_reserved_pc() {
 #[test]
 fn x87_other_arithmetic_obeys_single_precision_with_extended_exponents() {
     // Native x86 oracle: register forms of FDIV, FSQRT, FMUL and FSUB.
-    let ext = |exponent: u16, significand: u64| {
-        (u128::from(exponent) << 64) | u128::from(significand)
-    };
+    let ext =
+        |exponent: u16, significand: u64| (u128::from(exponent) << 64) | u128::from(significand);
     let bit = 1u64 << 63;
     for (code, a, b, expected, flags) in [
         (

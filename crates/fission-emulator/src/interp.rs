@@ -684,9 +684,7 @@ impl Emulator {
         // Extended-width arithmetic and narrowing conversions belong to
         // x87, independently of the SSE MXCSR control/status register.
         let x87_domain = match (op.opcode, op.inputs.as_slice()) {
-            (PcodeOpcode::FloatFloat2Float, [a])
-                if matches!(out.size, 4 | 8) && a.size == 10 =>
-            {
+            (PcodeOpcode::FloatFloat2Float, [a]) if matches!(out.size, 4 | 8) && a.size == 10 => {
                 Some(FpRegisters::X87Store)
             }
             (
@@ -695,9 +693,7 @@ impl Emulator {
                 | PcodeOpcode::FloatMult
                 | PcodeOpcode::FloatDiv,
                 [a, b],
-            ) if out.size == 10 && a.size == 10 && b.size == 10 => {
-                Some(FpRegisters::X87Arithmetic)
-            }
+            ) if out.size == 10 && a.size == 10 && b.size == 10 => Some(FpRegisters::X87Arithmetic),
             (PcodeOpcode::FloatSqrt, [a]) if out.size == 10 && a.size == 10 => {
                 Some(FpRegisters::X87Arithmetic)
             }
@@ -1038,7 +1034,10 @@ impl Emulator {
             // direct memory conversion or the following STORE.
             if enforce_page_faults
                 && fp_env.is_some_and(|env| {
-                    matches!(env.registers, FpRegisters::X87Store | FpRegisters::X87Arithmetic)
+                    matches!(
+                        env.registers,
+                        FpRegisters::X87Store | FpRegisters::X87Arithmetic
+                    )
                 })
             {
                 let (_, status_offset, status_size) = self.register_location("FPUStatusWord")?;
@@ -1071,7 +1070,10 @@ impl Emulator {
                     };
                     self.write_register_u64(name, status)?;
                 }
-                if matches!(env.registers, FpRegisters::X87Store | FpRegisters::X87Arithmetic) {
+                if matches!(
+                    env.registers,
+                    FpRegisters::X87Store | FpRegisters::X87Arithmetic
+                ) {
                     self.write_register_u64("C1", (status >> 9) & 1)?;
                 }
             }
