@@ -25,11 +25,12 @@ Its edits are kept only if they stay in ALLOWED paths, small and text-only:
 - no binary, symlink or mode change;
 - no file in a proc-macro crate, because `cargo check` would run it.
 - an issue whose body carries the hidden marker `<!-- free-task-kind:comment-only -->`
-  (the task miner's documentation tasks) is behaviour-neutral by design: every
-  added or removed line in a `*.rs` file must then be a comment or blank
-  (`comment_only_problems`). An added comment line that opens a code fence or an
-  indented code block is refused as well (rustdoc would run it as a doctest).
-  Markdown is not restricted further.
+  (the task miner's documentation tasks) is behaviour-neutral by design: only
+  existing `*.rs` files may change, and only in their comments and docs
+  (`comment_only_problems`, rules in rust_comment_guard.py). Each file is lexed
+  whole, old against new: the code tokens must be identical (rustfmt's re-layout
+  of a brace group is allowed), and a changed doc comment must not touch or
+  create a code block (rustdoc would run it as a doctest).
 The same check runs again in the job that opens the PR.
 
 Rust edits are then built by the workflow, never by the model: `cargo fmt` and
@@ -49,6 +50,8 @@ import sys
 import time
 import tomllib
 from pathlib import Path
+
+import rust_comment_guard as guard
 
 LABEL = "agent:free"
 COMMENT_ONLY_MARKER = "<!-- free-task-kind:comment-only -->"
@@ -110,8 +113,10 @@ def is_comment_only(issue: dict) -> bool:
 def prompt(issue: dict) -> str:
     extra = ""
     if is_comment_only(issue):
-        extra = ("- This issue is comment-only: every line you add or remove in a .rs file must be a comment\n"
-                 "  (// or /// or //!) or blank. The edits are checked mechanically and refused otherwise.\n")
+        extra = ("- This issue is comment-only: change only comments and doc comments (// or /// or //!) in\n"
+                 "  existing .rs files. Leave code, other files and code examples (``` blocks, indented lines)\n"
+                 "  in doc comments as they are; add no new ones. The edits are checked mechanically and\n"
+                 "  refused otherwise.\n")
     return f"""You are drafting a fix for GitHub issue #{issue['number']} of the Fission repository, which is checked out
 in the current directory. Read AGENTS.md first and follow it.
 
@@ -210,91 +215,40 @@ def edit_problems(numstat: str, summary: str, proc_macros: frozenset[str] | set[
     return problems
 
 
-def _scan_comment(text: str, depth: int) -> tuple[bool, int]:
-    """Whether `text` holds only whitespace and comments, given `depth` open block
-    comments before it; returns that and the depth after it. Block comments nest."""
-    i = 0
-    while i < len(text):
-        if depth:
-            if text.startswith("/*", i):
-                depth, i = depth + 1, i + 2
-            elif text.startswith("*/", i):
-                depth, i = depth - 1, i + 2
-            else:
-                i += 1
-        elif text[i].isspace():
-            i += 1
-        elif text.startswith("//", i):  # `//`, `///` and `//!` run to the end of the line
-            return True, 0
-        elif text.startswith("/*", i):
-            depth, i = 1, i + 2
+def comment_only_problems(repo: Path) -> list[str]:
+    """The comment-only rule for the staged edits in `repo` (rust_comment_guard has
+    the details): only existing `*.rs` files may change, each judged whole, old
+    (HEAD) against new (index), so the edit changes docs and comments only and adds
+    no code that rustdoc would run."""
+    raw = git_bytes(repo, "diff", "--cached", "--no-renames", "--name-status", "-z").split(b"\0")
+    problems, changed = [], {}
+    for status, name in zip(raw[0::2], raw[1::2]):
+        path = name.decode("utf-8", "replace")
+        if not path.endswith(".rs"):
+            problems.append(f"{path}: a comment-only edit may change Rust files only")
+        elif status != b"M":
+            problems.append(f"{path}: a comment-only edit may not add, delete or retype a Rust file")
         else:
-            return False, depth
-    return True, depth
+            try:
+                changed[path] = (git_bytes(repo, "show", f"HEAD:{path}").decode("utf-8"),
+                                 git_bytes(repo, "show", f":{path}").decode("utf-8"))
+            except UnicodeDecodeError:
+                problems.append(f"{path}: not UTF-8")
+    if problems or not changed:
+        return problems
+    paths = [p for p in git_bytes(repo, "ls-files", "-z", "--", "*.rs").decode("utf-8", "replace").split("\0") if p]
 
+    def unchanged(path: str) -> str | None:
+        try:
+            return (repo / path).read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return None
 
-_COMMENT_PREFIX = re.compile(r"^[\s/!*]*")
-_FENCE = re.compile(r"^(`{3,}|~{3,})")
-
-
-def _doctest_risk(text: str) -> bool:
-    """Whether an added comment line opens a Markdown code fence, or is an indented
-    code block (4+ spaces after the comment marker and its one conventional space).
-    rustdoc compiles and runs both as doctests (`cargo test --doc`), so a "comment"
-    could carry executable code."""
-    body = _COMMENT_PREFIX.sub("", text)
-    if _FENCE.match(body):
-        return True
-    stripped = text.lstrip()
-    for marker in ("///", "//!"):
-        if stripped.startswith(marker):
-            rest = stripped[len(marker):]
-            return rest.startswith(("     ", "\t"))
-    return False
-
-
-_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-
-
-def comment_only_problems(diff: str) -> list[str]:
-    """`git diff --cached -U0` of the model's edits. Every added or removed line in
-    a `*.rs` file must be blank or a comment (`//`, `///`, `//!`, or inside `/* */`).
-
-    It judges lines, not syntax. A line counts only when it STARTS with a comment, so
-    `let url = "http://x";` and `x(); // note` are code. A block comment is followed
-    only inside one hunk: a `*` continuation line whose `/*` is not part of the diff
-    is refused (the safe side). Added and removed lines keep separate state. A
-    comment-looking line inside a multi-line string literal cannot be told from a
-    comment here; the review of the draft PR covers that."""
-    problems, path, rust, header = [], "", False, False
-    old_no = new_no = 0
-    depth = {"+": 0, "-": 0}
-    for line in diff.splitlines():
-        if line.startswith("diff --git "):
-            path = line.rsplit(" b/", 1)[-1].strip('"')
-            rust, header = path.endswith(".rs"), True
-            depth = {"+": 0, "-": 0}
-        elif header and not line.startswith("@@"):
-            continue  # `---`/`+++`/index/mode lines: only before the first hunk, so a code line `++x;` is not one
-        elif (hunk := _HUNK.match(line)):
-            old_no, new_no, header = int(hunk.group(1)), int(hunk.group(2)), False
-            depth = {"+": 0, "-": 0}
-        elif not rust or line.startswith("\\"):
-            continue
-        elif line[:1] in ("+", "-"):
-            sign, text = line[0], line[1:]
-            ok, depth[sign] = _scan_comment(text, depth[sign])
-            number = new_no if sign == "+" else old_no
-            if ok and sign == "+" and _doctest_risk(text):
-                problems.append(f"{path}:{number}: added comment opens a code fence or code block "
-                                f"(it would run as a doctest): {text.strip()[:80]}")
-            if not ok:
-                problems.append(f"{path}:{number}: {'added' if sign == '+' else 'removed'} line is code, "
-                                f"not a comment: {text.strip()[:80]}")
-            if sign == "+":
-                new_no += 1
-            else:
-                old_no += 1
+    cache: dict = {}
+    old = guard.Tree(paths, lambda p: changed[p][0] if p in changed else unchanged(p), cache)
+    new = guard.Tree(paths, lambda p: changed[p][1] if p in changed else unchanged(p), cache)
+    for path, (before, after) in changed.items():
+        problems += guard.file_problems(path, before, after, old, new)
     return problems
 
 
@@ -592,6 +546,11 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
 
 
+def git_bytes(repo: Path, *args: str) -> bytes:
+    """Exact output (`text=True` would turn CRLF into LF)."""
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -697,7 +656,7 @@ def main() -> int:
     problems = edit_problems(git(args.repo, "diff", "--cached", "--numstat"),
                              git(args.repo, "diff", "--cached", "--summary"), proc_macro_dirs(args.repo))
     if args.issue_json and is_comment_only(json.loads(args.issue_json.read_text())):
-        problems += comment_only_problems(git(args.repo, "diff", "--cached", "-U0"))[:MAX_REPORTED]
+        problems += comment_only_problems(args.repo)[:MAX_REPORTED]
     if problems:
         raise SystemExit("edits refused: " + "; ".join(problems))
     print("edits accepted")
