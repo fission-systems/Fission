@@ -2708,7 +2708,8 @@ fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return(
             AbiValue::new(AbiType::I64, scratch.into()).unwrap(),
             AbiValue::new(AbiType::F64, bits).unwrap(),
         ];
-        let ranges = [scratch..scratch + 8];
+        let range = scratch..scratch + 8;
+        let ranges = std::slice::from_ref(&range);
         assert!(
             observe_typed_scalar_effects(
                 &mut harness,
@@ -2717,7 +2718,7 @@ fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return(
                 &hir,
                 &args,
                 AbiType::F64,
-                &ranges
+                ranges
             )
             .unwrap()
             .observed_effects_agree()
@@ -2730,7 +2731,7 @@ fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return(
                 &omitted,
                 &args,
                 AbiType::F64,
-                &ranges
+                ranges
             )
             .unwrap()
             .observed_effects_agree()
@@ -2743,7 +2744,7 @@ fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return(
                 &omitted,
                 &args,
                 AbiType::F64,
-                &[scratch + 8..scratch + 16]
+                std::slice::from_ref(&(scratch + 8..scratch + 16))
             )
             .is_err()
         );
