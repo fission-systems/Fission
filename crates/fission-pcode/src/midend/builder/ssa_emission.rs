@@ -410,8 +410,16 @@ impl<'a> PreviewBuilder<'a> {
                     }
                     // Admission established a genuine ABI input; a scratch
                     // register's first read is never invented as a formal.
-                    self.register_param(&ssa_varnode(storage))
-                        .expect("validated entry input")
+                    let name = match self.register_param(&ssa_varnode(storage)) {
+                        Some(name) => Some(name),
+                        None => self.ssa_input_lane_binding(storage),
+                    };
+                    // The plan is prepared on a trial builder, so refusing it
+                    // here discards every binding made so far.
+                    let Some(name) = name else {
+                        return false;
+                    };
+                    name
                 } else {
                     let high = self.scalar_ssa.value_high_variables[value.id.0 as usize];
                     if let Some(name) = group_bindings.get(&high).cloned() {
@@ -837,6 +845,82 @@ impl<'a> PreviewBuilder<'a> {
         .collect()
     }
 
+    /// The ABI parameter register whose upper piece `storage` is, with its
+    /// slot: `edi` reads the low half of `rdi`, which cuts the register into
+    /// two lanes, and the upper lane's entry value is the parameter's own bits
+    /// `[32,64)`. Which lane holds the low bits follows the byte order (the
+    /// last bytes on a big-endian target). The lane holding the low bits is
+    /// the parameter's own storage, not a piece of it, so it is not found here.
+    fn ssa_input_lane_param(&self, storage: SsaStorageKey) -> Option<(Varnode, usize)> {
+        if !is_register_space_id(storage.space_id) {
+            return None;
+        }
+        let arity = self.named_entry_param_arity();
+        let abi = self.abi_state();
+        abi.effective_param_offsets()
+            .iter()
+            .take(arity)
+            .enumerate()
+            .find_map(|(slot, &offset)| {
+                input_lane_shift(
+                    offset,
+                    self.options.pointer_size,
+                    storage,
+                    self.options.is_big_endian,
+                )?;
+                Some((
+                    Varnode {
+                        space_id: storage.space_id,
+                        offset,
+                        size: self.options.pointer_size,
+                        is_constant: false,
+                        constant_val: 0,
+                    },
+                    slot,
+                ))
+            })
+    }
+
+    /// A binding for the entry value of an upper lane of a parameter
+    /// register, initialized from the parameter: `uint hi = (uint)(param_1 >> 32)`.
+    fn ssa_input_lane_binding(&mut self, storage: SsaStorageKey) -> Option<String> {
+        let (register, slot) = self.ssa_input_lane_param(storage)?;
+        let param = self.register_param(&register)?;
+        // The lane is an observed value of the register's upper bits, so the
+        // parameter is as wide as the register.
+        self.record_register_param_width_evidence(slot, register.size.saturating_mul(8));
+        let wide = type_from_size(register.size, false);
+        let shift = input_lane_shift(
+            register.offset,
+            register.size,
+            storage,
+            self.options.is_big_endian,
+        )?;
+        let upper = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: wide.clone(),
+                expr: Box::new(PreHirExpr::Var(param)),
+            }),
+            rhs: Box::new(PreHirExpr::Const(i64::from(shift), wide.clone())),
+            ty: wide,
+        };
+        let ty = ssa_piece_type(storage.size);
+        let name = self.next_unused_temp_binding_name(&ty);
+        self.temps.insert(
+            name.clone(),
+            PreHirBinding {
+                name: name.clone(),
+                ty,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::TempPreserved),
+                initializer: Some(ssa_piece_view(upper, storage.size)),
+            },
+        );
+        record_register_origin(&name, storage.offset, storage.size);
+        Some(name)
+    }
+
     fn ssa_storage_can_be_emitted(
         &self,
         storage: SsaStorageKey,
@@ -952,10 +1036,13 @@ impl<'a> PreviewBuilder<'a> {
             match value.definition {
                 SsaValueDefinition::Input if self.ssa_value_has_observable_use(value.id) => {
                     if self.suppress_entry_register_params
-                        || !self
+                        || !(self
                             .abi_state()
                             .param_slot_for_varnode(&vn)
                             .is_some_and(|slot| slot < self.named_entry_param_arity())
+                            || (self.ssa_input_lane_param(storage).is_some()
+                                && self.ssa_value_is_phi_operand(value.id)
+                                && self.register_upper_lane_is_consumed(value.id)))
                     {
                         reject!();
                     }
@@ -1265,6 +1352,19 @@ impl<'a> PreviewBuilder<'a> {
                     .then_some(op.address)
             })
             .collect()
+    }
+
+    /// Whether `value` is an incoming value of some phi. An upper lane of a
+    /// parameter register that is only read where it is defined is rebuilt
+    /// into the whole parameter by the legacy lookup; one that meets another
+    /// definition at a join has no such name, and dropping it dropped the
+    /// definitions that do not reach the join on every path.
+    fn ssa_value_is_phi_operand(&self, value: SsaValueId) -> bool {
+        self.scalar_ssa
+            .phis
+            .values()
+            .flatten()
+            .any(|phi| phi.operands.iter().any(|operand| operand.value == value))
     }
 
     fn ssa_value_has_observable_use(&self, value: SsaValueId) -> bool {
@@ -2455,9 +2555,57 @@ fn ssa_varnode(storage: SsaStorageKey) -> Varnode {
     }
 }
 
+/// The bit position of lane `storage` within the register of `register_size`
+/// bytes starting at `register_offset`, when the lane is a strict piece of the
+/// register above its low bits. Which bytes hold the low bits follows the byte
+/// order: the first ones on a little-endian target, the last on a big-endian
+/// one. The lane holding the low bits is the register's own narrow view, not
+/// an upper lane, so it has no shift here.
+fn input_lane_shift(
+    register_offset: u64,
+    register_size: u32,
+    storage: SsaStorageKey,
+    big_endian: bool,
+) -> Option<u32> {
+    let lane_offset = storage.offset.checked_sub(register_offset)?;
+    let lane_end = lane_offset.checked_add(u64::from(storage.size))?;
+    if lane_end > u64::from(register_size) {
+        return None;
+    }
+    let lane_offset = u32::try_from(lane_offset).ok()?;
+    let low_bytes = if big_endian {
+        register_size - lane_offset - storage.size
+    } else {
+        lane_offset
+    };
+    (low_bytes > 0).then(|| low_bytes * 8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_input_lane_is_placed_by_the_target_byte_order() {
+        let lane = |offset, size| SsaStorageKey {
+            space_id: 1,
+            offset,
+            size,
+        };
+        // `rdi` at 0x38: the upper half is the last four bytes on a
+        // little-endian target and the first four on a big-endian one.
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3c, 4), false), Some(32));
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x38, 4), true), Some(32));
+        // The lane holding the low bits is the register's own narrow view.
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x38, 4), false), None);
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3c, 4), true), None);
+        // A middle byte sits at the same distance from either end here.
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3a, 2), true), Some(32));
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3a, 2), false), Some(16));
+        // Pieces outside the register are not its lanes.
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3c, 8), false), None);
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x30, 4), false), None);
+    }
 
     fn legacy_operand_use(
         ssa: &NirScalarSsa,

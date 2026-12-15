@@ -185,11 +185,46 @@ fission_cli info app.exe --detections --json
 
 Use `info` when you want quick metadata and binary inventory without starting a decompilation workflow.
 
+### Containers and members
+
+```bash
+fission_cli info libfoo.a --json                         # lists the members
+fission_cli decomp libfoo.a --member foo.o --addr 0x0
+fission_cli info app.zip --json
+fission_cli decomp app.zip --member lib/arm64-v8a/libx.so --addr 0x1000
+fission_cli decomp image.elf.gz --addr 0x401000          # gzip: one payload, no --member needed
+```
+
+A file that holds other files is not loaded as a program. `info` on it, with
+no `--member`, lists the members, and `--member NAME[@N]` selects one, which
+then loads as any other binary. The containers read this way are `ar`
+archives (`.a`, `.rlib`, MSVC `.lib`), ZIP, gzip, xz (LZMA2, optionally behind
+the x86 branch filter), 7z (Copy, LZMA, LZMA2, Deflate, x86 BCJ; encrypted
+folders and other methods are listed and refused by name), Microsoft Cabinet
+(stored and MSZIP folders; LZX, Quantum and multi-cabinet sets are listed and
+refused by name), OLE compound files (`.msi`, `.doc`, ...: each stream is a
+member, named by its path; Windows Installer packs a stream's name, and the
+listing shows it as stored) and WebAssembly components (their core modules are
+members named `moduleN`, `componentK/moduleN`). A gzip or xz file has one
+payload, so `--member` is optional there. Other analysis commands on a container without `--member`
+fail with a message naming the flag.
+
+The listing's `format` says which container it is: `ar archive`, `ZIP
+archive`, `gzip file`, `xz file`, `7z archive`, `cabinet`, `compound file` or
+`WebAssembly component`. Before ZIP, gzip,
+cabinet and component support, every listing said `ar archive`; a reader that
+matched that string must accept the other values (`docs/schemas/cli-info-data.v1.schema.json`).
+Each member row has `name`, `offset` (where its stored bytes begin), `size`
+(its size once expanded) and `kind`. A compressed member is expanded only when
+selected, checked against its CRC-32 or block checksums, and refused if it
+expands past the size its header states or past 512 MiB.
+
 ### List discovered functions
 
 ```bash
 fission_cli list app.exe
 fission_cli list app.exe --json
+fission_cli list app.exe --facts --json
 ```
 
 Use `list` to discover candidate addresses before running targeted `disasm` or `decomp`.
@@ -303,6 +338,27 @@ fission_cli decomp app.exe --all --limit 10 --json
 
 `--all` exists for bounded batch-style local runs. It is not the operator-grade inventory surface.
 
+`--jobs N` sets the worker count for a batch (`--all`, `--project`,
+`--addresses-file`). It takes precedence over `FISSION_RUST_DECOMP_WORKERS`
+and is capped at the number of selected functions. A single-function target
+(`--addr`, `--name`) has nothing to parallelize, so `--jobs` without a batch
+selection is a usage error.
+
+### Raw p-code
+
+```bash
+fission_cli raw-pcode app.exe --addr 0x140001000
+fission_cli raw-pcode app.exe --addr 0x140001000 --json
+fission_cli raw-pcode app.exe --addr 0x140001000 --optimize --json
+```
+
+`raw-pcode` prints the SLEIGH lift of the function at an address, before NIR,
+as a diagnostic for lift parity. `--optimize` runs the `PcodeOptimizer` passes
+over that lift first: the output is then no longer the raw lift. Text mode adds
+`optimized=<rewrites>` to the header line; `--json` adds `optimized: true` and
+`optimization_rewrites` (the rewrite count). Without `--optimize` neither key
+is present.
+
 ### Extract strings
 
 ```bash
@@ -380,6 +436,7 @@ subcommand like `--language`:
 
 ```bash
 fission_cli languages --processor arm            # the IDs --language accepts
+fission_cli languages --processor x86 --registers --json
 fission_cli languages --json
 fission_cli --language x86:LE:64:default --base 0x400000 disasm shellcode.bin --addr 0x400000
 fission_cli --language ARM:LE:32:v8 --base 0x8000000 --entry 0x8000101 decomp firmware.bin --addr 0x8000100
@@ -422,10 +479,13 @@ that they ignore both flags.
 
 ```bash
 fission_cli whatis app.elf --addr 0x401140 --json    # function + offset, section, symbols, relocations, source line
+fission_cli whatis app.elf --addr 0x401140 --facts --json
 fission_cli types app.elf --json                      # recovered classes, structs and enums with fields
 fission_cli types app.elf --source dwarf --name point
 fission_cli api CreateFileW                           # a known API's prototype; no binary needed
 fission_cli api memcpy --32 --json
+fission_cli api GENERIC_ACCESS:0x80000000 --const --json
+fission_cli api UNICODE_STRING --struct --json
 ```
 
 `whatis` answers from the typed program-metadata snapshot (`fission-analysis-db`)
@@ -514,6 +574,7 @@ error. Recording must start at launch, so there is no `record(on)`; snapshot
 and restore are not exposed to scripts yet.
 `--emulator` needs a build with the default `debugger` feature.
 `--timeout-ms` bounds the wall-clock time; `--emulator` raises the default.
+`--max-ops`, `--max-output-bytes`, and `--max-findings` override the rest of `ScriptLimits`.
 
 Scripts cannot decompile or query xrefs; run those commands and feed their
 JSON to the script instead. `crates/fission-script/examples/list_imports.rhai`
@@ -776,6 +837,7 @@ instruction; use `--coverage` for which code ran.
 | `--ld-so PATH` | The host loader for `--dynlink` (`FISSION_LD_SO`) |
 | `--lib-path DIR` | Searched first for `DT_NEEDED` libraries, repeatable (`FISSION_LIB_PATH`) |
 | `--lazy-bind` | Bind PLT slots on first call (`FISSION_LAZY_BIND`) |
+| `--taint-range ADDR:SIZE` | Mark a guest memory range as an untrusted taint source (repeatable, implies `--taint`) |
 
 A flag that is not given leaves its environment variable in charge.
 
@@ -1126,6 +1188,7 @@ fission_cli fuzz app.elf --stdin --execs 20000 --json
 fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json
 fission_cli fuzz --snapshot parser.snap --corpus seeds --out fuzz-out --json
 fission_cli fuzz --snapshot parser.snap --target-module HELPER.DLL --sibling-dir beside-the-parser --json
+fission_cli fuzz --minidump crash.dmp --corpus seeds --out fuzz-out --json
 ```
 
 - With `--addr` or `--name`, one function is called per execution. The input
@@ -1163,6 +1226,11 @@ fission_cli fuzz --snapshot parser.snap --target-module HELPER.DLL --sibling-dir
   `--file`, `--argv`, `--snapshot-at`). Faults are not delivered to the guest:
   a fault is the crash (first-chance), so a guest that relies on its own SEH
   handler to continue is not modelled yet.
+- `--minidump FILE` (instead of a binary or `--snapshot`) loads a 32-bit x86
+  Windows full-memory minidump (`MDMP`, `.dump /ma`) into the same snapshot
+  harness; `--thread-id`, `--minidump-entry`, `--minidump-arg` and
+  `--filespec-path` override the dump's thread, EIP, stdcall arguments or
+  file-path slot when needed.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -1410,6 +1478,7 @@ Use this flag to restore compatibility/forensics coverage of those non-user func
 
 ```bash
 fission_cli decomp app.exe --all --include-nonuser-functions --json
+fission_cli decomp app.exe --all --jobs 4 --json
 ```
 
 ### Output control
@@ -1566,6 +1635,7 @@ Use JSON mode when another tool needs to consume the inventory.
 ```bash
 fission_cli list app.exe
 fission_cli list app.exe --json
+fission_cli list app.exe --facts --json
 ```
 
 Typical workflow:
@@ -1618,6 +1688,15 @@ silent. The `--json` payload stays a bare array of rows, so it has no
 that indexes the array. An agent reading the JSON can compare the row count
 with `--count`; the warning's address is where the next instruction would
 start.
+
+A direct jump, conditional jump or call whose target lands strictly inside
+another instruction of the same window (an overlapping-instruction trick such
+as a jump over a junk byte) is annotated. Text mode appends
+`; target 0x… is inside the instruction at 0x…; decode from 0x… to follow this branch`
+to the jumping row, and the `--json` row gets a `note` string with the same
+text. Rows without such a target have no `note` key. The listing itself is not
+changed: re-run `disasm --addr <target>` to see the code the branch reaches.
+Only the address-window form annotates; `--function` output does not.
 
 ### Full-function output
 
@@ -1794,6 +1873,8 @@ fission_cli db sample.exe show --json
 fission_cli db sample.exe history --json
 fission_cli db sample.exe undo --json
 fission_cli db sample.exe redo --json
+fission_cli db sample.exe apply-report --json
+fission_cli db sample.exe recover --dry-run --json
 ```
 
 `watch ADDR [--size N] [--read] [--no-write]` records a data watchpoint (a
