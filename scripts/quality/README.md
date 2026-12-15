@@ -108,6 +108,33 @@ benchmark/artifacts/local_observe/<session>/
 - Do not promote `local_observe` results to an official ranking.
 - Prefer invariant language in commits; keep row identity in proposal docs only.
 
+## `c_type_quality.py`
+
+C type-recovery scorecard per decompiled function, deterministic over a fixed
+set of in-repo fixtures and `clang -fsyntax-only`:
+
+| metric | question |
+|---|---|
+| compile-ok | does the emitted C compile once Fission's own typedefs (`uint`, `uchar`, `schar`, `ushort`) are supplied |
+| int/pointer diagnostics | how many `-Wint-conversion` / `-Wincompatible-pointer-types` / "incompatible integer to pointer" lines — a pointer printed as `unsigned long long` (#2365) |
+| pointer parameters | of the parameters the signatures declare, how many carry `*` (signatures over 16 parameters are excluded from the rate and counted separately) |
+| libc declarations | for each callee name the bundled type library knows (`fission_cli api <name>` answers), was the declaration `library`, `inferred` (`/* inferred from calls */`), or the unknown-arity block |
+
+```bash
+python3 scripts/quality/c_type_quality.py --cli target/quick-release/fission_cli
+python3 scripts/quality/c_type_quality.py --cli ... --json > type-quality.json
+python3 scripts/quality/c_type_quality.py --self-test     # parser/classifier control
+```
+
+The baseline recorded on #2415 (2026-12-15, `origin/main` 4ec90d08f) is:
+116 functions over 9 fixtures, compile-ok 62/116 = 0.534, int/pointer
+diagnostics in 29 functions (90 total), pointer parameters 45/172 = 0.262,
+and of 30 libc declarations 2 were the library's prototype, 18 inferred and 10
+unknown-arity (library share 0.067).
+
+It is a measurement, not a gate: fixtures are in-repo testdata (no corpus),
+and numbers move with the CLI build; compare two runs of the same build.
+
 ## `wbcq/`: behavioural-quotient evaluation (RFC #1093, P3)
 
 Evaluation tooling for the experimental `fission_cli quotient`. It is not a
