@@ -41,6 +41,13 @@ Release downstream
 `release <tag>[ (dry-run)] [<request_id>]`이며, 오케스트레이터는 이 이름으로 자기가
 시작한 실행을 찾습니다.
 
+릴리스 확인은 대상마다 따로 쓰지 않고 재사용 워크플로
+[`release-identity.yml`](https://github.com/fission-systems/Fission/blob/main/.github/workflows/release-identity.yml)
+하나로 합니다. 태그 해석(비어 있으면 최신), draft 거부, 첨부된 `release.json`과 태그
+커밋 일치, `sha` 일치를 확인하고, 최신을 따르는 대상(`follow_latest`)에는 프리릴리스와
+더 이상 최신이 아닌 태그를 `proceed=false`로 돌려줍니다(`allow_rollback`이면 허용).
+출력: `proceed`, `tag`, `sha`, `date`, `latest`, `prerelease`.
+
 ## 판단 규칙
 
 | 상황 | 최신 추적 대상 (`studio`, `homebrew`, `homepage`, `profile`) | 검증 대상 (`vscode`, `setup-action`) |
@@ -104,6 +111,53 @@ Release downstream
 `VSCE_PAT`(Azure DevOps PAT, Marketplace *Manage* 범위, publisher `fission-systems`)와
 필요하면 `OVSX_PAT`(Open VSX)를 시크릿으로 두고, 확장 버전을 올리는 PR과 함께 발행
 워크플로를 추가합니다. 자세한 내용은 그 저장소의 README에 있습니다.
+
+## 새 배포 채널 추가
+
+App은 조직 전체에 설치돼 있으므로 권한이나 시크릿은 건드리지 않습니다.
+
+1. 대상 저장소에 워크플로를 추가합니다. 아래 뼈대에서 `work` 작업만 채웁니다.
+
+   ```yaml
+   name: <채널 이름>
+   run-name: >-
+     ${{ github.event_name == 'workflow_dispatch'
+         && format('release {0}{1} [{2}]', inputs.tag || 'latest', inputs.dry_run && ' (dry-run)' || '', inputs.request_id)
+         || github.event_name }}
+   on:
+     workflow_dispatch:
+       inputs:
+         tag: { type: string, default: "" }
+         sha: { type: string, default: "" }
+         dry_run: { type: boolean, default: false }
+         request_id: { type: string, default: "" }
+         latest: { type: boolean, default: false }
+   permissions:
+     contents: read
+   jobs:
+     release:
+       uses: fission-systems/Fission/.github/workflows/release-identity.yml@main
+       with:
+         tag: ${{ inputs.tag }}
+         sha: ${{ inputs.sha }}
+         follow_latest: true        # 검증만 하는 대상은 false
+     work:
+       needs: release
+       if: needs.release.outputs.proceed == 'true'
+       runs-on: ubuntu-latest
+       steps:
+         - run: echo "${{ needs.release.outputs.tag }} ${{ needs.release.outputs.sha }}"
+         # dry_run이면 쓰기·배포 단계를 건너뜁니다: if: ${{ !inputs.dry_run }}
+   ```
+
+   다섯 입력은 모두 선언해야 합니다(오케스트레이터가 항상 보냅니다). 실행 이름 형식도
+   그대로 둡니다.
+2. Fission `scripts/release/downstream.py`의 `TARGETS`에 한 줄을 추가합니다: 이름,
+   저장소, 워크플로 파일, 최신을 따르는지, 제한 시간(분). 이미 반영됐는지 읽어서 알 수
+   있는 대상이면 `already_done()`에 분기를 넣고, 없으면 같은 태그의 성공한 실행을
+   기준으로 건너뜁니다. 워크플로 상단 주석의 대상 표와 이 문서의 표도 맞춥니다.
+3. `gh workflow run "Release downstream" -R fission-systems/Fission -f tag=<최신 태그> -f targets=<이름> -f dry_run=true`로
+   확인합니다.
 
 ## 운영
 

@@ -159,6 +159,14 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn("--name release-identity", WORKFLOW)
         self.assertIn("name: release-identity", RELEASE_TAG)
 
+    def test_shared_identity_workflow_exposes_what_targets_read(self):
+        identity = (WORKFLOWS / "release-identity.yml").read_text(encoding="utf-8")
+        self.assertIn("workflow_call:", identity)
+        for name in ["proceed", "tag", "sha", "date", "latest", "prerelease"]:
+            self.assertRegex(identity, rf"\n      {name}:\n        description:", name)
+        for name in ["tag", "sha", "follow_latest", "allow_rollback"]:
+            self.assertRegex(identity, rf"\n      {name}:\n        description:", name)
+
 
 if __name__ == "__main__":
     unittest.main()
