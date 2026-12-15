@@ -54,8 +54,11 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 unsafe_op_in_unsafe_fn = "warn"
 
 [workspace.lints.clippy]
-correctness = "deny"
-suspicious = "warn"
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+# Every `unsafe {}` block states its preconditions (docs/SECURITY_UNSAFE_LEDGER.md §1.2).
+# 0 hits on x86_64-linux and x86_64-pc-windows-gnu (production code) when added.
+undocumented_unsafe_blocks = "warn"
 
 # Thin, not fat, LTO. On one hosted runner (2 builds each) fat LTO took 19%
 # longer (316 s vs 266 s wall), 12% less CPU, 1.75x the peak memory, and gave
