@@ -57,6 +57,11 @@ pub(crate) const LATTICE_HEIGHT: usize = 16;
 /// body's size.
 const STATEMENT_VISIT_BUDGET: usize = 1 << 20;
 
+/// The definition name of a return site. A `return x` is numbered and solved
+/// like a copy `<site> = x`, so it reads the definitions of `x` that reach
+/// it. The name cannot be a PreHIR name, and it is never a binding.
+const RETURN_SITE: &str = "\0return";
+
 /// Why the definitions of one binding have no common type. Classified from
 /// the set of the binding's own definition values, so it does not depend on
 /// the order the join met them in (the lattice top itself carries no kind:
@@ -482,6 +487,22 @@ impl ReachingWalk {
                 union_into(&mut out, &Some(self.all_defs.clone()));
                 out
             }
+            PreHirStmt::Return(Some(rhs), _) if seed_for_rhs(rhs).is_some() => {
+                let id = self.cursor;
+                self.cursor += 1;
+                if let (Some(map), DefSeed::Copy { source, reaching }) =
+                    (&state, &mut self.defs[id].1)
+                {
+                    if let Some(ids) = map.get(source.as_str()) {
+                        for reached in ids {
+                            if !reaching.contains(reached) {
+                                reaching.push(*reached);
+                            }
+                        }
+                    }
+                }
+                None
+            }
             PreHirStmt::Goto(_) | PreHirStmt::Return(_, _) => None,
             PreHirStmt::Break => {
                 if let Some(frame) = self.frames.last_mut() {
@@ -571,6 +592,18 @@ fn collect_defs_stmt(
             all.entry(name.clone()).or_default().insert(defs.len());
             defs.push((name.clone(), seed));
         }
+        PreHirStmt::Return(Some(rhs), _) => {
+            // Numbered but not a binding: kept out of `all`.
+            if let Some(source) = seed_for_rhs(rhs) {
+                defs.push((
+                    RETURN_SITE.to_owned(),
+                    DefSeed::Copy {
+                        source,
+                        reaching: Vec::new(),
+                    },
+                ));
+            }
+        }
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. } => collect_defs(body, defs, all),
@@ -612,6 +645,9 @@ pub(crate) struct DefScopedTypes {
     definition_counts: BTreeMap<String, usize>,
     /// Why each conflicting name conflicts.
     conflicts: BTreeMap<String, TypeConflict>,
+    /// The definitions reaching each `return x` (see [`for_each_copy_return`]
+    /// for which returns, in which order).
+    return_sites: Vec<TypeLattice>,
     /// The reaching walk or the solver hit its bound; nothing here may be
     /// published as a type.
     pub(crate) exhausted: bool,
@@ -634,6 +670,61 @@ impl DefScopedTypes {
     pub(crate) fn bindings(&self) -> impl Iterator<Item = (&String, &TypeLattice)> {
         self.bindings.iter()
     }
+
+    /// The join of the definitions that reach each return that copies a
+    /// variable, in the order [`for_each_copy_return`] visits them. Empty
+    /// when the analysis is exhausted.
+    pub(crate) fn return_sites(&self) -> &[TypeLattice] {
+        &self.return_sites
+    }
+}
+
+/// Visit the returns that [`DefScopedTypes::return_sites`] indexes (those
+/// whose value is a copy of a variable), in the same order.
+pub(crate) fn for_each_copy_return(stmts: &[PreHirStmt], f: &mut impl FnMut(&PreHirStmt)) {
+    for stmt in stmts {
+        match stmt {
+            PreHirStmt::Return(Some(rhs), _) if seed_for_rhs(rhs).is_some() => f(stmt),
+            PreHirStmt::Block(body)
+            | PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. } => for_each_copy_return(body, f),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                for_each_copy_return(then_body, f);
+                for_each_copy_return(else_body, f);
+            }
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                if let Some(init) = init {
+                    for_each_copy_return(std::slice::from_ref(init.as_ref()), f);
+                }
+                for_each_copy_return(body, f);
+                if let Some(update) = update {
+                    for_each_copy_return(std::slice::from_ref(update.as_ref()), f);
+                }
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    for_each_copy_return(&case.body, f);
+                }
+                for_each_copy_return(default, f);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// [`solve_def_scoped_types_with_budget`] with the default statement budget.
+pub(crate) fn solve_def_scoped_types(
+    body: &[PreHirStmt],
+    is_64bit: bool,
+    fixed_types: &HashMap<String, NirType>,
+) -> DefScopedTypes {
+    solve_def_scoped_types_with_budget(body, is_64bit, fixed_types, STATEMENT_VISIT_BUDGET)
 }
 
 /// Solve definition-scoped type evidence for `body`.
@@ -737,10 +828,17 @@ fn solve_def_scoped_types_with_budget(
         bindings.insert(name.clone(), joined);
         definition_counts.insert(name.clone(), ids.len());
     }
+    let return_sites = defs
+        .iter()
+        .zip(&values)
+        .filter(|((name, _), _)| name == RETURN_SITE)
+        .map(|(_, value)| value.clone())
+        .collect();
     DefScopedTypes {
         bindings,
         definition_counts,
         conflicts,
+        return_sites,
         exhausted: false,
     }
 }
@@ -779,7 +877,7 @@ pub fn binding_type_evidence(
         .filter(|(_, ty)| *ty != NirType::Unknown)
         .cloned()
         .collect();
-    let solved = solve_def_scoped_types_with_budget(body, is_64bit, &fixed, STATEMENT_VISIT_BUDGET);
+    let solved = solve_def_scoped_types(body, is_64bit, &fixed);
     if solved.exhausted {
         return BTreeMap::new();
     }

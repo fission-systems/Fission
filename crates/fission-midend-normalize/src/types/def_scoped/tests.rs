@@ -573,3 +573,143 @@ fn pointer_offset_keeps_its_base_type() {
     assert_eq!(result.binding("i"), &TypeLattice::Exact(int(64, false)));
     assert_eq!(result.binding("q"), &TypeLattice::Exact(ptr(int(32, true))));
 }
+
+fn ret(expr: PreHirExpr) -> PreHirStmt {
+    PreHirStmt::Return(Some(expr), Default::default())
+}
+
+/// A `return x` reads the definitions of `x` that reach it, not every
+/// definition of `x` and not the first one.
+#[test]
+fn return_site_reads_only_reaching_definitions() {
+    let result = solve(vec![
+        assign("x", typed(ptr(int(32, true)))),
+        assign("x", typed(int(64, false))),
+        ret(var("x")),
+    ]);
+    assert_eq!(result.return_sites(), &[TypeLattice::Exact(int(64, false))]);
+}
+
+#[test]
+fn return_site_arm_permutation_is_order_independent() {
+    let then_first = solve(vec![
+        if_(
+            cond("c"),
+            vec![assign("x", typed(ptr(int(8, true))))],
+            vec![assign("x", typed(int(64, false)))],
+        ),
+        ret(var("x")),
+    ]);
+    let else_first = solve(vec![
+        if_(
+            not(cond("c")),
+            vec![assign("x", typed(int(64, false)))],
+            vec![assign("x", typed(ptr(int(8, true))))],
+        ),
+        ret(var("x")),
+    ]);
+    assert_eq!(then_first.return_sites(), else_first.return_sites());
+    assert_eq!(then_first.return_sites(), &[TypeLattice::Conflict]);
+}
+
+/// A definition later in a loop body reaches a return earlier in the body on
+/// the next iteration.
+#[test]
+fn return_site_in_loop_sees_loop_carried_definition() {
+    let result = solve(vec![
+        assign("x", typed(int(32, true))),
+        while_(
+            cond("c"),
+            vec![
+                if_(cond("d"), vec![ret(var("x"))], vec![]),
+                assign("x", typed(ptr(int(8, false)))),
+            ],
+        ),
+    ]);
+    assert_eq!(result.return_sites(), &[TypeLattice::Conflict]);
+}
+
+#[test]
+fn return_site_after_label_sees_every_definition() {
+    let result = solve(vec![
+        assign("x", typed(int(32, true))),
+        PreHirStmt::Goto("L".to_owned()),
+        assign("x", typed(ptr(int(8, true)))),
+        PreHirStmt::Label("L".to_owned()),
+        ret(var("x")),
+    ]);
+    assert_eq!(result.return_sites(), &[TypeLattice::Conflict]);
+}
+
+/// A returned variable whose type is decided reads that type.
+#[test]
+fn return_site_reads_fixed_type() {
+    let mut fixed = HashMap::default();
+    fixed.insert("x".to_owned(), int(32, true));
+    let result = solve_with(
+        vec![assign("x", typed(ptr(int(8, true)))), ret(var("x"))],
+        &fixed,
+    );
+    assert_eq!(result.return_sites(), &[TypeLattice::Exact(int(32, true))]);
+}
+
+/// Return sites are not bindings: they change no binding's evidence.
+#[test]
+fn return_sites_do_not_change_binding_evidence() {
+    let body = |returned: PreHirExpr| {
+        vec![
+            assign("y", typed(ptr(int(8, true)))),
+            if_(
+                cond("c"),
+                vec![assign("x", var("y")), ret(returned.clone())],
+                vec![assign("x", typed(int(64, false)))],
+            ),
+            ret(returned),
+        ]
+    };
+    let with_var = solve(body(var("x")));
+    let with_typed = solve(body(typed(int(32, true))));
+    let a: Vec<_> = with_var.bindings().collect();
+    let b: Vec<_> = with_typed.bindings().collect();
+    assert_eq!(a, b);
+    assert_eq!(with_var.return_sites().len(), 2);
+    assert!(with_typed.return_sites().is_empty());
+}
+
+#[test]
+fn exhausted_publishes_no_return_sites() {
+    let body = vec![
+        assign("x", typed(int(64, false))),
+        assign("y", var("x")),
+        ret(var("x")),
+    ];
+    let result = solve_def_scoped_types_with_budget(&body, true, &HashMap::default(), 1);
+    assert!(result.exhausted);
+    assert!(result.return_sites().is_empty());
+}
+
+/// `for_each_copy_return` visits exactly the returns `return_sites` indexes,
+/// in the same order.
+#[test]
+fn copy_returns_line_up_with_return_sites() {
+    let body = vec![
+        assign("x", typed(int(64, false))),
+        if_(
+            cond("c"),
+            vec![ret(typed(int(32, true)))],
+            vec![ret(var("x"))],
+        ),
+        ret(var("x")),
+    ];
+    let result = solve(body.clone());
+    let mut visited = 0;
+    for_each_copy_return(&body, &mut |stmt| {
+        assert!(matches!(
+            stmt,
+            PreHirStmt::Return(Some(PreHirExpr::Var(_)), _)
+        ));
+        visited += 1;
+    });
+    assert_eq!(visited, result.return_sites().len());
+    assert_eq!(visited, 2);
+}
