@@ -65,6 +65,11 @@ TARGETS = {
         Target("profile", "fission-systems/.github", "profile-release.yml", True, 20),
         Target("vscode", "fission-systems/vscode-fission", "ci.yml", False, 60),
         Target("setup-action", "fission-systems/setup-fission", "test.yml", False, 45),
+        Target("integrations", "fission-systems/fission-integrations", "release.yml", True, 30),
+        # Waits (up to 30 min) for fission-integrations to commit the plugin version.
+        Target("orca", "fission-systems/orca-fission", "mirror.yml", True, 45),
+        Target("scoop", "fission-systems/scoop-bucket", "update.yml", True, 30),
+        Target("asdf", "fission-systems/asdf-fission", "test.yml", False, 30),
     )
 }
 
@@ -136,6 +141,14 @@ def formula_version(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+def json_version(text: str | None) -> str | None:
+    """The "version" of a JSON manifest (Scoop, Orca), or None."""
+    try:
+        return json.loads(text or "").get("version")
+    except (ValueError, AttributeError):
+        return None
+
+
 def run_title(tag: str, request_id: str, dry_run: bool) -> str:
     """The run-name every target's workflow gives a dispatched run."""
     return f"release {tag}{' (dry-run)' if dry_run else ''} [{request_id}]"
@@ -199,6 +212,12 @@ def already_done(target: Target, tag: str, sha: str) -> bool:
         return all(marker in (repo_file(target.repo, p) or "") for p in HOMEPAGE_PAGES)
     if target.name == "profile":
         return f"<!-- fission-release:begin {tag} " in (repo_file(target.repo, "profile/README.md") or "")
+    if target.name == "integrations":
+        return (repo_file(target.repo, "FISSION_VERSION") or "").strip() == tag
+    if target.name == "orca":
+        return json_version(repo_file(target.repo, "orca-plugin.json")) == tag.removeprefix("v")
+    if target.name == "scoop":
+        return json_version(repo_file(target.repo, "bucket/fission-cli.json")) == tag.removeprefix("v")
     if target.name == "studio":
         build = http_json(STUDIO_BUILD_JSON) or {}
         rel = build.get("release") or {}
