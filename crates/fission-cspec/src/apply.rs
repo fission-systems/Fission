@@ -64,9 +64,33 @@ pub fn default_cspec_pair(options: &NirRenderOptions) -> Option<(String, String)
                 ("MIPS:LE:64:default", "default")
             }
         }
+        CallingConvention::RiscV32 => ("RISCV:LE:32:default", "gcc"),
+        CallingConvention::RiscV64 => ("RISCV:LE:64:default", "gcc"),
         CallingConvention::Generic => unreachable!("handled above"),
     };
     Some((pair.0.to_string(), pair.1.to_string()))
+}
+
+pub(crate) fn language_id_for_options(options: &NirRenderOptions) -> Option<String> {
+    options
+        .language_id
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| default_cspec_pair(options).map(|(lang, _)| lang))
+}
+
+fn cspec_pair_for_options(options: &NirRenderOptions) -> Option<(String, String)> {
+    if let (Some(lang), Some(cspec)) = (
+        options.language_id.as_deref().filter(|s| !s.is_empty()),
+        options
+            .compiler_spec_id
+            .as_deref()
+            .filter(|s| !s.is_empty()),
+    ) {
+        return Some((lang.to_string(), cspec.to_string()));
+    }
+    default_cspec_pair(options)
 }
 
 /// Populate cspec parameter, return, stack-pointer, and unaffected-register fields on
@@ -93,7 +117,7 @@ pub fn apply_resolved_proto_to_options(options: &mut NirRenderOptions, proto: &R
 ///
 /// Returns `true` when a prototype was resolved and applied.
 pub fn apply_cspec_for_options(options: &mut NirRenderOptions, reg_map: &SlaRegisterMap) -> bool {
-    let Some((language_id, compiler_spec_id)) = default_cspec_pair(options) else {
+    let Some((language_id, compiler_spec_id)) = cspec_pair_for_options(options) else {
         return false;
     };
     apply_cspec_for_pair(options, &language_id, &compiler_spec_id, reg_map)
@@ -161,7 +185,11 @@ pub(crate) fn sla_name_index(options: &NirRenderOptions) -> Option<SlaRegisterMa
 pub(crate) fn register_model(
     options: &NirRenderOptions,
 ) -> Option<std::sync::Arc<super::register_model::RegisterModel>> {
-    default_cspec_pair(options).and_then(|(lang, _)| register_model_for_language(&lang))
+    language_id_for_options(options)
+        .and_then(|lang| register_model_for_language(&lang))
+        .or_else(|| {
+            default_cspec_pair(options).and_then(|(lang, _)| register_model_for_language(&lang))
+        })
 }
 
 pub(crate) fn sla_register_map_from_offset_map(

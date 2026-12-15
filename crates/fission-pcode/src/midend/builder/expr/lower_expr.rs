@@ -1106,6 +1106,9 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(expr) = self.try_lower_observed_low_lane_partial_register(vn, visiting)? {
             return Ok(expr);
         }
+        if let Some(expr) = self.try_lower_spliced_partial_register(vn, visiting)? {
+            return Ok(expr);
+        }
         // The diamond path reconstructs a merge from the CFG shape, and it
         // runs even when a definite reaching definition was already found
         // above. Probed on `TIM_OC4Init`: every input at the sites it fires
@@ -1126,6 +1129,12 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if def_site.is_none() {
+            if !merged_read
+                && !self.register_alias_written_before_site(vn)
+                && let Some(param) = self.register_param(vn)
+            {
+                return Ok(PreHirExpr::Var(param));
+            }
             if is_register_space_id(vn.space_id)
                 && self.current_lowering_site.is_some_and(|site| {
                     self.predecessors

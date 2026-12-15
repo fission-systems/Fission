@@ -6,7 +6,7 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 
 ## Layout gotchas
 
-- Decompiler semantics are split across `fission-pcode` (`src/midend/`, `src/render/`) **and** the extracted crates `fission-midend-{core,prehir,normalize,structuring}` (ADR 0012). Normalize and structuring sources live in the extracted crates; `fission-pcode/src/midend/structuring/` and `.../builder/` hold only the host (`PreviewBuilder`) residual. Check which crate owns a pass before editing.
+- Decompiler semantics are split across `fission-pcode` (`src/midend/`, `src/render/`) **and** the extracted crates `fission-midend-{core,prehir,normalize,structuring}` (ADR 0012). Normalize and structuring sources live in the extracted crates; HIR presentation (readability polish before print) is `fission-presentation` (ADR 0028), the printer stays in `fission-pcode/src/render/`; `fission-pcode/src/midend/structuring/` and `.../builder/` hold only the host (`PreviewBuilder`) residual. Check which crate owns a pass before editing.
 - `fission-pcode-ir` is a leaf (no workspace deps); `fission-pcode` re-exports it. `fission-dir` is the internal verification tool (`verify`, `call`; ADR 0021), not an output surface.
 - Resources (ADR 0022): function-start patterns, typeinfo, ordinals and DIE are compiled into `fission_cli` from `crates/fission-resources/data/`; the FID packs are installed from `fission-systems/fission-data` by `scripts/install-resources.sh` (pinned in `resources.lock`); the SLEIGH spec source lives in `crates/fission-sleigh/specs/` and is compiled in too; so is the Ghidra data (`crates/fission-resources/data/ghidra-data/`); `utils/` holds only `MANIFEST.md` and the gitignored `utils/source/` (inputs for regenerating packed data). Resolve everything through `PathConfig` / `PATHS` / `resource_roots` in `fission-core` (override: `--resource-root`, `FISSION_RESOURCE_ROOT`). Never embed repo paths in code (CI: `scripts/test/check_resource_path_literals.sh`).
 - `fission-sleigh` lifts from `.sla` images that `fission-slacomp` (the in-house SLEIGH compiler) compiles from `crates/fission-sleigh/specs/` on first use and checks against the element-stream digests in `compiled.sha256`; no `.sla` is checked in. Execution is `.sla` ConstructTpl only. No manual per-instruction mappings, no legacy fallbacks. A spec edit updates its digests (`crates/fission-sleigh/specs/README.md`).
@@ -15,7 +15,7 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 
 ## Child AGENTS (read the nearest before editing there)
 
-`crates/fission-cli/`, `crates/fission-loader/`, `crates/fission-sleigh/`, `crates/fission-analysis-db/`, `crates/fission-solver/` (pure Rust, no SMT bindings), `crates/fission-emulator/` (p-code interpreter only; the Cranelift JIT was removed in #1607), `crates/fission-midend-normalize/src/`, `crates/fission-pcode-ir/` (leaf), `crates/fission-midend-core/`, `crates/fission-midend-prehir/`, `crates/fission-midend-structuring/`, `crates/fission-decompiler/`, `crates/fission-dir/` (verification tool), `crates/fission-static/`, `crates/fission-cspec/`, `crates/fission-pcode/src/midend/` (+ `builder/`, `structuring/`), `crates/fission-pcode/src/render/`, `crates/fission-causal/` (experimental CSIC; no production dependents), `crates/fission-quotient/`.
+`crates/fission-cli/`, `crates/fission-loader/`, `crates/fission-sleigh/`, `crates/fission-analysis-db/`, `crates/fission-solver/` (pure Rust, no SMT bindings), `crates/fission-emulator/` (p-code interpreter only; the Cranelift JIT was removed in #1607), `crates/fission-midend-normalize/src/`, `crates/fission-pcode-ir/` (leaf), `crates/fission-midend-core/`, `crates/fission-midend-prehir/`, `crates/fission-midend-structuring/`, `crates/fission-decompiler/`, `crates/fission-dir/` (verification tool), `crates/fission-static/`, `crates/fission-cspec/`, `crates/fission-pcode/src/midend/` (+ `builder/`, `structuring/`), `crates/fission-pcode/src/render/`, `crates/fission-presentation/`, `crates/fission-causal/` (experimental CSIC; no production dependents), `crates/fission-quotient/`.
 
 ## Where to look
 
@@ -23,7 +23,8 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 |---|---|
 | NIR structuring / canonicalization | `crates/fission-midend-structuring/`, `crates/fission-pcode/src/midend/structuring/` |
 | NIR telemetry contract | `NirBuildStats` in `crates/fission-midend-core/src/ir/build_stats.rs` (canonical; no parallel counters) |
-| HIR presentation / printer | `crates/fission-pcode/src/render/` (ADR 0011) |
+| HIR presentation (polish passes, firewall) | `crates/fission-presentation/` (ADR 0011, 0028) |
+| HIR printer | `crates/fission-pcode/src/render/` (ADR 0011) |
 | Orchestration / Rust-Sleigh bridge | `crates/fission-decompiler/` |
 | CLI parsing/dispatch | `crates/fission-cli/src/cli/` (no semantic repair here) |
 | Loader facts / identity | `crates/fission-loader/src/loader/`, `.../identity/` |
@@ -59,8 +60,8 @@ cargo xtask remote nextest run -p fission-pcode # run a heavy cargo command on a
 ## CI gates that bite (`.github/workflows/ci.yml`; policy in `docs/CI_RELEASE_GATES.md`)
 
 - **Pass-Gate Lint** (`scripts/check/pass_gate_patterns.sh`) greps the NIR pipeline for `func_name ==`, `func_name.contains`, `addr == 0x..`; any hit fails. `MAX_STRUCTURING_PASSES` must stay declared in `crates/fission-pcode/src/midend/pass/manager.rs`.
-- **Owner boundaries** (`scripts/check/owner_boundaries.sh`): render must not import midend normalize/structuring; builder/normalize/structuring must not call `apply_hir_presentation`.
-- **Targeted tests** (`scripts/ci/targeted_test_gate.sh`): a PR touching `.rs` under `fission-pcode/src/{midend,render}` or `fission-midend-{core,normalize,structuring}` must add a test (a `#[test]` hunk or a tests-path file).
+- **Owner boundaries** (`scripts/check/owner_boundaries.sh`): render must not import midend normalize/structuring; `fission-presentation` must not import normalize/structuring/PreHIR/pcode; builder/normalize/structuring must not call or import presentation.
+- **Targeted tests** (`scripts/ci/targeted_test_gate.sh`): a PR touching `.rs` under `fission-pcode/src/{midend,render}` or `fission-midend-{core,normalize,structuring}` or `fission-presentation` must add a test (a `#[test]` hunk or a tests-path file).
 - **Verify gate**: a new `diverged` result not in `.github/verify-gate/baseline.txt` fails, and so does a baseline line that no longer reproduces; a fix removes its line in the same PR.
 - Local audits: `python3 scripts/test/no_benchmark_fixture_refs_in_crates.py`, `scripts/audit/{benchmark_smell_scan,ai_prompt_leak_scan,nir_boundary_scan,metric_gaming_scan}.py`.
 - Release tags only via `release-tag.yml` (needs ci.yml main push + ci-heavy green on the exact SHA, then release-e2e and cd.yml smoke); never auto-tag `main`.

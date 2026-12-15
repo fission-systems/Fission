@@ -50,9 +50,10 @@ use super::run::{
     jump_resolver_admission, memory_fact_prefilter_allows_full, run_cleanup_block,
     run_cleanup_family_passes, run_pass_logged, sccp_admission_summary,
 };
+use fission_midend_core::ir::FixpointTermination;
 use fission_midend_core::wave_stats;
 use fission_midend_prehir::PreHirFunction;
-use fission_midend_prehir::action_pipeline::PassBudget;
+use fission_midend_prehir::action_pipeline::{MERGE_TYPE_MAX_ROUNDS, PassBudget};
 use fission_midend_prehir::vsa::apply_jump_resolver_pass;
 use std::time::Instant;
 use tracing::debug_span;
@@ -573,8 +574,15 @@ pub fn run_stage_memory_recovery(func: &mut PreHirFunction, diag: bool, perf: bo
     );
 }
 
+/// `NirBuildStats::fixpoint_metrics` key of [`run_stage_merge`].
+pub const MERGE_TYPE_FIXPOINT_KEY: &str = "merge_type";
+
 pub fn run_stage_merge(func: &mut PreHirFunction, diag: bool, perf: bool) {
-    for round in 0..4 {
+    let mut rounds = 0usize;
+    // Running out of rounds without breaking means the cap stopped the loop.
+    let mut termination = FixpointTermination::RoundCapHit;
+    for round in 0..MERGE_TYPE_MAX_ROUNDS {
+        rounds = round + 1;
         let (before_stmts, before_locals) = if perf { hir_shape(func) } else { (0, 0) };
         let round_start = if perf { Some(Instant::now()) } else { None };
 
@@ -610,9 +618,11 @@ pub fn run_stage_merge(func: &mut PreHirFunction, diag: bool, perf: bool) {
         }
 
         if !merge_changed {
+            termination = FixpointTermination::Converged;
             break;
         }
     }
+    wave_stats::add_fixpoint_run(MERGE_TYPE_FIXPOINT_KEY, rounds, termination);
 }
 
 /// Tail of the `single_pred_label_inline` chain: bare, unlogged

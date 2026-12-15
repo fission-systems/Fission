@@ -548,7 +548,7 @@ impl<'a> PreviewBuilder<'a> {
 }
 
 /// Whether a write to `output` changes any byte of `input`.
-fn varnodes_overlap(output: &Varnode, input: &Varnode) -> bool {
+pub(super) fn varnodes_overlap(output: &Varnode, input: &Varnode) -> bool {
     if output.is_constant || input.is_constant || output.space_id != input.space_id {
         return false;
     }

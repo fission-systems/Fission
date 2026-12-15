@@ -211,7 +211,10 @@ mod tests {
             src,
             "launch_err.rhai",
             limits,
-            ScriptOptions { machine: true },
+            ScriptOptions {
+                machine: true,
+                ..ScriptOptions::default()
+            },
         );
         assert_eq!(out.status, ScriptRunStatus::Error);
         assert!(

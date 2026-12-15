@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# ADR 0008 / 0011 / 0012 owner-boundary smoke scan for fission-pcode and the
-# extracted midend crates. Fail on new cross-owner edges that should not reappear.
+# ADR 0008 / 0011 / 0012 / 0028 owner-boundary smoke scan for fission-pcode, the
+# extracted midend crates and fission-presentation. Fail on new cross-owner edges that should not reappear.
 #
 # Fail-closed: a scanned directory that does not exist, or a search that cannot
 # run (no rg/grep, bad pattern), is an error, never "OK". Before 2026-11-24 the
@@ -13,6 +13,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PCODE="$ROOT/crates/fission-pcode/src"
 NORMALIZE="$ROOT/crates/fission-midend-normalize/src"
 STRUCTURING="$ROOT/crates/fission-midend-structuring/src"
+PRESENTATION="$ROOT/crates/fission-presentation/src"
 fail=0
 
 # search PATTERN PATH...: print matches; exit status 0 = match, 1 = none,
@@ -71,20 +72,27 @@ check_absent \
   'crate::midend::structuring|crate::nir::structuring|midend::structuring::|nir::structuring::|fission_midend_structuring' \
   "$PCODE/render"
 
+# Presentation (ADR 0028) reads the structured tree from midend-core only: no
+# semantic owner, no PreHIR, no printer.
+check_absent \
+  "presentation must not import normalize/structuring/prehir/pcode" \
+  'fission_midend_normalize|fission_midend_structuring|fission_midend_prehir|fission_pcode' \
+  "$PRESENTATION"
+
 # Semantic owners must not call HIR presentation polish.
 check_absent \
   "builder must not call apply_hir_presentation" \
-  'apply_hir_presentation' \
+  'apply_hir_presentation|fission_presentation' \
   "$PCODE/midend/builder"
 
 check_absent \
   "normalize must not call apply_hir_presentation" \
-  'apply_hir_presentation' \
+  'apply_hir_presentation|fission_presentation' \
   "$NORMALIZE"
 
 check_absent \
   "structuring must not call apply_hir_presentation" \
-  'apply_hir_presentation' \
+  'apply_hir_presentation|fission_presentation' \
   "$PCODE/midend/structuring" "$STRUCTURING"
 
 # Prefer crate::render over historical module paths for print helpers (warning only).

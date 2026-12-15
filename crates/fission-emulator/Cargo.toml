@@ -28,6 +28,7 @@ serde_json = "1.0.150"
 libc = "0.2"
 
 [dev-dependencies]
+fission-cspec = { path = "../fission-cspec" }
 fission-sleigh-specs = { path = "../fission-sleigh/specs" }
 
 [lints]

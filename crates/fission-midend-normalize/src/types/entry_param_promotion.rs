@@ -21,6 +21,7 @@ fn abi_pointer_size(is_64bit: bool, abi: CallingConvention) -> u32 {
             CallingConvention::LoongArch64
                 | CallingConvention::Mips64
                 | CallingConvention::PowerPc64
+                | CallingConvention::RiscV64
         )
     {
         8
@@ -36,6 +37,7 @@ fn abi_is_32bit_register_set(abi: CallingConvention) -> bool {
             | CallingConvention::LoongArch32
             | CallingConvention::Mips32
             | CallingConvention::PowerPc32
+            | CallingConvention::RiscV32
     )
 }
 
@@ -879,6 +881,8 @@ pub fn apply_entry_param_promotion_pass(func: &mut PreHirFunction) -> bool {
                 | CallingConvention::PowerPc32
                 | CallingConvention::LoongArch32
                 | CallingConvention::Mips32
+                | CallingConvention::RiscV32
+                | CallingConvention::Generic
         ))
         || func.suppress_entry_register_params
     {

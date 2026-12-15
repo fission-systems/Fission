@@ -4676,6 +4676,54 @@ fn mips32_primary_return_is_v0() {
 }
 
 #[test]
+fn riscv64_a0_to_a7_are_params_and_a0_is_return() {
+    for slot in 0..8usize {
+        let offset = 0x2050 + (slot as u64 * 8);
+        let (name, idx) = reg_param(offset, 8, CallingConvention::RiscV64).unwrap();
+        assert_eq!(name, format!("param_{}", slot + 1));
+        assert_eq!(idx, Some(slot));
+    }
+    let (name, idx) = reg_param(0x2010, 8, CallingConvention::RiscV64).unwrap();
+    assert_eq!(name, "sp");
+    assert_eq!(idx, None);
+
+    let (name, idx) = reg_param(0x2008, 8, CallingConvention::RiscV64).unwrap();
+    assert_eq!(name, "ra");
+    assert_eq!(idx, None);
+
+    let ret = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x2050,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    assert!(is_primary_return_for_abi(&ret, CallingConvention::RiscV64));
+}
+
+#[test]
+fn riscv32_a0_to_a7_are_params_and_a0_is_return() {
+    for slot in 0..8usize {
+        let offset = 0x2028 + (slot as u64 * 4);
+        let (name, idx) = reg_param(offset, 4, CallingConvention::RiscV32).unwrap();
+        assert_eq!(name, format!("param_{}", slot + 1));
+        assert_eq!(idx, Some(slot));
+    }
+    let (name, idx) = reg_param(0x2008, 4, CallingConvention::RiscV32).unwrap();
+    assert_eq!(name, "sp");
+    assert_eq!(idx, None);
+
+    let ret = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x2028,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    assert!(is_primary_return_for_abi(&ret, CallingConvention::RiscV32));
+}
+
+#[test]
 fn mips32_guarded_trap_callother_does_not_surface_as_pcodeop() {
     let mut options = preview_options_for(CallingConvention::Mips32);
     options.format = "ELF32".to_string();
@@ -6563,4 +6611,105 @@ fn x86_64_two_call_results_through_rax_print_as_two_variables() {
             && code.contains(&format!("sub_2600({second})")),
         "each read names its own value:\n{code}"
     );
+}
+
+#[test]
+fn abi_state_maps_big_endian_subregister_to_cspec_param_slot() {
+    let model = crate::midend::cspec::register_model_for_language("s390x:BE:64:default")
+        .expect("s390x register model should exist");
+    let abi = crate::midend::abi::AbiState::new_with_cspec(
+        CallingConvention::Generic,
+        true,
+        8,
+        0,
+        Some(vec![0x10, 0x18, 0x20, 0x28, 0x30]),
+        Some(160),
+        Some(0),
+    )
+    .with_register_model(Some(model));
+
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    assert_eq!(abi.param_slot_for_varnode(&reg(0x10, 8)), Some(0)); // r2
+    assert_eq!(abi.param_slot_for_varnode(&reg(0x14, 4)), Some(0)); // r2l
+    assert_eq!(abi.param_slot_for_varnode(&reg(0x1c, 4)), Some(1)); // r3l
+    assert_eq!(abi.param_slot_for_varnode(&reg(0x00, 8)), None); // r0
+}
+
+/// x87 stack rotation in the physical-stack model (`FINCSTP`/`FNINIT`'s
+/// `fsettop` loop): `tmp = ST0; ST0 = ST1; ST1 = tmp`, then `RET`. `ST0` is
+/// the x86-32 float return register, but `<incidentalcopy>` says a COPY into
+/// it is not output evidence, and `body` gives the x87 registers no value of
+/// their own unless `loaded` loads one into `ST1` first.
+fn x87_rotation_then_ret(loaded: bool) -> (PcodeFunction, MlilPreviewOptions) {
+    let mut options = preview_options_for(CallingConvention::X86_32);
+    options.cspec_float_return_offset = Some(0x1100);
+    options.pspec_incidental_copy_registers = (0..8).map(|i| format!("ST{i}")).collect();
+    let st0 = reg(0x1100, 10);
+    let st1 = reg(0x1110, 10);
+    let tmp = uniq(0x900, 10);
+    let mut ops = Vec::new();
+    if loaded {
+        ops.push((
+            PcodeOpcode::Load,
+            Some(st1.clone()),
+            vec![cst(3, 4), uniq(0x500, 4)],
+        ));
+    }
+    ops.push((PcodeOpcode::Copy, Some(tmp.clone()), vec![st0.clone()]));
+    ops.push((PcodeOpcode::Copy, Some(st0.clone()), vec![st1.clone()]));
+    ops.push((PcodeOpcode::Copy, Some(st1), vec![tmp]));
+    // `RET` as Rust-Sleigh lifts it: the target is the popped return address.
+    let esp = reg(0x10, 4);
+    let target = uniq(0x7f000, 4);
+    ops.push((
+        PcodeOpcode::Load,
+        Some(target.clone()),
+        vec![cst(3, 4), esp.clone()],
+    ));
+    ops.push((PcodeOpcode::IntAdd, Some(esp.clone()), vec![esp, cst(4, 4)]));
+    ops.push((PcodeOpcode::Return, None, vec![target]));
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x401000,
+            successors: vec![],
+            ops: ops
+                .into_iter()
+                .enumerate()
+                .map(|(seq, (opcode, output, inputs))| PcodeOp {
+                    seq_num: seq as u32,
+                    opcode,
+                    address: 0x401000 + seq as u64,
+                    output,
+                    inputs,
+                    asm_mnemonic: None,
+                })
+                .collect(),
+        }],
+    };
+    (func, options)
+}
+
+#[test]
+fn x87_stack_rotation_alone_is_not_a_float_return_value() {
+    let (func, options) = x87_rotation_then_ret(false);
+    let code = render_mlil_preview(&func, "fpreset_like", 0x401000, &options)
+        .expect("x87 rotation preview");
+    assert!(!code.contains("return st"), "{code}");
+    assert!(code.contains("void fpreset_like"), "{code}");
+}
+
+#[test]
+fn x87_rotation_of_a_loaded_value_still_returns_it() {
+    let (func, options) = x87_rotation_then_ret(true);
+    let code = render_mlil_preview(&func, "loads_then_rotates", 0x401000, &options)
+        .expect("x87 loaded rotation preview");
+    assert!(!code.contains("void loads_then_rotates"), "{code}");
+    assert!(code.contains("return "), "{code}");
 }
