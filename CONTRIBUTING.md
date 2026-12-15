@@ -146,6 +146,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 # Install development tools
 cargo install cargo-nextest --locked
+cargo install cargo-machete --locked   # unused-dependency check in Lint & Format
 ```
 
 ### Clone and Build
