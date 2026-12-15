@@ -1035,7 +1035,7 @@ mod resource_bundle_tests {
         let ghidra = dir.path().join("ghidra-data");
         fs::create_dir_all(specs.join("languages")).unwrap();
         fs::create_dir_all(&ghidra).unwrap();
-        // SAFETY: serialized by `DETECT_LOCK`; no concurrent readers of these env vars in tests.
+        // SAFETY: serialized by `resource_env_lock()`; no concurrent readers of these env vars in tests.
         unsafe {
             std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &specs);
             std::env::set_var("FISSION_GHIDRA_DATA_DIR", &ghidra);
@@ -1046,6 +1046,8 @@ mod resource_bundle_tests {
         fs::create_dir_all(specs.join("compiled")).unwrap();
         crate::core::resources::write_embedded_ghidra_data(&ghidra);
         let complete = require_runtime_resources();
+        // SAFETY: same test, still holding `resource_env_lock()`; no other test changes these
+        // variables meanwhile.
         unsafe {
             std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
             std::env::remove_var("FISSION_GHIDRA_DATA_DIR");
@@ -1147,7 +1149,7 @@ mod resource_bundle_tests {
         let stale = dir.path().join("fission").join("resources");
         fs::create_dir_all(stale.join("ghidra-data").join("Ghidra").join("Features")).unwrap();
         let previous = std::env::var_os("XDG_DATA_HOME");
-        // SAFETY: serialized by `DETECT_LOCK`; no concurrent readers of this env var in tests.
+        // SAFETY: serialized by `resource_env_lock()`; no concurrent readers of this env var in tests.
         unsafe {
             std::env::set_var("XDG_DATA_HOME", dir.path());
             std::env::remove_var("FISSION_GHIDRA_DATA_DIR");
@@ -1159,6 +1161,8 @@ mod resource_bundle_tests {
         set_cli_resource_bundle_root(Some(stale.clone()));
         let explicit = find_ghidra_data_dir();
         set_cli_resource_bundle_root(None);
+        // SAFETY: same test, still holding `resource_env_lock()`, which every test that changes
+        // these variables takes.
         unsafe {
             match previous {
                 Some(v) => std::env::set_var("XDG_DATA_HOME", v),
@@ -1184,13 +1188,14 @@ mod resource_bundle_tests {
         let sig = dir.path().join("signatures");
         fs::create_dir_all(&sig).unwrap();
 
-        // SAFETY: serialized by `DETECT_LOCK`; no concurrent readers of this env var in tests.
+        // SAFETY: serialized by `resource_env_lock()`; no concurrent readers of this env var in tests.
         unsafe {
             std::env::set_var("FISSION_RESOURCE_ROOT", dir.path());
         }
         let cfg = PathConfig::detect();
         assert_eq!(cfg.signatures_base.as_ref(), Some(&sig));
 
+        // SAFETY: same test, still holding `resource_env_lock()`.
         unsafe {
             std::env::remove_var("FISSION_RESOURCE_ROOT");
         }
@@ -1335,7 +1340,7 @@ mod resource_bundle_tests {
         fs::create_dir_all(stale.join("languages")).unwrap();
         fs::create_dir_all(stale.join("compiled")).unwrap();
         set_cli_resource_bundle_root(None);
-        // SAFETY: serialized by `DETECT_LOCK`.
+        // SAFETY: serialized by `resource_env_lock()`.
         unsafe {
             std::env::remove_var("FISSION_RESOURCE_ROOT");
             std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
@@ -1346,6 +1351,7 @@ mod resource_bundle_tests {
             "the stale bundle is an ambient root"
         );
         let resolved = find_sleigh_specs_root();
+        // SAFETY: same test, still holding `resource_env_lock()`.
         unsafe { std::env::remove_var("XDG_DATA_HOME") };
         assert_ne!(
             resolved, stale,

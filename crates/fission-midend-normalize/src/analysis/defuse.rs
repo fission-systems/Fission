@@ -1952,6 +1952,10 @@ mod tests {
             let guard = WIDE_DEAD_RERUN_ENV_LOCK
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            // SAFETY: `guard` is `WIDE_DEAD_RERUN_ENV_LOCK`, which every test that toggles this
+            // variable takes; it is held until this guard is dropped. Rust-side readers go through
+            // `std`'s own env lock; this does not exclude a C-level `getenv` on another test
+            // thread, and none is known here.
             unsafe {
                 std::env::set_var("FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION", "1");
             }
@@ -1961,6 +1965,8 @@ mod tests {
 
     impl Drop for WideDeadRerunAdmissionEnvGuard {
         fn drop(&mut self) {
+            // SAFETY: `self.0` still holds `WIDE_DEAD_RERUN_ENV_LOCK`: a struct's fields are
+            // dropped after `drop` returns.
             unsafe {
                 std::env::remove_var("FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION");
             }
