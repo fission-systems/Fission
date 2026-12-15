@@ -672,3 +672,94 @@ fn an_import_name_matches_plain_or_with_the_imp_prefix_and_only_whole() {
     assert!(!flirt_import_name_matches("", "KERNEL32.dll!"));
     assert!(!flirt_import_name_matches("", ""));
 }
+
+/// One file holding a module with a reference and one without, both matching
+/// the same bytes: `_plain` needs nothing, `_rival` needs a global `_g`.
+fn plain_and_rival(rival_name: &'static str, rival_length: u32) -> FlirtDatabaseSet {
+    let mut rival = module(0, 0, rival_name);
+    rival.length = rival_length;
+    rival.refs = vec![(4, "_g")];
+    let mut plain = module(0, 0, "_plain");
+    plain.length = 10;
+    set_of(vec![file(
+        9,
+        false,
+        "lib",
+        tree(vec![node(&PROLOGUE, leaf(9, &[plain, rival]))]),
+    )])
+}
+
+#[test]
+fn a_rival_that_cannot_be_checked_vetoes_the_name_of_a_sibling_without_references() {
+    let code = [0x55, 0x89, 0xe5, 0, 0, 0, 0, 0, 0, 0];
+    let set = plain_and_rival("_rival", 10);
+    let check = |result: ReferenceCheck| move |_: &FlirtReference| result;
+    // The reference is a global nobody can name: the sibling might be the real one.
+    assert_eq!(
+        set.name_function_checked(&code, 100, &check(ReferenceCheck::Unverifiable)),
+        None
+    );
+    // The reference was checked and does not hold: only `_plain` can match.
+    assert_eq!(
+        set.name_function_checked(&code, 100, &check(ReferenceCheck::Fails))
+            .unwrap()
+            .name,
+        "_plain"
+    );
+    // Both confirmed with different names is the old disagreement rule.
+    assert_eq!(
+        set.name_function_checked(&code, 100, &check(ReferenceCheck::Holds)),
+        None
+    );
+    // The boolean form keeps its meaning: an unconfirmed reference fails.
+    assert_eq!(set.name_function(&code, 100).unwrap().name, "_plain");
+}
+
+#[test]
+fn a_rival_with_the_same_name_or_one_that_does_not_fit_is_no_veto() {
+    let code = [0x55, 0x89, 0xe5, 0, 0, 0, 0, 0, 0, 0];
+    let unverifiable = |_: &FlirtReference| ReferenceCheck::Unverifiable;
+    // Same name: the global does not change the answer.
+    let same = plain_and_rival("_plain", 10);
+    assert_eq!(
+        same.name_function_checked(&code, 100, &unverifiable)
+            .unwrap()
+            .name,
+        "_plain"
+    );
+    // A rival longer than the function is not a candidate either.
+    let long = plain_and_rival("_rival", 500);
+    assert_eq!(
+        long.name_function_checked(&code, 100, &unverifiable)
+            .unwrap()
+            .name,
+        "_plain"
+    );
+    // A rival that is a placeholder or a collision is not a candidate.
+    let placeholder = plain_and_rival("?", 10);
+    assert_eq!(
+        placeholder
+            .name_function_checked(&code, 100, &unverifiable)
+            .unwrap()
+            .name,
+        "_plain"
+    );
+}
+
+#[test]
+fn a_module_that_only_unverifiable_references_could_name_is_not_accepted() {
+    let code = [0x55, 0x89, 0xe5, 0, 0, 0, 0, 0, 0, 0];
+    let mut only = module(0, 0, "_rival");
+    only.length = 10;
+    only.refs = vec![(4, "_g")];
+    let set = set_of(vec![file(
+        9,
+        false,
+        "lib",
+        tree(vec![node(&PROLOGUE, leaf(9, &[only]))]),
+    )]);
+    assert_eq!(
+        set.name_function_checked(&code, 100, &|_| ReferenceCheck::Unverifiable),
+        None
+    );
+}

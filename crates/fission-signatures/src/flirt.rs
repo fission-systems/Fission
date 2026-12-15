@@ -774,7 +774,54 @@ impl FlirtDatabaseSet {
     /// matches only if `reference_ok` confirms each one. The caller knows what
     /// the function's bytes call and what those targets are named; this crate
     /// does not.
+    ///
+    /// A reference that is not confirmed is a failed one. A caller that also
+    /// has references it can never check (a global variable) uses
+    /// [`Self::name_function_checked`].
     pub fn name_function_with(
+        &self,
+        code: &[u8],
+        extent: usize,
+        reference_ok: &dyn Fn(&FlirtReference) -> bool,
+    ) -> Option<FlirtNaming> {
+        self.name_function_checked(code, extent, &|reference| {
+            if reference_ok(reference) {
+                ReferenceCheck::Holds
+            } else {
+                ReferenceCheck::Fails
+            }
+        })
+    }
+
+    /// [`Self::name_function_with`] where a reference can also be one the
+    /// caller has no means to check ([`ReferenceCheck::Unverifiable`]).
+    ///
+    /// Such a module cannot be accepted: nothing confirms the name. It still
+    /// counts as a rival, though. A module told apart from its siblings only
+    /// by a global variable it reads is the very case a prefix and a CRC get
+    /// wrong, and dropping it would let a sibling without references claim the
+    /// function. So if a rival would give the first byte a different name than
+    /// the confirmed modules do, the result is `None`.
+    pub fn name_function_checked(
+        &self,
+        code: &[u8],
+        extent: usize,
+        check: &dyn Fn(&FlirtReference) -> ReferenceCheck,
+    ) -> Option<FlirtNaming> {
+        let confirmed = self.confirmed_naming(code, extent, &|reference| {
+            check(reference) == ReferenceCheck::Holds
+        })?;
+        // Anything that would match if every unverifiable reference held.
+        let rival_differs = self.databases.iter().any(|db| {
+            db.identify(code, &|reference| check(reference) != ReferenceCheck::Fails)
+                .into_iter()
+                .filter_map(|found| usable_first_name(found.module, extent))
+                .any(|name| name.name != confirmed.name)
+        });
+        if rival_differs { None } else { Some(confirmed) }
+    }
+
+    fn confirmed_naming(
         &self,
         code: &[u8],
         extent: usize,
@@ -784,15 +831,9 @@ impl FlirtDatabaseSet {
         for db in &self.databases {
             for found in db.identify(code, reference_ok) {
                 let module = found.module;
-                if module.length as usize > extent {
-                    continue;
-                }
-                let Some(first) = module.names.iter().find(|n| n.offset == 0) else {
+                let Some(first) = usable_first_name(module, extent) else {
                     continue;
                 };
-                if first.collision || first.name.is_empty() || first.name == "?" {
-                    continue;
-                }
                 match &chosen {
                     Some(existing) if existing.name == first.name => {}
                     Some(_) => return None,
@@ -814,6 +855,31 @@ impl FlirtDatabaseSet {
         }
         chosen
     }
+}
+
+/// What a caller can say about one reference of a module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceCheck {
+    /// The reference points at what the module says it does.
+    Holds,
+    /// It points elsewhere, or at something that is not (yet) known to be it.
+    Fails,
+    /// The caller has no means to tell: the operand is a global variable's
+    /// address, and nothing names the variable.
+    Unverifiable,
+}
+
+/// The name `module` gives its first byte, unless it would not be used: the
+/// module does not fit in `extent`, or the name is a collision or a placeholder.
+fn usable_first_name(module: &FlirtModule, extent: usize) -> Option<&FlirtName> {
+    if module.length as usize > extent {
+        return None;
+    }
+    module
+        .names
+        .iter()
+        .find(|n| n.offset == 0)
+        .filter(|first| !first.collision && !first.name.is_empty() && first.name != "?")
 }
 
 #[cfg(test)]

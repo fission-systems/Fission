@@ -1019,33 +1019,46 @@ impl FactStore {
                     }
                     let extent = function_max_bytes(binary, func.address, 4096);
                     let code = binary.view_bytes(func.address, 4096)?;
-                    // A reference holds when the `call`/`jmp rel32` at its offset
-                    // lands on a function already named exactly as the module says.
-                    let reference_ok = |reference: &fission_signatures::flirt::FlirtReference| {
+                    // A reference holds when the `call`/`jmp` at its offset reaches
+                    // a function, or an import, already named exactly as the module
+                    // says. One that reads a global variable cannot be checked.
+                    let check = |reference: &fission_signatures::flirt::FlirtReference| {
                         use fission_signatures::flirt::{
-                            flirt_import_name_matches, x86_indirect_slot, x86_rel32_target,
+                            ReferenceCheck, flirt_import_name_matches, x86_indirect_slot,
+                            x86_rel32_target,
                         };
                         if reference.negative_offset {
-                            return false;
+                            return ReferenceCheck::Unverifiable;
+                        }
+                        let callee = x86_rel32_target(code, func.address, reference.offset);
+                        let slot = x86_indirect_slot(
+                            code,
+                            func.address,
+                            reference.offset,
+                            binary.is_64bit,
+                        );
+                        if callee.is_none() && slot.is_none() {
+                            // Neither a call nor a jump: the operand is a global
+                            // variable's address and no name is known for it.
+                            return ReferenceCheck::Unverifiable;
                         }
                         // A call or jump to a function already named exactly so ...
-                        let function = x86_rel32_target(code, func.address, reference.offset)
+                        let function = callee
                             .and_then(|target| known.get(&target))
                             .is_some_and(|name| *name == reference.name);
                         // ... or through an import slot the loader names the same.
-                        function
-                            || x86_indirect_slot(
-                                code,
-                                func.address,
-                                reference.offset,
-                                binary.is_64bit,
-                            )
+                        let import = slot
                             .and_then(|slot| binary.iat_symbols.get(&slot))
                             .is_some_and(|symbol| {
                                 flirt_import_name_matches(&reference.name, symbol)
-                            })
+                            });
+                        if function || import {
+                            ReferenceCheck::Holds
+                        } else {
+                            ReferenceCheck::Fails
+                        }
                     };
-                    let naming = set.name_function_with(code, extent, &reference_ok)?;
+                    let naming = set.name_function_checked(code, extent, &check)?;
                     Some((func.address, naming))
                 })
                 .collect();
@@ -1901,6 +1914,34 @@ mod tests {
         let name = store.resolved_name(0x401100).map(str::to_string);
         let _ = std::fs::remove_dir_all(dir);
         name.filter(|name| name != "sub_401100")
+    }
+
+    #[test]
+    fn flirt_names_nothing_when_a_global_variable_reference_could_say_otherwise() {
+        // `push rbp; mov rbp,rsp; mov eax, 0x2a; pop rbp; ret`: the `mov`'s
+        // operand at offset 5 is an immediate here, but a signature calls it a
+        // reference all the same, and nothing can say what it refers to.
+        let binary = flirt_test_binary("x86:LE:64:default", "sub_401100", 11, true);
+        let prefix = [0x55, 0x48, 0x89, 0xe5];
+        let name_with = |sigs: &[Vec<u8>]| {
+            let files: Vec<_> = sigs.iter().map(|sig| flirt_sig_file(sig)).collect();
+            let paths: Vec<_> = files.iter().map(|(_, path)| path.clone()).collect();
+            let mut store = FactStore::from_binary_without_signature_matches(&binary);
+            store.ingest_flirt_matches_from(&binary, &paths);
+            let name = store.resolved_name(0x401100).map(str::to_string);
+            for (dir, _) in files {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            name
+        };
+        let plain = flirt_sig(&prefix, "_plain", 11, &[]);
+        let rival = flirt_sig(&prefix, "_rival", 11, &[(5, "_global")]);
+        // Alone, the module without references names the function ...
+        assert_eq!(name_with(&[plain.clone()]).as_deref(), Some("_plain"));
+        // ... a module that needs a global is never accepted ...
+        assert_eq!(name_with(&[rival.clone()]).as_deref(), Some("sub_401100"));
+        // ... and it keeps its sibling from claiming the function.
+        assert_eq!(name_with(&[plain, rival]).as_deref(), Some("sub_401100"));
     }
 
     #[test]

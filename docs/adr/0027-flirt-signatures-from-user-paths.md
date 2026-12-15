@@ -61,9 +61,25 @@ sets, whose licences differ.
   exactly one reference and the `__imp_`-spelled ones are 414, 3266 and 24
   of 89061, 117277 and 43912 modules; the many `FF 25` hits seen when scanning
   are 6-byte import thunks, which the loader already names.
-- Follow-ups, each its own decision: references to global variables (the
-  other absolute-address kind, which needs named data symbols a stripped binary
-  does not have); non-x86 processors (the processor
+- A reference to a global variable (`mov reg, [addr]`, `lea`, `push offset`)
+  cannot be confirmed: a stripped binary has no name for the variable. Such a
+  module is not accepted, but it vetoes: when it would match under a name that
+  differs from the confirmed modules', the function stays unnamed. Dropping it
+  silently let its sibling without references claim the function, and a
+  reference is exactly how a signature maker tells such siblings apart. On the
+  static-CRT launcher `t32.exe` that was wrong four times: 15-byte setter
+  stubs (`mov eax,[ebp+8]; mov [global],eax; ...`) were named
+  `?AFXSetTopLevelFrame@@YAXPAVCFrameWnd@@@Z`, an MFC function, in a program
+  with no MFC. With the veto they stay unnamed; `t64.exe` and `w64.exe` are
+  unchanged.
+- Naming functions by a global variable's reference would need data symbols
+  the binary does not have. Measured on the three launchers, the functions
+  that only a global-reference module could name are 8 of 261, 13 of 317 and 8
+  of 256, and a single name is left for 0, 3 and 0 of them (all three 16 bytes
+  or less), so there is little to gain and the shape is the least reliable.
+  A PE's load-config anchors (`___security_cookie`) would confirm one of them.
+- Follow-ups, each its own decision: confirming global-variable references
+  against anchors the loader could supply; non-x86 processors (the processor
   field's numbering has to be established first); a `flirt build` writer that
   makes a `.sig` from the user's own libraries, as `fid build` does for FID.
 
