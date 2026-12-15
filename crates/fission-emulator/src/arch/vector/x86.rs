@@ -2,6 +2,7 @@
 
 use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
+mod lane_ops;
 mod opmask;
 mod packed_fp;
 mod wide_integer;
@@ -41,6 +42,7 @@ pub(super) fn is_known(name: &str) -> bool {
     wide_integer_shape(name).is_some()
         || opmask::descriptor(name).is_some()
         || packed_fp::shape(name).is_some()
+        || lane_ops::is_known(name)
         || matches!(
             name,
             "roundss"
@@ -208,6 +210,9 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
         // supplies raw result bits to its declared output varnode.
         return result
             .is_some_and(|r| write_sse_result(emu, out, &r, UpperBitsPolicy::PreserveUpper));
+    }
+    if lane_ops::is_known(name) {
+        return lane_ops::answer(emu, name, op, out);
     }
     match name {
         "roundss" => {
