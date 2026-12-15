@@ -55,8 +55,15 @@ sets, whose licences differ.
 - `identify` reports FLIRT in a separate `flirt` block (additive JSON, only
   when a `.sig` was read), so the FID counters keep meaning FID. Single-function
   `decomp --addr` does not use FLIRT (it skips signature scans for FID too).
-- Follow-ups, each its own decision: references by absolute address, `call [mem]`
-  and import names; non-x86 processors (the processor
+- A reference through an import slot (`call [mem]` / `jmp [mem]`) is confirmed
+  against the loader's import table by exact import name (plain, or with the
+  `__imp_` prefix). It adds little: in the three FLARE files every module has
+  exactly one reference and the `__imp_`-spelled ones are 414, 3266 and 24
+  of 89061, 117277 and 43912 modules; the many `FF 25` hits seen when scanning
+  are 6-byte import thunks, which the loader already names.
+- Follow-ups, each its own decision: references to global variables (the
+  other absolute-address kind, which needs named data symbols a stripped binary
+  does not have); non-x86 processors (the processor
   field's numbering has to be established first); a `flirt build` writer that
   makes a `.sig` from the user's own libraries, as `fid build` does for FID.
 
@@ -81,6 +88,6 @@ sets, whose licences differ.
   `_imagingft` and `_webp` extension modules, which link the CRT dynamically,
   no function matches a reference-needing module at all, so the rounds add
   nothing there. Reference-needing candidates the rounds left unnamed were,
-  as designed, ones that reference by absolute address, ones whose callee no
+  as designed, ones that reference a global variable, ones whose callee no
   signature names, and ones where two modules claim the same call target under
   different names.

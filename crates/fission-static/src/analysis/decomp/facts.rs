@@ -1022,14 +1022,28 @@ impl FactStore {
                     // A reference holds when the `call`/`jmp rel32` at its offset
                     // lands on a function already named exactly as the module says.
                     let reference_ok = |reference: &fission_signatures::flirt::FlirtReference| {
-                        !reference.negative_offset
-                            && fission_signatures::flirt::x86_rel32_target(
+                        use fission_signatures::flirt::{
+                            flirt_import_name_matches, x86_indirect_slot, x86_rel32_target,
+                        };
+                        if reference.negative_offset {
+                            return false;
+                        }
+                        // A call or jump to a function already named exactly so ...
+                        let function = x86_rel32_target(code, func.address, reference.offset)
+                            .and_then(|target| known.get(&target))
+                            .is_some_and(|name| *name == reference.name);
+                        // ... or through an import slot the loader names the same.
+                        function
+                            || x86_indirect_slot(
                                 code,
                                 func.address,
                                 reference.offset,
+                                binary.is_64bit,
                             )
-                            .and_then(|target| known.get(&target))
-                            .is_some_and(|name| *name == reference.name)
+                            .and_then(|slot| binary.iat_symbols.get(&slot))
+                            .is_some_and(|symbol| {
+                                flirt_import_name_matches(&reference.name, symbol)
+                            })
                     };
                     let naming = set.name_function_with(code, extent, &reference_ok)?;
                     Some((func.address, naming))
@@ -1799,6 +1813,137 @@ mod tests {
             store.resolved_name(0x401100).map(str::to_string),
             store.resolved_name(0x401200).map(str::to_string),
         )
+    }
+
+    /// A function at 0x401100 that calls through an import slot --
+    /// `push rbp; mov rbp,rsp; <opcode> [slot]; pop rbp; ret` in 64-bit code
+    /// (`[rip+disp]`), `push ebp; mov ebp,esp; ...` in 32-bit code (`[abs]`) --
+    /// with the loader's import table naming `slots`. `second` is the byte after
+    /// `FF` (`15` is `call [mem]`, `25` is `jmp [mem]`).
+    fn flirt_import_binary(
+        is_64bit: bool,
+        second: u8,
+        slot: u64,
+        slots: &[(u64, &str)],
+    ) -> LoadedBinary {
+        let mut caller: Vec<u8> = if is_64bit {
+            vec![0x55, 0x48, 0x89, 0xe5, 0xff, second]
+        } else {
+            vec![0x55, 0x89, 0xe5, 0xff, second]
+        };
+        let operand = if is_64bit {
+            let next_ip = 0x401100 + caller.len() as u64 + 4;
+            (slot as i64 - next_ip as i64) as i32 as u32
+        } else {
+            slot as u32
+        };
+        caller.extend(operand.to_le_bytes());
+        caller.extend([0x5d, 0xc3]);
+        let mut bytes = vec![0xCCu8; 0x1000];
+        bytes[0x100..0x100 + caller.len()].copy_from_slice(&caller);
+        let mut binary =
+            LoadedBinaryBuilder::new("flirt_import.bin".to_string(), DataBuffer::Heap(bytes))
+                .format("PE")
+                .image_base(0x400000)
+                .entry_point(0x401100)
+                .arch_spec(if is_64bit {
+                    "x86:LE:64:default"
+                } else {
+                    "x86:LE:32:default"
+                })
+                .is_64bit(is_64bit)
+                .add_section(SectionInfo {
+                    name: ".text".to_string(),
+                    virtual_address: 0x401000,
+                    virtual_size: 0x1000,
+                    file_offset: 0,
+                    file_size: 0x1000,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .add_iat_symbols(
+                    slots
+                        .iter()
+                        .map(|&(address, name)| (address, name.to_string()))
+                        .collect(),
+                )
+                .build()
+                .expect("synthetic binary");
+        binary.functions = vec![FunctionInfo {
+            address: 0x401100,
+            name: "sub_401100".to_string(),
+            size: caller.len() as u64,
+            ..Default::default()
+        }];
+        binary.rebuild_function_indices();
+        binary
+    }
+
+    /// The name FLIRT gives the function at 0x401100 of [`flirt_import_binary`]
+    /// when the module `_uses_import` needs a reference named `wanted` at the
+    /// operand.
+    fn flirt_import_name(binary: &LoadedBinary, wanted: &str) -> Option<String> {
+        let is_64bit = binary.is_64bit;
+        let (prefix, operand_at, length): (&[u8], u8, u8) = if is_64bit {
+            (&[0x55, 0x48, 0x89, 0xe5], 6, 12)
+        } else {
+            (&[0x55, 0x89, 0xe5], 5, 11)
+        };
+        let (dir, path) = flirt_sig_file(&flirt_sig(
+            prefix,
+            "_uses_import",
+            length,
+            &[(operand_at, wanted)],
+        ));
+        let mut store = FactStore::from_binary_without_signature_matches(binary);
+        store.ingest_flirt_matches_from(binary, &[path]);
+        let name = store.resolved_name(0x401100).map(str::to_string);
+        let _ = std::fs::remove_dir_all(dir);
+        name.filter(|name| name != "sub_401100")
+    }
+
+    #[test]
+    fn flirt_confirms_a_reference_through_an_import_slot_by_name() {
+        let slot = 0x402000;
+        let imports = [(slot, "KERNEL32.dll!GetLastError")];
+        // 64-bit: the operand is relative to the next instruction, the module
+        // spells the import `__imp_...`; `call [mem]` and `jmp [mem]` both count.
+        for second in [0x15, 0x25] {
+            let binary = flirt_import_binary(true, second, slot, &imports);
+            assert_eq!(
+                flirt_import_name(&binary, "__imp_GetLastError").as_deref(),
+                Some("_uses_import"),
+                "64-bit FF {second:02x}"
+            );
+        }
+        // 32-bit: the operand is the slot's address, the module spells it plain.
+        let binary = flirt_import_binary(false, 0x15, slot, &imports);
+        assert_eq!(
+            flirt_import_name(&binary, "GetLastError").as_deref(),
+            Some("_uses_import")
+        );
+    }
+
+    #[test]
+    fn flirt_leaves_a_function_unnamed_when_the_import_does_not_hold() {
+        let slot = 0x402000;
+        let imports = [(slot, "KERNEL32.dll!GetLastError")];
+        let binary = flirt_import_binary(true, 0x15, slot, &imports);
+        // The module wants a different import than the slot holds.
+        assert_eq!(flirt_import_name(&binary, "__imp_SetLastError"), None);
+        // A prefix is not a name: `GetLastErrorEx` is not `GetLastError`.
+        assert_eq!(flirt_import_name(&binary, "__imp_GetLastErrorEx"), None);
+        // The slot is not in the import table.
+        let unknown = flirt_import_binary(true, 0x15, 0x402100, &imports);
+        assert_eq!(flirt_import_name(&unknown, "__imp_GetLastError"), None);
+        // The bytes before the operand are not `call [mem]` / `jmp [mem]`.
+        let not_indirect = flirt_import_binary(true, 0x35, slot, &imports);
+        assert_eq!(flirt_import_name(&not_indirect, "__imp_GetLastError"), None);
+        // An import by ordinal has no name to match.
+        let ordinal = [(slot, "KERNEL32.dll!Ordinal_12")];
+        let by_ordinal = flirt_import_binary(true, 0x15, slot, &ordinal);
+        assert_eq!(flirt_import_name(&by_ordinal, "__imp_GetLastError"), None);
     }
 
     #[test]

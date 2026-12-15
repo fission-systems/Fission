@@ -623,3 +623,52 @@ fn naming_with_references_asks_the_resolver_and_without_one_refuses() {
         None
     );
 }
+
+#[test]
+fn x86_indirect_slot_reads_call_and_jmp_through_memory() {
+    // 64-bit: `call [rip+0x10]` at 0x1000, operand at offset 2, next ip 0x1006.
+    let call64 = [0xff, 0x15, 0x10, 0x00, 0x00, 0x00];
+    assert_eq!(x86_indirect_slot(&call64, 0x1000, 2, true), Some(0x1016));
+    // `jmp [rip-0x20]`.
+    let jmp64 = [0xff, 0x25, 0xe0, 0xff, 0xff, 0xff];
+    assert_eq!(
+        x86_indirect_slot(&jmp64, 0x2000, 2, true),
+        Some(0x2006 - 0x20)
+    );
+    // 32-bit: the operand is the slot's address.
+    let call32 = [0xff, 0x15, 0x08, 0x20, 0x40, 0x00];
+    assert_eq!(x86_indirect_slot(&call32, 0x1000, 2, false), Some(0x402008));
+    // Another ModRM (`call [rax]`, `call [rip]` with a register form), a
+    // `call rel32`, an operand past the end, and an offset before the opcode.
+    assert_eq!(
+        x86_indirect_slot(&[0xff, 0x10, 0, 0, 0, 0], 0, 2, true),
+        None
+    );
+    assert_eq!(x86_indirect_slot(&[0xe8, 0, 0, 0, 0, 0], 0, 2, true), None);
+    assert_eq!(x86_indirect_slot(&call64, 0, 4, true), None);
+    assert_eq!(x86_indirect_slot(&call64, 0, 1, true), None);
+    assert_eq!(x86_indirect_slot(&call64, 0, u32::MAX, true), None);
+}
+
+#[test]
+fn an_import_name_matches_plain_or_with_the_imp_prefix_and_only_whole() {
+    assert!(flirt_import_name_matches(
+        "GetLastError",
+        "KERNEL32.dll!GetLastError"
+    ));
+    assert!(flirt_import_name_matches(
+        "__imp_GetLastError",
+        "KERNEL32.dll!GetLastError"
+    ));
+    assert!(flirt_import_name_matches("Sleep", "Sleep"));
+    assert!(!flirt_import_name_matches(
+        "GetLastErrorEx",
+        "KERNEL32.dll!GetLastError"
+    ));
+    assert!(!flirt_import_name_matches(
+        "__imp_GetLast",
+        "KERNEL32.dll!GetLastError"
+    ));
+    assert!(!flirt_import_name_matches("", "KERNEL32.dll!"));
+    assert!(!flirt_import_name_matches("", ""));
+}

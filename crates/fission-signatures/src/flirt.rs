@@ -662,6 +662,48 @@ pub fn x86_rel32_target(code: &[u8], start: u64, offset: u32) -> Option<u64> {
     )
 }
 
+/// The import-table slot the x86 `call [mem]` / `jmp [mem]` whose 4-byte
+/// operand starts `offset` bytes into `code` goes through. `None` unless the
+/// two bytes before the operand are `FF 15` (`call`) or `FF 25` (`jmp`) with a
+/// 32-bit displacement and no base or index register, and the operand is
+/// inside `code`.
+///
+/// The same encoding means two things: in 32-bit code the operand is the
+/// slot's address, in 64-bit code it is relative to the next instruction. The
+/// caller says which it is analysing.
+pub fn x86_indirect_slot(code: &[u8], start: u64, offset: u32, is_64bit: bool) -> Option<u64> {
+    let operand_at = offset as usize;
+    let opcode = code.get(operand_at.checked_sub(2)?..operand_at)?;
+    if opcode != [0xff, 0x15] && opcode != [0xff, 0x25] {
+        return None;
+    }
+    let operand: [u8; 4] = code
+        .get(operand_at..operand_at.checked_add(4)?)?
+        .try_into()
+        .ok()?;
+    if is_64bit {
+        Some(
+            start
+                .wrapping_add(u64::from(offset) + 4)
+                .wrapping_add(i32::from_le_bytes(operand) as i64 as u64),
+        )
+    } else {
+        Some(u64::from(u32::from_le_bytes(operand)))
+    }
+}
+
+/// Whether the name a module gives a referenced import (`GetLastError` in
+/// 32-bit signatures, `__imp_GetLastError` in 64-bit ones) is the import
+/// `symbol` names. `symbol` is a loader name, `KERNEL32.dll!GetLastError`; an
+/// import by ordinal has no name of its own for a module to give.
+pub fn flirt_import_name_matches(reference: &str, symbol: &str) -> bool {
+    let name = symbol.rsplit_once('!').map_or(symbol, |(_, name)| name);
+    if name.is_empty() || reference.is_empty() {
+        return false;
+    }
+    reference == name || reference.strip_prefix("__imp_") == Some(name)
+}
+
 /// The name a set of `.sig` files gives one function, and why it is trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlirtNaming {
