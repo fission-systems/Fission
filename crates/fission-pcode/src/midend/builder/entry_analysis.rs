@@ -74,11 +74,32 @@ fn const_address(vn: &Varnode) -> u64 {
 /// the entry block's table is the old reading, which counts only the stack
 /// pointer's moves down and has every callee pop nothing beyond its return
 /// address; otherwise it is the walk's ([`BlockStackWalker`]).
+#[cfg(test)]
 pub(super) fn infer_entry_stack_layout(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
     type_context: Option<&PreviewTypeContext>,
     stack_pointer_walk_gated: bool,
+) -> (i64, bool, i64, HashMap<LoweringSite, i64>) {
+    let namer = RegisterNamer::from_options(options);
+    infer_entry_stack_layout_with_namer(
+        pcode,
+        options,
+        type_context,
+        stack_pointer_walk_gated,
+        &namer,
+    )
+}
+
+/// [`infer_entry_stack_layout`] with the caller's namer, which is built from
+/// `options` and costs a content comparison of the whole register map each
+/// time it is rebuilt.
+pub(super) fn infer_entry_stack_layout_with_namer(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+    stack_pointer_walk_gated: bool,
+    register_namer: &RegisterNamer,
 ) -> (i64, bool, i64, HashMap<LoweringSite, i64>) {
     let Some(entry) = pcode.blocks.first() else {
         return (0, false, 0, HashMap::default());
@@ -88,7 +109,6 @@ pub(super) fn infer_entry_stack_layout(
 
     let mut frame_pointer_established = false;
     let mut frame_pointer_bias = 0_i64;
-    let register_namer = RegisterNamer::from_options(options);
     let pointer_size = i64::from(options.pointer_size);
 
     // Pure pcode-level tracking (independent of the asm-text-based
@@ -294,7 +314,7 @@ pub(super) fn infer_entry_stack_layout(
         }
     }
     let (frame_size, pcode_frame_pointer) =
-        scan_prologue_from_pcode(&entry.ops, &register_namer, pointer_size);
+        scan_prologue_from_pcode(&entry.ops, register_namer, pointer_size);
     frame_pointer_established |= pcode_frame_pointer;
 
     // The stack pointer each entry-block op reads, from entry-rsp: what the
@@ -324,6 +344,7 @@ pub(super) fn infer_entry_stack_layout(
     if let Some(walker) = BlockStackWalker::new(
         pcode,
         options,
+        register_namer,
         type_context,
         &probe_calls,
         frame_size,
@@ -506,15 +527,25 @@ fn is_stack_pointer(name: Option<&str>) -> bool {
 /// write) and is not attempted here. `enter n, k` with a nesting level `k`
 /// of 2 or more steps `ebp` down past the copied frame pointers before it
 /// sets it, and so reads as a non-frame write; compilers do not emit it.
+#[cfg(test)]
 pub(super) fn frame_pointer_holds_frame(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
 ) -> bool {
+    let namer = RegisterNamer::from_options(options);
+    frame_pointer_holds_frame_with_namer(pcode, options, &namer)
+}
+
+/// [`frame_pointer_holds_frame`] with the caller's namer.
+pub(super) fn frame_pointer_holds_frame_with_namer(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    namer: &RegisterNamer,
+) -> bool {
     if !options.calling_convention.call_pushes_return_address() {
         return true;
     }
-    let namer = RegisterNamer::from_options(options);
-    let named = |vn: &Varnode| register_name(&namer, vn);
+    let named = |vn: &Varnode| register_name(namer, vn);
     let is_frame_pointer = |vn: &Varnode| {
         named(vn).is_some_and(|name| matches!(name.as_str(), "rbp" | "ebp" | "bp" | "bpl"))
     };
@@ -726,9 +757,32 @@ fn call_instruction_stack_effect(
 /// caller-clean ABIs, it also treats a same-instruction return-address push
 /// and `Call` as one call effect: the push is visible while lowering the
 /// call's stack store, but the caller resumes with its pre-call stack pointer.
+#[cfg(test)]
 pub(super) fn infer_frame_relative_rsp_offsets(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
+    successors: &[Vec<usize>],
+    stack_frame_size: i64,
+    frame_pointer_established: bool,
+    frame_pointer_bias: i64,
+) -> Option<HashMap<LoweringSite, i64>> {
+    let namer = RegisterNamer::from_options(options);
+    infer_frame_relative_rsp_offsets_with_namer(
+        pcode,
+        options,
+        &namer,
+        successors,
+        stack_frame_size,
+        frame_pointer_established,
+        frame_pointer_bias,
+    )
+}
+
+/// [`infer_frame_relative_rsp_offsets`] with the caller's namer.
+pub(super) fn infer_frame_relative_rsp_offsets_with_namer(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    namer: &RegisterNamer,
     successors: &[Vec<usize>],
     stack_frame_size: i64,
     frame_pointer_established: bool,
@@ -841,7 +895,6 @@ pub(super) fn infer_frame_relative_rsp_offsets(
         return None;
     }
 
-    let namer = RegisterNamer::from_options(options);
     let frame_pointer_coordinate = frame_pointer_established
         .then(|| stack_frame_size + frame_pointer_bias - i64::from(options.pointer_size));
     let mut incoming = vec![OffsetState::Unreachable; pcode.blocks.len()];
@@ -859,14 +912,14 @@ pub(super) fn infer_frame_relative_rsp_offsets(
             while op_index < block.ops.len() && block.ops[op_index].address == address {
                 if let OffsetState::Known(offset) = state
                     && let Some(output) = block.ops[op_index].output.as_ref()
-                    && register_name(&namer, output)
+                    && register_name(namer, output)
                         .as_deref()
                         .is_some_and(|name| is_stack_pointer(Some(name)))
                 {
                     state = transfer_stack_pointer(
                         &block.ops[op_index],
                         offset,
-                        &namer,
+                        namer,
                         frame_pointer_coordinate,
                     )
                     .map_or(OffsetState::Unknown, OffsetState::Known);
@@ -875,7 +928,7 @@ pub(super) fn infer_frame_relative_rsp_offsets(
             }
 
             let instruction_ops = &block.ops[instruction_start..op_index];
-            match caller_clean_call_stack_effect(instruction_ops, &namer, options)? {
+            match caller_clean_call_stack_effect(instruction_ops, namer, options)? {
                 true => state = instruction_entry_state,
                 false => {}
             }
@@ -918,7 +971,7 @@ pub(super) fn infer_frame_relative_rsp_offsets(
 
             let instruction_ops = &block.ops[instruction_start..instruction_end];
             let caller_clean_return =
-                caller_clean_call_stack_effect(instruction_ops, &namer, options)?;
+                caller_clean_call_stack_effect(instruction_ops, namer, options)?;
             for site_op_index in instruction_start..instruction_end {
                 let op = &block.ops[site_op_index];
                 // The return-address Store executes with the transient pushed
@@ -939,11 +992,11 @@ pub(super) fn infer_frame_relative_rsp_offsets(
                     site_offset,
                 );
                 if let Some(output) = op.output.as_ref()
-                    && register_name(&namer, output)
+                    && register_name(namer, output)
                         .as_deref()
                         .is_some_and(|name| is_stack_pointer(Some(name)))
                 {
-                    offset = transfer_stack_pointer(op, offset, &namer, frame_pointer_coordinate)?;
+                    offset = transfer_stack_pointer(op, offset, namer, frame_pointer_coordinate)?;
                 }
             }
             op_index = instruction_end;
@@ -1022,9 +1075,28 @@ pub(super) struct BlockStackPointerTable {
 /// The whole function keeps the old reading instead. A call whose effect on
 /// the stack pointer is not recognised at all counts the same; an alloca
 /// probe moves it by the cspec's own call fixup and does not count.
+#[cfg(test)]
 pub(super) fn unproven_call_pop_reaches_stack_pointer(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+    successors: &[Vec<usize>],
+) -> bool {
+    let namer = RegisterNamer::from_options(options);
+    unproven_call_pop_reaches_stack_pointer_with_namer(
+        pcode,
+        options,
+        &namer,
+        type_context,
+        successors,
+    )
+}
+
+/// [`unproven_call_pop_reaches_stack_pointer`] with the caller's namer.
+pub(super) fn unproven_call_pop_reaches_stack_pointer_with_namer(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    namer: &RegisterNamer,
     type_context: Option<&PreviewTypeContext>,
     successors: &[Vec<usize>],
 ) -> bool {
@@ -1034,7 +1106,8 @@ pub(super) fn unproven_call_pop_reaches_stack_pointer(
         return false;
     }
     let probe_calls = alloca_probe_call_addresses(pcode, options, type_context);
-    let Some(walker) = BlockStackWalker::new(pcode, options, type_context, &probe_calls, 0, None)
+    let Some(walker) =
+        BlockStackWalker::new(pcode, options, namer, type_context, &probe_calls, 0, None)
     else {
         return false;
     };
@@ -1129,9 +1202,35 @@ pub(super) fn unproven_call_pop_reaches_stack_pointer(
 /// The joins whose predecessors disagree, and the blocks past them, are
 /// returned beside the coordinates
 /// ([`BlockStackPointerTable::join_conflicts`]).
+#[cfg(test)]
 pub(super) fn infer_block_stack_pointer_table(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+    successors: &[Vec<usize>],
+    stack_frame_size: i64,
+    frame_pointer_bias: Option<i64>,
+    stack_pointer_walk_gated: bool,
+) -> BlockStackPointerTable {
+    let namer = RegisterNamer::from_options(options);
+    infer_block_stack_pointer_table_with_namer(
+        pcode,
+        options,
+        &namer,
+        type_context,
+        successors,
+        stack_frame_size,
+        frame_pointer_bias,
+        stack_pointer_walk_gated,
+    )
+}
+
+/// [`infer_block_stack_pointer_table`] with the caller's namer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn infer_block_stack_pointer_table_with_namer(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    namer: &RegisterNamer,
     type_context: Option<&PreviewTypeContext>,
     successors: &[Vec<usize>],
     stack_frame_size: i64,
@@ -1160,6 +1259,7 @@ pub(super) fn infer_block_stack_pointer_table(
     let Some(walker) = BlockStackWalker::new(
         pcode,
         options,
+        namer,
         type_context,
         &probe_calls,
         stack_frame_size,
@@ -1273,7 +1373,7 @@ pub(super) fn infer_block_stack_pointer_table(
 /// Walks one block's stack-pointer moves; see
 /// [`infer_block_stack_pointer_table`].
 struct BlockStackWalker<'a> {
-    namer: RegisterNamer,
+    namer: &'a RegisterNamer,
     options: &'a MlilPreviewOptions,
     type_context: Option<&'a PreviewTypeContext>,
     stack_pointer: u64,
@@ -1299,6 +1399,7 @@ impl<'a> BlockStackWalker<'a> {
     fn new(
         pcode: &PcodeFunction,
         options: &'a MlilPreviewOptions,
+        namer: &'a RegisterNamer,
         type_context: Option<&'a PreviewTypeContext>,
         probe_calls: &'a HashSet<u64>,
         frame_size: i64,
@@ -1313,13 +1414,12 @@ impl<'a> BlockStackWalker<'a> {
         if pointer_size <= 0 {
             return None;
         }
-        let namer = RegisterNamer::from_options(options);
         // `mov esp, ebp` returns to where the prologue set `ebp` only while
         // `ebp` still holds it: the same fact that makes `[ebp+k]` a frame
         // slot ([`frame_pointer_holds_frame`]). Inside one block, a restore
         // (`pop ebp`, `leave`) ends it for the rest of the block
         // ([`Self::walk`]).
-        let frame_pointer_rewritten = !frame_pointer_holds_frame(pcode, options);
+        let frame_pointer_rewritten = !frame_pointer_holds_frame_with_namer(pcode, options, namer);
         Some(Self {
             namer,
             options,

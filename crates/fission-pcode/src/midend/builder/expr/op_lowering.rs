@@ -819,20 +819,31 @@ impl<'a> PreviewBuilder<'a> {
             NirType::Aggregate { size: 16, fields } if fields.is_empty() => Some(16),
             _ => None,
         };
+        // Every integer operand of every lowered op comes through here, and
+        // most bindings are `tmp_<hex>` names of one length that differ only
+        // at the end. Comparing the last byte first turns almost every
+        // equal-length miss into one byte compare instead of a `memcmp` call.
+        let name_bytes = name.as_bytes();
+        let same_name = |candidate: &str| {
+            let candidate = candidate.as_bytes();
+            candidate.len() == name_bytes.len()
+                && candidate.last() == name_bytes.last()
+                && candidate == name_bytes
+        };
         self.params
             .values()
-            .find(|binding| binding.name == name)
+            .find(|binding| same_name(&binding.name))
             .and_then(|binding| opaque_size(&binding.ty))
             .or_else(|| {
                 self.locals
                     .values()
-                    .find(|slot| slot.name == name)
+                    .find(|slot| same_name(&slot.name))
                     .and_then(|slot| opaque_size(&slot.ty))
             })
             .or_else(|| {
                 self.temps
                     .values()
-                    .find(|binding| binding.name == name)
+                    .find(|binding| same_name(&binding.name))
                     .and_then(|binding| opaque_size(&binding.ty))
             })
     }
