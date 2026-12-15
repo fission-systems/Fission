@@ -83,6 +83,13 @@ dispatches and nightly Heavy also check advisories. The security lane checks
 bans, licenses and sources on Rust or security metadata changes. Every push to
 main runs workspace fmt and clippy.
 
+`Lint (Windows)` runs the same clippy line on `windows-latest` for the packages
+with `#[cfg(windows)]` sources (`fission-dynamic`, `fission-cli`, `fission-util`,
+`fission-core`, `fission-decompiler`) whenever the lint lane runs: the Linux job
+does not compile that code, so a missing `// SAFETY:` comment or a warning in the
+Win32 debugger was invisible to it. Add a package here when it gains a
+`cfg(windows)` source file.
+
 The sccache setup fails open, decided before the build
 (`.github/actions/setup-sccache/probe.sh`). sccache checks its storage when its
 server starts, and a failed check kills the compile that started the server, so
