@@ -217,3 +217,21 @@ fn a_cabinet_lists_and_loads_its_files() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains("notes.txt"), "{}", stderr(&out));
 }
+
+const MSI: &str = "crates/fission-loader/tests/fixtures/cfb/t.msi";
+
+#[test]
+fn a_compound_file_lists_its_streams_and_loads_an_object_stream() {
+    let info = json(&run(&["info", MSI, "--json", "--no-db"]));
+    assert_eq!(info["format"], "compound file");
+    assert_eq!(info["member_counts"]["object"], 2);
+    let big = info["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["size"] == 21176)
+        .expect("the 21176-byte ELF stream");
+    let name = big["name"].as_str().unwrap();
+    let loaded = json(&run(&["info", MSI, "--member", name, "--json", "--no-db"]));
+    assert_eq!(loaded["format"], "ELF64");
+}

@@ -336,6 +336,9 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
                 "WebAssembly component"
             }
             fission_loader::loader::containers::ContainerFormat::Cabinet => "cabinet",
+            fission_loader::loader::containers::ContainerFormat::CompoundDocument => {
+                "compound file"
+            }
             _ => "gzip file",
         };
         let listed = members::container_members(&binary_data, format, &stem).map_err(|err| {

@@ -9,7 +9,7 @@
 
 use super::archive::{ArchiveMember, ArchiveMemberKind, classify_member};
 use super::inflate::{MAX_INFLATED_BYTES, crc32, inflate, inflate_prefix};
-use super::{ContainerFormat, cab, gzip, wasm_component, zip};
+use super::{ContainerFormat, cab, cfb, gzip, wasm_component, zip};
 use crate::prelude::*;
 
 /// How much of a member the listing looks at to recognise it.
@@ -33,6 +33,8 @@ pub(super) enum How {
     },
     /// A file in a cabinet folder's block run.
     Cab(cab::CabRef),
+    /// A stream of a compound file.
+    Cfb(cfb::CfbRef),
     /// Listed, not readable; the string says why.
     Unsupported(String),
 }
@@ -45,6 +47,7 @@ pub fn has_members(format: ContainerFormat) -> bool {
             | ContainerFormat::Gzip
             | ContainerFormat::WasmComponent
             | ContainerFormat::Cabinet
+            | ContainerFormat::CompoundDocument
     )
 }
 
@@ -54,6 +57,7 @@ fn entries(bytes: &[u8], format: ContainerFormat, stem: &str) -> Result<Vec<Entr
         ContainerFormat::Gzip => gzip::entries(bytes, stem),
         ContainerFormat::WasmComponent => wasm_component::entries(bytes),
         ContainerFormat::Cabinet => cab::entries(bytes),
+        ContainerFormat::CompoundDocument => cfb::entries(bytes),
         other => Err(err!(
             loader,
             "ContainerRequiresExtraction({}): its members cannot be read here",
@@ -83,6 +87,7 @@ fn prefix(bytes: &[u8], entry: &Entry) -> Vec<u8> {
             .and_then(|b| inflate_prefix(b, CLASSIFY_PREFIX))
             .unwrap_or_default(),
         How::Cab(ref file) => cab::read(bytes, file, CLASSIFY_PREFIX).unwrap_or_default(),
+        How::Cfb(ref r) => cfb::read(bytes, r, CLASSIFY_PREFIX).unwrap_or_default(),
         How::Unsupported(_) => Vec::new(),
     }
 }
@@ -173,6 +178,7 @@ fn expand(bytes: &[u8], entry: &Entry) -> Result<Vec<u8>> {
             }
             Ok(out)
         }
+        How::Cfb(r) => cfb::read(bytes, r, usize::MAX),
         How::Cab(file) => {
             let out = cab::read(bytes, file, usize::MAX)?;
             if out.len() != entry.size {
