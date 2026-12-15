@@ -67,6 +67,7 @@ use super::super::types::{
     apply_type_inference_pass, apply_use_driven_type_infer_pass, apply_variadic_stack_region_pass,
 };
 use crate::prelude::*;
+use fission_midend_core::ir::FixpointTermination;
 use fission_midend_core::wave_stats;
 use fission_midend_prehir::action_pipeline::{
     EARLY_CLEANUP_BLOCK_BLOCK_LIMIT, EARLY_CLEANUP_BLOCK_STMT_LIMIT, PassBudget,
@@ -707,10 +708,17 @@ fn prehir_function_fingerprint(func: &PreHirFunction) -> (u64, u64) {
     h.finish()
 }
 
+/// `NirBuildStats::fixpoint_metrics` key of [`apply_type_signature_fixed_point`].
+pub const TYPE_SIGNATURE_FIXPOINT_KEY: &str = "type_signature";
+
 pub fn apply_type_signature_fixed_point(func: &mut PreHirFunction, diag: bool, perf: bool) {
     let mut interproc_signature_rounds = 0usize;
     let mut round_start_fp = prehir_function_fingerprint(func);
+    let mut rounds = 0usize;
+    // Running out of rounds without breaking means the cap stopped the loop.
+    let mut termination = FixpointTermination::RoundCapHit;
     for round in 0..TYPE_SIGNATURE_FIXED_POINT_MAX_ROUNDS {
+        rounds = round + 1;
         let (before_stmts, before_locals) = if perf { hir_shape(func) } else { (0, 0) };
         let round_start = if perf { Some(Instant::now()) } else { None };
 
@@ -773,14 +781,17 @@ pub fn apply_type_signature_fixed_point(func: &mut PreHirFunction, diag: bool, p
         }
 
         if !round_changed {
+            termination = FixpointTermination::Converged;
             break;
         }
         let next_fp = prehir_function_fingerprint(func);
         if next_fp == round_start_fp {
+            termination = FixpointTermination::Cycle;
             break;
         }
         round_start_fp = next_fp;
     }
+    wave_stats::add_fixpoint_run(TYPE_SIGNATURE_FIXPOINT_KEY, rounds, termination);
 
     if interproc_signature_rounds > 0 {
         wave_stats::add_interproc_constraint_rounds(interproc_signature_rounds);
