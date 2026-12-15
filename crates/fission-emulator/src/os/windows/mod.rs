@@ -8,6 +8,7 @@ pub mod image_info;
 pub mod imports;
 pub mod legacy_api;
 pub mod loader;
+pub mod nt_info;
 pub mod peb_teb;
 pub mod threads;
 

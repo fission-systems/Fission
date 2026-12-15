@@ -709,6 +709,9 @@ impl Emulator {
             self.read_register_u64("C1")?;
             return Ok(Some(FpEnvironment::new(domain, control, status)?));
         }
+        if x86 {
+            self.refuse_daz_on_unmodelled_sse_input(op)?;
+        }
         let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
         if !(x86 || arm) || !ieee_size(out.size) {
             return Ok(None);
@@ -745,6 +748,40 @@ impl Emulator {
             "symbolic FP dynamic rounding not implemented"
         );
         Ok(Some(env))
+    }
+
+    /// MXCSR.DAZ for the p-code FP ops that do not take an [`FpEnvironment`]:
+    /// the compares behind `(U)COMISS`/`CMPSS` and the roundings behind
+    /// `CVT(T)SS2SI`/`ROUNDSS`. Under DAZ a denormal source reads as zero, which
+    /// changes their answer (`ceil` of a positive denormal is 1, of zero 0), and
+    /// these ops are evaluated without it. Refuse rather than answer for the
+    /// unflushed operand. Without DAZ, or with no denormal input, they are exact.
+    fn refuse_daz_on_unmodelled_sse_input(&mut self, op: &PcodeOp) -> anyhow::Result<()> {
+        if !matches!(
+            op.opcode,
+            PcodeOpcode::FloatEqual
+                | PcodeOpcode::FloatNotEqual
+                | PcodeOpcode::FloatLess
+                | PcodeOpcode::FloatLessEqual
+                | PcodeOpcode::FloatTrunc
+                | PcodeOpcode::FloatCeil
+                | PcodeOpcode::FloatFloor
+                | PcodeOpcode::FloatRound
+        ) {
+            return Ok(());
+        }
+        if self.read_register_u64("MXCSR")? & (1 << 6) == 0 {
+            return Ok(());
+        }
+        for input in op.inputs.iter().filter(|vn| matches!(vn.size, 4 | 8)) {
+            let bits = u128::from(self.varnode_value(input));
+            anyhow::ensure!(
+                !crate::fp_environment::is_subnormal(input.size, bits),
+                "MXCSR DAZ on a denormal {:?} operand not implemented",
+                op.opcode
+            );
+        }
+        Ok(())
     }
 
     /// Run one translation block by interpreting its p-code.

@@ -267,7 +267,10 @@ impl<'a> PreviewBuilder<'a> {
         key: &VarnodeKey,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if !is_register_space_id(vn.space_id) || vn.size < 2 || vn.size > 8 {
+        // Scalar reassembly shifts and ORs lanes in a 64-bit value, so it stops
+        // at 8 bytes. A 9..=16 byte (XMM) read is only handled when every lane
+        // is a clear of its own storage: the lanes need no arithmetic then.
+        if !is_register_space_id(vn.space_id) || vn.size < 2 || vn.size > 16 {
             return Ok(None);
         }
         let Some(use_site) = self.current_lowering_site else {
@@ -418,6 +421,26 @@ impl<'a> PreviewBuilder<'a> {
         }
         if expected_byte_offset != vn.size {
             return Ok(None);
+        }
+        if vn.size > 8 {
+            // `xorps xmm0,xmm0` lifts to one `IntXor lane,lane` per 4-byte
+            // lane, so a following 16-byte read has several definitions and
+            // none of them covers it. When every lane is a clear of its own
+            // storage the whole value is zero.
+            let all_lanes_clear = plan.iter().all(|piece| {
+                matches!(
+                    &piece.source,
+                    ScalarSsaPieceSource::Operation { op, shift_bytes: 0, output_size, .. }
+                        if *output_size == piece.size
+                            && op
+                                .output
+                                .as_ref()
+                                .is_some_and(|output| Self::is_register_clear_def(op, output))
+                )
+            });
+            return Ok(
+                all_lanes_clear.then(|| PreHirExpr::Const(0, type_from_size(vn.size, false)))
+            );
         }
         if plan
             .iter()

@@ -23,7 +23,10 @@ fn run(source: &str) -> ScriptRunResult {
         source,
         "test.rhai",
         ScriptLimits::default(),
-        ScriptOptions { machine: false },
+        ScriptOptions {
+            machine: false,
+            ..ScriptOptions::default()
+        },
     )
 }
 
@@ -127,7 +130,10 @@ fn a_script_that_exceeds_max_findings_is_stopped_not_left_running() {
         source,
         "limit.rhai",
         limits,
-        ScriptOptions { machine: false },
+        ScriptOptions {
+            machine: false,
+            ..ScriptOptions::default()
+        },
     );
     assert_eq!(result.findings.len(), 2);
     let messages: Vec<&str> = result
