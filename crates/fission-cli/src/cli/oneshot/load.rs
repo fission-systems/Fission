@@ -339,6 +339,7 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
             fission_loader::loader::containers::ContainerFormat::CompoundDocument => {
                 "compound file"
             }
+            fission_loader::loader::containers::ContainerFormat::Xz => "xz file",
             _ => "gzip file",
         };
         let listed = members::container_members(&binary_data, format, &stem).map_err(|err| {
@@ -347,7 +348,12 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
         // A gzip file has one payload: no need to name it.
         let selector = match flags.member.as_deref() {
             Some(selector) => Some(selector.to_string()),
-            None if format == fission_loader::loader::containers::ContainerFormat::Gzip => {
+            None if matches!(
+                format,
+                fission_loader::loader::containers::ContainerFormat::Gzip
+                    | fission_loader::loader::containers::ContainerFormat::Xz
+            ) =>
+            {
                 listed.first().map(|member| member.name.clone())
             }
             None => None,

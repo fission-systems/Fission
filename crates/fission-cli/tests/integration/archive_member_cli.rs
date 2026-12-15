@@ -235,3 +235,12 @@ fn a_compound_file_lists_its_streams_and_loads_an_object_stream() {
     let loaded = json(&run(&["info", MSI, "--member", name, "--json", "--no-db"]));
     assert_eq!(loaded["format"], "ELF64");
 }
+
+const XZ: &str = "crates/fission-loader/tests/fixtures/xz/riscv_crc64.xz";
+
+#[test]
+fn an_xz_file_loads_its_payload_without_a_member_name() {
+    let loaded = json(&run(&["info", XZ, "--json", "--no-db"]));
+    assert_eq!(loaded["archive_member"], "riscv_crc64");
+    assert_eq!(loaded["format"], "ELF64");
+}

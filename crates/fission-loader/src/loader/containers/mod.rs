@@ -7,6 +7,7 @@ mod gzip;
 pub mod inflate;
 pub mod members;
 mod wasm_component;
+mod xz;
 mod zip;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
