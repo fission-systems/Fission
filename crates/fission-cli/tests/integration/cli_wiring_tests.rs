@@ -198,6 +198,27 @@ fn decomp_jobs_runs_batch_and_rejects_zero() {
     assert!(!arr.is_empty(), "{body:#}");
 }
 
+/// `--jobs` only parallelizes a batch; with a single-function target it would
+/// be parsed and ignored, so the parser rejects it.
+#[test]
+fn decomp_jobs_without_a_batch_selection_is_rejected() {
+    // Control: the same single-function decomp succeeds without `--jobs`.
+    let control = cli(&["decomp", WIN_EXE, "--addr", "0x140001000", "--json"]);
+    assert!(
+        control.status.success(),
+        "{}",
+        String::from_utf8_lossy(&control.stderr)
+    );
+
+    let out = cli(&["decomp", WIN_EXE, "--addr", "0x140001000", "--jobs", "2"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("required arguments were not provided"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn script_run_exposes_script_limits_flags() {
     let ok = cli(&[

@@ -304,6 +304,27 @@ fission_cli decomp app.exe --all --limit 10 --json
 
 `--all` exists for bounded batch-style local runs. It is not the operator-grade inventory surface.
 
+`--jobs N` sets the worker count for a batch (`--all`, `--project`,
+`--addresses-file`). It takes precedence over `FISSION_RUST_DECOMP_WORKERS`
+and is capped at the number of selected functions. A single-function target
+(`--addr`, `--name`) has nothing to parallelize, so `--jobs` without a batch
+selection is a usage error.
+
+### Raw p-code
+
+```bash
+fission_cli raw-pcode app.exe --addr 0x140001000
+fission_cli raw-pcode app.exe --addr 0x140001000 --json
+fission_cli raw-pcode app.exe --addr 0x140001000 --optimize --json
+```
+
+`raw-pcode` prints the SLEIGH lift of the function at an address, before NIR,
+as a diagnostic for lift parity. `--optimize` runs the `PcodeOptimizer` passes
+over that lift first: the output is then no longer the raw lift. Text mode adds
+`optimized=<rewrites>` to the header line; `--json` adds `optimized: true` and
+`optimization_rewrites` (the rewrite count). Without `--optimize` neither key
+is present.
+
 ### Extract strings
 
 ```bash

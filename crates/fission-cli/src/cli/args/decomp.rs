@@ -13,6 +13,14 @@ use std::path::PathBuf;
         .multiple(true)
         .args(["addr", "name", "all", "addresses_file", "project"])
 ))]
+// The batch selections `--jobs` can fan out over. A single-function target has
+// nothing to parallelize, so `--jobs` with only `--addr`/`--name` is an error
+// rather than a flag parsed and then ignored.
+#[command(group(
+    clap::ArgGroup::new("decomp_batch")
+        .multiple(true)
+        .args(["all", "addresses_file", "project"])
+))]
 #[command(
     long_about = "Decompile one function, an explicit address file, or all discovered functions.\n\nThis is the canonical human-facing decompilation entrypoint. Use `--addr` (or `--name` for a symbol the binary carries) for focused analysis and `--addresses-file` for benchmark/operator batches that should reuse one loaded binary. Use `--all` only for bounded batch-style local runs.\n\nBy default, batch selection filters imported functions and the zero-size `register_frame_ctor` runtime wrapper. Use `--include-nonuser-functions` to restore compatibility/forensics coverage.\n\nAn address given with `--addr` or `--addresses-file` that no discovered function starts at is decompiled as `sub_<addr>`. If it lies outside every executable section (`.rodata`, `.data`, a non-allocated section mapped at 0), it is still decompiled -- code in a writable section is real code -- but a `warning:` line on stderr says so, and under `--contract v1` the envelope's `warnings` carries `address_not_executable`. A binary that marks no section executable (a raw image without permissions) is not checked. An address in no section at all fails.",
     after_help = "Examples:\n  fission_cli decomp app.exe --addr 0x140001000\n  fission_cli decomp app.exe --name main\n  fission_cli decomp app.exe --addr 0x140001000 --ghidra-compat\n  fission_cli decomp app.exe --addresses-file addrs.txt --json\n  fission_cli decomp app.exe --all --limit 10 --json\n  fission_cli decomp app.exe --all --include-nonuser-functions --json"
@@ -43,9 +51,10 @@ pub struct DecompArgs {
     #[arg(long, value_name = "N")]
     pub limit: Option<usize>,
 
-    /// Worker thread count for batch decompilation (`--all`, `--project`, `--addresses-file`).
-    /// Overrides `FISSION_RUST_DECOMP_WORKERS`.
-    #[arg(long, value_name = "N", value_parser = super::parse_nonzero_usize)]
+    /// Worker thread count for batch decompilation; needs `--all`, `--project`
+    /// or `--addresses-file`. Takes precedence over `FISSION_RUST_DECOMP_WORKERS`
+    /// and is capped at the number of selected functions.
+    #[arg(long, value_name = "N", value_parser = super::parse_nonzero_usize, requires = "decomp_batch")]
     pub jobs: Option<usize>,
 
     /// Include imported/runtime wrapper functions in batch selection
