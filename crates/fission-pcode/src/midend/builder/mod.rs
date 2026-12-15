@@ -19,6 +19,7 @@ mod entry_analysis;
 mod expr;
 mod init;
 mod join_web;
+mod relower_diag;
 mod materialize;
 mod memory;
 mod pointee_layout;
@@ -898,6 +899,7 @@ impl<'a> PreviewBuilder<'a> {
         checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         self.current_function_name = Some(name.to_string());
+        relower_diag::enter_pass();
         let _build = trace_span!(
             "preview_build_hir",
             fn_name = name,

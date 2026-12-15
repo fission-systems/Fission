@@ -503,6 +503,7 @@ impl<'a> PreviewBuilder<'a> {
             structuring_start: None,
             fas_virtual_edges: Vec::new(),
             lowered_block_stmts_cache: Default::default(),
+            relower_diag: Default::default(),
             partial_gpr_live_binding_cache: Default::default(),
             follow_blocks: Vec::new(),
             failed_loop_subgraphs: HashSet::default(),

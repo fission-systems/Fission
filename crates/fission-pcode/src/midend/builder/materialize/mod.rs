@@ -148,6 +148,11 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(cached) = self.lowered_block_stmts_cache.get(&block_idx) {
             return Ok(cached.as_ref().clone());
         }
+        super::relower_diag::note_miss(
+            &self.relower_diag,
+            self.current_function_name.as_deref().unwrap_or("?"),
+            block_idx,
+        );
 
         // Tail-of-block cmov (absolute CBranch + guarded body still in this BB)
         // is not a materialize CFG terminator: it must lower via the same-block

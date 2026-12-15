@@ -331,6 +331,7 @@ pub(crate) struct PreviewBuilder<'a> {
     /// Values are shared with trial forks and copied only when a fork edits
     /// one (`Rc::make_mut`), so forking does not copy every lowered block.
     pub(crate) lowered_block_stmts_cache: BuilderCacheMap<usize, std::rc::Rc<Vec<PreHirStmt>>>,
+    pub(crate) relower_diag: super::relower_diag::DiagId,
     pub(crate) partial_gpr_live_binding_cache: BuilderCacheMap<usize, bool>,
     pub(crate) follow_blocks: Vec<Option<usize>>,
     pub(crate) failed_loop_subgraphs: HashSet<(usize, usize)>,

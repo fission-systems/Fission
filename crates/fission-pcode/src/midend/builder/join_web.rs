@@ -1085,6 +1085,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         self.terminator_cache.clear();
         self.lowered_block_stmts_cache.clear();
+        super::relower_diag::note_clear(&self.relower_diag);
         self.invalidate_materialization_dependent_caches();
         // Remembered dispatch tables were lowered by the first pass, before
         // any web was named. Only a rebuild clears them (other callers of the
