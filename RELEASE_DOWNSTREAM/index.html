@@ -2170,9 +2170,33 @@
 <td>모든 지원 OS에서 지정 버전과 <code>latest</code> 설치, <code>SHA256SUMS</code> 교차 확인, 신원(<code>--version</code>의 태그·커밋) 확인</td>
 <td>없음</td>
 </tr>
+<tr>
+<td><code>integrations</code></td>
+<td><code>fission-integrations</code> / <code>release.yml</code></td>
+<td>릴리스의 <code>fission_cli</code>로 Claude Code·Codex·Cursor·OpenCode·Orca 통합의 스킬 사본(<code>fission_cli skill</code>)과 플러그인 버전을 다시 만들고(<code>scripts/sync.py</code>), 3개 OS에서 매니페스트·MCP 핸드셰이크 테스트 → 커밋</td>
+<td><code>FISSION_VERSION</code>, 생성 파일</td>
+</tr>
+<tr>
+<td><code>orca</code></td>
+<td><code>orca-fission</code> / <code>mirror.yml</code></td>
+<td><code>fission-integrations</code> main이 새 플러그인 버전을 담을 때까지(최대 30분) 기다렸다가 <code>integrations/orca</code>를 저장소 루트로 미러링하고 <code>vX.Y.Z</code> 태그(Orca 커뮤니티 카탈로그가 읽음)</td>
+<td>미러 파일, 태그</td>
+</tr>
+<tr>
+<td><code>scoop</code></td>
+<td><code>scoop-bucket</code> / <code>update.yml</code></td>
+<td>릴리스에 첨부된 <code>fission-cli.scoop.json</code>의 버전·URL·해시를 태그와 <code>SHA256SUMS</code>로 확인 → Windows에서 Scoop 설치와 <code>--version</code> 신원 확인 → 커밋</td>
+<td><code>bucket/fission-cli.json</code></td>
+</tr>
+<tr>
+<td><code>asdf</code></td>
+<td><code>asdf-fission</code> / <code>test.yml</code></td>
+<td>asdf 플러그인으로 4개 호스트(Linux x86-64·arm64, macOS arm64·x86-64)에 설치</td>
+<td>없음</td>
+</tr>
 </tbody>
 </table>
-<p><code>vscode</code>와 <code>setup-action</code>은 검증만 합니다. 확장이나 Action 자체를 바꿔야 할 때만 그
+<p><code>vscode</code>, <code>setup-action</code>, <code>asdf</code>는 검증만 합니다. 확장이나 Action 자체를 바꿔야 할 때만 그
 저장소에서 사람이 새 버전을 냅니다.</p>
 <p>모든 대상 워크플로는 같은 입력을 받습니다: <code>tag</code>, <code>sha</code>, <code>dry_run</code>, <code>request_id</code>,
 <code>latest</code>(이 태그가 최신 정식 릴리스인지). 실행 이름은
@@ -2189,8 +2213,8 @@
 <thead>
 <tr>
 <th>상황</th>
-<th>최신 추적 대상 (<code>studio</code>, <code>homebrew</code>, <code>homepage</code>, <code>profile</code>)</th>
-<th>검증 대상 (<code>vscode</code>, <code>setup-action</code>)</th>
+<th>최신 추적 대상 (<code>studio</code>, <code>homebrew</code>, <code>homepage</code>, <code>profile</code>, <code>integrations</code>, <code>orca</code>, <code>scoop</code>)</th>
+<th>검증 대상 (<code>vscode</code>, <code>setup-action</code>, <code>asdf</code>)</th>
 </tr>
 </thead>
 <tbody>
@@ -2218,7 +2242,8 @@
 </table>
 <p>이미 반영됐는지는 읽기만 해서 확인합니다: tap의 formula 버전, 홈페이지 4개 페이지의
 <code>data-fission-release</code>, 프로필의 <code>&lt;!-- fission-release:begin &lt;tag&gt; --&gt;</code>, studio의
-<code>/build.json</code>에 기록된 릴리스 SHA.</p>
+<code>/build.json</code>에 기록된 릴리스 SHA, <code>fission-integrations</code>의 <code>FISSION_VERSION</code>,
+<code>orca-fission</code>의 <code>orca-plugin.json</code> 버전, Scoop 버킷 매니페스트의 버전.</p>
 <p>오래된 작업이 최신 배포를 덮어쓰지 않도록 세 겹으로 막습니다.</p>
 <ol>
 <li>plan이 최신 추적 대상을 최신 정식 릴리스에만 보냅니다.</li>
@@ -2238,7 +2263,8 @@
 <li>Where can this GitHub App be installed: Only on this account.</li>
 <li><strong>설치</strong>: App 페이지 → Install App → fission-systems → <em>Only select repositories</em>로
    <code>studio</code>, <code>homebrew-tap</code>, <code>fission-systems.github.io</code>, <code>.github</code>, <code>vscode-fission</code>,
-   <code>setup-fission</code> 여섯 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.</li>
+   <code>setup-fission</code>, <code>fission-integrations</code>, <code>orca-fission</code>, <code>scoop-bucket</code>, <code>asdf-fission</code>
+   열 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.</li>
 <li><strong>Client ID</strong>: App 설정의 Client ID를 Fission 저장소 변수로 등록합니다.
    <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>gh<span class="w"> </span>variable<span class="w"> </span><span class="nb">set</span><span class="w"> </span>FISSION_RELEASE_APP_CLIENT_ID<span class="w"> </span>-R<span class="w"> </span>fission-systems/Fission<span class="w"> </span>--body<span class="w"> </span><span class="s1">'&lt;Client ID&gt;'</span>
 </span></code></pre></div></li>
@@ -2355,7 +2381,15 @@
 <td>생성 커밋을 <code>git revert</code>. 다른 내용은 건드리지 않았으므로 충돌이 없습니다</td>
 </tr>
 <tr>
-<td><code>vscode</code>, <code>setup-action</code></td>
+<td><code>integrations</code>, <code>scoop</code></td>
+<td>생성 커밋을 <code>git revert</code>. 주간 예약 실행이 다시 올리지 않도록 문제가 해결될 때까지 해당 워크플로를 비활성화</td>
+</tr>
+<tr>
+<td><code>orca</code></td>
+<td>미러 커밋을 <code>git revert</code>하고 잘못된 <code>vX.Y.Z</code> 태그를 삭제합니다. 원본은 <code>fission-integrations</code>이므로 그쪽을 먼저 되돌립니다</td>
+</tr>
+<tr>
+<td><code>vscode</code>, <code>setup-action</code>, <code>asdf</code></td>
 <td>쓰는 것이 없어 되돌릴 것이 없습니다. 호환성 실패는 해당 저장소의 이슈로 다룹니다</td>
 </tr>
 </tbody>
@@ -2371,6 +2405,8 @@
 <li><code>studio</code>의 야간 실행: <code>/nightly/</code>를 main으로 다시 만들고 <code>/</code>는 최신 릴리스로 유지합니다.</li>
 <li><code>.github</code>의 주간 실행: 프로필 링크를 확인하고 생성 영역을 최신 릴리스에 맞춥니다.</li>
 <li><code>setup-fission</code>의 주간 실행: 기존 그대로입니다.</li>
+<li><code>fission-integrations</code>·<code>scoop-bucket</code>의 주간 실행, <code>orca-fission</code>의 일간 실행: 최신 릴리스에
+  뒤처져 있으면 같은 검사를 거쳐 따라잡습니다. <code>asdf-fission</code>은 주간으로 설치만 확인합니다.</li>
 </ul>
 <h2 id="_11">검증 기록<a class="headerlink" href="#_11" title="Permanent link">&para;</a></h2>
 <ul>
