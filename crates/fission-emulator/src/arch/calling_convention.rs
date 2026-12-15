@@ -2198,6 +2198,86 @@ impl CallingConvention for St9Cc {
     }
 }
 
+/// Fairchild F8 compiler convention (`F8.cspec`).
+pub struct F8Cc;
+impl CallingConvention for F8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "W", "IS"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// Toshiba TLCS-900/H cc900 convention (`tlcs900h.cspec`).
+pub struct Tlcs900hCc;
+impl CallingConvention for Tlcs900hCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["L", "XWA", "XBC", "XDE", "XHL"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "L"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 2
+    }
+}
+
+/// NEC uCOM-87AD / uPD78C1x convention (`upd78.cspec`).
+pub struct Upd78Cc;
+impl CallingConvention for Upd78Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "CY", "Z", "HC", "SK", "L0", "L1"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// NEC uPD7810 / uPD78C1x assembly convention (`upd7810.cspec`).
+pub struct Upd7810Cc;
+impl CallingConvention for Upd7810Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL", "EA"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL", "EA"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2302,7 +2382,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 83] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 87] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2386,6 +2466,10 @@ mod killed_by_call_tests {
             (&F2mc16Cc, &[]),
             (&Mitsubishi7700Cc, &[]),
             (&St9Cc, &[]),
+            (&F8Cc, &[]),
+            (&Tlcs900hCc, &[]),
+            (&Upd78Cc, &[]),
+            (&Upd7810Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2704,6 +2788,14 @@ mod cspec_parity_tests {
             (ArchInfo::m7900("M7900:LE:24:DPR4"), "M7900:LE:24:DPR4"),
             (ArchInfo::st9("ST9:BE:16:default"), "ST9:BE:16:default"),
             (ArchInfo::st9("ST9:BE:24:ST9+"), "ST9:BE:24:ST9+"),
+            (ArchInfo::f8("F8:BE:16:default"), "F8:BE:16:default"),
+            (ArchInfo::f8("F8:BE:16:F3850"), "F8:BE:16:F3850"),
+            (ArchInfo::f8("F8:BE:16:MK3870"), "F8:BE:16:MK3870"),
+            (ArchInfo::f8("F8:BE:16:F3870"), "F8:BE:16:F3870"),
+            (ArchInfo::f8("F8:BE:16:MK3873"), "F8:BE:16:MK3873"),
+            (ArchInfo::tlcs900h(), "TLCS900H:LE:32:default"),
+            (ArchInfo::upd78(), "upd78:LE:16:default"),
+            (ArchInfo::upd7810(), "uPD7810:LE:16:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

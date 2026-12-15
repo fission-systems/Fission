@@ -54,6 +54,7 @@ EBC/EBC32                    # wave4_promoted_variants_and_mmix_match_oracles
 EVM/evm                      # wave5_lm32_evm_65816_and_m6800_match_oracles
 EmotionEngine/r5900          # sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles (MIPS-I subset only)
 F2MC16/F2MC                 # wave13_f2mc16_m7700_m7900_and_st9_match_oracles
+F8/F8                       # wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles
 HuC6280/huc6280             # wave11_huc6280_st7_melps740_stm8_match_oracles
 KonamiCPU/konami            # wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles
 LM32/lm32_be                 # wave5_lm32_evm_65816_and_m6800_match_oracles
@@ -130,6 +131,7 @@ STM8/STM8_large             # wave11_huc6280_st7_melps740_stm8_match_oracles
 STM8/STM8_medium            # wave11_huc6280_st7_melps740_stm8_match_oracles
 TC32/tc32                    # wave6_mn103_tc32_vc4_and_i860_match_oracles
 TLCS90/tlcs90               # wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles
+TLCS900H/tlcs900h           # wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles
 TMS9900/tms9900              # wave8_tms9900_match_oracle
 Uxn/uxn                      # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 V810/v810                    # wave7_sm83_v810_cdp1802_8008_4004_match_oracles
@@ -151,6 +153,8 @@ i860/i860xr                  # wave6_mn103_tc32_vc4_and_i860_match_oracles
 s390x/s390x                  # s390x_big_endian_arith_and_mem_sext_match_qemu_and_unicorn
 sBPF/sbpf_v1                 # wave4_promoted_variants_and_mmix_match_oracles
 sBPF/sbpf_v2                 # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles
+uPD7810/upd7810             # wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles
+uPD78xx/upd78               # wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles
 xCORE/xcore_xs1              # wave4_alpha_pru_and_xcore_siblings_match_oracles
 xCORE/xcore_xs2              # wave4_alpha_pru_and_xcore_siblings_match_oracles
 xCORE/xcore_xs3              # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles

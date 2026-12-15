@@ -1578,6 +1578,86 @@ impl ArchInfo {
         }
     }
 
+    /// Fairchild F8 / Mostek MK3870 8-bit core.
+    pub fn f8(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC0",
+            sp_reg: "PC1",
+            gp_regs: &["A", "W", "IS", "PC0", "PC1", "DC0", "DC1"],
+            cc: Box::new(F8Cc),
+        }
+    }
+
+    /// Toshiba TLCS-900/H 32-bit core.
+    pub fn tlcs900h() -> Self {
+        Self {
+            name: "TLCS900H:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "XSP",
+            gp_regs: &[
+                "XWA", "XBC", "XDE", "XHL", "XIX", "XIY", "XIZ", "XSP", "PC", "WA", "QWA", "BC",
+                "QBC", "DE", "QDE", "HL", "QHL", "IX", "QIX", "IY", "QIY", "IZ", "QIZ", "SP",
+                "QSP", "A", "W", "QA", "QW", "C", "B", "QC", "QB", "E", "D", "QE", "QD", "L", "H",
+                "QL", "QH", "IXL", "IXH", "IYL", "IYH", "IZL", "IZH", "SPL", "SPH", "SR", "F",
+                "SF", "ZF", "HF", "VF", "NF", "CF",
+            ],
+            cc: Box::new(Tlcs900hCc),
+        }
+    }
+
+    /// NEC uCOM-87AD (uPD78C1x) 8-bit core.
+    pub fn upd78() -> Self {
+        Self {
+            name: "upd78:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "V", "C", "B", "E", "D", "L", "H", "EAL", "EAH", "VA", "BC", "DE", "HL", "EA",
+                "PC", "SP", "CY", "Z", "HC", "SK", "L0", "L1",
+            ],
+            cc: Box::new(Upd78Cc),
+        }
+    }
+
+    /// NEC uPD7810 / uPD7811 / uPD78C10 / uPD78C11 8-bit core.
+    pub fn upd7810() -> Self {
+        Self {
+            name: "uPD7810:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "V", "C", "B", "E", "D", "L", "H", "EAL", "EAH", "VA", "BC", "DE", "HL", "EA",
+                "SP", "PC", "Z", "HC", "CY",
+            ],
+            cc: Box::new(Upd7810Cc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2277,6 +2357,14 @@ impl ArchInfo {
             s if s.starts_with("M7900:LE:24") => ArchInfo::m7900("M7900:LE:24:default"),
             s if s.starts_with("ST9:BE:24") => ArchInfo::st9("ST9:BE:24:ST9+"),
             s if s.starts_with("ST9:BE:16") => ArchInfo::st9("ST9:BE:16:default"),
+            s if s.starts_with("F8:BE:16:F3850") => ArchInfo::f8("F8:BE:16:F3850"),
+            s if s.starts_with("F8:BE:16:MK3870") => ArchInfo::f8("F8:BE:16:MK3870"),
+            s if s.starts_with("F8:BE:16:F3870") => ArchInfo::f8("F8:BE:16:F3870"),
+            s if s.starts_with("F8:BE:16:MK3873") => ArchInfo::f8("F8:BE:16:MK3873"),
+            s if s.starts_with("F8:BE:16") => ArchInfo::f8("F8:BE:16:default"),
+            s if s.starts_with("TLCS900H:LE:32") => ArchInfo::tlcs900h(),
+            s if s.starts_with("upd78:LE:16") => ArchInfo::upd78(),
+            s if s.starts_with("uPD7810:LE:16") => ArchInfo::upd7810(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

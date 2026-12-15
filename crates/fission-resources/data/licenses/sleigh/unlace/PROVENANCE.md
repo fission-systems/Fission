@@ -346,7 +346,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## F8
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `F8` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/F8`
 - Licence texts: `LICENSE`, `F8/LICENSE`
 - NOTICE section: yes
@@ -1189,7 +1190,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TLCS900H
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tlcs900h` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TLCS900H`
 - Licence texts: `LICENSE`, `TLCS900H/LICENSE`
 - NOTICE section: yes
@@ -1298,7 +1300,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## uPD7810
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `upd7810` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/uPD7810`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1308,7 +1311,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## uPD78xx
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `upd78` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/uPD78xx`
 - Licence texts: `LICENSE`, `uPD78xx/LICENSE`
 - NOTICE section: yes

@@ -3188,6 +3188,106 @@ fn wave13_f2mc16_m7700_m7900_and_st9_match_oracles() {
     assert_eq!(emu.state.read_space(rf, 0, 1).unwrap(), [152]);
 }
 
+#[test]
+fn wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles() {
+    // 1. Fairchild F8 / Mostek MK3870: LI #10; AI #32 (=42); XI #3 (=41);
+    //    AI #0x6F (=152); BR next (+1 relative to the post-opcode address).
+    let f8_code: [u8; 10] = [
+        0x20, 0x0A, // LI #10
+        0x24, 0x20, // AI #32
+        0x23, 0x03, // XI #3
+        0x24, 0x6F, // AI #0x6F
+        0x90, 0x01, // BR next
+    ];
+    let entry = 0x100u64;
+    let stop = entry + f8_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&f8_code, "F8:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("F8:BE:16:default");
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "F8:BE:16:default: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152, "F8:BE:16:default");
+    let mut emu = build_raw_emulator_at(&f8_code, "F8:BE:16:F3850", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("F8:BE:16:F3850");
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "F8:BE:16:F3850: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152, "F8:BE:16:F3850");
+    let mut emu = build_raw_emulator_at(&f8_code, "F8:BE:16:MK3870", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("F8:BE:16:MK3870");
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "F8:BE:16:MK3870: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152, "F8:BE:16:MK3870");
+    let mut emu = build_raw_emulator_at(&f8_code, "F8:BE:16:F3870", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("F8:BE:16:F3870");
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "F8:BE:16:F3870: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152, "F8:BE:16:F3870");
+    let mut emu = build_raw_emulator_at(&f8_code, "F8:BE:16:MK3873", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("F8:BE:16:MK3873");
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "F8:BE:16:MK3873: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152, "F8:BE:16:MK3873");
+
+    // 2. Toshiba TLCS-900/H: LD A,#10; ADD A,#32; SUB A,#5; XOR A,#3;
+    //    ADD A,#0x72 (=152); JR under condition T to the next byte.
+    let tlcs900h_code: [u8; 16] = [
+        0x21, 0x0A, // LD A, #10
+        0xC9, 0xC8, 0x20, // ADD A, #32
+        0xC9, 0xCA, 0x05, // SUB A, #5
+        0xC9, 0xCD, 0x03, // XOR A, #3
+        0xC9, 0xC8, 0x72, // ADD A, #0x72
+        0x68, 0x00, // JR T, next
+    ];
+    let stop = entry + tlcs900h_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&tlcs900h_code, "TLCS900H:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("TLCS900H");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 3. NEC uCOM-87AD (uPD78C1x): MVI A,#10; ADI A,#32; SUI A,#5;
+    //    XRI A,#3; ADI A,#0x72 (=152); JMP 0x0200.
+    let upd78_code: [u8; 13] = [
+        0x69, 0x0A, // MVI A, #10
+        0x46, 0x20, // ADI A, #32
+        0x66, 0x05, // SUI A, #5
+        0x16, 0x03, // XRI A, #3
+        0x46, 0x72, // ADI A, #0x72
+        0x54, 0x00, 0x02, // JMP 0x0200
+    ];
+    let mut emu = build_raw_emulator_at(&upd78_code, "upd78:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("upd78");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 4. NEC uPD7810: MVI A,#10; MVI B,#32; ADD A,B; MVI C,#5; SUB A,C;
+    //    MVI D,#3; XRA A,D; MVI E,#0x72; ADD A,E (=152); JMP 0x0200.
+    let upd7810_code: [u8; 21] = [
+        0x69, 0x0A, // MVI A, #10
+        0x6A, 0x20, // MVI B, #32
+        0x60, 0xC2, // ADD A, B
+        0x6B, 0x05, // MVI C, #5
+        0x60, 0xE3, // SUB A, C
+        0x6C, 0x03, // MVI D, #3
+        0x60, 0x94, // XRA A, D
+        0x6D, 0x72, // MVI E, #0x72
+        0x60, 0xC5, // ADD A, E
+        0x54, 0x00, 0x02, // JMP 0x0200
+    ];
+    let mut emu = build_raw_emulator_at(&upd7810_code, "uPD7810:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("uPD7810");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS
