@@ -108,6 +108,9 @@ pub struct KnownBitsConfig {
     /// The states a call may return in, one entry per alternative. Empty:
     /// nothing is known after a call.
     pub call_return: Vec<StateFacts>,
+    /// User-op indices declared to have no effect (an empty `.cspec`
+    /// `<callotherfixup>`). Any other user op forgets everything.
+    pub noop_userops: Vec<u64>,
 }
 
 impl Default for KnownBitsConfig {
@@ -119,6 +122,7 @@ impl Default for KnownBitsConfig {
             max_value_set: 128,
             entry: Vec::new(),
             call_return: Vec::new(),
+            noop_userops: Vec::new(),
         }
     }
 }
@@ -1536,10 +1540,21 @@ impl KnownBitsAnalysis {
         Some((exit, facts))
     }
 
+    /// A user op declared to have no effect, with no output.
+    fn is_noop_userop(&self, op: &PcodeOp) -> bool {
+        op.output.is_none()
+            && op
+                .inputs
+                .first()
+                .filter(|index| index.is_constant)
+                .is_some_and(|index| self.config.noop_userops.contains(&index.offset))
+    }
+
     /// `envs` after `op` ran an unknown number of times: whatever it may write
     /// becomes unknown.
     fn havoc(&self, envs: Vec<Env>, op: &PcodeOp, tracked: &TrackedSpaces) -> Vec<Env> {
         match op.opcode {
+            PcodeOpcode::CallOther if self.is_noop_userop(op) => return envs,
             // Ops before it in the loop may run again after it returns, so
             // even a call's return state is not kept.
             PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther => {
@@ -1589,7 +1604,8 @@ impl KnownBitsAnalysis {
     ) -> Vec<Env> {
         match op.opcode {
             PcodeOpcode::Call | PcodeOpcode::CallInd => return call_return.to_vec(),
-            // A user op may read or write any storage.
+            PcodeOpcode::CallOther if self.is_noop_userop(op) => return envs,
+            // Any other user op may read or write any storage.
             PcodeOpcode::CallOther => return vec![Env::default()],
             PcodeOpcode::Store => {
                 if op.inputs.len() == 3

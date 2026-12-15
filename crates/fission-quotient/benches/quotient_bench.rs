@@ -260,6 +260,9 @@ fn synthetic_abi() -> AbiModel {
         preserved: Vec::new(),
         killed: Vec::new(),
         registers,
+        noop_userops: Default::default(),
+        entry_register_bits: Vec::new(),
+        call_return_register_bits: Vec::new(),
     }
 }
 

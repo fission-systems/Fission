@@ -593,6 +593,23 @@ fn a_user_op_forgets_the_entry_state() {
     );
 }
 
+#[test]
+fn a_user_op_declared_a_no_op_keeps_the_state() {
+    let userop = vec![op(PcodeOpcode::CallOther, None, vec![c(7, 4)])];
+    let f = func(vec![vec![userop, instr(Asm::push), ret()]]);
+    let cfg = KnownBitsConfig {
+        noop_userops: vec![7],
+        ..config(empty_stack(), vec![])
+    };
+    assert_eq!(facts_of(&f, cfg), vec![BranchFact::NeverTaken]);
+    // Another user op still forgets it.
+    let cfg = KnownBitsConfig {
+        noop_userops: vec![8],
+        ..config(empty_stack(), vec![])
+    };
+    assert_eq!(facts_of(&f, cfg), vec![BranchFact::Unknown]);
+}
+
 /// An instruction that loops internally (as x86 `BSR` lifts): count R8 down
 /// to zero, optionally moving TOP on every round.
 fn counting_loop(moves_top: bool) -> Vec<PcodeOp> {
