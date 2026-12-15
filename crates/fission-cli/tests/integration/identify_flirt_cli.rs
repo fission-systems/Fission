@@ -105,7 +105,16 @@ fn a_sig_file_names_an_unnamed_function_in_a_flirt_block() {
     let dir = signature_dir("names", &sig_file("idtest", "_flirt_loop"));
     let fixture = fixture();
 
-    let whole = json(&run(&["identify", &fixture, "--json"], Some(&dir)));
+    let whole_output = run(&["identify", &fixture, "--json"], Some(&dir));
+    // The `.sig` search is not an FID one: with no FID database the warning
+    // stays, and says the FLIRT files were searched separately.
+    let stderr = String::from_utf8_lossy(&whole_output.stderr);
+    assert!(
+        stderr.contains("no usable FID database was found"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("searched separately"), "{stderr}");
+    let whole = json(&whole_output);
     let flirt = &whole["flirt"];
     assert_eq!(flirt["signature_files"], 1, "{whole}");
     assert_eq!(flirt["functions_matched"], 1, "{whole}");

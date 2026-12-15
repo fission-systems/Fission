@@ -16,8 +16,18 @@ pub(super) const NO_FID_DATABASES_CODE: &str = "fid_no_databases";
 /// this binary (none installed, none for its language, or none that loads), so a count of zero matches means "no database", not "no known
 /// library code". One `warning:` line on stderr and, under `--contract v1`,
 /// an entry in the envelope's `warnings`. The output itself is unchanged.
-fn report_no_fid_databases() {
-    let message = "no usable FID database was found for this binary (none installed, none for its language, or none that could be read), so nothing was searched and zero matches does not mean the binary has no known library code; `fission_cli resources status` shows `fid_dir`, `--signature-path <DIR>` adds a directory of FID databases, and `fission_cli fid build` makes one from the library the binary was linked with".to_string();
+///
+/// `flirt_searched` says that IDA `.sig` files were searched all the same: they
+/// are a separate search, so the FID warning stays, and says so.
+fn report_no_fid_databases(flirt_searched: bool) {
+    let scope = if flirt_searched {
+        "so no FID search was made (the IDA `.sig` files were searched separately, and their result is the `flirt` section) and zero FID matches does not mean"
+    } else {
+        "so nothing was searched and zero matches does not mean"
+    };
+    let message = format!(
+        "no usable FID database was found for this binary (none installed, none for its language, or none that could be read), {scope} the binary has no known library code; `fission_cli resources status` shows `fid_dir`, `--signature-path <DIR>` adds a directory of FID databases, and `fission_cli fid build` makes one from the library the binary was linked with"
+    );
     eprintln!("warning: {message}");
     crate::cli::contract::emit_child_warning(NO_FID_DATABASES_CODE, &message);
 }
@@ -26,7 +36,9 @@ fn report_no_fid_databases() {
 fn flirt_row(m: &FlirtIdentification, binary: &LoadedBinary) -> Value {
     json!({
         "address": format!("0x{:x}", m.address),
-        "fission_name": binary.function_at_exact(m.address).map(|f| f.name.clone()),
+        "fission_name": binary
+            .function_at_exact(m.address)
+            .map(|f| f.display_name().into_owned()),
         "name": m.name,
         "library": m.library,
         "module_length": m.module_length,
@@ -48,9 +60,9 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
 
     // Only once identification is possible does "no database" matter: it is
     // the reason a zero-match result below carries no information. A FLIRT
-    // file that was searched is a database, so the warning would be untrue.
-    if databases.is_empty() && !flirt_searched {
-        report_no_fid_databases();
+    // search is not an FID one, so the warning stays when only that was made.
+    if databases.is_empty() {
+        report_no_fid_databases(flirt_searched);
     }
 
     let mut stdout = std::io::stdout().lock();
@@ -214,7 +226,8 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
         for m in &flirt.matches {
             let fission_name = binary
                 .function_at_exact(m.address)
-                .map_or("", |f| f.name.as_str());
+                .map(|f| f.display_name().into_owned())
+                .unwrap_or_default();
             writeln!(
                 stdout,
                 "  0x{:012x}  {}  ->  {} ({})  module_length={}  module_offset={}",

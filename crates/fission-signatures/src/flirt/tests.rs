@@ -786,3 +786,154 @@ fn x86_data_operand_reads_an_address_or_a_rip_relative_displacement() {
     assert_eq!(x86_data_operand(&mov64, 0, 0, true), None);
     assert_eq!(x86_data_operand(&mov32, 0, u32::MAX, false), None);
 }
+
+#[test]
+fn a_file_or_body_over_the_limit_is_refused_before_it_is_parsed() {
+    // The same valid file passes with room and is refused when it does not fit,
+    // whether it is compressed or not.
+    for compress in [false, true] {
+        let bytes = file(
+            9,
+            compress,
+            "lib",
+            tree(vec![node(&PROLOGUE, leaf(9, &[module(0, 0, "_f")]))]),
+        );
+        assert!(FlirtDatabase::parse_limited(&bytes, 1 << 20).is_ok());
+        assert!(matches!(
+            FlirtDatabase::parse_limited(&bytes, bytes.len() as u64 - 1),
+            Err(FlirtError::TooLarge)
+        ));
+    }
+}
+
+#[test]
+fn a_body_that_inflates_past_the_limit_is_refused_though_the_file_is_small() {
+    // 100 kB of zeros deflate to a few hundred bytes.
+    let zeros = vec![0u8; 100_000];
+    for version in [6u8, 9] {
+        let packed = if version < 7 {
+            let mut e = DeflateEncoder::new(Vec::new(), Compression::best());
+            e.write_all(&zeros).unwrap();
+            e.finish().unwrap()
+        } else {
+            let mut e = ZlibEncoder::new(Vec::new(), Compression::best());
+            e.write_all(&zeros).unwrap();
+            e.finish().unwrap()
+        };
+        assert!(packed.len() < 1_000, "the input must be a small file");
+        assert_eq!(inflate(version, &packed, 100_000).unwrap().len(), 100_000);
+        assert!(matches!(
+            inflate(version, &packed, 99_999),
+            Err(FlirtError::TooLarge)
+        ));
+    }
+}
+
+#[test]
+fn open_refuses_a_file_over_the_limit_without_reading_it_all() {
+    let dir = std::env::temp_dir().join(format!("fission-flirt-limit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("big.sig");
+    let bytes = one_module_file("_f", 10);
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(FlirtDatabase::open_limited(&path, 1 << 20).is_ok());
+    assert!(matches!(
+        FlirtDatabase::open_limited(&path, bytes.len() as u64 - 1),
+        Err(FlirtError::TooLarge)
+    ));
+    // A sparse file claims far more than it holds: refused on its length.
+    let sparse = dir.join("sparse.sig");
+    let handle = std::fs::File::create(&sparse).unwrap();
+    handle.set_len(1 << 40).unwrap();
+    assert!(matches!(
+        FlirtDatabase::open_limited(&sparse, 1 << 20),
+        Err(FlirtError::TooLarge)
+    ));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn named_module(length: u32, names: Vec<(u32, &'static str)>) -> Mod {
+    let mut m = module(0, 0, "_unused");
+    m.length = length;
+    m.names = names
+        .into_iter()
+        .map(|(delta, n)| (delta, 0xff, n))
+        .collect();
+    m
+}
+
+fn set_with(mods: &[Mod]) -> FlirtDatabaseSet {
+    set_of(vec![file(
+        9,
+        false,
+        "lib",
+        tree(vec![node(&PROLOGUE, leaf(9, mods))]),
+    )])
+}
+
+const CODE: [u8; 4] = [0x55, 0x89, 0xe5, 0];
+
+#[test]
+fn a_module_that_names_its_entry_two_ways_is_no_answer() {
+    let two = set_with(&[named_module(10, vec![(0, "_a"), (0, "_b")])]);
+    assert_eq!(two.name_function(&CODE, 100), None);
+    // The same name twice, or beside a placeholder, is one answer.
+    let same = set_with(&[named_module(10, vec![(0, "_a"), (0, "_a")])]);
+    assert_eq!(same.name_function(&CODE, 100).unwrap().name, "_a");
+    let beside_placeholder = set_with(&[named_module(10, vec![(0, "?"), (0, "_a")])]);
+    assert_eq!(
+        beside_placeholder.name_function(&CODE, 100).unwrap().name,
+        "_a"
+    );
+    // As a rival it disagrees with whatever else answers.
+    let plain = set_with(&[named_module(10, vec![(0, "_a")])]);
+    let both = set_of(vec![
+        file(
+            9,
+            false,
+            "lib",
+            tree(vec![node(
+                &PROLOGUE,
+                leaf(9, &[named_module(10, vec![(0, "_x"), (0, "_y")])]),
+            )]),
+        ),
+        file(
+            9,
+            false,
+            "lib",
+            tree(vec![node(
+                &PROLOGUE,
+                leaf(9, &[named_module(10, vec![(0, "_x")])]),
+            )]),
+        ),
+    ]);
+    assert!(plain.name_function(&CODE, 100).is_some());
+    assert_eq!(both.name_function(&CODE, 100), None);
+}
+
+#[test]
+fn inner_names_are_kept_only_where_every_module_agrees_and_they_are_usable() {
+    let got = set_with(&[
+        // offset 4 agreed, offset 8 disputed, offset 12 beyond the module, 6 a placeholder
+        named_module(10, vec![(0, "_entry"), (4, "_in4"), (2, "?"), (2, "_in8")]),
+        named_module(
+            10,
+            vec![(0, "_entry"), (4, "_in4"), (4, "_other8"), (4, "_far")],
+        ),
+    ])
+    .name_function(&CODE, 100)
+    .unwrap();
+    assert_eq!(got.name, "_entry");
+    assert_eq!(got.also, vec![(4, "_in4".to_string())]);
+}
+
+#[test]
+fn a_name_inside_the_module_is_kept_when_the_other_modules_do_not_name_it() {
+    let got = set_with(&[
+        named_module(20, vec![(0, "_entry"), (8, "_inner")]),
+        named_module(20, vec![(0, "_entry")]),
+    ])
+    .name_function(&CODE, 100)
+    .unwrap();
+    assert_eq!(got.also, vec![(8, "_inner".to_string())]);
+}

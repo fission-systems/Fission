@@ -33,6 +33,8 @@
 //! that passes a relocated image sees fewer matches than IDA, never wrong ones.
 
 use flate2::read::{DeflateDecoder, ZlibDecoder};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::io::Read;
 use std::path::Path;
 
@@ -70,7 +72,9 @@ pub enum FlirtError {
     Truncated,
     #[error("FLIRT signature body could not be decompressed")]
     Decompress,
-    #[error("FLIRT signature body is larger than {MAX_BODY_BYTES} bytes once decompressed")]
+    #[error(
+        "FLIRT signature file or body is larger than {MAX_BODY_BYTES} bytes (compressed, uncompressed or decompressed)"
+    )]
     TooLarge,
     #[error("FLIRT signature file is malformed: {0}")]
     Malformed(&'static str),
@@ -445,28 +449,37 @@ fn parse_tree(
     Ok(())
 }
 
-fn inflate(version: u8, body: &[u8]) -> Result<Vec<u8>, FlirtError> {
-    fn read_all(mut decoder: impl Read) -> Result<Vec<u8>, FlirtError> {
+fn inflate(version: u8, body: &[u8], max: u64) -> Result<Vec<u8>, FlirtError> {
+    fn read_all(mut decoder: impl Read, max: u64) -> Result<Vec<u8>, FlirtError> {
         let mut out = Vec::new();
         (&mut decoder)
-            .take(MAX_BODY_BYTES + 1)
+            .take(max + 1)
             .read_to_end(&mut out)
             .map_err(|_| FlirtError::Decompress)?;
-        if out.len() as u64 > MAX_BODY_BYTES {
+        if out.len() as u64 > max {
             return Err(FlirtError::TooLarge);
         }
         Ok(out)
     }
     if version < 7 {
-        read_all(DeflateDecoder::new(body))
+        read_all(DeflateDecoder::new(body), max)
     } else {
-        read_all(ZlibDecoder::new(body))
+        read_all(ZlibDecoder::new(body), max)
     }
 }
 
 impl FlirtDatabase {
     /// Parse the bytes of a `.sig` file.
     pub fn parse(file: &[u8]) -> Result<Self, FlirtError> {
+        Self::parse_limited(file, MAX_BODY_BYTES)
+    }
+
+    /// [`Self::parse`] where the file, an uncompressed body and a decompressed
+    /// body may each be at most `max` bytes.
+    fn parse_limited(file: &[u8], max: u64) -> Result<Self, FlirtError> {
+        if file.len() as u64 > max {
+            return Err(FlirtError::TooLarge);
+        }
         let mut r = Reader::new(file);
         if r.take(6).map_err(|_| FlirtError::BadMagic)? != MAGIC {
             return Err(FlirtError::BadMagic);
@@ -499,8 +512,10 @@ impl FlirtDatabase {
         let body = &file[r.pos..];
         let inflated;
         let body = if features & FEATURE_COMPRESSED != 0 {
-            inflated = inflate(version, body)?;
+            inflated = inflate(version, body, max)?;
             &inflated[..]
+        } else if body.len() as u64 > max {
+            return Err(FlirtError::TooLarge);
         } else {
             body
         };
@@ -535,8 +550,21 @@ impl FlirtDatabase {
     }
 
     /// Read and parse a `.sig` file from disk.
+    ///
+    /// The file is read through a bound, not in full: an oversized or sparse
+    /// file (or one that is still growing) is refused instead of loaded.
     pub fn open(path: &Path) -> Result<Self, FlirtError> {
-        Self::parse(&std::fs::read(path)?)
+        Self::open_limited(path, MAX_BODY_BYTES)
+    }
+
+    fn open_limited(path: &Path, max: u64) -> Result<Self, FlirtError> {
+        let file = std::fs::File::open(path)?;
+        if file.metadata()?.len() > max {
+            return Err(FlirtError::TooLarge);
+        }
+        let mut bytes = Vec::new();
+        file.take(max + 1).read_to_end(&mut bytes)?;
+        Self::parse_limited(&bytes, max)
     }
 
     pub fn header(&self) -> &FlirtHeader {
@@ -845,8 +873,11 @@ impl FlirtDatabaseSet {
         let rival_differs = self.databases.iter().any(|db| {
             db.identify(code, &|reference| check(reference) != ReferenceCheck::Fails)
                 .into_iter()
-                .filter_map(|found| usable_first_name(found.module, extent))
-                .any(|name| name.name != confirmed.name)
+                .any(|found| match module_answer(found.module, extent) {
+                    ModuleAnswer::Unusable => false,
+                    ModuleAnswer::Disagrees => true,
+                    ModuleAnswer::Name(name) => name.name != confirmed.name,
+                })
         });
         if rival_differs { None } else { Some(confirmed) }
     }
@@ -858,11 +889,17 @@ impl FlirtDatabaseSet {
         reference_ok: &dyn Fn(&FlirtReference) -> bool,
     ) -> Option<FlirtNaming> {
         let mut chosen: Option<FlirtNaming> = None;
+        // The other names modules give inside the function, by offset; `None`
+        // once two modules (or two names of one) disagree about an offset.
+        let mut inner: BTreeMap<u32, Option<String>> = BTreeMap::new();
         for db in &self.databases {
             for found in db.identify(code, reference_ok) {
                 let module = found.module;
-                let Some(first) = usable_first_name(module, extent) else {
-                    continue;
+                let first = match module_answer(module, extent) {
+                    ModuleAnswer::Unusable => continue,
+                    // The module names its own entry two ways.
+                    ModuleAnswer::Disagrees => return None,
+                    ModuleAnswer::Name(first) => first,
                 };
                 match &chosen {
                     Some(existing) if existing.name == first.name => {}
@@ -872,18 +909,34 @@ impl FlirtDatabaseSet {
                             name: first.name.clone(),
                             library: found.library.to_string(),
                             module_length: module.length,
-                            also: module
-                                .names
-                                .iter()
-                                .filter(|n| n.offset != 0 && !n.collision && !n.name.is_empty())
-                                .map(|n| (n.offset, n.name.clone()))
-                                .collect(),
+                            also: Vec::new(),
                         });
+                    }
+                }
+                for name in module
+                    .names
+                    .iter()
+                    .filter(|n| n.offset != 0 && n.offset < module.length && is_usable_name(n))
+                {
+                    match inner.entry(name.offset) {
+                        Entry::Vacant(slot) => {
+                            slot.insert(Some(name.name.clone()));
+                        }
+                        Entry::Occupied(mut slot) => {
+                            if slot.get().as_deref() != Some(name.name.as_str()) {
+                                slot.insert(None);
+                            }
+                        }
                     }
                 }
             }
         }
-        chosen
+        let mut naming = chosen?;
+        naming.also = inner
+            .into_iter()
+            .filter_map(|(offset, name)| name.map(|name| (offset, name)))
+            .collect();
+        Some(naming)
     }
 }
 
@@ -899,17 +952,39 @@ pub enum ReferenceCheck {
     Unverifiable,
 }
 
-/// The name `module` gives its first byte, unless it would not be used: the
-/// module does not fit in `extent`, or the name is a collision or a placeholder.
-fn usable_first_name(module: &FlirtModule, extent: usize) -> Option<&FlirtName> {
+/// A public name worth applying: not empty, not the placeholder `?`, and not
+/// one the signature maker marked as an unresolved collision.
+fn is_usable_name(name: &FlirtName) -> bool {
+    !name.collision && !name.name.is_empty() && name.name != "?"
+}
+
+/// What a matching module says the function's first byte is called.
+enum ModuleAnswer<'a> {
+    /// It does not fit in the function, or it has no usable name there.
+    Unusable,
+    /// It names the first byte, but with more than one name.
+    Disagrees,
+    Name(&'a FlirtName),
+}
+
+/// The name `module` gives its first byte. A module can list several public
+/// names at offset zero (the offsets in the file are deltas); they must all
+/// say the same thing, or the module is no answer at all.
+fn module_answer(module: &FlirtModule, extent: usize) -> ModuleAnswer<'_> {
     if module.length as usize > extent {
-        return None;
+        return ModuleAnswer::Unusable;
     }
-    module
+    let mut zero = module
         .names
         .iter()
-        .find(|n| n.offset == 0)
-        .filter(|first| !first.collision && !first.name.is_empty() && first.name != "?")
+        .filter(|n| n.offset == 0 && is_usable_name(n));
+    let Some(first) = zero.next() else {
+        return ModuleAnswer::Unusable;
+    };
+    if zero.any(|other| other.name != first.name) {
+        return ModuleAnswer::Disagrees;
+    }
+    ModuleAnswer::Name(first)
 }
 
 #[cfg(test)]

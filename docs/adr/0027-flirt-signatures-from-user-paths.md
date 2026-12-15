@@ -34,13 +34,31 @@ sets, whose licences differ.
    measured on a real MSVC binary the prefix alone matches look-alike stubs.
 4. **Fail visibly.** An unreadable `.sig` is a `warn`, not a silent skip.
 5. **x86 and x86-64 only.**
-6. **References are confirmed against names, in rounds.** A module that names
-   referenced functions matches only if, at each reference's offset, an x86
-   `call rel32` or `jmp rel32` (opcode `E8`/`E9` just before the operand) lands
-   on a function that already has exactly that name. Naming repeats, each round
-   seeing the names the previous one gave, until a round names nothing or after
-   eight rounds. Any other way of referencing a function is unresolved, and the
-   module then does not match.
+6. **References are confirmed against what the binary shows, in rounds.** A
+   module that names referenced functions matches only if each reference is
+   confirmed, and every reference is read from a decoded instruction, never
+   from raw bytes: the operand must lie inside one instruction the SLEIGH
+   decoder produced, so an `E8` that is a ModRM byte (`81 E8 imm32` is a
+   `sub`) or an operand that is not the last field (`cmp [rip+d], imm8`) is not
+   mistaken for a call or a variable. With no decoder nothing referencing
+   anything is confirmed. A `call`/`jmp rel32` holds when it reaches a
+   function carrying exactly the name the module gives (the loader's demangled
+   name counts as the decorated one); an import slot (`call [mem]`) holds when
+   the loader's import table has that import name; the security cookie, whose
+   address a PE declares, holds when the instruction reads it. A reference to
+   a callee nothing has named yet is unverifiable, not disproven, until a
+   later round. Unverifiable modules are never accepted but still veto: if one
+   would give a different name, the function stays unnamed.
+7. **One answer per address.** A module's other public names are applied only
+   when every matching module agrees at that offset, the name is usable (not
+   `?`/empty) and lies inside the module. A module that names its own entry two
+   different ways gives no answer. A name proposed for one address by two
+   sources that disagree leaves the address unnamed for good.
+8. **Bounded input.** A `.sig` over 256 MiB, or whose body inflates past it, is
+   refused before it is parsed.
+9. **Runs last.** FLIRT is applied after everything that names functions
+   natively (symbols, PDB, ELF `main` recovery, sidecar user renames), so it
+   only fills what remains.
 
 ## Consequences
 
@@ -49,7 +67,7 @@ sets, whose licences differ.
   schema in `docs/schemas/cli-resources-data.v1.schema.json` is updated).
 - Recall is bounded by (6): in the three FLARE files used to check the parser,
   31% to 42% of modules carry references, and those are named only when the
-  call that carries them is a relative one. A wrong name propagates: a callee
+  call, import slot or cookie access that carries them is confirmed. A wrong name propagates: a callee
   named wrongly confirms a caller that says the same wrong thing. The exact
   name match and the one-answer-or-none rule are what limit that.
 - `identify` reports FLIRT in a separate `flirt` block (additive JSON, only
@@ -120,3 +138,13 @@ sets, whose licences differ.
   as designed, ones that reference a global variable, ones whose callee no
   signature names, and ones where two modules claim the same call target under
   different names.
+- Decoder-verified references and "not named yet is not disproven" cost one
+  name on each launcher (`t64.exe` 201 to 200 functions, `t32.exe` 182 to 181,
+  `w64.exe` 197 to 196). On `t32.exe` it is `__freea` at `0x4024ed`: the
+  module that references `_free` and the one that references `__free_base`
+  (`__freea_crt`) both call `0x401f6b`, which nothing names, so they are
+  unverifiable and the reference-free sibling `__freea` no longer wins by
+  default. The old answer was a guess between two candidates. The same
+  mechanism is the likely cause of the dropped `?CreateIndirect@CDialog@@...`
+  (an MFC name in a launcher with no MFC) on `t64.exe` and `w64.exe`; that one
+  was not examined module by module.
