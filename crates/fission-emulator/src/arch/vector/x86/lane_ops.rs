@@ -478,6 +478,56 @@ mod tests {
         assert_eq!(mixed.to_vec(), state);
     }
 
+    /// FIPS-197 5.2 key expansion for AES-128, written independently of
+    /// `aes_keygenassist` so the known-answer test below checks the rounds
+    /// alone.
+    fn aes128_round_keys(key: &[u8]) -> Vec<[u8; 16]> {
+        const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
+        let mut w: Vec<[u8; 4]> = key.chunks_exact(4).map(|c| c.try_into().unwrap()).collect();
+        for i in 4..44 {
+            let mut t = w[i - 1];
+            if i % 4 == 0 {
+                t = [t[1], t[2], t[3], t[0]].map(|b| SBOX[usize::from(b)]);
+                t[0] ^= RCON[i / 4 - 1];
+            }
+            w.push(std::array::from_fn(|j| w[i - 4][j] ^ t[j]));
+        }
+        w.chunks_exact(4)
+            .map(|r| std::array::from_fn(|j| r[j / 4][j % 4]))
+            .collect()
+    }
+
+    /// FIPS-197 Appendix C.1 (AES-128) end to end through the instruction
+    /// helpers, in the order Intel's AES-NI white paper uses: AESENC x9 then
+    /// AESENCLAST to encrypt; to decrypt, AESDEC x9 with AESIMC-transformed
+    /// round keys (the equivalent inverse cipher) then AESDECLAST.
+    #[test]
+    fn aes128_round_instructions_match_fips_197_appendix_c1() {
+        let keys = aes128_round_keys(&hex("000102030405060708090a0b0c0d0e0f"));
+        assert_eq!(keys[10].to_vec(), hex("13111d7fe3944a17f307a78b4d2b30c5"));
+        let plain = hex("00112233445566778899aabbccddeeff");
+        let cipher = hex("69c4e0d86a7b0430d8cdb78070b4c55a");
+
+        let mut state = block(&plain).unwrap();
+        xor_block(&mut state, &keys[0]);
+        for key in &keys[1..10] {
+            state = aes_round("aesenc", &state, key).unwrap();
+        }
+        state = aes_round("aesenclast", &state, &keys[10]).unwrap();
+        assert_eq!(state.to_vec(), cipher);
+
+        let mut state = block(&cipher).unwrap();
+        xor_block(&mut state, &keys[10]);
+        for key in keys[1..10].iter().rev() {
+            // AESIMC
+            let mut dec_key = *key;
+            mix_columns(&mut dec_key, true);
+            state = aes_round("aesdec", &state, &dec_key).unwrap();
+        }
+        state = aes_round("aesdeclast", &state, &keys[0]).unwrap();
+        assert_eq!(state.to_vec(), plain);
+    }
+
     #[test]
     fn aeskeygenassist_matches_the_aes_128_key_schedule() {
         // FIPS-197 A.1: w3 = 09cf4f3c, so RotWord(SubWord(w3)) ^ Rcon[1] is
