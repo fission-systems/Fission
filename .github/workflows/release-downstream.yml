@@ -10,6 +10,10 @@ name: Release downstream
 #   profile       fission-systems/.github             profile-release.yml release line and link check
 #   vscode        fission-systems/vscode-fission      ci.yml              install, compatibility, VSIX, extension host
 #   setup-action  fission-systems/setup-fission       test.yml            install on every OS, checksums
+#   integrations  fission-systems/fission-integrations release.yml        agent plugins: skill + MCP, 3 OS
+#   orca          fission-systems/orca-fission        mirror.yml          Orca plugin mirror and vX.Y.Z tag
+#   scoop         fission-systems/scoop-bucket        update.yml          Scoop manifest, after a Windows install
+#   asdf          fission-systems/asdf-fission        test.yml            asdf install on 4 hosts
 #
 # This workflow is separate from the release on purpose: a target that fails
 # here leaves the published release as it is, and is retried alone (Run
@@ -43,7 +47,7 @@ on:
         required: true
         type: string
       targets:
-        description: "all, or a comma list of: studio,homebrew,homepage,profile,vscode,setup-action"
+        description: "all, or a comma list of: studio,homebrew,homepage,profile,vscode,setup-action,integrations,orca,scoop,asdf"
         required: false
         default: all
         type: string

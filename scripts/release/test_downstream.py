@@ -78,10 +78,10 @@ class DecideTest(unittest.TestCase):
 
     def test_prerelease_runs_only_verification_targets(self):
         ran = [n for n in ds.TARGETS if self.run_case(n, tag="v1.3.0-rc.1", prerelease=True) is None]
-        self.assertEqual(ran, ["vscode", "setup-action"])
+        self.assertEqual(ran, ["vscode", "setup-action", "asdf"])
 
     def test_old_release_never_moves_a_latest_tracking_target(self):
-        for name in ["studio", "homebrew", "homepage", "profile"]:
+        for name in ["studio", "homebrew", "homepage", "profile", "integrations", "orca", "scoop"]:
             reason = self.run_case(name, tag="v1.1.0", force=True)
             self.assertIn("stale", reason)
         self.assertIsNone(self.run_case("setup-action", tag="v1.1.0"))
@@ -92,6 +92,12 @@ class DecideTest(unittest.TestCase):
 
 
 class ProbeTest(unittest.TestCase):
+    def test_json_version(self):
+        self.assertEqual(ds.json_version('{"version": "1.2.0", "bin": "x"}'), "1.2.0")
+        self.assertIsNone(ds.json_version(None))
+        self.assertIsNone(ds.json_version("not json"))
+        self.assertIsNone(ds.json_version("[1]"))
+
     def test_formula_version(self):
         text = 'class FissionCli < Formula\n  desc "x"\n  version "1.2.0"\n'
         self.assertEqual(ds.formula_version(text), "1.2.0")
