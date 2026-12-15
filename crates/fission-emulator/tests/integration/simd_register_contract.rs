@@ -882,6 +882,58 @@ fn live_mxcsr_controls_addsd_rounding_and_inexact_status() {
 }
 
 #[test]
+fn mxcsr_daz_reads_a_denormal_source_as_zero_and_raises_no_denormal_flag() {
+    // mulsd xmm0,xmm1 with xmm0 = the smallest denormal, xmm1 = 2.0.
+    let code = [0xf2, 0x0f, 0x59, 0xc1];
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &1u64.to_le_bytes());
+        write_reg(&mut emu, "xmm1", &0x4000000000000000u64.to_le_bytes());
+        emu.run().unwrap();
+        (
+            read_reg(&mut emu, "xmm0", 8),
+            emu.read_register_u64("MXCSR").unwrap(),
+        )
+    };
+    // Without DAZ the denormal is a real operand: 2 * 2^-1074, DE raised.
+    assert_eq!(run(0x1f80), (2u64.to_le_bytes().to_vec(), 0x1f80 | 0x2));
+    // With DAZ it is a zero: the product is 0 and nothing is flagged.
+    assert_eq!(
+        run(0x1f80 | (1 << 6)),
+        (0u64.to_le_bytes().to_vec(), 0x1f80 | (1 << 6))
+    );
+}
+
+#[test]
+fn mxcsr_ftz_flushes_a_tiny_result_to_zero_and_sets_underflow_and_inexact() {
+    // mulsd xmm0,xmm1: 2^-1022 (smallest normal) * 0.5 = 2^-1023, a denormal.
+    let code = [0xf2, 0x0f, 0x59, 0xc1];
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &0x0010000000000000u64.to_le_bytes());
+        write_reg(&mut emu, "xmm1", &0x3fe0000000000000u64.to_le_bytes());
+        emu.run().unwrap();
+        (
+            read_reg(&mut emu, "xmm0", 8),
+            emu.read_register_u64("MXCSR").unwrap(),
+        )
+    };
+    assert_eq!(
+        run(0x1f80),
+        (0x0008000000000000u64.to_le_bytes().to_vec(), 0x1f80)
+    );
+    assert_eq!(
+        run(0x1f80 | (1 << 15)),
+        (
+            0u64.to_le_bytes().to_vec(),
+            0x1f80 | (1 << 15) | 0x10 | 0x20
+        )
+    );
+}
+
+#[test]
 fn live_fpcr_controls_fadd_and_preserves_fpsr_sticky_state() {
     // fadd d0,d0,d1; same halfway case, Arm's upward encoding differs.
     let mut emu = aarch64_machine(&0x1e612800u32.to_le_bytes(), 1);
