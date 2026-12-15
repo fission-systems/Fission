@@ -1,7 +1,9 @@
 # Crate microbenchmarks
 
-Every workspace crate ships one standalone, zero-extra-dependency microbenchmark
-in `crates/<crate>/benches/throughput.rs` (`[[bench]] harness = false`; `crates/fission-sleigh/specs/` follows the same pattern). It
+Every workspace crate under `crates/` ships one standalone,
+zero-extra-dependency microbenchmark in `crates/<crate>/benches/throughput.rs`
+(`[[bench]] harness = false`; `crates/fission-sleigh/specs/` follows the same
+pattern). It
 complements [FreshBench](BENCHMARK_FRESHBENCH.md): FreshBench measures the
 output-changing decompiler path on real binaries, while these targets measure
 one crate's hot functions in isolation with synthetic inputs.
@@ -24,9 +26,10 @@ The benchmark binary has three kinds of output:
 - `alloc_<case>` lines report average `allocs/op`, `bytes/op` and `deallocs/op`
   from a counting `GlobalAlloc` wrapper around the system allocator.
 
-Some benchmarks with a filtered or conditional corpus (`fission-static`'s PE
-loading cases) skip their external-input rows unless the named environment
-variable is set; those rows are not synthesized from repository fixtures.
+`fission-static`'s PE loading cases are conditional: they run only when
+`FISSION_BENCH_PE_CORPUS` names an existing directory with `small`/`medium`/
+`large` subdirectories, and are skipped otherwise. They are never synthesized
+from repository fixtures.
 
 ## Methodology
 
