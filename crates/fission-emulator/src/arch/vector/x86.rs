@@ -2,6 +2,7 @@
 
 use fission_pcode_ir::ir::{PcodeOp, Varnode};
 
+mod crc_perm;
 mod opmask;
 mod packed_fp;
 mod wide_integer;
@@ -39,6 +40,7 @@ const X86_QNAN64: u64 = 0xFFF8_0000_0000_0000;
 
 pub(super) fn is_known(name: &str) -> bool {
     wide_integer_shape(name).is_some()
+        || crc_perm::is_known(name)
         || opmask::descriptor(name).is_some()
         || packed_fp::shape(name).is_some()
         || matches!(
@@ -125,6 +127,9 @@ pub(super) fn is_known(name: &str) -> bool {
 }
 
 pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode) -> bool {
+    if crc_perm::is_known(name) {
+        return crc_perm::answer(emu, name, op, out);
+    }
     if let Some((_, widths, _, pred)) = opmask::descriptor(name) {
         let immediate = matches!(pred, opmask::Predicate::Immediate { .. });
         if out.size != 8
