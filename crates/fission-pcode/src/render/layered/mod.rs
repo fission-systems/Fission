@@ -7,7 +7,6 @@ use super::globals::is_c_identifier;
 #[cfg(test)]
 use super::layer::LayeredPseudocode;
 use super::layer::{PrintProfile, RecoveredLineMapping};
-use super::presentation::apply_hir_presentation_with_globals;
 use super::printer::has_unknown_arity_declaration;
 use super::printer::{
     AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, aggregate_shape_key,
@@ -23,6 +22,7 @@ use super::{
 use fission_midend_core::ir::{
     NirCallPrototypeSummary, NirTypeContext, StructField, sanitize_c_identifier,
 };
+use fission_presentation::apply_hir_presentation_with_globals;
 use fission_signatures::{
     ApiSignature, SIGNATURE_RESOURCES, canonical_variadic_runtime_symbol,
     is_known_variadic_runtime_symbol, runtime_api_parameter_surface_type,

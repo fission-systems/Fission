@@ -3303,6 +3303,8 @@ define pcodeop NEON_fminnmv;
 define pcodeop NEON_fminp;
 define pcodeop NEON_fminv;
 define pcodeop NEON_fmov;
+define pcodeop NEON_fpmuladd;
+define pcodeop NEON_fpmulsub;
 define pcodeop NEON_fmulx;
 define pcodeop NEON_fnmadd;
 define pcodeop NEON_fnmsub;

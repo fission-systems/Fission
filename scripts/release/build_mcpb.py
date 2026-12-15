@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Build the MCP bundle (`fission-mcp.mcpb`) and its MCP Registry entry.
+"""Build the MCP bundle (`fission-mcp.mcpb`).
 
     build_mcpb.py bundle <tag> --darwin BIN --linux BIN --win32 BIN.exe
                          --icon PNG --license FILE --out fission-mcp.mcpb
-    build_mcpb.py server-json <tag> <fission-mcp.mcpb> [--repo owner/name]
 
 An MCPB file is a zip with a `manifest.json` (spec:
 https://github.com/modelcontextprotocol/mcpb/blob/main/MANIFEST.md). Claude
@@ -20,7 +19,8 @@ by OS and not by CPU.
 list cannot drift from the server. That call is also the bundle's smoke: a
 binary that cannot serve MCP fails the build.
 
-`server-json` prints the registry entry for the bundle attached to <tag>.
+The official MCP Registry entry that points at the attached bundle is
+published from fission-systems/fission-mcp-registry.
 """
 
 from __future__ import annotations
@@ -34,10 +34,7 @@ import sys
 import zipfile
 from pathlib import Path
 
-SERVER_NAME = "io.github.fission-systems/fission"
 ASSET = "fission-mcp.mcpb"
-SCHEMA = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
-# The registry caps `description` at 100 characters.
 SHORT = "Binary analysis for ELF, PE and Mach-O: disassemble, decompile to C, emulate, and verify by running."
 LONG = (
     "Fission is an open-source binary analysis toolkit written in Rust, with a "
@@ -148,26 +145,6 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def server_json(tag: str, bundle: Path, repo: str) -> dict:
-    version = version_of(tag)
-    return {
-        "$schema": SCHEMA,
-        "name": SERVER_NAME,
-        "title": "Fission",
-        "description": SHORT,
-        "repository": {"url": f"https://github.com/{repo}", "source": "github"},
-        "websiteUrl": "https://fission-systems.dev",
-        "version": version,
-        "packages": [{
-            "registryType": "mcpb",
-            "identifier": f"https://github.com/{repo}/releases/download/{tag}/{ASSET}",
-            "version": version,
-            "fileSha256": sha256(bundle),
-            "transport": {"type": "stdio"},
-        }],
-    }
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -176,26 +153,19 @@ def main(argv: list[str]) -> int:
     for key in ("darwin", "linux", "win32", "icon", "license", "out"):
         b.add_argument(f"--{key}", required=True, type=Path)
     b.add_argument("--repo", default="fission-systems/Fission")
-    s = sub.add_parser("server-json")
-    s.add_argument("tag")
-    s.add_argument("bundle", type=Path)
-    s.add_argument("--repo", default="fission-systems/Fission")
     args = parser.parse_args(argv)
 
-    if args.command == "bundle":
-        if args.out.name != ASSET:
-            raise SystemExit(f"--out must be named {ASSET} (the registry needs 'mcp' in the URL)")
-        tools = list_tools(str(args.darwin))
-        write_bundle(args.out, {
-            "server/darwin/fission_cli": args.darwin,
-            "server/linux/fission_cli": args.linux,
-            "server/win32/fission_cli.exe": args.win32,
-            "icon.png": args.icon,
-            "LICENSE": args.license,
-        }, manifest(args.tag, tools, args.repo))
-        print(f"{args.out}: {len(tools)} tools ({', '.join(t['name'] for t in tools)})")
-    else:
-        print(json.dumps(server_json(args.tag, args.bundle, args.repo), indent=2))
+    if args.out.name != ASSET:
+        raise SystemExit(f"--out must be named {ASSET} (the registry needs 'mcp' in the URL)")
+    tools = list_tools(str(args.darwin))
+    write_bundle(args.out, {
+        "server/darwin/fission_cli": args.darwin,
+        "server/linux/fission_cli": args.linux,
+        "server/win32/fission_cli.exe": args.win32,
+        "icon.png": args.icon,
+        "LICENSE": args.license,
+    }, manifest(args.tag, tools, args.repo))
+    print(f"{args.out}: {len(tools)} tools ({', '.join(t['name'] for t in tools)})")
     return 0
 
 
