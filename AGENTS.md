@@ -15,7 +15,7 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 
 ## Child AGENTS (read the nearest before editing there)
 
-`crates/fission-cli/`, `crates/fission-loader/`, `crates/fission-sleigh/`, `crates/fission-analysis-db/`, `crates/fission-solver/` (pure Rust, no SMT bindings), `crates/fission-emulator/` (p-code interpreter only; the Cranelift JIT was removed in #1607), `crates/fission-midend-normalize/src/`, `crates/fission-pcode/src/midend/` (+ `builder/`, `structuring/`), `crates/fission-pcode/src/render/`, `crates/fission-causal/` (experimental CSIC; no production dependents), `crates/fission-quotient/`.
+`crates/fission-cli/`, `crates/fission-loader/`, `crates/fission-sleigh/`, `crates/fission-analysis-db/`, `crates/fission-solver/` (pure Rust, no SMT bindings), `crates/fission-emulator/` (p-code interpreter only; the Cranelift JIT was removed in #1607), `crates/fission-midend-normalize/src/`, `crates/fission-pcode-ir/` (leaf), `crates/fission-midend-core/`, `crates/fission-midend-prehir/`, `crates/fission-midend-structuring/`, `crates/fission-decompiler/`, `crates/fission-dir/` (verification tool), `crates/fission-static/`, `crates/fission-cspec/`, `crates/fission-pcode/src/midend/` (+ `builder/`, `structuring/`), `crates/fission-pcode/src/render/`, `crates/fission-causal/` (experimental CSIC; no production dependents), `crates/fission-quotient/`.
 
 ## Where to look
 
