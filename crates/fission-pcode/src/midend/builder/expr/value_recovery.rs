@@ -267,7 +267,7 @@ impl<'a> PreviewBuilder<'a> {
         key: &VarnodeKey,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if !is_register_space_id(vn.space_id) || vn.size < 2 || vn.size > 16 {
+        if !is_register_space_id(vn.space_id) || vn.size < 2 || vn.size > 8 {
             return Ok(None);
         }
         let Some(use_site) = self.current_lowering_site else {
