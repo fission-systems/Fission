@@ -875,6 +875,11 @@ memory and the same values returned from every call it makes, then compares:
 - every call made, in order: the call instruction and the argument registers,
 - every byte stored outside the function's own stack frame.
 
+A start that only a scan names (`origin` `sleigh-scan-inferred` in `list
+--json`) may sit inside another function, and a body entered mid-way reads the
+enclosing function's frame as parameters. A difference there is reported as
+`suspect` (`entry not proven`), not `diverged`, with the same witnesses.
+
 Calls are stubbed on both sides rather than run: the emulator stops at each
 call instruction the function's own decode lists, records its arguments and
 continues with a chosen return value (zero, or a pointer to a zeroed buffer,

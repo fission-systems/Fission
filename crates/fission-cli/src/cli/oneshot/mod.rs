@@ -483,7 +483,8 @@ pub(super) fn verify_function_value(
                     Ok(harness) => {
                         let plan = ground_truth_plan(&args);
                         let grounding =
-                            fission_dir::Grounding::for_function(&binary, func.address, &pair);
+                            fission_dir::Grounding::for_function(&binary, func.address, &pair)
+                                .with_entry_unproven(func.is_scan_inferred());
                         let report = fission_dir::check_ground_truth_report(
                             harness,
                             func.address,

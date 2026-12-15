@@ -44,6 +44,16 @@ pub(crate) fn check_runs(
     runs: usize,
     edit: impl FnOnce(&mut PreHirHirPair),
 ) -> GroundTruthReport {
+    check_grounded(fixture, name, runs, edit, |grounding| grounding)
+}
+
+pub(crate) fn check_grounded(
+    fixture: &str,
+    name: &str,
+    runs: usize,
+    edit: impl FnOnce(&mut PreHirHirPair),
+    ground: impl FnOnce(Grounding) -> Grounding,
+) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
@@ -58,7 +68,7 @@ pub(crate) fn check_runs(
     };
     let mut pair = decompile_one(&binary, &facts, &func).expect("decompile");
     edit(&mut pair);
-    let grounding = Grounding::for_function(&binary, address, &pair);
+    let grounding = ground(Grounding::for_function(&binary, address, &pair));
     let mut harness = EmulatorHarness::build(&path, Some(200_000)).expect("harness");
     check_ground_truth_report(
         &mut harness,

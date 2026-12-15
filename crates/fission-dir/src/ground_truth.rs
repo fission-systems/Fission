@@ -99,6 +99,13 @@ pub struct Grounding {
     /// `PreHirHirPair::debug_info_declares_void`. Only then is the return
     /// register left out of the comparison.
     pub debug_info_declares_void: bool,
+    /// Nothing but a scan names this function's start (see
+    /// `FunctionInfo::is_scan_inferred`). A scan can land inside a function,
+    /// and a body entered mid-way reads the enclosing function's frame as
+    /// parameters (hundreds of them) and registers nothing defined here, so
+    /// a difference at such a start may be the start's, not the code's. It
+    /// is reported as a suspect, not a divergence.
+    pub entry_unproven: bool,
 }
 
 impl Grounding {
@@ -154,6 +161,14 @@ impl Grounding {
             }
         }
         grounding
+    }
+
+    /// This grounding for a start that only a scan names; see
+    /// [`Self::entry_unproven`].
+    #[must_use]
+    pub fn with_entry_unproven(mut self, unproven: bool) -> Self {
+        self.entry_unproven = unproven;
+        self
     }
 }
 
@@ -2768,6 +2783,22 @@ fn run_ground_truth_suite(
         "ground-truth denominators must partition the attempted runs"
     );
 
+    // A difference at a start nothing but a scan names is not evidence about
+    // the code: it stays visible as a suspect, with the same witnesses.
+    if grounding.entry_unproven && !divergences.is_empty() {
+        for divergence in &mut divergences {
+            divergence.detail = Some(format!(
+                "entry not proven (discovered by a scan alone): {}",
+                divergence.detail.as_deref().unwrap_or("the results differ")
+            ));
+        }
+        for witness in &mut witnesses {
+            if witness.kind == WitnessKind::Divergence {
+                witness.kind = WitnessKind::Suspect;
+            }
+        }
+        suspects.append(&mut divergences);
+    }
     let outcome = if !divergences.is_empty() {
         VerifyOutcome::Diverged(divergences)
     } else if !suspects.is_empty() {
