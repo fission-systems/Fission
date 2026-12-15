@@ -44,6 +44,17 @@ repository (see the PR checklist). Each is named so the run can be repeated.
 | NDK r25 (clang 14, LLD 14) Android libraries: `androidx.graphics:graphics-path` 1.0.1 and `androidx.sqlite:sqlite-bundled-android` 2.5.0, from maven.google.com, 4 ABIs each (8 `.so`, `.note.android.ident` present; plain `RELA`/`REL`, **not** packed) | arm64-v8a, armeabi-v7a, x86, x86-64 | relocation offsets and counts equal `llvm-readelf --relocs` in 8 of 8 (symbol names differ only in the `@LIBC` version suffix, as before this work). PLT entry addresses equal the oracle in arm64-v8a (7/7 and 599/599), x86-64 (7/7, 1205/1205) and x86 (7/7, 1193/1193, after the fix below). armeabi-v7a: 7 and 1365 entries, names in slot order equal the `JUMP_SLOT` symbols after demangler formatting is normalised |
 | MinGW-w64 (GCC 13) objects: `libmingw32.a`, `libmingwex.a`, `crt2.o` of Ubuntu's `mingw-w64-x86-64-dev` and `mingw-w64-i686-dev` | 437 + 437 objects | all load; 29,700 (amd64) and 26,846 (i386) records; 0 objects differ from `llvm-objdump -r` in section, offset, type or symbol. Types seen: `ADDR64`, `ADDR32NB`, `SECREL`, `REL32` (amd64); `DIR32`, `SECREL`, `REL32` (i386) |
 | MSVC-built objects: `zlibstatic.lib` / `zlibstaticd.lib` of the NuGet package `zlib-msvc14-x64` 1.2.11.7795 (cl.exe, `/DEFAULTLIB:MSVCRT`) | 15 + 15 objects | all load; 1,492 records in each set; 0 differ from `llvm-objdump -r`. Types: `ADDR32NB` 1,012, `REL32` 455, `ADDR64` 25. The Debug and Release sets have the same record counts |
+| Real kext: Lilu 1.7.2 `RELEASE` (acidanthera, public release zip; fat `x86_64` `MH_KEXT_BUNDLE` + `i386` `MH_OBJECT`) | 1 file, 2 slices | the `x86_64` slice loads (11 sections incl. `__mod_init_func`, 147 functions, no entry point). All 143 `T`/`t` symbols of `llvm-nm` are functions at the same address (the 4 more are loader-synthesized `vfunc_*`, not checked). Before: 0 slots named, although `LC_DYSYMTAB` holds 971 external and 326 local relocations; after: 971 of 971 external relocations name their slot at the address `llvm-objdump --macho -r` lists (names equal after the loader's existing underscore-strip and demangling, 0 unexplained) |
+
+The real kext found a second one: a kext is linked without dyld info, so the
+slots it imports through (`__got`, vtable pointers) are bound only by
+`LC_DYSYMTAB` external relocations, which the Mach-O reader did not read. It now
+names them for `MH_KEXT_BUNDLE` images (`relocation_symbols`), counting the
+relocation offset from the first segment. In this kext the first entry, offset
+`0x1f000`, is the first `__got` slot and the first writable segment starts at
+`0x1f000` too, so the other common rule ("first writable segment") would put it
+outside the image. The test that builds a small image by hand fails without the
+fix.
 
 The real x86 NDK library found a defect: the PLT of a position-independent
 i386 image jumps through `ff a3 disp32` (`%ebx`-relative, `%ebx` = `.got.plt`),
@@ -56,7 +67,7 @@ against `llvm-mc` on the committed clang fixtures only). Only x64 MSVC and
 x86/x64 MinGW objects were available; no MSVC x86/ARM64 object, no ARM
 MinGW object. No NDK library with packed (`--pack-dyn-relocs`) or RELR
 relocations was available, so those paths still rest on the toolchain-built
-fixtures. **No real kext was obtained** (below).
+fixtures. One real kext only.
 
 ## What this does not show
 
@@ -64,9 +75,12 @@ fixtures. **No real kext was obtained** (below).
   stock toolchain. The real NDK libraries above are plain-relocation builds;
   no file from a device and no real packed or RELR library was read.
 - **kext**: the committed file is a linked `MH_BUNDLE` with its filetype
-  patched to `MH_KEXT_BUNDLE`. It shows the filetype takes the Mach-O path.
-  A real kext (Apple `ld -kext`, classic `LC_DYSYMTAB` relocations,
-  `__mod_init_func`) was **not** available and is **not measured**.
+  patched to `MH_KEXT_BUNDLE`; it is only mechanical evidence about the
+  filetype. One real kext (Lilu 1.7.2, above) was measured. Not covered: other
+  kexts (one sample), the `i386` slice of that fat file (the loader takes the
+  `x86_64` one), the 326 local relocations (they name no symbol, so nothing is
+  recorded), `LC_DYSYMTAB` relocations of other file types (the base rule was
+  not measured), and arm64 kexts.
 - **COFF**: the committed fixtures are clang's; MinGW and MSVC are covered by
   the real-file table (x64/x86 only). The ARM Thumb-2 branch and `MOV32T` encodings, `SECTION` and
   `SECREL` are recorded, not applied.

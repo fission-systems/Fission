@@ -20,7 +20,7 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 |---|---|---|---|---|---|---|---|---|---|
 | PE32 / PE32+ (`pe/`) | `MZ` + `PE\0\0` at `e_lfanew` | yes | yes | yes (COFF table, exports) | base relocs | IAT, delay-load, exports, forwarded exports (loader symbols, #1557) | yes | PDB sidecar, CodeView | Rich header, SEH/LSDA, MinGW pseudo-relocs, CRT entry; .NET ReadyToRun images for non-Windows hosts (`Machine` ^ OS) load as their native machine (#1557) |
 | ELF 32/64, LE/BE (`elf/`) | `\x7fELF` | yes | sections, or `PT_LOAD` when there are none | `.symtab`/`.dynsym`, versions | REL/RELA, Android-packed (`APS2`) and RELR expanded to RELA (`elf/packed_relocs.rs`), ET_REL patching | PLT/GOT imports (`.plt` entries decoded on x86 incl. position-independent i386, x86-64, AArch64, ARM and RISC-V, `elf/plt.rs`; checked on real NDK x86/x86-64/arm64/armv7 libraries); a stub for a symbol the object defines is a `plt_thunk` to it (#1566) | yes | DWARF, `.gnu_debuglink`/build-id companions, eh_frame/LSDA | ET_REL (`.o`, `.ko`) maps sections at synthetic bases |
-| Mach-O 32/64 (`macho/`) | thin magics | yes | yes | yes | yes | indirect symbols (stubs, lazy/non-lazy pointers) | `LC_MAIN`/`LC_UNIXTHREAD` | DWARF | ObjC/Swift analyzers; no filetype gate, so kexts take the generic path (not verified on a real kext) |
+| Mach-O 32/64 (`macho/`) | thin magics | yes | yes | yes | yes | indirect symbols (stubs, lazy/non-lazy pointers) | `LC_MAIN`/`LC_UNIXTHREAD` | DWARF | ObjC/Swift analyzers; no filetype gate, so kexts take the generic path; `MH_KEXT_BUNDLE` images also name the slots of their `LC_DYSYMTAB` external relocations (checked on one real x86-64 kext, Lilu 1.7.2: 971/971) |
 | Universal (fat) Mach-O | `FAT_MAGIC`/`FAT_CIGAM` | yes, one slice | per slice | per slice | | | | | CLI `--arch` picks the slice; a universal static library is an archive per slice, read with `--member` (#1542) |
 | COFF object (`coff/`) | i386/AMD64/ARM/ARMNT/ARM64 machine + sane header; bigobj (`0000 FFFF`) | yes | yes | yes | yes: `IMAGE_RELOCATION` read, recorded, and applied for AMD64, I386, ARM64 and ARM/ARMNT data kinds (`coff/relocations.rs`); `SECTION`/`SECREL`, ARM branch and `MOV32` encodings are recorded, not applied | externals get slots after the last section | none | no | Thumb-2 (ARMNT) objects load as `ARM:LE:32:v8T` with every function a Thumb entry; short import objects are identified inside archives. Measured on clang objects for four targets, plus real MinGW-w64 (874) and MSVC (30) x64/x86 objects whose record tables equal `llvm-objdump -r` (`docs/validation/loader-coverage-2026-12-15.md`) |
 | UEFI TE (`formats/te.rs`) | `VZ` | yes | yes | header types | base relocs | | yes | | |
@@ -108,5 +108,6 @@ Still refused, and what each needs before it can be added honestly:
 | GZF, PEF, SOM, OMF | no sample and no tool in reach to produce one; named by Ghidra's loader list only | samples, then a per-format parser |
 
 Dropped: Xbox XBE, LE/LX and NE (narrow audience; NE and LE also need 16-bit
-segmented addressing), Mach-O kexts as a separate item (they already take the
-Mach-O path).
+segmented addressing), Mach-O kexts as a separate item (they take the Mach-O path;
+the one real kext measured needed its `LC_DYSYMTAB` relocations read, which
+is now done for `MH_KEXT_BUNDLE`).
