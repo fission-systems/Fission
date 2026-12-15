@@ -877,55 +877,6 @@ fn int_temp(name: &str, bits: u32) -> PreHirBinding {
 }
 
 #[test]
-fn same_block_register_binding_is_not_claimed_by_a_wider_definition() {
-    // `add edi, -2` (4 bytes), then `imul rdi, rcx` (8 bytes, reads rdi): the
-    // self-update would reuse the 4-byte definition's name, and a binding
-    // declared 32 bits wide cannot hold the 64-bit product.
-    let edi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 4);
-    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
-    let rcx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
-    let block = block(vec![
-        op(
-            1,
-            PcodeOpcode::IntAdd,
-            Some(edi.clone()),
-            vec![edi.clone(), Varnode::constant(-2, 4)],
-        ),
-        op(
-            2,
-            PcodeOpcode::IntMult,
-            Some(rdi.clone()),
-            vec![rdi.clone(), rcx],
-        ),
-    ]);
-    let pcode = pcode_function(vec![block.clone()]);
-    let options = crate::midend::builder::materialize::test_support::test_options();
-    let mut builder = PreviewBuilder::new(&pcode, &options, None);
-    builder.materialized_vns.insert(
-        MaterializedVarnodeKey::new(&edi, &block.ops[0]),
-        "narrow_value".to_string(),
-    );
-
-    builder
-        .temps
-        .insert("narrow_value".to_string(), int_temp("narrow_value", 32));
-    assert_eq!(
-        builder.same_block_prior_register_binding_name(&block, 1, &rdi),
-        None,
-        "a 32-bit binding cannot hold the 64-bit definition"
-    );
-
-    builder
-        .temps
-        .insert("narrow_value".to_string(), int_temp("narrow_value", 64));
-    assert_eq!(
-        builder.same_block_prior_register_binding_name(&block, 1, &rdi),
-        Some("narrow_value".to_string()),
-        "a binding that holds the definition is still claimed"
-    );
-}
-
-#[test]
 fn a_binding_a_wider_definition_joins_is_widened_to_hold_it() {
     // A name a merge or loop shares cannot be replaced by a fresh one, so a
     // wider definition joining it widens the declaration; a narrower one
@@ -8719,31 +8670,8 @@ fn call_cmov_zext_preserves_call_result_and_unsigned_widening() {
         }),
         "call result must be assigned to a carrier instead of discarded:\n{code}"
     );
-    // The 64-bit cmov override reads the zero-extended 32-bit value: either
-    // an explicit `(unsigned long long)(uint)` widening, or a carrier
-    // declared `unsigned long long` (a binding as wide as the IntZExt that
-    // defines it). A signed 32-bit source would sign-extend.
-    let carrier = code
-        .lines()
-        .find_map(|line| {
-            line.trim()
-                .split_once(" = sub_2000(")
-                .map(|(lhs, _)| lhs.trim())
-        })
-        .expect("call result carrier");
-    let override_rhs = code
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix(&format!("{carrier} = ")))
-        .map(|rhs| rhs.trim_end_matches(';').trim())
-        .find(|rhs| !rhs.starts_with("sub_2000("))
-        .unwrap_or_else(|| panic!("cmov override of `{carrier}`:\n{code}"));
-    let zero_extends = override_rhs.contains("(unsigned long long)(uint)")
-        || code
-            .lines()
-            .any(|line| line.trim() == format!("unsigned long long {override_rhs};"));
     assert!(
-        zero_extends,
-        "64-bit cmov override `{carrier} = {override_rhs}` must read the 32-bit IntZExt source \
-         zero-extended, not a signed 32-bit carrier:\n{code}"
+        code.contains("(unsigned long long)(uint)"),
+        "64-bit cmov override of a signed-retyped 32-bit IntZExt source must zero-extend via (unsigned long long)(uint):\n{code}"
     );
 }

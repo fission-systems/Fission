@@ -669,28 +669,6 @@ impl<'a> PreviewBuilder<'a> {
         Some(name)
     }
 
-    /// Whether the existing temporary `name` is declared wide enough to hold
-    /// a definition of `output`. A binding keeps the type its first
-    /// definition gave it, so a wider write of the same register (`RDI` after
-    /// `EDI`) that took it over would be stored at the narrower declared
-    /// width: every assignment truncates to the declaration, and a later read
-    /// of the wide value sees only the low lane. A name that only one
-    /// definition site and its readers use (the same-block join) is not
-    /// claimed by a definition it cannot hold; the definition gets a binding
-    /// of its own width. A name shared across definitions
-    /// (`bind_materialized_output_to_existing_name`) cannot be replaced, so
-    /// the declaration is widened instead.
-    pub(in crate::midend::builder) fn binding_covers_output_width(
-        &self,
-        name: &str,
-        output: &Varnode,
-    ) -> bool {
-        match self.temps.get(name).map(|binding| &binding.ty) {
-            Some(NirType::Int { bits, .. }) => *bits >= output.size.saturating_mul(8),
-            _ => true,
-        }
-    }
-
     /// Whether `op` is `output = zext(lane)` where `lane` is the low part of
     /// the same register storage and fits in `bits`.
     fn zero_extends_own_lane_within(op: &PcodeOp, output: &Varnode, bits: u32) -> bool {
