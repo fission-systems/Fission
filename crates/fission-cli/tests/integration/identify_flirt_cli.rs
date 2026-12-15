@@ -106,14 +106,6 @@ fn a_sig_file_names_an_unnamed_function_in_a_flirt_block() {
     let fixture = fixture();
 
     let whole_output = run(&["identify", &fixture, "--json"], Some(&dir));
-    // The `.sig` search is not an FID one: with no FID database the warning
-    // stays, and says the FLIRT files were searched separately.
-    let stderr = String::from_utf8_lossy(&whole_output.stderr);
-    assert!(
-        stderr.contains("no usable FID database was found"),
-        "{stderr}"
-    );
-    assert!(stderr.contains("searched separately"), "{stderr}");
     let whole = json(&whole_output);
     let flirt = &whole["flirt"];
     assert_eq!(flirt["signature_files"], 1, "{whole}");
@@ -153,6 +145,42 @@ fn a_sig_file_names_an_unnamed_function_in_a_flirt_block() {
         "{stdout}"
     );
     assert!(stdout.contains("_flirt_loop"), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The `.sig` search is not an FID one: with no FID database to find (a fresh
+/// `HOME` and an empty resource root, so nothing installed is picked up) the
+/// warning stays, and says the FLIRT files were searched separately.
+#[test]
+fn a_sig_search_does_not_silence_the_missing_fid_database_warning() {
+    let dir = signature_dir("warning", &sig_file("idtest", "_flirt_loop"));
+    let home = fission_util::tempdir::tempdir().expect("temp home");
+    let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .arg("--signature-path")
+        .arg(&dir)
+        .args(["--no-db", "--resource-root"])
+        .arg(home.path())
+        .args(["identify", &fixture(), "--json"])
+        .current_dir(home.path())
+        .env("HOME", home.path())
+        .env("XDG_DATA_HOME", home.path().join("data"))
+        .env("XDG_CACHE_HOME", home.path().join("cache"))
+        .env_remove("FISSION_CONTRACT")
+        .env_remove("FISSION_RESOURCE_ROOT")
+        .env_remove("FISSION_ROOT")
+        .env_remove("FISSION_GHIDRA_DATA_DIR")
+        .env_remove("FISSION_SIGNATURE_PATH")
+        .env("FISSION_BENCHMARK_NO_CACHE", "1")
+        .output()
+        .expect("run fission_cli");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no usable FID database was found"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("searched separately"), "{stderr}");
+    let whole = json(&output);
+    assert_eq!(whole["flirt"]["signature_files"], 1, "{whole}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
