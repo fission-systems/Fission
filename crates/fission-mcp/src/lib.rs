@@ -1244,6 +1244,86 @@ mod tests {
         );
     }
 
+    /// After a timeout, `child.wait()` must have reaped the direct child.
+    /// Deleting that wait leaves a zombie and this test fails (issue #1950).
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_child_is_reaped() {
+        let pid_path = std::env::temp_dir().join(format!(
+            "fission-mcp-reap-{}-{}.pid",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&pid_path);
+        let script = format!(
+            "echo $$ > '{}'; exec sleep 30",
+            pid_path.to_string_lossy().replace('\'', "'\\''")
+        );
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(&script);
+        let output = output_with_timeout(&mut command, Duration::from_millis(200)).unwrap();
+        assert!(output.is_none(), "expected a timeout, got {output:?}");
+        let pid_text = std::fs::read_to_string(&pid_path).unwrap_or_else(|error| {
+            panic!("pid file {}: {error}", pid_path.display())
+        });
+        let _ = std::fs::remove_file(&pid_path);
+        let pid: libc::pid_t = pid_text.trim().parse().unwrap_or_else(|_| {
+            panic!("pid file contents were not a pid: {pid_text:?}")
+        });
+        // SAFETY: waitpid on a known child pid with WNOHANG; ECHILD means we
+        // already reaped it in output_until.
+        let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!(
+            waited, -1,
+            "child {pid} was not reaped after timeout (waitpid={waited})"
+        );
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD),
+            "expected ECHILD after reap, got {}",
+            io::Error::last_os_error()
+        );
+    }
+
+    /// Windows Job Object must kill grandchildren so a timed-out call returns
+    /// promptly (issue #1950). `ping` is used as a long-running grandchild.
+    #[cfg(windows)]
+    #[test]
+    fn a_grandchild_holding_the_pipes_does_not_outlive_the_timeout() {
+        let mut command = Command::new("cmd");
+        // `start /B` starts a grandchild in the same console; without a Job
+        // Object, killing only cmd leaves ping running.
+        command.args([
+            "/C",
+            "start /B ping -n 20 127.0.0.1 >NUL & ping -n 20 127.0.0.1 >NUL",
+        ]);
+        let started = Instant::now();
+        let output = output_with_timeout(&mut command, Duration::from_millis(100)).unwrap();
+        assert!(output.is_none(), "expected a timeout, got {output:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the call waited {:?} for a grandchild; Job Object did not stop the tree",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_sleeping_child_times_out() {
+        let mut command = Command::new("ping");
+        command.args(["-n", "20", "127.0.0.1"]);
+        let started = Instant::now();
+        let output = output_with_timeout(&mut command, Duration::from_millis(100)).unwrap();
+        assert!(output.is_none(), "expected a timeout, got {output:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the timeout did not stop the child promptly"
+        );
+    }
+
     #[test]
     fn dropped_fields_leave_the_items_and_no_drop_passes_stdout_through() {
         let stdout =
