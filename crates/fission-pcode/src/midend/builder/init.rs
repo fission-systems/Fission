@@ -524,6 +524,7 @@ impl<'a> PreviewBuilder<'a> {
             // The namer built above from the same `options`; the lazy cache
             // would build an identical one on first use.
             register_namer_cache: std::cell::OnceCell::from(register_namer),
+            incidental_copy_rotation_cache: std::cell::OnceCell::new(),
             block_redefinition_index: Default::default(),
             space_op_index: std::rc::Rc::new(super::materialize::SpaceOpIndex::build(
                 &pcode.blocks,
