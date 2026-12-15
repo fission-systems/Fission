@@ -85,3 +85,30 @@ fn debug_decomp_bundle_writes_to_bare_filename() {
     assert_eq!(bundle["schema_version"], 1);
     assert_eq!(bundle["functions"].as_array().map(|v| v.len()), Some(1));
 }
+
+#[test]
+fn x64_and3_rem_pio2_decompiles_without_timing_out() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-causal/testdata/x64_and3.elf"
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .args([
+            "decomp",
+            fixture,
+            "--addr",
+            "0x101c0d0",
+            "--no-db",
+            "--timeout-ms",
+            "10000",
+        ])
+        .output()
+        .expect("run the CLI");
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{text}");
+    assert!(
+        !text.contains("timed out") && !text.contains("Error decompiling"),
+        "rem_pio2 should decompile instead of timing out (#2112): {text}"
+    );
+}

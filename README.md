@@ -5,9 +5,9 @@
   <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
 </picture>
 
-**A decompiler CLI built for agents and scripts.**
+**A binary analysis toolkit built for agents and scripts.**
 
-ELF, PE and Mach-O to C · a versioned JSON contract and an MCP server · output checked by running it
+ELF, PE and Mach-O · disassemble, decompile, emulate, fuzz and verify · a versioned JSON contract and an MCP server
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
@@ -25,10 +25,13 @@ ELF, PE and Mach-O to C · a versioned JSON contract and an MCP server · output
 
 ---
 
-Fission decompiles ELF, PE and Mach-O binaries to C: it lifts machine code
-through Ghidra's Sleigh processor specifications, then does everything after
-that (IR, type recovery, control-flow structuring, C output) in its own Rust
-code. Its main interface is the `fission_cli` command line, with a versioned
+Fission analyzes ELF, PE and Mach-O binaries. It lifts machine code through
+Ghidra's Sleigh processor specifications, then does everything after that in
+its own Rust code: disassembly, cross-references and call graphs, function
+identification and type recovery, a decompiler to C, an emulator that runs a
+function or a whole program in a sandbox, coverage-guided fuzzing, and
+`verify`, which checks the decompiled C against the machine code. Its main
+interface is the `fission_cli` command line, with a versioned
 JSON contract for agents and scripts. There is no native desktop GUI, by
 design; [Fission Studio](https://studio.fission-systems.dev) runs the same
 engine, compiled to WebAssembly, in your browser.
@@ -56,9 +59,9 @@ retyped or edited. The sample, the capture script and the video source are in
   ([how it works](https://fission-systems.dev/blog/checking-a-decompiler-by-running-it.html)).
 - **Its own Rust pipeline.** Sleigh processor specifications are read as data;
   everything after the lift is Fission's own code. It never runs Ghidra.
-- **More than a decompiler.** Disassembly, cross-references, call graphs,
-  patching, scripting, an emulator sandbox, a debugger, and an analysis project
-  (names, signatures, notes) with undo and redo.
+- **The whole workflow.** Disassembly, cross-references, call graphs,
+  patching, scripting, an emulator sandbox, a fuzzer, a debugger, and an
+  analysis project (names, signatures, notes) with undo and redo.
 - **Runs where you are.** Linux, macOS, Windows, Android (Termux), and the
   browser. Installed by Homebrew, deb/rpm, Nix, Cargo or a script.
 - **Measured in the open.** Output quality is scored on
@@ -257,10 +260,17 @@ else needs installing. The server is also in the official
 as `io.github.fission-systems/fission`, and listed on
 [Glama](https://glama.ai/mcp/servers/fission-systems/Fission).
 
-The MCP server is `fission_cli mcp`. It has five tools: `info`,
-`list_functions`, `decompile`, `xrefs` and `verify`. Each one runs the command
-it is named for under `--contract v1` and returns that envelope, so an agent
-gets the same answer the command line gives. To add only the server:
+The MCP server is `fission_cli mcp`. Its tools are the CLI's production commands:
+`info`, `list_functions`, `decompile`, `xrefs`, `verify`, `disassemble`, `read_bytes`,
+`strings`, `search`, `whatis`, `types`, `callgraph`, `leads`, `identify`, `similar`,
+`program_metadata`, `raw_pcode`, `pcode_stages`, `api`, `languages`,
+`resources_status`, `db_query`, `evidence_explain`, `call`, `sandbox`, `fuzz` and
+`patch`. Each one runs the command it is named for under `--contract v1` and
+returns that envelope, so an agent gets the same answer the command line gives.
+`call`, `sandbox` and `fuzz` run guest code only inside Fission's emulator, under
+an instruction budget; `patch` writes a new file and never overwrites one. `debug`,
+`script`, `quotient` and the commands that edit the analysis database stay on the
+command line. To add only the server:
 
 ```bash
 claude mcp add fission -- fission_cli mcp

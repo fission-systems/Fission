@@ -627,6 +627,8 @@ fn prefix_call_difference(
     prehir: &Result<InterpRun, anyhow::Error>,
     machine: &[ObservedCall],
     declared: &BTreeSet<String>,
+    tail_jumps: &BTreeSet<u64>,
+    repeated_tail_call_unknown: &mut Option<String>,
     suspect: &mut Option<String>,
 ) -> Option<String> {
     [("hir", hir), ("prehir", prehir)]
@@ -638,6 +640,8 @@ fn prefix_call_difference(
                 &run.calls[..machine.len().min(run.calls.len())],
                 machine,
                 declared,
+                tail_jumps,
+                repeated_tail_call_unknown,
                 suspect,
             )
         })
@@ -825,8 +829,10 @@ fn build_report_assumptions(
         assumptions.push(ValidationAssumption {
             kind: AssumptionKind::Memory,
             description: "Unmapped memory reads/writes use deterministic `InitialState` lazy \
-                          pages (`SyntheticModel` unless accesses stay strictly inside mapped \
-                          image/stack/scratch)."
+                          pages, and the image's writable zero-initialized memory (`.bss`, up \
+                          to 256 KiB) holds pseudo-random bytes in odd-numbered runs \
+                          (`SyntheticModel` unless accesses stay strictly inside mapped \
+                          image/stack/scratch and leave that memory untouched)."
                 .to_string(),
         });
     } else {
@@ -866,7 +872,11 @@ fn run_ground_truth_suite(
         RunSuiteKind::SyntheticPlan(plan) => plan.runs,
         RunSuiteKind::NativeCase(_) => 1,
     };
-    let return_bits = width_of(&hir.return_type).clamp(1, 64);
+    let return_bits = if matches!(&hir.return_type, NirType::Ptr(_)) {
+        harness.pointer_bits()
+    } else {
+        width_of(&hir.return_type).clamp(1, 64)
+    };
     // A function the binary's debug info declares `void` has no result: the
     // machine's return register holds whatever the last instruction left, and
     // PreHIR, built before the declaration applied, still returns it.
@@ -895,6 +905,42 @@ fn run_ground_truth_suite(
             witnesses: Vec::new(),
         }
     };
+
+    if hir.return_type.contains_vector()
+        || prehir.return_type.contains_vector()
+        || hir.params.iter().any(|p| p.ty.contains_vector())
+        || prehir.params.iter().any(|p| p.ty.contains_vector())
+    {
+        return early_unsupported(
+            UnsupportedReason::Construct("vector ABI in scalar ground-truth"),
+            Some(UnresolvedEffect {
+                kind: UnresolvedEffectKind::UnsupportedOpcode,
+                description: "vector parameter or return ABI requires a lane-typed verifier"
+                    .to_string(),
+            }),
+        );
+    }
+
+    // The tree's declared signature is the thing being tested. Machine
+    // evidence must also be checked, otherwise a lost SIMD signature
+    // (e.g. pxor xmm1,xmm0 printed as void f(void)) vacuously agrees.
+    if let Some(site) = grounding
+        .flow
+        .as_ref()
+        .and_then(|flow| flow.fp_boundary_site)
+    {
+        return early_unsupported(
+            UnsupportedReason::Construct(
+                "floating-point/vector machine operations in ground-truth",
+            ),
+            Some(UnresolvedEffect {
+                kind: UnresolvedEffectKind::UnsupportedOpcode,
+                description: format!(
+                    "machine operation at {site:#x} moves floating-point/vector state across the function boundary (an argument read before it is written, or a result left unread in a return register); the integer-only verifier cannot observe it"
+                ),
+            }),
+        );
+    }
 
     if is_floating_abi_type(&hir.return_type, hir.surface_return_type_name.as_deref())
         || hir
@@ -1018,13 +1064,37 @@ fn run_ground_truth_suite(
     let mut non_error_samples = 0usize;
     let mut first_interpreter_error: Option<String> = None;
     let mut first_unknown: Option<String> = None;
+    let mut first_unknown_frame_memory: Option<String> = None;
+    let mut unobserved_stack_argument_runs = 0usize;
     let mut first_emulator_error: Option<String> = None;
 
     let strict_native = matches!(suite, RunSuiteKind::NativeCase(_));
     // Runs that ended Unknown because a step budget ran out on either side.
     let mut budget_unknown_runs = 0usize;
 
-    for run_idx in 0..planned_runs {
+    // A run that handed the machine unextended narrow arguments, and what
+    // the suite held before it: if it ends in a difference, that difference
+    // is withdrawn into an unresolved run (see `demote_unextended_run`).
+    let mut unextended_pending: Option<UnextendedRun> = None;
+    let mut unextended_ran = false;
+    let unextended_param = hir
+        .params
+        .iter()
+        .any(|p| crate::initial_state::is_extended_narrow(&p.ty));
+
+    for run_idx in 0..=planned_runs {
+        if let Some(pending) = unextended_pending.take() {
+            demote_unextended_run(
+                pending,
+                &mut divergences,
+                &mut witnesses,
+                &mut denominators,
+                &mut first_unknown,
+            );
+        }
+        if run_idx == planned_runs {
+            break;
+        }
         if divergences.len() >= MAX_REPORTED_DIVERGENCES {
             break;
         }
@@ -1036,12 +1106,27 @@ fn run_ground_truth_suite(
             break;
         }
         denominators.attempted_runs += 1;
+        if unextended_param
+            && matches!(suite, RunSuiteKind::SyntheticPlan(_))
+            && crate::initial_state::runs_unextended(run_idx as u32)
+        {
+            unextended_ran = true;
+            unextended_pending = Some(UnextendedRun {
+                denominators,
+                divergences: divergences.len(),
+                witnesses: witnesses.len(),
+            });
+        }
+        let unextended = unextended_pending.is_some();
 
         let (raw_slots, seed_opt, run_opt, state_opt, image_slice) = match suite {
             RunSuiteKind::SyntheticPlan(plan) => {
                 let state = InitialState::new(plan.seed, run_idx as u32);
                 let raw: Vec<u64> = (0..slot_count)
                     .map(|slot| match slots.iter().position(|&s| s == slot) {
+                        Some(i) if unextended => {
+                            state.argument_word_unextended(slot, &hir.params[i].ty, slot_bits)
+                        }
                         Some(i) => state.argument_word(slot, &hir.params[i].ty, slot_bits),
                         None => state.argument_word(slot, &NirType::Unknown, slot_bits),
                     })
@@ -1073,12 +1158,12 @@ fn run_ground_truth_suite(
         let args: Vec<i64> = slots
             .iter()
             .zip(&hir.params)
-            .map(|(&slot, p)| normalize(raw_slots.get(slot).copied().unwrap_or(0) as i64, &p.ty))
+            .map(|(&slot, p)| tree_argument(raw_slots.get(slot).copied().unwrap_or(0), &p.ty))
             .collect();
         let prehir_args: Vec<i64> = prehir_slots
             .iter()
             .zip(&prehir.params)
-            .map(|(&slot, p)| normalize(raw_slots.get(slot).copied().unwrap_or(0) as i64, &p.ty))
+            .map(|(&slot, p)| tree_argument(raw_slots.get(slot).copied().unwrap_or(0), &p.ty))
             .collect();
 
         let setup_res = match &state_opt {
@@ -1202,10 +1287,14 @@ fn run_ground_truth_suite(
         );
 
         let interp_synthetic_reads = RefCell::new(Vec::<u64>::new());
+        let interp_read_seeded = std::cell::Cell::new(false);
         let initial_mem_map: HashMap<u64, u8> = image_slice.iter().copied().collect();
         let eval_tree_side = |baseline_src: &EmulatorHarness, is_prehir: bool| {
             let backing = |addr: u64| -> Option<u8> {
                 if let Some(byte) = baseline_src.baseline_byte(addr) {
+                    if baseline_src.seeded_byte(addr).is_some() {
+                        interp_read_seeded.set(true);
+                    }
                     return Some(byte);
                 }
                 if let Some(&byte) = initial_mem_map.get(&addr) {
@@ -1249,6 +1338,7 @@ fn run_ground_truth_suite(
                         &prehir.locals,
                         &prehir_args,
                         &World {
+                            address_bits: Some(slot_bits),
                             image: image_slice,
                             bound: &bound,
                             backing: Some(&backing),
@@ -1270,6 +1360,7 @@ fn run_ground_truth_suite(
                     &hir.locals,
                     &args,
                     &World {
+                        address_bits: Some(slot_bits),
                         image: image_slice,
                         bound: &bound,
                         backing: Some(&backing),
@@ -1428,11 +1519,14 @@ fn run_ground_truth_suite(
                         let prehir_r = eval_tree_side(harness, true);
                         let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
                         let mut prefix_suspect = None;
+                        let mut prefix_tail_call_unknown = None;
                         let prefix_diff = prefix_call_difference(
                             &hir_r,
                             &prehir_r,
                             &failed_calls[..trusted],
                             &grounding.declared_callees,
+                            &flow.tail_jumps,
+                            &mut prefix_tail_call_unknown,
                             &mut prefix_suspect,
                         );
                         let hir_ret = hir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
@@ -1802,7 +1896,21 @@ fn run_ground_truth_suite(
 
         let prehir_r = eval_tree_side(harness, true);
         // Either evaluator may have read synthetic memory.
-        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
+        // A run that seeded zero-initialized image memory is a model of a
+        // program that has already written its globals, not a native start,
+        // once anything it did reads or writes those bytes.
+        let touched_seeded = harness.seeded_zero_init()
+            && (interp_read_seeded.get()
+                || machine.read_seeded_zero_init
+                || machine
+                    .all_writes
+                    .keys()
+                    .any(|a| harness.seeded_byte(*a).is_some())
+                || [hir_r.as_ref().ok(), prehir_r.as_ref().ok()]
+                    .into_iter()
+                    .flatten()
+                    .any(|run| run.writes.keys().any(|a| harness.seeded_byte(*a).is_some())));
+        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty() || touched_seeded;
         if hir_r.is_ok() && prehir_r.is_err() {
             denominators.prehir_skipped_runs += 1;
         }
@@ -1824,11 +1932,14 @@ fn run_ground_truth_suite(
         if !machine.unanswered.is_empty() {
             let trusted = machine.calls_before_unanswered.min(machine.calls.len());
             let mut prefix_suspect = None;
+            let mut prefix_tail_call_unknown = None;
             let prefix_diff = prefix_call_difference(
                 &hir_r,
                 &prehir_r,
                 &machine.calls[..trusted],
                 &grounding.declared_callees,
+                &flow.tail_jumps,
+                &mut prefix_tail_call_unknown,
                 &mut prefix_suspect,
             );
             let emulator_val = machine_ret.map(|raw| norm(raw as i64));
@@ -2163,6 +2274,7 @@ fn run_ground_truth_suite(
         let hir_val = hir_run.ret.map(norm);
 
         let mut detail = None;
+        let mut repeated_tail_call_unknown = None;
         let mut suspect: Option<String> = None;
         let mut frame_obs =
             bound_escaped_frame_objects(&machine.frame_audit, &known_objects, &machine.all_writes);
@@ -2184,6 +2296,8 @@ fn run_ground_truth_suite(
                 &run.calls,
                 &machine.calls,
                 &grounding.declared_callees,
+                &flow.tail_jumps,
+                &mut repeated_tail_call_unknown,
                 &mut suspect,
             )
             .or_else(|| {
@@ -2207,7 +2321,7 @@ fn run_ground_truth_suite(
                     &machine.all_writes,
                     &frame_obs.observable,
                     baseline,
-                    &mut frame_obs.unbounded,
+                    &mut frame_obs.unknown_memory,
                 )
             });
         }
@@ -2217,7 +2331,8 @@ fn run_ground_truth_suite(
         // A wide tree against a machine that gave no pair has no value to
         // compare; the run is decided below as an unresolved width.
         let return_comparable = !(wide_return && machine.return_pair.is_none());
-        let return_differs = !ended_in_noreturn
+        let return_differs = repeated_tail_call_unknown.is_none()
+            && !ended_in_noreturn
             && return_comparable
             && returns_value
             && (hir_val != emulator_val || prehir_run.is_some() && prehir_val != emulator_val);
@@ -2266,11 +2381,28 @@ fn run_ground_truth_suite(
             continue;
         }
 
-        // A suspect is classified first; keep the unresolved return width in
-        // its reason so the run does not look decided on the width.
-        let suspect = suspect.map(|msg| match &return_width_unresolved {
-            Some(width) => format!("{msg}; the return width is also unresolved: {width}"),
-            None => msg,
+        // The machine stub observes only ABI argument registers. Do not
+        // count a run as agreed when an argument may live on the stack.
+        // In a stack-only convention a tree claiming zero arguments is
+        // not independent evidence that the actual call has no arguments.
+        let stack_args_unresolved =
+            unobserved_call_arguments("hir", &hir_run.calls, &machine.calls).or_else(|| {
+                prehir_run
+                    .and_then(|run| unobserved_call_arguments("prehir", &run.calls, &machine.calls))
+            });
+        if stack_args_unresolved.is_some() {
+            unobserved_stack_argument_runs += 1;
+        }
+
+        // Preserve observed differences and suspects, noting the scope gap.
+        let suspect = suspect.map(|mut msg| {
+            if let Some(width) = &return_width_unresolved {
+                msg.push_str(&format!("; the return width is also unresolved: {width}"));
+            }
+            if let Some(stack) = &stack_args_unresolved {
+                msg.push_str(&format!("; {stack}"));
+            }
+            msg
         });
         if let Some(suspect_msg) = suspect {
             denominators.checked_runs += 1;
@@ -2314,11 +2446,12 @@ fn run_ground_truth_suite(
             continue;
         }
 
-        // Every other comparison above agreed. Only now is the return width the
-        // one thing left undecided, so the run says nothing about it rather
-        // than agreeing; a divergence the machine already showed is never
-        // downgraded to this.
-        if let Some(msg) = return_width_unresolved {
+        // Every other comparison above agreed. A missing call-argument
+        // or return observation is still undecided, not sampled agreement.
+        if let Some(msg) = repeated_tail_call_unknown
+            .or(stack_args_unresolved)
+            .or(return_width_unresolved)
+        {
             denominators.unknown_runs += 1;
             first_unknown.get_or_insert_with(|| msg.clone());
             push_witness_bounded(
@@ -2374,14 +2507,22 @@ fn run_ground_truth_suite(
                     &machine.all_writes,
                     baseline,
                 ) {
-                    frame_reasons.push(format!(
-                        "{} bounded only by the decompiler's inferred extent, and the private \
-                         frame beyond what was compared differs: {diff}",
+                    frame_obs.unknown_memory.push(format!(
+                        "{} bounded only by the decompiler's inferred extent; private-frame \
+                         memory outside that object differs and cannot be attributed safely: {diff}",
                         frame_obs.inferred_only.join(", ")
                     ));
                     break;
                 }
             }
+        }
+        frame_obs.unknown_memory.sort();
+        frame_obs.unknown_memory.dedup();
+        if !frame_reasons.is_empty() {
+            // A genuinely unjustified escape still controls the run's
+            // classification, but retain any observed object-byte difference
+            // in its diagnostic.
+            frame_reasons.extend(frame_obs.unknown_memory.iter().cloned());
         }
         if !frame_reasons.is_empty() {
             let reasons = &frame_reasons;
@@ -2401,6 +2542,40 @@ fn run_ground_truth_suite(
                         raw_slots,
                         admissibility: StateAdmissibility::Unknown,
                         admissibility_reasons: reasons.clone(),
+                    },
+                    args,
+                    stub_summary,
+                    frame_audit: Some(machine.frame_audit),
+                    memory_audit: Some(machine.memory_audit),
+                    machine_termination: machine_term,
+                    hir_termination: hir_term,
+                    prehir_termination: prehir_term,
+                    machine_return: emulator_val,
+                    hir_return: hir_val,
+                    prehir_return: prehir_val,
+                    detail: Some(msg),
+                },
+            );
+            continue;
+        }
+        if !frame_obs.unknown_memory.is_empty() {
+            denominators.unknown_runs += 1;
+            let reasons = frame_obs.unknown_memory;
+            let msg = format!("unknown escaped-frame memory: {}", reasons.join("; "));
+            first_unknown_frame_memory.get_or_insert_with(|| msg.clone());
+            first_unknown.get_or_insert_with(|| msg.clone());
+            push_witness_bounded(
+                &mut witnesses,
+                &mut non_error_samples,
+                ConcreteWitness {
+                    kind: WitnessKind::Unknown,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility: StateAdmissibility::Unknown,
+                        admissibility_reasons: vec![msg.clone()],
                     },
                     args,
                     stub_summary,
@@ -2503,6 +2678,15 @@ fn run_ground_truth_suite(
         );
     }
 
+    if unobserved_stack_argument_runs > 0 {
+        unresolved_effects.push(UnresolvedEffect {
+            kind: UnresolvedEffectKind::Environment,
+            description: format!(
+                "{} run(s) had unobserved stack call arguments; the stubs only observe integer argument registers",
+                unobserved_stack_argument_runs,
+            ),
+        });
+    }
     if denominators.skipped_emulator_errors > 0 {
         unresolved_effects.push(UnresolvedEffect {
             kind: UnresolvedEffectKind::Environment,
@@ -2551,6 +2735,12 @@ fn run_ground_truth_suite(
             ),
         });
     }
+    if let Some(reason) = first_unknown_frame_memory {
+        unresolved_effects.push(UnresolvedEffect {
+            kind: UnresolvedEffectKind::MemoryAlias,
+            description: format!("escaped-frame memory is unknown: {reason}"),
+        });
+    }
     if denominators.abi_violation_runs > 0 {
         unresolved_effects.push(UnresolvedEffect {
             kind: UnresolvedEffectKind::Environment,
@@ -2594,7 +2784,7 @@ fn run_ground_truth_suite(
         };
         VerifyOutcome::Inconclusive {
             reason: format!(
-                "no run could be decided (both sides read state nothing defined, frame exclusion was unjustified, a budget ran out, or the return width was unresolved), in {} runs; first: {}{stopped}",
+                "no run could be decided (both sides read state nothing defined, frame exclusion was unjustified, a budget ran out, or the return width/call arguments were unresolved), in {} runs; first: {}{stopped}",
                 denominators.unknown_runs,
                 first_unknown.unwrap_or_default()
             ),
@@ -2622,6 +2812,18 @@ fn run_ground_truth_suite(
                     .as_deref()
                     .map(|why| format!("; first unknown: {why}"))
                     .unwrap_or_default(),
+            ),
+        }
+    } else if unextended_param && matches!(suite, RunSuiteKind::SyntheticPlan(_)) && !unextended_ran
+    {
+        // A short plan (`--runs` small) can end before any run leaves a
+        // narrow argument's high bits as the caller had them; then nothing
+        // here could tell a narrowed parameter from a real one.
+        VerifyOutcome::Inconclusive {
+            reason: format!(
+                "the argument width is unresolved: the tree has a parameter narrower than 32 \
+                 bits and none of the {} planned runs left its high bits unextended",
+                denominators.planned_runs
             ),
         }
     } else {
@@ -2657,8 +2859,11 @@ fn classify_run_admissibility(
         ));
     }
     if interp_used_synthetic {
-        synthetic_reasons
-            .push("interpreter read bytes from synthetic InitialState lazy memory".to_string());
+        synthetic_reasons.push(
+            "run used bytes from the synthetic InitialState: lazy memory, or the seeded zeros \
+             of the image's zero-initialized data"
+                .to_string(),
+        );
     }
     if !calls.is_empty() {
         synthetic_reasons.push(format!(
@@ -2715,6 +2920,10 @@ struct EscapedFrameObservation {
     /// Escaped frame addresses no known object bounds. Their reach into the
     /// frame cannot be derived, so a run with any is not agreement.
     unbounded: Vec<String>,
+    /// Machine-only writes inside a bounded object whose extent was inferred
+    /// by the decompiler. These prevent agreement, but do not make the escape
+    /// itself unbounded or the frame exclusion unjustified.
+    unknown_memory: Vec<String>,
     /// Escapes to a callee (or arriving as an input) bounded only by extents
     /// the decompiler inferred. The extent may be too small, so agreement
     /// needs the whole private frame to agree; see
@@ -2876,7 +3085,7 @@ fn compare_escaped_objects(
     machine_all_writes: &BTreeMap<u64, u8>,
     objects: &[KnownObject],
     baseline: impl Fn(u64) -> Option<u8>,
-    unknown: &mut Vec<String>,
+    unknown_memory: &mut Vec<String>,
 ) -> Option<String> {
     let declared = |addr: u64| {
         objects
@@ -2910,9 +3119,9 @@ fn compare_escaped_objects(
                     }
                     if !reported_machine_only {
                         reported_machine_only = true;
-                        unknown.push(format!(
-                            "{msg} (a dropped store, or machine-private state inside the \
-                             object's inferred extent)"
+                        unknown_memory.push(format!(
+                            "{msg} (could be a missing tree write or machine-private state inside \
+                             the inferred object extent)"
                         ));
                     }
                 }
@@ -2935,6 +3144,27 @@ fn compare_escaped_objects(
     None
 }
 
+/// Why a register-only call observation cannot establish argument agreement.
+fn unobserved_call_arguments(
+    side: &str,
+    calls: &[CallEvent],
+    machine: &[ObservedCall],
+) -> Option<String> {
+    for (n, (call, observed)) in calls.iter().zip(machine).enumerate() {
+        if observed.args.is_empty() || call.args.len() > observed.args.len() {
+            return Some(format!(
+                "{side}: call #{n} ({}) at {:#x} has unobserved stack arguments \
+                 ({} tree arguments, {} observed argument registers); call arity and stack values are unresolved",
+                call.target,
+                observed.site,
+                call.args.len(),
+                observed.args.len(),
+            ));
+        }
+    }
+    None
+}
+
 /// The first way `calls` (what one tree did) differs from `machine`'s, or
 /// `None`. Both sides stop at a call that does not return, so the sequences
 /// are compared whole.
@@ -2948,10 +3178,31 @@ fn compare_calls(
     calls: &[CallEvent],
     machine: &[ObservedCall],
     declared: &BTreeSet<String>,
+    tail_jumps: &BTreeSet<u64>,
+    repeated_tail_call_unknown: &mut Option<String>,
     suspect: &mut Option<String>,
 ) -> Option<String> {
     for (n, observed) in machine.iter().enumerate() {
         let Some(call) = calls.get(n) else {
+            if tail_jumps.contains(&observed.site)
+                && machine[..n].iter().any(|prior| prior.site == observed.site)
+            {
+                // A tail jump is stubbed as a return using the current stack.
+                // If that returns into this function, it may execute the same
+                // tail jump again. An unmatched repeat is not evidence that
+                // the tree omitted a call; the external call's return path is
+                // unresolved for this stack shape.
+                repeated_tail_call_unknown.get_or_insert_with(|| {
+                    format!(
+                        "{side}: machine repeated tail jump at {:#x} beyond the tree's {} call(s); \
+                         the return stub may re-enter this function through an internal stack address, \
+                         so the call sequence is unknown",
+                        observed.site,
+                        calls.len()
+                    )
+                });
+                return None;
+            }
             return Some(format!(
                 "{side}: machine call #{n} at {:#x} is missing from the tree",
                 observed.site
@@ -3214,6 +3465,70 @@ fn param_slots<'a>(
     }
 }
 
+/// The register word `raw` as a tree parameter of type `ty` receives it, by
+/// C conversion: an integer is truncated to its width; a `bool` is the byte
+/// the ABI gives it (a byte compared with zero, as a callee that tests the
+/// whole byte does), so a byte the caller left at 2..255 is true.
+fn tree_argument(raw: u64, ty: &NirType) -> i64 {
+    match ty {
+        NirType::Bool => i64::from(raw & 0xff != 0),
+        _ => normalize(raw as i64, ty),
+    }
+}
+
+/// What the suite held before a run that handed the machine unextended
+/// narrow arguments, to withdraw that run's difference if it ends in one.
+struct UnextendedRun {
+    denominators: GroundTruthDenominators,
+    divergences: usize,
+    witnesses: usize,
+}
+
+/// A run whose narrow arguments carried unextended high bits ends in a
+/// difference: a tree that wrongly narrows a parameter the machine reads
+/// whole, and a callee that is right but relies on the caller extending a
+/// narrow argument to 32 bits (an x86-64 and AArch64 convention some
+/// toolchains assume, the ABI document does not promise), look the same.
+/// The difference is not called a divergence and the run is unresolved, so
+/// the function cannot be Equivalent on the strength of the extended runs
+/// alone. The runs that extend the arguments still decide Diverged.
+fn demote_unextended_run(
+    pending: UnextendedRun,
+    divergences: &mut Vec<Divergence>,
+    witnesses: &mut [ConcreteWitness],
+    denominators: &mut GroundTruthDenominators,
+    first_unknown: &mut Option<String>,
+) {
+    if divergences.len() == pending.divergences {
+        return;
+    }
+    let why = divergences
+        .get(pending.divergences)
+        .and_then(|d| d.detail.clone())
+        .unwrap_or_else(|| "the return value differed".to_string());
+    let msg = format!(
+        "with the high bits of a narrow argument left as the caller had them the machine and \
+         the tree differ ({why}); a tree that narrows a parameter the machine reads whole and a \
+         callee that relies on the caller's 32-bit extension are indistinguishable, so the \
+         argument width is unresolved"
+    );
+    divergences.truncate(pending.divergences);
+    *denominators = pending.denominators;
+    denominators.unknown_runs += 1;
+    first_unknown.get_or_insert_with(|| msg.clone());
+    for witness in witnesses.iter_mut().skip(pending.witnesses) {
+        if matches!(
+            witness.kind,
+            WitnessKind::Divergence | WitnessKind::AsymmetricFault
+        ) {
+            witness.kind = WitnessKind::Unknown;
+            witness.initial_state.admissibility = StateAdmissibility::Unknown;
+            witness.initial_state.admissibility_reasons = vec![msg.clone()];
+            witness.detail = Some(msg.clone());
+        }
+    }
+}
+
 /// Whether the return register `raw` holds a value the tree's `return_bits`
 /// width covers, as a caller that reads only that many bits sees it: the bits
 /// above the result are all zero or all copies of the result's top bit.
@@ -3258,500 +3573,4 @@ fn mask_to_width(raw: u64, bits: u32) -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn audit_with(escaped: Vec<EscapedFramePointer>) -> FrameExclusionAudit {
-        let spec = FrameExclusionSpec::from_abi(0x7fff_0000, 8, false, 8, 6, &[]);
-        FrameExclusionAudit {
-            spec,
-            endian: fission_emulator::arch::Endianness::Little,
-            excluded_write_bytes: 0,
-            caller_stack_write_addrs: Vec::new(),
-            aliased_input_addrs: Vec::new(),
-            escaped_frame_pointers: escaped,
-            boundary_overlaps: Vec::new(),
-            sp_delta: Some(0),
-            clobbered_callee_saved: Vec::new(),
-            justification: FrameExclusionJustification::JustifiedPrivateFrame,
-        }
-    }
-
-    fn inferred(extent: std::ops::Range<u64>) -> KnownObject {
-        KnownObject {
-            extent,
-            declared: false,
-        }
-    }
-
-    #[test]
-    fn escaped_interior_pointer_reaches_the_whole_object_both_directions() {
-        let entry = 0x7fff_0000u64;
-        let object = inferred(entry - 0x200..entry - 0x100);
-        let audit = audit_with(vec![EscapedFramePointer::Returned(entry - 0x180)]);
-        let obs =
-            bound_escaped_frame_objects(&audit, std::slice::from_ref(&object), &BTreeMap::new());
-        assert_eq!(obs.observable, vec![object]);
-        assert!(obs.unbounded.is_empty());
-    }
-
-    #[test]
-    fn one_past_the_end_pointer_reaches_the_object_it_ends() {
-        let entry = 0x7fff_0000u64;
-        let object = inferred(entry - 0x40..entry - 0x20);
-        let audit = audit_with(vec![EscapedFramePointer::PassedToCall {
-            call_index: 0,
-            site: 0x1000,
-            ptr: object.extent.end,
-        }]);
-        let obs =
-            bound_escaped_frame_objects(&audit, std::slice::from_ref(&object), &BTreeMap::new());
-        assert_eq!(obs.observable, vec![object]);
-    }
-
-    #[test]
-    fn overlapping_objects_are_all_observable() {
-        let entry = 0x7fff_0000u64;
-        let wide = inferred(entry - 0x100..entry - 0x80);
-        let narrow = inferred(entry - 0xc0..entry - 0xb8);
-        let audit = audit_with(vec![EscapedFramePointer::Returned(entry - 0xbc)]);
-        let obs =
-            bound_escaped_frame_objects(&audit, &[wide.clone(), narrow.clone()], &BTreeMap::new());
-        assert_eq!(obs.observable.len(), 2);
-        assert!(obs.observable.contains(&wide) && obs.observable.contains(&narrow));
-    }
-
-    #[test]
-    fn escaped_address_outside_known_objects_is_unbounded_not_windowed() {
-        let entry = 0x7fff_0000u64;
-        let audit = audit_with(vec![EscapedFramePointer::StoredExternally {
-            at: 0x60_0000,
-            target: entry - 0x300,
-        }]);
-        let obs = bound_escaped_frame_objects(
-            &audit,
-            &[inferred(entry - 0x40..entry - 0x20)],
-            &BTreeMap::new(),
-        );
-        assert!(obs.observable.is_empty());
-        assert_eq!(obs.unbounded.len(), 1);
-    }
-
-    #[test]
-    fn frame_pointer_held_in_an_escaped_object_is_followed() {
-        let entry = 0x7fff_0000u64;
-        let outer = inferred(entry - 0x40..entry - 0x20);
-        let inner = inferred(entry - 0x100..entry - 0xc0);
-        let held = entry - 0xf0;
-        let writes: BTreeMap<u64, u8> = held
-            .to_le_bytes()
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (outer.extent.start + i as u64, *b))
-            .collect();
-        let audit = audit_with(vec![EscapedFramePointer::PassedToCall {
-            call_index: 0,
-            site: 0x1000,
-            ptr: outer.extent.start,
-        }]);
-        let obs = bound_escaped_frame_objects(&audit, &[outer.clone(), inner.clone()], &writes);
-        assert!(obs.observable.contains(&outer) && obs.observable.contains(&inner));
-        // An unbounded pointer held inside the object is reported, not ignored.
-        let obs = bound_escaped_frame_objects(&audit, std::slice::from_ref(&outer), &writes);
-        assert_eq!(obs.unbounded.len(), 1, "{obs:?}");
-    }
-
-    #[test]
-    fn escaped_object_differences_by_provenance() {
-        let base = 0x7fff_0000u64 - 0x40;
-        let machine: BTreeMap<u64, u8> = [(base, 0x2a)].into_iter().collect();
-        let zero = |_: u64| Some(0u8);
-        // Machine-only store in an inferred extent: unknown, not a divergence.
-        let mut unknown = Vec::new();
-        let objects = [inferred(base..base + 8)];
-        assert_eq!(
-            compare_escaped_objects(
-                "hir",
-                &BTreeMap::new(),
-                &machine,
-                &objects,
-                zero,
-                &mut unknown
-            ),
-            None
-        );
-        assert_eq!(unknown.len(), 1);
-        // Machine-only store in a declared caller object: divergence.
-        let mut unknown = Vec::new();
-        let declared = [KnownObject {
-            extent: base..base + 8,
-            declared: true,
-        }];
-        assert!(
-            compare_escaped_objects(
-                "hir",
-                &BTreeMap::new(),
-                &machine,
-                &declared,
-                zero,
-                &mut unknown
-            )
-            .is_some()
-        );
-        // Tree stored a different value: divergence even in an inferred extent.
-        let tree: BTreeMap<u64, u8> = [(base, 0x2b)].into_iter().collect();
-        assert!(
-            compare_escaped_objects("hir", &tree, &machine, &objects, zero, &mut Vec::new())
-                .is_some()
-        );
-        // Tree stored where the machine left the byte: divergence.
-        let tree: BTreeMap<u64, u8> = [(base + 4, 0x01)].into_iter().collect();
-        assert!(
-            compare_escaped_objects(
-                "hir",
-                &tree,
-                &BTreeMap::new(),
-                &objects,
-                zero,
-                &mut Vec::new()
-            )
-            .is_some()
-        );
-        // Agreement.
-        let mut unknown = Vec::new();
-        assert_eq!(
-            compare_escaped_objects("hir", &machine, &machine, &objects, zero, &mut unknown),
-            None
-        );
-        assert!(unknown.is_empty());
-    }
-
-    #[test]
-    fn frame_wide_difference_sees_bytes_past_an_inferred_extent() {
-        let spec = FrameExclusionSpec::from_abi(0x7fff_0000, 8, false, 8, 6, &[]);
-        let zero = |_: u64| Some(0u8);
-        let past = spec.entry_sp - 0x40;
-        let machine: BTreeMap<u64, u8> = [(past, 0x2a)].into_iter().collect();
-        assert!(frame_wide_difference("hir", &spec, &BTreeMap::new(), &machine, zero).is_some());
-        assert_eq!(
-            frame_wide_difference("hir", &spec, &machine, &machine, zero),
-            None
-        );
-        // Bytes above the private frame are not part of this check.
-        let caller: BTreeMap<u64, u8> = [(spec.entry_sp + 0x10, 1)].into_iter().collect();
-        assert_eq!(
-            frame_wide_difference("hir", &spec, &BTreeMap::new(), &caller, zero),
-            None
-        );
-    }
-
-    #[test]
-    fn callee_escape_bounded_only_by_inferred_extent_is_flagged() {
-        let entry = 0x7fff_0000u64;
-        let object = inferred(entry - 0x40..entry - 0x20);
-        let audit = audit_with(vec![EscapedFramePointer::PassedToCall {
-            call_index: 0,
-            site: 0x1000,
-            ptr: object.extent.start,
-        }]);
-        let obs =
-            bound_escaped_frame_objects(&audit, std::slice::from_ref(&object), &BTreeMap::new());
-        assert_eq!(obs.inferred_only.len(), 1);
-        let declared = KnownObject {
-            extent: object.extent.clone(),
-            declared: true,
-        };
-        let obs = bound_escaped_frame_objects(&audit, &[declared], &BTreeMap::new());
-        assert!(obs.inferred_only.is_empty());
-    }
-
-    #[test]
-    fn declared_case_memory_forms_contiguous_objects() {
-        let mem = [(0x10, 0u8), (0x11, 0), (0x13, 0), (0x12, 0), (0x20, 0)];
-        assert_eq!(declared_objects(&mem), vec![0x10..0x14, 0x20..0x21]);
-    }
-
-    #[test]
-    fn a_return_register_is_clean_when_its_high_half_is_zero_or_the_sign_extension() {
-        let clean = |raw, bits, slot| return_register_extends_cleanly(raw, bits, slot);
-        assert!(clean(0x0000_0000_8000_0005, 32, 64));
-        assert!(clean(0xffff_ffff_8000_0005, 32, 64), "sign extension");
-        assert!(clean(0x0000_0000_0000_0005, 8, 64));
-        // The 64-bit argument handed back whole: neither extension.
-        assert!(!clean(0x0000_0001_0000_0005, 32, 64));
-        assert!(
-            !clean(0xffff_ffff_0000_0005, 32, 64),
-            "ones above a clear sign bit"
-        );
-        assert!(!clean(0x8000_0000_0000_0005, 32, 64));
-        // A byte or halfword result may be written alone (`setcc %al`): not checked.
-        assert!(clean(0x0000_0001_1234_5605, 8, 64));
-        assert!(clean(0xffff_ffff_0000_0001, 1, 64));
-        // A tree as wide as the register, or a 32-bit register, has no high half.
-        assert!(clean(0x0000_0001_0000_0005, 64, 64));
-        assert!(clean(0x8000_0005, 32, 32));
-    }
-
-    #[test]
-    fn denominator_consistency_flags_an_uncounted_divergence() {
-        let ok = GroundTruthDenominators {
-            planned_runs: 2,
-            attempted_runs: 2,
-            checked_runs: 1,
-            diverged_runs: 1,
-            unknown_runs: 1,
-            abi_violation_runs: 1,
-            ..GroundTruthDenominators::default()
-        };
-        assert_eq!(ok.consistency_error(), None);
-        let missing = GroundTruthDenominators {
-            diverged_runs: 0,
-            ..ok
-        };
-        assert!(missing.consistency_error().is_some());
-    }
-
-    #[test]
-    fn a_budget_stop_must_account_for_every_planned_run() {
-        let stopped = GroundTruthDenominators {
-            planned_runs: 256,
-            attempted_runs: 64,
-            unknown_runs: 64,
-            budget_stopped_runs: 192,
-            ..GroundTruthDenominators::default()
-        };
-        assert_eq!(stopped.consistency_error(), None);
-        // Runs neither attempted nor reported as stopped.
-        let lost = GroundTruthDenominators {
-            budget_stopped_runs: 100,
-            ..stopped
-        };
-        assert!(lost.consistency_error().is_some());
-        // A stop is only for suites where nothing was checked.
-        let checked = GroundTruthDenominators {
-            checked_runs: 1,
-            agreed_runs: 1,
-            synthetic_model_runs: 1,
-            unknown_runs: 63,
-            ..stopped
-        };
-        assert!(checked.consistency_error().is_some());
-    }
-
-    #[test]
-    fn budgets_and_unmodeled_divide_traps_are_not_comparable() {
-        use TerminationKind as T;
-        assert!(unknown_termination_reason(&T::HitBudget, &T::Returned).is_some());
-        assert!(unknown_termination_reason(&T::Returned, &T::HitBudget).is_some());
-        assert!(
-            unknown_termination_reason(&T::Returned, &T::Trap("interp: division by zero".into()))
-                .is_some()
-        );
-        assert!(
-            unknown_termination_reason(
-                &T::Returned,
-                &T::Trap("interp: load from unmapped address 0x0".into())
-            )
-            .is_none()
-        );
-        assert!(unknown_termination_reason(&T::ProcessExited, &T::Returned).is_none());
-        assert!(unknown_termination_reason(&T::Fault("x".into()), &T::Trap("y".into())).is_some());
-    }
-
-    fn slots_of(params: &[(&str, Option<NirBindingOrigin>)]) -> Vec<usize> {
-        param_slots(params.iter().copied())
-    }
-
-    #[test]
-    fn a_dropped_parameter_leaves_the_rest_in_their_slots() {
-        assert_eq!(slots_of(&[("param_1", None), ("param_3", None)]), [0, 2]);
-        assert_eq!(
-            slots_of(&[
-                ("fd", Some(NirBindingOrigin::ParamIndex(1))),
-                ("param_4", None)
-            ]),
-            [1, 3]
-        );
-        // Explicit ABI slots survive changes in the declaration's order.
-        assert_eq!(
-            slots_of(&[
-                ("second", Some(NirBindingOrigin::ParamIndex(1))),
-                ("first", Some(NirBindingOrigin::ParamIndex(0))),
-            ]),
-            [1, 0]
-        );
-        assert_eq!(slots_of(&[("param_3", None), ("param_1", None)]), [2, 0]);
-        // Missing, duplicate and out-of-range evidence uses the positional fallback.
-        assert_eq!(slots_of(&[("argc", None), ("argv", None)]), [0, 1]);
-        assert_eq!(slots_of(&[("param_3", None), ("param_3", None)]), [0, 1]);
-        assert_eq!(slots_of(&[("param_40", None)]), [0]);
-    }
-
-    /// `compare_calls` with every callee's prototype declared: an argument
-    /// difference is a difference.
-    fn declared_compare(calls: &[CallEvent], machine: &[ObservedCall]) -> Option<String> {
-        let declared = calls.iter().map(|c| c.target.clone()).collect();
-        compare_calls("hir", calls, machine, &declared, &mut None)
-    }
-
-    /// At a call whose prototype was recovered, a differing argument is a
-    /// suspect and the rest of the sequence is still compared: a call that is
-    /// missing afterwards is a difference outright.
-    #[test]
-    fn an_argument_at_a_recovered_prototype_is_a_suspect() {
-        let tree = [event(0x10, &[1]), event(0x20, &[2])];
-        let mut suspect = None;
-        let none = BTreeSet::new();
-        assert_eq!(
-            compare_calls(
-                "hir",
-                &tree,
-                &[observed(0x10, &[9]), observed(0x20, &[2])],
-                &none,
-                &mut suspect
-            ),
-            None
-        );
-        assert!(suspect.is_some_and(|s| s.contains("argument 0")));
-        let mut suspect = None;
-        assert!(
-            compare_calls(
-                "hir",
-                &tree[..1],
-                &[observed(0x10, &[9]), observed(0x20, &[2])],
-                &none,
-                &mut suspect
-            )
-            .is_some_and(|d| d.contains("missing from the tree"))
-        );
-    }
-
-    fn event(site: u64, args: &[i64]) -> CallEvent {
-        CallEvent {
-            site: Some(site),
-            target: format!("sub_{site:x}"),
-            args: args.to_vec(),
-            arg_bits: vec![32; args.len()],
-        }
-    }
-
-    fn observed(site: u64, args: &[u64]) -> ObservedCall {
-        ObservedCall {
-            site,
-            args: args.to_vec(),
-        }
-    }
-
-    #[test]
-    fn matching_calls_agree_and_register_garbage_above_the_width_is_ignored() {
-        let tree = [event(0x10, &[5, -1])];
-        let machine = [observed(0x10, &[0xdead_0000_0005, 0xffff_ffff, 0x77])];
-        assert_eq!(declared_compare(&tree, &machine), None);
-    }
-
-    #[test]
-    fn a_32_bit_argument_extended_to_64_by_the_tree_is_the_same_argument() {
-        // `read(-1, ..)`: the tree's int argument sign-extended, the machine's
-        // `mov edi, -1` zero-extended.
-        let tree = [CallEvent {
-            arg_bits: vec![64],
-            ..event(0x10, &[-1])
-        }];
-        assert_eq!(
-            declared_compare(&tree, &[observed(0x10, &[0xffff_ffff])]),
-            None
-        );
-        // A different low half is still a different argument, and a 64-bit
-        // value the machine really passed in full is compared in full.
-        assert!(declared_compare(&tree, &[observed(0x10, &[0xffff_fffe])]).is_some());
-        let wide = [CallEvent {
-            arg_bits: vec![64],
-            ..event(0x10, &[0x1_0000_0001])
-        }];
-        assert!(declared_compare(&wide, &[observed(0x10, &[0x1])]).is_some());
-    }
-
-    #[test]
-    fn a_call_the_tree_dropped_or_an_argument_it_changed_is_reported() {
-        let machine = [observed(0x10, &[5]), observed(0x20, &[6])];
-        let dropped = [event(0x10, &[5])];
-        assert!(
-            declared_compare(&dropped, &machine)
-                .unwrap()
-                .contains("missing")
-        );
-        let changed = [event(0x10, &[5]), event(0x20, &[7])];
-        assert!(
-            declared_compare(&changed, &machine)
-                .unwrap()
-                .contains("argument 0")
-        );
-        let extra = [event(0x10, &[5]), event(0x20, &[6]), event(0x30, &[1])];
-        assert!(declared_compare(&extra, &machine).is_some());
-    }
-
-    #[test]
-    fn a_store_the_tree_dropped_or_invented_is_reported() {
-        let baseline = |addr: u64| (addr < 0x2000).then_some(0u8);
-        let machine: BTreeMap<u64, u8> = [(0x1000, 7)].into_iter().collect();
-        let same: BTreeMap<u64, u8> = [(0x1000, 7)].into_iter().collect();
-        assert_eq!(
-            compare_writes("hir", &same, &machine, &HashMap::new(), baseline),
-            None
-        );
-        let dropped = BTreeMap::new();
-        assert!(compare_writes("hir", &dropped, &machine, &HashMap::new(), baseline).is_some());
-        let invented: BTreeMap<u64, u8> = [(0x1000, 7), (0x1004, 1)].into_iter().collect();
-        assert!(compare_writes("hir", &invented, &machine, &HashMap::new(), baseline).is_some());
-        // Storing the value already there is no difference.
-        let redundant: BTreeMap<u64, u8> = [(0x1000, 7), (0x1004, 0)].into_iter().collect();
-        assert_eq!(
-            compare_writes("hir", &redundant, &machine, &HashMap::new(), baseline),
-            None
-        );
-    }
-
-    #[test]
-    fn ground_truth_report_projects_to_trace_validated_never_proven() {
-        let foundation = FoundationIdentity {
-            model_version: 1,
-            function_address: 0x1000,
-            block_count: 1,
-            op_count: 2,
-            digest: 0x1234,
-        };
-        let report = GroundTruthReport {
-            outcome: VerifyOutcome::Equivalent { checked: 16 },
-            policy: InitialStatePolicy::synthetic_default(),
-            observation_scope: ConcreteObservationScope::for_function(32, true),
-            denominators: GroundTruthDenominators {
-                planned_runs: 16,
-                attempted_runs: 16,
-                checked_runs: 16,
-                agreed_runs: 16,
-                synthetic_model_runs: 12,
-                native_admissible_runs: 4,
-                ..GroundTruthDenominators::default()
-            },
-            assumptions: build_report_assumptions(
-                &InitialStatePolicy::synthetic_default(),
-                &Grounding::default(),
-            ),
-            unresolved_effects: Vec::new(),
-            witnesses: Vec::new(),
-        };
-        let assurance = report
-            .to_assurance_report(foundation)
-            .expect("assurance projection");
-        assert!(!assurance.is_proven());
-        assert!(!assurance.is_unconditionally_proven());
-        assert!(assurance.is_sampled_only());
-        assert!(assurance.is_trace_only());
-        assert_eq!(
-            assurance.band(),
-            crate::product::AssuranceBand::TraceValidated
-        );
-        assert_eq!(report.native_admissible_agreements(), 4);
-        assert_eq!(report.synthetic_agreements(), 12);
-    }
-}
+mod tests;

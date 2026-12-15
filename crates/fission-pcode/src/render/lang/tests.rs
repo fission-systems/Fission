@@ -391,3 +391,31 @@ fn lowering_keeps_every_statement_once_and_in_order() {
         ]
     );
 }
+
+#[test]
+fn explicit_vector_types_print_the_lane_shape_or_refuse_scalar_languages() {
+    use fission_midend_core::vector::{LaneType, VectorType};
+    let ty = NirType::Vector(VectorType::new(LaneType::F32, 4).unwrap());
+    let function = HirFunction {
+        name: "vector_identity".into(),
+        return_type: ty.clone(),
+        params: vec![binding("x", ty, NirBindingOrigin::ParamIndex(0))],
+        body: vec![HirStmt::Return(Some(var("x")), Default::default())],
+        ..Default::default()
+    };
+    let definitions = HashMap::new();
+    let options = MlilPreviewOptions::default();
+    let (code, _) = render_final_surface(&function, &options, None, &definitions).unwrap();
+    assert!(
+        code.contains("float __attribute__((vector_size(16)))"),
+        "{code}"
+    );
+    assert!(!code.contains("undefined16"), "{code}");
+    for language in [OutputLanguage::Go, OutputLanguage::Rust] {
+        let options = MlilPreviewOptions {
+            output_language: language,
+            ..Default::default()
+        };
+        assert!(render_final_surface(&function, &options, None, &definitions).is_err());
+    }
+}

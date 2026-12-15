@@ -888,6 +888,28 @@ fn generated_runtime_decodes_fninit_without_decode_no_match() {
     assert!(matches!(decoded.flow_kind, DecodedFlowKind::None));
 }
 
+/// `BSF`/`BSR` scan bits with a loop over labels of their own constructor
+/// (`goto <start>`, `goto <done>`). Those branches stay inside the
+/// instruction, so it is not a branch: the next instruction follows it, and
+/// discovery, xrefs and the FID hash see an ordinary instruction.
+#[test]
+fn a_loop_inside_an_instruction_is_not_control_flow() {
+    require_packaged_ghidra_sla!();
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    for (bytes, mnemonic) in [([0x0f, 0xbc, 0xc1], "bsf"), ([0x0f, 0xbd, 0xc1], "bsr")] {
+        let decoded = decode_instruction(&compiled, &bytes, 0x1000).expect("decode");
+        assert_eq!(decoded.mnemonic, mnemonic);
+        assert!(
+            matches!(decoded.flow_kind, DecodedFlowKind::None),
+            "{mnemonic}: {:?}",
+            decoded.flow_kind
+        );
+    }
+    // A conditional branch to an address is still one.
+    let jne = decode_instruction(&compiled, &[0x75, 0x02], 0x1000).expect("decode jne");
+    assert!(matches!(jne.flow_kind, DecodedFlowKind::ConditionalJump));
+}
+
 #[test]
 fn generated_runtime_lifts_fninit_without_compatibility_emitter() {
     require_packaged_ghidra_sla!();
@@ -1556,7 +1578,21 @@ fn compiled_table_policy_symbols_stay_architecture_neutral() {
         manifest_dir.join("src/runtime/spine/compiled_table/mod.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/strategy.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/selection.rs"),
-        manifest_dir.join("src/runtime/spine/compiled_table/walker.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/mod.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/checks.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/context_pattern.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/drive.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/export_handle.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/operands.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/subtable.rs"),
+        manifest_dir
+            .join("src/runtime/spine/compiled_table/walker/binding_address_witness_tests.rs"),
+        manifest_dir
+            .join("src/runtime/spine/compiled_table/walker/construct_state_offset_tests.rs"),
+        manifest_dir
+            .join("src/runtime/spine/compiled_table/walker/operand_expression_borrow_tests.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/parser_path_tests.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/sleigh_parity_gaps_tests.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/handles.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/template_eval.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/token.rs"),

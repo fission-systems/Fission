@@ -1484,6 +1484,8 @@ mod stdout_cursor_tests {
             return;
         };
         backend.continue_execution().expect("run to exit");
+        let end = backend.execution_step().expect("a step");
+        assert!(end > 500, "the program exits before the rewind target");
         assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
         let high_water = backend.stdout_reported;
         assert_eq!(high_water, "msg=hello n=5\n".len());
@@ -1507,9 +1509,7 @@ mod stdout_cursor_tests {
         );
 
         backend.seek_step(500).expect("seek back again");
-        backend
-            .seek_step(5_500)
-            .expect("seek forward past the write");
+        backend.seek_step(end).expect("seek forward past the write");
         assert_eq!(
             reported_output(&mut backend),
             "",
@@ -1520,13 +1520,21 @@ mod stdout_cursor_tests {
 
     /// A seek forward leaves the cursor where it was, so the output on the
     /// way to the target is reported rather than skipped.
+    ///
+    /// The target is the exit step a first run reaches, not a fixed number.
+    /// The exit step differs between hosts: Windows CI halted at step 5482,
+    /// short of the fixed 5500 these tests used to seek to. The guest's
+    /// argv[0] is the fixture's host path, the likeliest reason.
     #[test]
     fn a_seek_forward_reports_the_output_it_passes() {
-        let Some(mut backend) = printf_backend() else {
+        let Some(mut first) = printf_backend() else {
             return;
         };
+        first.continue_execution().expect("run to exit");
+        let end = first.execution_step().expect("a step");
+        let mut backend = printf_backend().expect("fixture loaded once already");
         assert_eq!(reported_output(&mut backend), "");
-        backend.seek_step(5_500).expect("seek forward");
+        backend.seek_step(end).expect("seek forward");
         assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
     }
 

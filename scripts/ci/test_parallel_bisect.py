@@ -50,7 +50,11 @@ class BisectTests(unittest.TestCase):
     def test_the_verdict_says_when_the_culprit_range_was_sampled(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            for r in (out(0), {**out(5), "index": 5}, {**out(9, with_output=90), "index": 9}):
+            commits = [f"{i:040x}" for i in range(10)]
+            probes = bisect_ci.plan_probes(commits, 3)
+            self.assertEqual([p["index"] for p in probes], [0, 4, 9])
+            for probe in probes:
+                r = {**out(probe["index"], with_output=90 if probe["index"] == 9 else 100), **probe}
                 (tmp / str(r["index"])).mkdir()
                 (tmp / str(r["index"]) / "probe.json").write_text(json.dumps(r))
             args = SimpleNamespace(probe="output", input=tmp, out=tmp / "out")
@@ -59,6 +63,7 @@ class BisectTests(unittest.TestCase):
             text = (tmp / "out" / "bisect.md").read_text()
             self.assertIn(f"`{9:040x}`", text)
             self.assertIn("was sampled", text)
+            self.assertIn("First measured regressing commit", text)
 
 
 class RowKeyTests(unittest.TestCase):

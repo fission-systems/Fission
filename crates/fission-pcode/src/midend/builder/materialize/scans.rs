@@ -1,6 +1,46 @@
 use super::*;
 use std::collections::VecDeque;
 
+/// Compact visited-block set avoiding heap allocation for functions up to 64 blocks.
+enum BlockVisited {
+    Inline(u64),
+    Heap(Vec<u64>),
+}
+
+impl BlockVisited {
+    #[inline]
+    fn new(block_count: usize) -> Self {
+        if block_count <= 64 {
+            Self::Inline(0)
+        } else {
+            Self::Heap(vec![0; block_count.div_ceil(64)])
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, idx: usize) -> bool {
+        match self {
+            Self::Inline(bits) => {
+                debug_assert!(idx < 64);
+                let mask = 1u64 << idx;
+                let fresh = (*bits & mask) == 0;
+                *bits |= mask;
+                fresh
+            }
+            Self::Heap(words) => {
+                let word = idx >> 6;
+                if word >= words.len() {
+                    words.resize(word + 1, 0);
+                }
+                let mask = 1u64 << (idx & 63);
+                let fresh = (words[word] & mask) == 0;
+                words[word] |= mask;
+                fresh
+            }
+        }
+    }
+}
+
 /// Opaque evidence that one exact p-code definition reaches a target block
 /// entry without an overlapping write on the selected CFG path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +80,7 @@ impl DefinitionReachesReturnProof {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    #[inline]
     pub(in crate::midend::builder) fn varnode_matches_key(
         varnode: &Varnode,
         key: &VarnodeKey,
@@ -209,6 +250,7 @@ impl<'a> PreviewBuilder<'a> {
             .find(|(_, candidate)| Self::op_kills_varnode_definition(candidate, &key))
     }
 
+    #[inline]
     pub(in crate::midend::builder) fn op_kills_varnode_definition(
         op: &PcodeOp,
         key: &VarnodeKey,
@@ -258,6 +300,10 @@ impl<'a> PreviewBuilder<'a> {
         definition_op_idx: usize,
         output: &Varnode,
     ) -> Option<(usize, u64, usize, u32)> {
+        let initial_succs = self
+            .successors
+            .get(definition_block_idx)
+            .filter(|s| !s.is_empty())?;
         let key = VarnodeKey::from(output);
         let definition_block = self.pcode.blocks.get(definition_block_idx)?;
         // Only ops that can hold a varnode matching `key` can read or redefine
@@ -269,6 +315,9 @@ impl<'a> PreviewBuilder<'a> {
         } else {
             self.space_op_index.candidate_ops(&key)
         };
+        if candidates.is_empty() {
+            return None;
+        }
 
         if SpaceOpIndex::candidates_in_block(&candidates, definition_block_idx)
             .iter()
@@ -285,15 +334,9 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
 
-        let mut queue = VecDeque::new();
-        queue.extend(
-            self.successors
-                .get(definition_block_idx)
-                .into_iter()
-                .flatten()
-                .copied(),
-        );
-        let mut visited = HashSet::default();
+        let mut queue = VecDeque::with_capacity(initial_succs.len());
+        queue.extend(initial_succs.iter().copied());
+        let mut visited = BlockVisited::new(self.pcode.blocks.len());
 
         while let Some(block_idx) = queue.pop_front() {
             if !visited.insert(block_idx) {
@@ -337,24 +380,35 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
         target_block_idx: usize,
     ) -> Option<DefinitionReachesBlockProof> {
+        let initial_succs = self
+            .successors
+            .get(definition_block_idx)
+            .filter(|s| !s.is_empty())?;
         let key = VarnodeKey::from(output);
         let definition_block = self.pcode.blocks.get(definition_block_idx)?;
-        if ((definition_op_idx + 1)..definition_block.ops.len()).any(|idx| {
-            Self::op_kills_varnode_definition(&definition_block.ops[idx], &key)
-                || self.op_clobbers_return_register_definition(definition_block, idx, output)
-        }) {
+        let candidates = if self.register_namer().is_primary_return_register(output) {
+            self.space_op_index.candidate_ops_with_calls(&key)
+        } else {
+            self.space_op_index.candidate_ops(&key)
+        };
+        if SpaceOpIndex::candidates_in_block(&candidates, definition_block_idx)
+            .iter()
+            .any(|&(_, idx)| {
+                idx > definition_op_idx
+                    && (Self::op_kills_varnode_definition(&definition_block.ops[idx], &key)
+                        || self.op_clobbers_return_register_definition(
+                            definition_block,
+                            idx,
+                            output,
+                        ))
+            })
+        {
             return None;
         }
 
-        let mut queue = VecDeque::new();
-        queue.extend(
-            self.successors
-                .get(definition_block_idx)
-                .into_iter()
-                .flatten()
-                .copied(),
-        );
-        let mut visited = HashSet::default();
+        let mut queue = VecDeque::with_capacity(initial_succs.len());
+        queue.extend(initial_succs.iter().copied());
+        let mut visited = BlockVisited::new(self.pcode.blocks.len());
         while let Some(block_idx) = queue.pop_front() {
             if block_idx == target_block_idx {
                 return Some(DefinitionReachesBlockProof {
@@ -367,10 +421,13 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             let block = self.pcode.blocks.get(block_idx)?;
-            if (0..block.ops.len()).any(|op_idx| {
-                Self::op_kills_varnode_definition(&block.ops[op_idx], &key)
-                    || self.op_clobbers_return_register_definition(block, op_idx, output)
-            }) {
+            if SpaceOpIndex::candidates_in_block(&candidates, block_idx)
+                .iter()
+                .any(|&(_, op_idx)| {
+                    Self::op_kills_varnode_definition(&block.ops[op_idx], &key)
+                        || self.op_clobbers_return_register_definition(block, op_idx, output)
+                })
+            {
                 continue;
             }
             queue.extend(
@@ -974,5 +1031,68 @@ mod tests {
             .expect("the final definition reaches the self-loop header");
         assert_eq!(proof.definition_site(), (0, 2));
         assert_eq!(proof.target_block(), 0);
+    }
+
+    #[test]
+    fn scans_match_reference_above_64_blocks_and_clobbers() {
+        let rax = reg(0x0, 8);
+        let rbx = reg(0x18, 8);
+        let tmp = varnode(0x200);
+        let mut blocks: Vec<_> = (0..70)
+            .map(|i| block_at(0x2000 + (i as u64) * 0x10, i, vec![]))
+            .collect();
+        blocks[0].ops.push(op(
+            0,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(1)],
+        ));
+        blocks[0].ops.push(op(
+            1,
+            PcodeOpcode::Copy,
+            Some(rbx.clone()),
+            vec![constant(2)],
+        ));
+        for i in 0..69 {
+            blocks[i].successors = vec![(i + 1) as u32];
+        }
+        blocks[35]
+            .ops
+            .push(op(0, PcodeOpcode::Call, None, vec![constant(0x9000)]));
+        blocks[68].ops.push(op(
+            0,
+            PcodeOpcode::Copy,
+            Some(tmp.clone()),
+            vec![rbx.clone()],
+        ));
+        blocks[68]
+            .ops
+            .push(op(1, PcodeOpcode::Copy, Some(tmp), vec![rax.clone()]));
+
+        let pcode = pcode_function(blocks);
+        let options = test_options();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+
+        assert_eq!(
+            builder.first_reaching_output_use_after_block_exit(0, 0, &rax),
+            None,
+            "return register must be killed by intermediate call"
+        );
+        assert!(
+            builder
+                .prove_definition_reaches_block_entry(0, 0, &rax, 68)
+                .is_none(),
+            "return register proof must stop at call clobber"
+        );
+        assert_eq!(
+            builder.first_reaching_output_use_after_block_exit(0, 1, &rbx),
+            Some((68, 0x2000 + 68 * 0x10, 0, 0)),
+            "non-return callee-saved register must reach past 64 blocks"
+        );
+        let proof = builder
+            .prove_definition_reaches_block_entry(0, 1, &rbx, 68)
+            .expect("callee-saved register proof must cross 68 blocks");
+        assert_eq!(proof.definition_site(), (0, 1));
+        assert_eq!(proof.target_block(), 68);
     }
 }

@@ -37,6 +37,9 @@ use self::scans::DefinitionReachesReturnProof;
 struct SameBlockRegisterJoinProof {
     binding_name: String,
     prior_op_idx: usize,
+    /// The guarded write is narrower than the variable it joins; the byte
+    /// width it must be zero-extended to so the variable holds a clean value.
+    widen_to_bytes: Option<u32>,
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -136,6 +139,11 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
     ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+        if self.join_web.aborted.get().is_some() {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web rebuild discarded",
+            ));
+        }
         let block_idx = self.pcode_block_idx(block.index as usize);
         if let Some(cached) = self.lowered_block_stmts_cache.get(&block_idx) {
             return Ok(cached.as_ref().clone());
@@ -260,10 +268,8 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(output) = op.output.as_ref()
                 && let Some(name) = self.instruction_loop_var(block_idx, op.address, output)
             {
-                let rhs = self.with_lowering_site(site, |this| {
-                    visiting.clear();
-                    this.lower_def_op(op, &mut visiting)
-                })?;
+                visiting.clear();
+                let rhs = self.lower_def_op_at(site, op, &mut visiting)?;
                 body.push(PreHirStmt::Assign {
                     origin: Default::default(),
                     lhs: PreHirLValue::Var(name),
@@ -381,7 +387,7 @@ impl<'a> PreviewBuilder<'a> {
                             }
                             if this.is_callee_saved_push_store(op)
                                 || this.is_call_return_scaffold_store(block, op_idx, op)
-                                || this.x86_32_store_is_recovered_call_arg(block, op_idx)
+                                || this.store_is_recovered_call_arg(block, op_idx)
                             {
                                 return Ok(None);
                             }
@@ -558,7 +564,10 @@ impl<'a> PreviewBuilder<'a> {
         Ok(body)
     }
 
-    fn lowering_block_index(&self, block: &crate::pcode::PcodeBasicBlock) -> usize {
+    pub(in crate::midend::builder) fn lowering_block_index(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+    ) -> usize {
         self.block_position(block).unwrap_or(0)
     }
 
@@ -845,7 +854,7 @@ impl<'a> PreviewBuilder<'a> {
     /// rather than unique. Offsets cannot stand in for this -- a PIE image
     /// maps sections from a low base, so `is_mapped_global` is true of the
     /// runtime's own unique offsets too.
-    fn pcode_uses_runtime_space_numbering(&self) -> bool {
+    pub(in crate::midend::builder) fn pcode_uses_runtime_space_numbering(&self) -> bool {
         if let Some(known) = self.runtime_space_numbering.get() {
             return known;
         }
@@ -861,6 +870,28 @@ impl<'a> PreviewBuilder<'a> {
         });
         self.runtime_space_numbering.set(Some(runtime));
         runtime
+    }
+
+    /// Whether `vn` is storage nothing outside this function sees: a
+    /// register, or a temporary in this function's own space numbering
+    /// ([`Self::pcode_uses_runtime_space_numbering`]). Not memory: SLEIGH
+    /// lifts a directly addressed global (`mov [0x404000], ecx`) to a
+    /// varnode in RAM, space 3 in the runtime numbering, which the legacy
+    /// numbering uses for temporaries.
+    pub(in crate::midend::builder) fn is_scratch_varnode(&self, vn: &Varnode) -> bool {
+        if vn.is_constant {
+            return false;
+        }
+        if self.pcode_uses_runtime_space_numbering() {
+            matches!(
+                vn.space_id,
+                RUST_SLEIGH_UNIQUE_SPACE_ID
+                    | RUST_SLEIGH_REGISTER_SPACE_ID
+                    | RUST_SLEIGH_ALT_REGISTER_SPACE_ID
+            )
+        } else {
+            matches!(vn.space_id, UNIQUE_SPACE_ID | REGISTER_SPACE_ID)
+        }
     }
 
     fn output_is_read_by_phi(&mut self, block_idx: Option<usize>, op_idx: usize) -> bool {
@@ -1402,6 +1433,7 @@ impl<'a> PreviewBuilder<'a> {
             })
         };
         let mut lhs_name_is_proven_loop_carried = false;
+        let mut guarded_join_widen_to: Option<u32> = None;
         let mut lhs_name = if let Some(name) =
             self.instruction_select_half_binding_name(block, op_idx, output)
         {
@@ -1499,9 +1531,9 @@ impl<'a> PreviewBuilder<'a> {
             self.ensure_live_register_binding(&name, binding_size);
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some(name) =
-            self.same_block_prior_register_binding_name(block, op_idx, output)
-        {
+        } else if let Some(proof) = self.prove_same_block_register_join(block, op_idx, output) {
+            let name = proof.binding_name;
+            guarded_join_widen_to = proof.widen_to_bytes;
             // Reuse the prior same-block binding for register redefs (cmov default
             // + overrides on EAX/RAX). Without this, each write to the primary
             // return register gets a fresh temp and the cmov chain cannot compose.
@@ -1575,7 +1607,17 @@ impl<'a> PreviewBuilder<'a> {
         // isn't recognized as `Ptr` until later type inference), leaving the
         // loop's induction variable never reassigned -- an infinite loop at
         // runtime, not merely a readability regression.
+        //
+        // A definition that reaches a merge with no binding of its own
+        // (`MissingMergeBinding`) is in the same position: the merged read
+        // prints the register's name, not this definition's, so a fresh temp
+        // here leaves that read with the value from before it. Measured on an
+        // i686 `-O2` row: `mov ebp, [esi+4]` before a loop that advances
+        // `ebp` printed `p = *(esi + 4)` while the loop read `ebp`, the
+        // caller's value.
         if !lhs_name_is_proven_loop_carried
+            && replacement_plan.rejection_reason()
+                != Some(MaterializationRejectionReason::MissingMergeBinding)
             && self.materialized_lhs_conflicts_with_load_address_role(&lhs_name, &rhs)
         {
             lhs_name = self.bind_materialized_output_to_fresh_temp(
@@ -1623,6 +1665,28 @@ impl<'a> PreviewBuilder<'a> {
             output,
             &lhs_name,
         );
+        // A guarded write narrower than the variable it joins is zero-extended
+        // into it, as the machine's 32-bit write is. The bytes above the write
+        // are never observed (`guarded_write_observed_only_at_its_own_width`),
+        // but the variable is declared wider and a bare signed source would
+        // sign-extend into it where the machine zero-extends, changing the
+        // value of the variable itself.
+        let rhs = match guarded_join_widen_to {
+            Some(bytes) if bytes > output.size => {
+                let unsigned = |bytes: u32| NirType::Int {
+                    bits: bytes * 8,
+                    signed: false,
+                };
+                PreHirExpr::Cast {
+                    ty: unsigned(bytes),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: unsigned(output.size),
+                        expr: Box::new(rhs),
+                    }),
+                }
+            }
+            _ => rhs,
+        };
         let assign = PreHirStmt::Assign {
             origin: Default::default(),
             lhs: PreHirLValue::Var(lhs_name),
@@ -1639,6 +1703,10 @@ impl<'a> PreviewBuilder<'a> {
 #[path = "mod_tests.rs"]
 mod materialize_tests;
 
+#[cfg(test)]
+mod cmov_default_join_tests;
+#[cfg(test)]
+mod join_web_repair_tests;
 #[cfg(test)]
 mod join_web_tests;
 

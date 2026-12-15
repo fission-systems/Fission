@@ -1,5 +1,7 @@
 use crate::float_ops::{FloatBinOp, FloatUnOp, float_binop_bits, float_unop_bits};
+use crate::fp_environment::{FpEnvironment, FpRegisters, is_subnormal, is_x87_normal_or_zero};
 use crate::pcode::state::MachineState;
+use crate::softfloat::{self, Format};
 use anyhow::Result;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
@@ -52,6 +54,8 @@ pub struct Evaluator<'a> {
     /// the evaluator reporting it -- and something must, or the run produces a
     /// wrong answer without saying so.
     pub unimplemented: Option<PcodeOpcode>,
+    pub(crate) fp_environment: Option<FpEnvironment>,
+    pub(crate) fp_status: Option<u64>,
     /// Architectural NaN payload propagation rule for binary float ops.
     pub nan_policy: crate::arch::NanPolicy,
     /// The NaN an invalid float operation produces on the guest.
@@ -78,6 +82,8 @@ impl<'a> Evaluator<'a> {
             state,
             solver,
             unimplemented: None,
+            fp_environment: None,
+            fp_status: None,
             nan_policy: crate::arch::NanPolicy::FirstOperand,
             default_nan: crate::arch::DefaultNan::Negative,
             trunc_overflow: crate::arch::TruncOverflow::default(),
@@ -1343,16 +1349,47 @@ impl<'a> Evaluator<'a> {
                 &[(op.inputs[0].size, a), (op.inputs[1].size, b)],
             )?;
         }
-        let Some(res) = float_binop_bits(
-            fop,
-            out.size,
-            op.inputs[0].size,
-            op.inputs[1].size,
-            self.nan_policy,
-            self.default_nan,
-            a,
-            b,
-        ) else {
+        let result = if let Some(env) = self.fp_environment {
+            let fmt = Format::from_size(out.size).expect("validated FP format");
+            let mut ctx = env.context();
+            if env.registers == FpRegisters::X87Arithmetic {
+                anyhow::ensure!(
+                    is_x87_normal_or_zero(a) && is_x87_normal_or_zero(b),
+                    "x87 arithmetic of a non-normal operand not implemented"
+                );
+            }
+            let bits = softfloat::binop_with_context(
+                fop,
+                fmt,
+                self.nan_policy,
+                self.default_nan,
+                a,
+                b,
+                &mut ctx,
+            );
+            if env.registers == FpRegisters::X87Arithmetic {
+                let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported x87 arithmetic"))?;
+                self.fp_status = Some(x87_arithmetic_status(env, &ctx, result)?);
+            } else {
+                self.fp_status = Some(env.finish(
+                    ctx.flags,
+                    is_subnormal(out.size, a) || is_subnormal(out.size, b),
+                )?);
+            }
+            bits
+        } else {
+            float_binop_bits(
+                fop,
+                out.size,
+                op.inputs[0].size,
+                op.inputs[1].size,
+                self.nan_policy,
+                self.default_nan,
+                a,
+                b,
+            )
+        };
+        let Some(res) = result else {
             anyhow::bail!(
                 "{:?}: no float format for sizes {}, {} -> {}; not computed",
                 op.opcode,
@@ -1389,14 +1426,72 @@ impl<'a> Evaluator<'a> {
         ) {
             self.refuse_an_unverified_nan_propagation(op.opcode, &[(op.inputs[0].size, a)])?;
         }
-        let Some(res) = float_unop_bits(
-            fop,
-            op.inputs[0].size,
-            out.size,
-            self.default_nan,
-            self.trunc_overflow,
-            a,
-        ) else {
+        let result = if let Some(env) = self.fp_environment {
+            let fmt = Format::from_size(out.size).expect("validated FP format");
+            let mut ctx = env.context();
+            let in_size = op.inputs[0].size;
+            if env.registers == FpRegisters::X87Arithmetic {
+                anyhow::ensure!(
+                    is_x87_normal_or_zero(a),
+                    "x87 arithmetic of a non-normal operand not implemented"
+                );
+            }
+            let bits = match fop {
+                FloatUnOp::Sqrt => softfloat::sqrt_with_context(fmt, self.default_nan, a, &mut ctx),
+                FloatUnOp::Float2Float => {
+                    let src = Format::from_size(in_size).expect("validated FP source format");
+                    softfloat::convert_with_context(src, fmt, a, &mut ctx)
+                }
+                FloatUnOp::Int2Float => softfloat::int_to_float_with_context(
+                    fmt,
+                    sign_extend(a as u64, in_size),
+                    &mut ctx,
+                ),
+                _ => anyhow::bail!("unsupported FP environment unary operation {fop:?}"),
+            };
+            if env.registers == FpRegisters::X87Store {
+                // The canonical normal/zero store case has no stack fault,
+                // special encoding or denormal-input exception to model.
+                anyhow::ensure!(
+                    is_x87_normal_or_zero(a),
+                    "x87 narrowing store of a non-normal operand not implemented"
+                );
+                let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported ext80 encoding"))?;
+                anyhow::ensure!(
+                    !ctx.flags.overflow && !ctx.flags.underflow && !is_subnormal(out.size, result),
+                    "x87 narrowing store overflow/underflow not implemented"
+                );
+                // x87 C1 denotes rounding up in magnitude, not toward +inf.
+                // Widening a finite normal/zero result is exact.
+                let widened = softfloat::convert(fmt, Format::X87, result);
+                let magnitude_mask = (1u128 << 79) - 1;
+                let rounded_up =
+                    ctx.flags.inexact && (widened & magnitude_mask) > (a & magnitude_mask);
+                self.fp_status = Some(env.finish(ctx.flags, false)? | (u64::from(rounded_up) << 9));
+                Some(result)
+            } else if env.registers == FpRegisters::X87Arithmetic {
+                let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported x87 arithmetic"))?;
+                self.fp_status = Some(x87_arithmetic_status(env, &ctx, result)?);
+                Some(result)
+            } else {
+                // A signed integer bit pattern is not a floating-point denormal.
+                self.fp_status = Some(env.finish(
+                    ctx.flags,
+                    fop != FloatUnOp::Int2Float && is_subnormal(in_size, a),
+                )?);
+                bits
+            }
+        } else {
+            float_unop_bits(
+                fop,
+                op.inputs[0].size,
+                out.size,
+                self.default_nan,
+                self.trunc_overflow,
+                a,
+            )
+        };
+        let Some(res) = result else {
             anyhow::bail!(
                 "{:?}: no float format for sizes {} -> {}; not computed",
                 op.opcode,
@@ -1755,4 +1850,22 @@ fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
         v |= (b as u64) << (i * 8);
     }
     v
+}
+
+/// The current x87 arithmetic contract admits only normal/zero operands
+/// and results. Non-IEEE exceptions and stack faults are not synthesized.
+fn x87_arithmetic_status(
+    env: FpEnvironment,
+    ctx: &softfloat::FpContext,
+    result: u128,
+) -> Result<u64> {
+    anyhow::ensure!(
+        is_x87_normal_or_zero(result)
+            && !ctx.flags.invalid
+            && !ctx.flags.divide_by_zero
+            && !ctx.flags.overflow
+            && !ctx.flags.underflow,
+        "x87 exceptional arithmetic result not implemented"
+    );
+    Ok(env.finish(ctx.flags, false)? | (u64::from(ctx.rounded_up) << 9))
 }

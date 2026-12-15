@@ -6,6 +6,7 @@
 //! lowering pipeline and for direct conditional/return terminators.
 
 use super::*;
+use fission_pcode_ir::block_cfg::signed_const_displacement;
 
 impl<'a> PreviewBuilder<'a> {
     /// The switch's `default`: where the selector goes when no listed case
@@ -241,8 +242,8 @@ impl<'a> PreviewBuilder<'a> {
         lhs: &Varnode,
         rhs: &Varnode,
     ) -> Option<u64> {
-        let lhs_const = const_offset(lhs);
-        let rhs_const = const_offset(rhs);
+        let lhs_const = signed_const_displacement(lhs);
+        let rhs_const = signed_const_displacement(rhs);
         let (base_vn, delta) = match (lhs_const, rhs_const) {
             (Some(delta), None) => (rhs, delta),
             (None, Some(delta)) => (lhs, delta),
@@ -332,6 +333,7 @@ impl<'a> PreviewBuilder<'a> {
             // the dispatch had, and a dispatch with a selector and no targets
             // lowers to a bare `return`.
             None if self.branchind_jump_table_targets.contains_key(&block_key) => {
+                self.guard_cached_expr_at_own_block(idx);
                 self.branchind_jump_table_exprs.get(&block_key).cloned()
             }
             // A relative table (`base + table[idx]`) is not decoded into
@@ -341,13 +343,15 @@ impl<'a> PreviewBuilder<'a> {
             // first arm: reusing a remembered absolute table on successors
             // alone re-lowered the same dispatch without end on a Thumb
             // `table[idx] & ~1` dispatch.
-            None if self.pcode_block_has_successors(idx) => self
-                .branchind_jump_table_exprs
-                .get(&block_key)
-                .filter(|expr| {
-                    super::super::switch_table::is_relative_table_surface(expr, &self.options)
-                })
-                .cloned(),
+            None if self.pcode_block_has_successors(idx) => {
+                self.guard_cached_expr_at_own_block(idx);
+                self.branchind_jump_table_exprs
+                    .get(&block_key)
+                    .filter(|expr| {
+                        super::super::switch_table::is_relative_table_surface(expr, &self.options)
+                    })
+                    .cloned()
+            }
             None => None,
         };
 
@@ -424,23 +428,33 @@ impl<'a> PreviewBuilder<'a> {
             self.dispatch_entry_constants =
                 Some((facts.outcome == AnalysisOutcome::Converged).then_some(facts));
         }
-        let facts = self.dispatch_entry_constants.as_ref()?.as_ref()?;
-        let byte_order = if self.options.is_big_endian {
-            fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Big
-        } else {
-            fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Little
+        // A block whose inputs are all unknown (an index reloaded from the
+        // frame, a table address formed in the block itself) has no constants
+        // to restore, but is still rebuilt: its lowerings above showed the
+        // dispatch value as a variable, and the rebuild is used only when it
+        // shows a table.
+        let entry_constants: Vec<(Varnode, u64)> = match self
+            .dispatch_entry_constants
+            .as_ref()
+            .and_then(Option::as_ref)
+        {
+            Some(facts) => {
+                let byte_order = if self.options.is_big_endian {
+                    fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Big
+                } else {
+                    fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Little
+                };
+                inputs
+                    .into_iter()
+                    .filter_map(|vn| {
+                        facts
+                            .constant_at_entry(pcode_idx, &vn, byte_order)
+                            .map(|value| (vn, value))
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
         };
-        let entry_constants: Vec<(Varnode, u64)> = inputs
-            .into_iter()
-            .filter_map(|vn| {
-                facts
-                    .constant_at_entry(pcode_idx, &vn, byte_order)
-                    .map(|value| (vn, value))
-            })
-            .collect();
-        if entry_constants.is_empty() {
-            return None;
-        }
         let mut visiting = HashSet::default();
         let expr = self.rebuild_dispatch_value(
             pcode_idx,
@@ -453,7 +467,68 @@ impl<'a> PreviewBuilder<'a> {
         Some(self.restore_table_base_literals(expr))
     }
 
+    /// the rebuilt expression for the value `vn` holds at `use_idx`, falling back to
+    /// the binding that value was emitted into when the rebuild declines.
+    ///
+    /// The rebuild declines where re-evaluating an expression at the dispatch
+    /// could read something that changed since (a frame slot rewritten after
+    /// the reload). A definition the SSA plan emitted into its own binding
+    /// has no such hazard: the binding was assigned at the definition and
+    /// holds that value wherever it is read, so naming it is exact. A value
+    /// with no binding still declines.
     fn rebuild_dispatch_value(
+        &mut self,
+        pcode_idx: usize,
+        use_idx: usize,
+        vn: &Varnode,
+        entry_constants: &[(Varnode, u64)],
+        visiting: &mut HashSet<VarnodeKey>,
+        depth: usize,
+    ) -> Option<PreHirExpr> {
+        if let Some(rebuilt) =
+            self.rebuild_dispatch_expr(pcode_idx, use_idx, vn, entry_constants, visiting, depth)
+        {
+            return Some(rebuilt);
+        }
+        if vn.is_constant {
+            return None;
+        }
+        let block = &self.pcode.blocks[pcode_idx];
+        let def_idx = block.ops[..use_idx].iter().rposition(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+        })?;
+        if block.ops[def_idx].output.as_ref() != Some(vn) {
+            return None;
+        }
+        // The name the definition was emitted under: its SSA binding, or the
+        // binding the builder materialized at the definition.
+        let binding_at = |this: &Self, idx: usize| {
+            this.ssa_emitted_definition(pcode_idx, idx).or_else(|| {
+                let op = &this.pcode.blocks[pcode_idx].ops[idx];
+                let output = op.output.as_ref()?;
+                this.materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, op))
+                    .cloned()
+            })
+        };
+        let name = binding_at(self, def_idx)?;
+        // A later write of the same storage that shares the binding (one
+        // variable carried through the block) would overwrite the value
+        // before the dispatch reads it.
+        let block = &self.pcode.blocks[pcode_idx];
+        let shared = (def_idx + 1..block.ops.len()).any(|later| {
+            block.ops[later]
+                .output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+                && binding_at(self, later).as_ref() == Some(&name)
+        });
+        (!shared).then_some(PreHirExpr::Var(name))
+    }
+
+    fn rebuild_dispatch_expr(
         &mut self,
         pcode_idx: usize,
         use_idx: usize,
@@ -547,10 +622,48 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 Some(binary(op, lhs, rhs, ty))
             }
-            PcodeOpcode::Load if def.inputs.len() == 2 => Some(PreHirExpr::Load {
-                ptr: Box::new(operand(self, 1, visiting)?),
-                ty,
-            }),
+            // A read of a frame slot is the local that slot is, as it is
+            // everywhere else; spelled as a load through the stack pointer it
+            // would name a register nothing assigns. Only while the slot
+            // cannot have been rewritten between the read and the end of the
+            // block: once something may have, the slot no longer holds the
+            // value this read produced, and nothing here proves a name the
+            // value was emitted under is not redefined or clobbered before the
+            // branch, so the rebuild declines.
+            PcodeOpcode::Load if def.inputs.len() == 2 => {
+                let site = LoweringSite {
+                    block_idx: pcode_idx,
+                    op_idx: def_idx,
+                };
+                let slot_may_change = block.ops[def_idx + 1..].iter().any(|op| {
+                    matches!(
+                        op.opcode,
+                        PcodeOpcode::Store
+                            | PcodeOpcode::Call
+                            | PcodeOpcode::CallInd
+                            | PcodeOpcode::CallOther
+                    )
+                });
+                if slot_may_change {
+                    let is_frame_slot = self.with_lowering_site(site, |this| {
+                        this.resolve_stack_address_from_memory_op(&def)
+                            .or_else(|| this.resolve_stack_address(&def.inputs[1]))
+                            .is_some()
+                    });
+                    if is_frame_slot {
+                        return None;
+                    }
+                } else if let Some((slot, _)) = self.with_lowering_site(site, |this| {
+                    let slot_ty = this.memory_load_type_for_output(&def, vn);
+                    this.try_stack_slot_lvalue_for_memory_op(&def, &def.inputs[1], slot_ty)
+                }) {
+                    return Some(PreHirExpr::Var(slot));
+                }
+                Some(PreHirExpr::Load {
+                    ptr: Box::new(operand(self, 1, visiting)?),
+                    ty,
+                })
+            }
             _ => lower_at_use(self, visiting),
         }
     }
@@ -789,6 +902,7 @@ impl<'a> PreviewBuilder<'a> {
             NirType::Ptr(_) => None,
             NirType::Aggregate { size, .. } => Some(*size * 8),
             NirType::Float { bits } => Some(*bits),
+            NirType::Vector(_) => None,
             NirType::Unknown => None,
         }
     }
@@ -1171,6 +1285,32 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// A cached dispatch expression is returned without lowering, so it
+    /// replays none of the join-web reads it made (V5). That is sound only
+    /// while it is consumed at the dispatch block's own terminator. A rebuild
+    /// that consumes one anywhere else declines (release-active, not a
+    /// debug assertion): the cache is cleared when a rebuild prepares
+    /// (`invalidate_materialization_dependent_caches`), so every entry it
+    /// holds was lowered by the rebuild itself, and a hit away from its block
+    /// is a real, unreplayed read.
+    pub(in crate::midend::builder) fn guard_cached_expr_at_own_block(&mut self, idx: usize) {
+        if self.join_web.applied_is_empty() {
+            return;
+        }
+        let away = self
+            .join_web
+            .pin
+            .or(self.placement_site)
+            .is_some_and(|site| site.block_idx != self.pcode_block_idx(idx));
+        if away {
+            let detail = (idx, "cached dispatch expression used away from its block");
+            self.join_web_abort(
+                crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                &detail,
+            );
+        }
+    }
+
     pub(super) fn recover_selector_expr_from_predecessors(
         &mut self,
         idx: usize,
@@ -1178,8 +1318,9 @@ impl<'a> PreviewBuilder<'a> {
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Option<PreHirExpr> {
         let cache_key = (idx, selector_alias.space_id, selector_alias.offset);
-        if let Some(cached) = self.selector_representatives.get(&cache_key) {
-            return Some(cached.clone());
+        if let Some(cached) = self.selector_representatives.get(&cache_key).cloned() {
+            self.guard_cached_expr_at_own_block(idx);
+            return Some(cached);
         }
 
         let predecessors = self.predecessors.get(idx)?.clone();
@@ -1922,6 +2063,7 @@ pub(super) fn indirect_branches_own_their_successors(
 #[cfg(test)]
 mod tests {
     use super::indirect_branches_own_their_successors;
+    use crate::midend::builder::PreviewBuilder;
     use crate::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 
     fn block(index: u32, opcode: PcodeOpcode, successors: Vec<u32>) -> PcodeBasicBlock {
@@ -2000,5 +2142,29 @@ mod tests {
         let mut detached = dispatch_and_another(vec![4]);
         detached.blocks[0].successors.clear();
         assert!(!indirect_branches_own_their_successors(&detached, 0));
+    }
+
+    #[test]
+    fn one_step_address_expression_sign_extends_width_four_displacements() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        let options = crate::midend::builder::MlilPreviewOptions::default();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+        let base = Varnode {
+            space_id: 1,
+            offset: 0x0040_1000,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let negative = Varnode::constant(0xffff_fbd4, 4);
+
+        assert_eq!(
+            builder.eval_one_step_address_expr(PcodeOpcode::IntAdd, &base, &negative),
+            Some(0x0040_0bd4)
+        );
+        assert_eq!(
+            builder.eval_one_step_address_expr(PcodeOpcode::IntSub, &base, &negative),
+            Some(0x0040_142c)
+        );
     }
 }

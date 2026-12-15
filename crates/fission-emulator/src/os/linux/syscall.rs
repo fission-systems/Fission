@@ -361,7 +361,7 @@ impl SimProcedure for SysOpenat {
         if let Some(sz) = emu.vfs.file_size(fd) {
             if sz == 0
                 && !emu.vfs.path_seeds.contains_key(&filename)
-                && !std::path::Path::new(&filename).is_file()
+                && !emu.vfs.host_path_exists(&filename)
                 && !filename.is_empty()
                 && filename.starts_with('/')
             {
@@ -1244,7 +1244,7 @@ impl SimProcedure for SysKill {
         }
         if pid == super::task::GuestProcessIdentity::default().pid {
             if sig != 0 {
-                emu.raise_signal(sig);
+                emu.signals.queue_shared(sig);
             }
             emu.set_syscall_return(0)?;
         } else {

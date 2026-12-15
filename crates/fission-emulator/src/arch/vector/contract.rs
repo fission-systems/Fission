@@ -237,6 +237,30 @@ pub struct VectorOpContract {
 /// Look up the execution & writeback contract for a known SIMD userop name.
 #[must_use]
 pub fn describe_vector_op(name: &str, out_size: usize) -> Option<VectorOpContract> {
+    if let Some(name) = super::x86::opmask_name(name) {
+        return (out_size == 8).then_some(VectorOpContract {
+            name,
+            isa: VectorIsa::X86,
+            allowed_total_bytes: &[8],
+            policy: UpperBitsPolicy::PreserveUpper,
+            supports_src_dst_alias: true,
+        });
+    }
+    if let Some((name, allowed_total_bytes)) =
+        super::x86::wide_integer_shape(name).or_else(|| super::x86::packed_fp_shape(name))
+    {
+        return allowed_total_bytes
+            .contains(&out_size)
+            .then_some(VectorOpContract {
+                name,
+                isa: VectorIsa::X86,
+                allowed_total_bytes,
+                // Result carrier only; the lifter supplies EVEX mask and
+                // architectural upper-zero semantics in subsequent P-code.
+                policy: UpperBitsPolicy::PreserveUpper,
+                supports_src_dst_alias: true,
+            });
+    }
     match name {
         // ── AArch64 NEON / AdvSIMD ───────────────────────────────────────────
         "NEON_umaxp" | "NEON_uminp" | "NEON_smaxp" | "NEON_sminp" | "NEON_ext" | "NEON_saba"
@@ -615,6 +639,14 @@ mod tests {
         );
         let ok = VectorShape::checked(16, 4, &[8, 16], Endianness::Little, false).unwrap();
         assert_eq!(ok.lanes, 4);
+    }
+
+    #[test]
+    fn evex_mask_output_is_not_a_vector_register_carrier() {
+        let contract = describe_vector_op("vpcmpub_avx512bw", 8).unwrap();
+        assert_eq!(contract.allowed_total_bytes, &[8]);
+        assert_eq!(contract.policy, UpperBitsPolicy::PreserveUpper);
+        assert!(describe_vector_op("vpcmpub_avx512bw", 64).is_none());
     }
 
     #[test]

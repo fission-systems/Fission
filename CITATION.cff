@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use Fission in your research, please cite it using the metadata from this file."
+type: software
+title: "Fission"
+abstract: >-
+  Fission is a decompiler command-line tool for AI agents and scripts. It
+  decompiles ELF, PE and Mach-O binaries to C, answers through a versioned
+  JSON contract and an MCP server, and checks decompiled functions against
+  the machine code by running both in its own emulator.
+authors:
+  - name: "Fission Contributors"
+repository-code: "https://github.com/fission-systems/Fission"
+url: "https://fission-systems.dev"
+license: Apache-2.0
+keywords:
+  - decompiler
+  - decompilation
+  - binary analysis
+  - reverse engineering
+  - emulation
+  - translation validation
+  - Rust

@@ -26,7 +26,8 @@ for two reasons:
   workers measured 36.5e9 (0.3% spread, 3 runs) and one worker 33.7e9 (0.2%).
 
 The sample is fixed by rule: the first BINARIES stripped FreshBench M1
-binaries in sha256 order (freshbench_corpus.py), LIMIT functions each (`decomp --all --limit`), with one
+binaries in sha256 order (freshbench_corpus.py), up to LIMIT function addresses
+selected once from the base CLI and reused by both CLIs, with one
 decompile worker, no per-function timeout, and static. That bounds the cost: under valgrind one run of 40 functions took
 25-76 s, and start-up alone (load, SLEIGH frontend) is ~3.7e9 instructions,
 which stays in the count on purpose -- it is paid on every CLI call. Linux only.
@@ -79,23 +80,71 @@ def default_jobs() -> int:
     return max(1, min(cpus, int(available // RUN_MEMORY)))
 
 
-def instructions(cli: Path, binary: Path, resources: Path, cache: Path | None = None) -> int:
+def measurement_env(cache: Path | None = None) -> dict[str, str]:
     env = dict(os.environ, RAYON_NUM_THREADS="1", FISSION_RUST_DECOMP_WORKERS="1",
                FISSION_BENCHMARK_NO_CACHE="1")
     if cache is not None:
-        # Each CLI compiles its own SLEIGH frontends: a shared cache would hand
-        # head the frontends base compiled and hide a SLEIGH compiler change.
+        # Keep each CLI's compiled SLEIGH frontends separate.
         env["FISSION_SLEIGH_CACHE_DIR"] = str(cache)
+    return env
+
+
+def decomp_command(cli: Path, binary: Path, resources: Path, selection: list[str]) -> list[str]:
+    return [str(cli), "--resource-root", str(resources), "--no-db", "decomp", str(binary),
+            *selection, "--timeout-ms", "0", "--json", "--no-header", "--no-warnings"]
+
+
+def output_addresses(output: bytes, binary: Path) -> tuple[int, ...]:
+    require_complete(output, binary)
+    records = json.loads(output)
+    if not isinstance(records, list) or not records:
+        raise RuntimeError(f"{binary.name}: no function rows in decompile sample")
+    try:
+        addresses = tuple(
+            int(record["address"], 16) if isinstance(record["address"], str) else int(record["address"])
+            for record in records
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise RuntimeError(f"{binary.name}: invalid decompile sample address") from error
+    if len(set(addresses)) != len(addresses) or any(address < 0 for address in addresses):
+        raise RuntimeError(f"{binary.name}: duplicate or invalid decompile sample addresses")
+    return addresses
+
+
+def sample_addresses(cli: Path, binary: Path, resources: Path, cache: Path | None) -> tuple[int, ...]:
+    """Resolve the baseline workload outside the measured runs."""
+    result = subprocess.run(
+        decomp_command(cli, binary, resources, ["--all", "--limit", str(LIMIT)]),
+        capture_output=True, env=measurement_env(cache), check=False, timeout=3600,
+    )
+    if result.returncode:
+        raise RuntimeError(f"{cli} on {binary.name}: cannot determine baseline sample: "
+                           + result.stderr.decode("utf-8", "replace")[-2000:])
+    return output_addresses(result.stdout, binary)
+
+
+def paired_tasks(base: tuple, head: tuple) -> tuple[tuple[int, ...], list[tuple]]:
+    """A baseline and candidate task share exactly one selected workload."""
+    addresses = sample_addresses(*base)
+    return addresses, [(*base, addresses), (*head, addresses)]
+
+
+def instructions(cli: Path, binary: Path, resources: Path, cache: Path | None = None,
+                 addresses: tuple[int, ...] | None = None) -> int:
+    env = measurement_env(cache)
     with tempfile.TemporaryDirectory() as temp:
         out = Path(temp) / "cachegrind.out"
         decompiled = Path(temp) / "decompiled.json"
         errors = Path(temp) / "stderr.txt"
+        selection = ["--all", "--limit", str(LIMIT)]
+        if addresses is not None:
+            address_file = Path(temp) / "addresses.txt"
+            address_file.write_text("".join(f"0x{address:x}\n" for address in addresses))
+            selection = ["--addresses-file", str(address_file)]
         with open(decompiled, "wb") as stdout, open(errors, "wb") as stderr:
             result = subprocess.run(
                 ["valgrind", "--tool=cachegrind", "--cache-sim=no", f"--cachegrind-out-file={out}",
-                 str(cli), "--resource-root", str(resources), "--no-db", "decomp", str(binary),
-                 "--all", "--limit", str(LIMIT), "--timeout-ms", "0", "--json", "--no-header",
-                 "--no-warnings"],
+                 *decomp_command(cli, binary, resources, selection)],
                 stdout=stdout, stderr=stderr, env=env, check=False, timeout=3600,
             )
         if result.returncode != 0:
@@ -105,7 +154,11 @@ def instructions(cli: Path, binary: Path, resources: Path, cache: Path | None = 
             raise RuntimeError(
                 f"{cli} on {binary.name} exited with {result.returncode}:\n" + "\n".join(tail)
             )
-        require_complete(decompiled.read_bytes(), binary)
+        output = decompiled.read_bytes()
+        if addresses is None:
+            require_complete(output, binary)
+        elif set(output_addresses(output, binary)) != set(addresses):
+            raise RuntimeError(f"{binary.name}: decompile output does not match the fixed address sample")
         for line in out.read_text().splitlines():
             if line.startswith("summary:"):
                 return int(line.split()[1])
@@ -196,15 +249,19 @@ def main() -> int:
     base_resources = args.base_resources or head_resources
     caches = Path(tempfile.mkdtemp(prefix="speed-sleigh-cache-"))
     entries = sorted(corpus.stripped(corpus.manifest(args.data)), key=lambda e: e["sha256"])[: args.binaries]
-    tasks = []
+    tasks, samples = [], []
     for entry in entries:
         binary = corpus.fetch(entry, args.data)
-        tasks += [(args.base_cli, binary, base_resources, caches / "base"),
-                  (args.head_cli, binary, head_resources, caches / "head")]
+        addresses, pair = paired_tasks(
+            (args.base_cli, binary, base_resources, caches / "base"),
+            (args.head_cli, binary, head_resources, caches / "head"),
+        )
+        tasks.extend(pair)
+        samples.append(addresses)
     counts = costs(tasks, jobs=args.jobs or default_jobs())
     rows = []
     for i, entry in enumerate(entries):
-        row = {"binary": entry["path"], "functions": LIMIT, "base": counts[2 * i], "head": counts[2 * i + 1]}
+        row = {"binary": entry["path"], "functions": len(samples[i]), "base": counts[2 * i], "head": counts[2 * i + 1]}
         rows.append(row)
         print(f"{row['binary']}: {row['base']:,} -> {row['head']:,}", flush=True)
     report = compare(rows)
