@@ -8063,6 +8063,17 @@ fn a_stack_pointer_read_past_entry_is_offset_upward() {
 /// only one path performs (the shape of a memset tail that aligns a pointer).
 #[test]
 fn a_register_redefined_on_one_path_keeps_the_definition_at_the_join() {
+    let code = render_one_path_register_add(register(0x38, 4), &sysv_x64_test_options());
+
+    let body = &code[code.find('{').expect("a function body")..];
+    assert!(
+        body.contains("param_3"),
+        "the added `rdx` is read on the path that performs the add:\n{code}"
+    );
+}
+
+/// `test <low half of rdi>, 0xf; je L; add rdi, rdx; L: mov rax, [rdi]`.
+fn render_one_path_register_add(low_half: Varnode, options: &MlilPreviewOptions) -> String {
     let rdi = register(0x38, 8);
     let rdx = register(0x10, 8);
     let rax = register(0x00, 8);
@@ -8077,7 +8088,7 @@ fn a_register_redefined_on_one_path_keeps_the_definition_at_the_join() {
                     0,
                     PcodeOpcode::IntAnd,
                     Some(masked.clone()),
-                    vec![register(0x38, 4), constant_sized(0xf, 4)],
+                    vec![low_half, constant_sized(0xf, 4)],
                 ),
                 op(
                     1,
@@ -8116,12 +8127,6 @@ fn a_register_redefined_on_one_path_keeps_the_definition_at_the_join() {
     blocks[1].successors = vec![2];
     let pcode = pcode_function(blocks);
 
-    let code = render_mlil_preview(&pcode, "one_path_add", 0x1000, &sysv_x64_test_options())
-        .expect("render a register redefined on one path");
-
-    let body = &code[code.find('{').expect("a function body")..];
-    assert!(
-        body.contains("param_3"),
-        "the added `rdx` is read on the path that performs the add:\n{code}"
-    );
+    render_mlil_preview(&pcode, "one_path_add", 0x1000, options)
+        .expect("render a register redefined on one path")
 }

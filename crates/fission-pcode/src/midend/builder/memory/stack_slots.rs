@@ -127,12 +127,6 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Whether the upper 32 bits of the register read `vn`, being lowered at
-    /// the current site, are consumed. See `param_width_evidence`.
-    ///
-    /// The answer is a pure function of the read's site and varnode, and the
-    /// same read is lowered many times (speculative lowering, inlining), so it
-    /// is computed once.
     /// Whether the entry value of the upper lane `value` of a parameter
     /// register is consumed (see `upper_lane_value_is_consumed`).
     pub(in crate::midend::builder) fn register_upper_lane_is_consumed(
@@ -151,6 +145,12 @@ impl<'a> PreviewBuilder<'a> {
         )
     }
 
+    /// Whether the upper 32 bits of the register read `vn`, being lowered at
+    /// the current site, are consumed. See `param_width_evidence`.
+    ///
+    /// The answer is a pure function of the read's site and varnode, and the
+    /// same read is lowered many times (speculative lowering, inlining), so it
+    /// is computed once.
     fn register_read_upper_half_is_consumed(&self, vn: &Varnode) -> bool {
         let Some(site) = self.current_lowering_site else {
             return false;
