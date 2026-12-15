@@ -1,5 +1,6 @@
 //! JSON-RPC 2.0 and MCP protocol framing, validation, and result envelopes.
 
+use crate::model::{LogLevel, ServerCapabilities};
 use crate::{
     DIAGNOSTIC_TAIL_CHARS, MAX_MESSAGE_BYTES, OVERSIZED_PREFIX_BYTES, PROTOCOL_VERSIONS, ServerInfo,
 };
@@ -17,6 +18,32 @@ pub enum Action {
     Call(ToolCall),
     /// `notifications/cancelled` for the request with this id.
     Cancel(Value),
+    /// `resources/list` (optionally paginated).
+    ListResources {
+        id: Value,
+        cursor: Option<String>,
+    },
+    /// `resources/read`.
+    ReadResource {
+        id: Value,
+        uri: String,
+    },
+    /// `prompts/list` (optionally paginated).
+    ListPrompts {
+        id: Value,
+        cursor: Option<String>,
+    },
+    /// `prompts/get`.
+    GetPrompt {
+        id: Value,
+        name: String,
+        arguments: Map<String, Value>,
+    },
+    /// `logging/setLevel`.
+    SetLogLevel {
+        id: Value,
+        level: LogLevel,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -24,6 +51,7 @@ pub struct ToolCall {
     pub id: Value,
     pub tool: String,
     pub arguments: Map<String, Value>,
+    pub progress_token: Option<Value>,
 }
 
 pub fn success(id: Value, result: Value) -> Value {
@@ -32,6 +60,10 @@ pub fn success(id: Value, result: Value) -> Value {
 
 pub fn failure(id: Value, code: i64, message: impl Into<String>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
+}
+
+pub(crate) fn notification(method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "method": method, "params": params })
 }
 
 pub(crate) fn parse_error(error: impl std::fmt::Display) -> Action {
@@ -53,9 +85,45 @@ pub fn negotiate(requested: Option<&str>) -> &'static str {
         .unwrap_or(PROTOCOL_VERSIONS[0])
 }
 
-/// JSON-RPC 2.0 / MCP request IDs must be non-null strings or integers.
+/// JSON-RPC 2.0 / MCP request IDs (and progress tokens) must be non-null strings or integers.
 pub(crate) fn is_valid_request_id(id: &Value) -> bool {
     id.is_string() || id.is_i64() || id.is_u64()
+}
+
+/// Paginate `items` using an opaque decimal offset cursor.
+pub(crate) fn paginate<'a, T>(
+    items: &'a [T],
+    cursor: Option<&str>,
+    page_size: Option<usize>,
+) -> Result<(&'a [T], Option<String>), &'static str> {
+    let start = match cursor {
+        None => 0,
+        Some(raw) => {
+            let offset: usize = raw.parse().map_err(|_| "invalid cursor")?;
+            if offset > items.len() || (offset == items.len() && !items.is_empty()) {
+                return Err("invalid cursor");
+            }
+            offset
+        }
+    };
+    let rest = &items[start..];
+    let Some(limit) = page_size else {
+        return Ok((rest, None));
+    };
+    if rest.len() > limit {
+        let next = start + limit;
+        Ok((&rest[..limit], Some(next.to_string())))
+    } else {
+        Ok((rest, None))
+    }
+}
+
+fn optional_cursor(params: Option<&Map<String, Value>>) -> Result<Option<String>, &'static str> {
+    match params.and_then(|p| p.get("cursor")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(cursor)) => Ok(Some(cursor.clone())),
+        Some(_) => Err("`cursor` must be a string"),
+    }
 }
 
 /// The JSON-RPC side of a server: what it says about itself and its tools.
@@ -65,7 +133,18 @@ pub struct Protocol {
 }
 
 impl Protocol {
+    /// Dispatch one incoming JSON-RPC line using tools-only capabilities and no pagination.
     pub fn dispatch(&self, line: &str) -> Action {
+        self.dispatch_with(line, ServerCapabilities::default(), None)
+    }
+
+    /// Dispatch one incoming JSON-RPC line with explicit server capabilities and optional pagination.
+    pub fn dispatch_with(
+        &self,
+        line: &str,
+        capabilities: ServerCapabilities,
+        page_size: Option<usize>,
+    ) -> Action {
         let message: Value = match serde_json::from_str(line) {
             Ok(message) => message,
             Err(error) => return parse_error(error),
@@ -153,7 +232,7 @@ impl Protocol {
                     id,
                     json!({
                         "protocolVersion": version,
-                        "capabilities": { "tools": { "listChanged": false } },
+                        "capabilities": capabilities.to_json(),
                         "serverInfo": {
                             "name": self.info.name,
                             "title": self.info.title,
@@ -164,7 +243,19 @@ impl Protocol {
                 ))
             }
             "ping" => Action::Reply(success(id, json!({}))),
-            "tools/list" => Action::Reply(success(id, json!({ "tools": self.tools }))),
+            "tools/list" => {
+                let cursor = match optional_cursor(params) {
+                    Ok(cursor) => cursor,
+                    Err(msg) => return Action::Reply(failure(id, -32602, msg)),
+                };
+                match paginate(&self.tools, cursor.as_deref(), page_size) {
+                    Ok((page, Some(next))) => {
+                        Action::Reply(success(id, json!({ "tools": page, "nextCursor": next })))
+                    }
+                    Ok((page, None)) => Action::Reply(success(id, json!({ "tools": page }))),
+                    Err(msg) => Action::Reply(failure(id, -32602, msg)),
+                }
+            }
             "tools/call" => {
                 let Some(params) = params else {
                     return Action::Reply(failure(id, -32602, "tools/call needs a tool `name`"));
@@ -179,6 +270,23 @@ impl Protocol {
                         return Action::Reply(failure(id, -32602, "`arguments` must be an object"));
                     }
                 };
+                let progress_token = match params.get("_meta") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(meta)) => match meta.get("progressToken") {
+                        None | Some(Value::Null) => None,
+                        Some(tok) if is_valid_request_id(tok) => Some(tok.clone()),
+                        Some(_) => {
+                            return Action::Reply(failure(
+                                id,
+                                -32602,
+                                "`_meta.progressToken` must be a string or integer",
+                            ));
+                        }
+                    },
+                    Some(_) => {
+                        return Action::Reply(failure(id, -32602, "`_meta` must be an object"));
+                    }
+                };
                 if !self.tools.iter().any(|t| t["name"] == tool) {
                     return Action::Reply(failure(id, -32602, format!("unknown tool: {tool}")));
                 }
@@ -186,7 +294,79 @@ impl Protocol {
                     id,
                     tool: tool.to_string(),
                     arguments,
+                    progress_token,
                 })
+            }
+            "resources/list" if capabilities.resources => {
+                let cursor = match optional_cursor(params) {
+                    Ok(cursor) => cursor,
+                    Err(msg) => return Action::Reply(failure(id, -32602, msg)),
+                };
+                Action::ListResources { id, cursor }
+            }
+            "resources/templates/list" if capabilities.resources => {
+                if let Err(msg) = optional_cursor(params) {
+                    return Action::Reply(failure(id, -32602, msg));
+                }
+                Action::Reply(success(id, json!({ "resourceTemplates": [] })))
+            }
+            "resources/read" if capabilities.resources => {
+                let Some(uri) = params
+                    .and_then(|p| p.get("uri"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Action::Reply(failure(id, -32602, "resources/read needs a `uri`"));
+                };
+                Action::ReadResource {
+                    id,
+                    uri: uri.to_string(),
+                }
+            }
+            "prompts/list" if capabilities.prompts => {
+                let cursor = match optional_cursor(params) {
+                    Ok(cursor) => cursor,
+                    Err(msg) => return Action::Reply(failure(id, -32602, msg)),
+                };
+                Action::ListPrompts { id, cursor }
+            }
+            "prompts/get" if capabilities.prompts => {
+                let Some(params) = params else {
+                    return Action::Reply(failure(id, -32602, "prompts/get needs a `name`"));
+                };
+                let Some(name) = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                else {
+                    return Action::Reply(failure(id, -32602, "prompts/get needs a `name`"));
+                };
+                let arguments = match params.get("arguments") {
+                    None | Some(Value::Null) => Map::new(),
+                    Some(Value::Object(arguments)) => arguments.clone(),
+                    Some(_) => {
+                        return Action::Reply(failure(id, -32602, "`arguments` must be an object"));
+                    }
+                };
+                Action::GetPrompt {
+                    id,
+                    name: name.to_string(),
+                    arguments,
+                }
+            }
+            "logging/setLevel" if capabilities.logging => {
+                let Some(level) = params
+                    .and_then(|p| p.get("level"))
+                    .and_then(Value::as_str)
+                    .and_then(LogLevel::parse)
+                else {
+                    return Action::Reply(failure(
+                        id,
+                        -32602,
+                        "logging/setLevel needs `level` (debug|info|notice|warning|error|critical|alert|emergency)",
+                    ));
+                };
+                Action::SetLogLevel { id, level }
             }
             other => Action::Reply(failure(id, -32601, format!("method not found: {other}"))),
         }
@@ -198,15 +378,23 @@ impl Protocol {
         input: &mut impl BufRead,
         line: &mut Vec<u8>,
     ) -> io::Result<Option<Action>> {
-        self.read_message_with_limit(input, line, MAX_MESSAGE_BYTES)
+        self.read_message_with(
+            input,
+            line,
+            MAX_MESSAGE_BYTES,
+            ServerCapabilities::default(),
+            None,
+        )
     }
 
-    /// Read one line bounded by `max_bytes` and decide what to do with it; `None` at end of input.
-    pub fn read_message_with_limit(
+    /// Read one line bounded by `max_bytes` using explicit capabilities and pagination.
+    pub fn read_message_with(
         &self,
         input: &mut impl BufRead,
         line: &mut Vec<u8>,
         max_bytes: usize,
+        capabilities: ServerCapabilities,
+        page_size: Option<usize>,
     ) -> io::Result<Option<Action>> {
         line.clear();
         match read_line_bounded(input, line, max_bytes)? {
@@ -222,7 +410,7 @@ impl Protocol {
         }
         let action = match std::str::from_utf8(line) {
             Ok(line) if line.trim().is_empty() => Action::Silent,
-            Ok(line) => self.dispatch(line),
+            Ok(line) => self.dispatch_with(line, capabilities, page_size),
             Err(error) => parse_error(error),
         };
         Ok(Some(action))

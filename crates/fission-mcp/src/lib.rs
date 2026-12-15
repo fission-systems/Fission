@@ -2,18 +2,20 @@
 //!
 //! `fission_cli mcp` is built on this crate. The crate speaks the protocol and
 //! supervises child processes; it knows nothing about Fission's commands. The
-//! caller supplies a [`ToolRunner`]: the tool table `tools/list` returns, and
-//! the command line each `tools/call` becomes. Every call then runs that
-//! command line as a child process (`fission_cli` runs its own executable) and
-//! returns the JSON envelope the child prints, so a tool answers what the
-//! command answers and a crash or a stuck call ends one child, not the server.
+//! caller supplies a [`ToolRunner`]: the tool table `tools/list` returns, the
+//! command line each `tools/call` becomes, and optionally read-only MCP
+//! resources and prompt templates. Every tool call runs as a child process
+//! (`fission_cli` runs its own executable) and returns the JSON envelope the
+//! child prints, so a tool answers what the command answers and a crash or a
+//! stuck call ends one child, not the server.
 //! Design: `docs/proposals/2026-12-04-agent-plugin-and-mcp.md`.
 //!
-//! The transport is newline-delimited JSON-RPC 2.0 on stdin/stdout. Only the
-//! subset a tools-only server needs is implemented (`initialize`, `ping`,
-//! `tools/list`, `tools/call`, and `notifications/cancelled`; other
-//! notifications are accepted and ignored), with `serde_json`: no MCP SDK, no
-//! async runtime.
+//! The transport is newline-delimited JSON-RPC 2.0 on stdin/stdout using
+//! `serde_json` only (no MCP SDK, no async runtime). Supported methods include
+//! `initialize`, `ping`, `tools/list`, `tools/call`, `logging/setLevel`,
+//! `resources/list`, `resources/templates/list`, `resources/read`,
+//! `prompts/list`, `prompts/get`, `notifications/cancelled`, and
+//! `notifications/progress` (when `_meta.progressToken` is supplied).
 //!
 //! Every resource a client can drive is bounded: a message is at most
 //! `MAX_MESSAGE_BYTES` (configurable via [`ServerLimits`]), at most
@@ -27,6 +29,7 @@
 //! binary of its own: the server and the CLI it runs always come from the same
 //! build.
 
+mod model;
 mod process;
 mod protocol;
 mod server;
@@ -37,6 +40,10 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
+pub use model::{
+    LogLevel, Prompt, PromptArgument, PromptError, PromptMessage, PromptResult, PromptRole,
+    Resource, ResourceContents, ResourceError, ServerCapabilities,
+};
 pub use process::output_with_timeout;
 pub use protocol::{
     Action, Protocol, ToolCall, failure, negotiate, success, tool_error, tool_result,
@@ -82,6 +89,9 @@ pub struct ServerLimits {
     pub max_message_bytes: usize,
     pub max_child_output_bytes: usize,
     pub diagnostic_tail_chars: usize,
+    /// Optional page size for `tools/list`, `resources/list`, and `prompts/list`.
+    /// `None` returns all items in one response without a `nextCursor`.
+    pub page_size: Option<usize>,
 }
 
 impl Default for ServerLimits {
@@ -93,6 +103,7 @@ impl Default for ServerLimits {
             max_message_bytes: MAX_MESSAGE_BYTES,
             max_child_output_bytes: MAX_CHILD_OUTPUT_BYTES,
             diagnostic_tail_chars: DIAGNOSTIC_TAIL_CHARS,
+            page_size: None,
         }
     }
 }
@@ -107,6 +118,7 @@ impl ServerLimits {
             max_message_bytes: self.max_message_bytes.max(OVERSIZED_PREFIX_BYTES),
             max_child_output_bytes: self.max_child_output_bytes.max(1024),
             diagnostic_tail_chars: self.diagnostic_tail_chars,
+            page_size: self.page_size.map(|n| n.max(1)),
         }
     }
 }
@@ -131,7 +143,8 @@ pub enum ArgvError {
     InvalidArguments(String),
 }
 
-/// The tools a server offers and the command line each call becomes.
+/// The tools (and optional resources/prompts) a server offers and the command
+/// line each tool call becomes.
 pub trait ToolRunner: Sync {
     /// The tools, as `tools/list` returns them. Each has a string `name`.
     fn tools(&self) -> Vec<Value>;
@@ -156,6 +169,30 @@ pub trait ToolRunner: Sync {
     /// default.
     fn removed_env_vars(&self) -> &'static [&'static str] {
         &[]
+    }
+
+    /// Read-only MCP resources offered via `resources/list` and `resources/read`.
+    fn resources(&self) -> Vec<Resource> {
+        Vec::new()
+    }
+
+    /// Read one MCP resource by URI.
+    fn read_resource(&self, uri: &str) -> Result<Vec<ResourceContents>, ResourceError> {
+        Err(ResourceError::NotFound(uri.to_string()))
+    }
+
+    /// Reusable MCP prompt templates offered via `prompts/list` and `prompts/get`.
+    fn prompts(&self) -> Vec<Prompt> {
+        Vec::new()
+    }
+
+    /// Render one MCP prompt template with caller-supplied string arguments.
+    fn get_prompt(
+        &self,
+        name: &str,
+        _arguments: &Map<String, Value>,
+    ) -> Result<PromptResult, PromptError> {
+        Err(PromptError::UnknownPrompt(name.to_string()))
     }
 }
 

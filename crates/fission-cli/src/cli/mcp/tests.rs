@@ -873,3 +873,30 @@ fn sandbox_and_decompile_timeout_ms_extend_per_call_timeout() {
         None
     );
 }
+
+#[test]
+fn resources_and_prompts_expose_skill_guide_and_workflows() {
+    let resources = FissionTools.resources();
+    assert!(resources.iter().any(|r| r.uri == "fission://skill"));
+    assert!(resources.iter().any(|r| r.uri == "fission://instructions"));
+    let skill = FissionTools.read_resource("fission://skill").unwrap();
+    assert_eq!(skill[0].text.as_deref(), Some(crate::cli::skill::SKILL_MD));
+    assert!(matches!(
+        FissionTools.read_resource("fission://nope"),
+        Err(fission_mcp::ResourceError::NotFound(_))
+    ));
+
+    let prompts = FissionTools.prompts();
+    assert_eq!(prompts.len(), 3);
+    let audit = FissionTools
+        .get_prompt(
+            "audit_function",
+            &arguments(json!({"binary": "app.elf", "target": "0x401000"})),
+        )
+        .unwrap();
+    assert!(audit.messages[0].text.contains("0x401000"));
+    assert!(matches!(
+        FissionTools.get_prompt("audit_function", &arguments(json!({"binary": "app.elf"}))),
+        Err(fission_mcp::PromptError::InvalidArguments(_))
+    ));
+}

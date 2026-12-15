@@ -18,7 +18,9 @@
 
 use anyhow::{Context, Result};
 use fission_mcp::{
-    ArgvError, ChildCommand, DEFAULT_CALL_TIMEOUT_SECS, Server, ServerInfo, ToolRunner,
+    ArgvError, ChildCommand, DEFAULT_CALL_TIMEOUT_SECS, Prompt, PromptArgument, PromptError,
+    PromptMessage, PromptResult, Resource, ResourceContents, ResourceError, Server, ServerInfo,
+    ToolRunner,
 };
 use serde_json::{Map, Value};
 use std::ffi::OsString;
@@ -666,6 +668,173 @@ impl ToolRunner for FissionTools {
             DECOMP_TELEMETRY_FIELDS
         } else {
             &[]
+        }
+    }
+
+    fn resources(&self) -> Vec<Resource> {
+        vec![
+            Resource {
+                uri: "fission://skill".to_string(),
+                name: "fission-skill".to_string(),
+                title: Some("Fission Agent Skill Guide".to_string()),
+                description: Some(
+                    "Workflow guide, command selection, and output caveats compiled into this build"
+                        .to_string(),
+                ),
+                mime_type: Some("text/markdown".to_string()),
+            },
+            Resource {
+                uri: "fission://instructions".to_string(),
+                name: "fission-instructions".to_string(),
+                title: Some("Fission MCP Server Instructions".to_string()),
+                description: Some("Short connection-time summary for Fission MCP tools".to_string()),
+                mime_type: Some("text/plain".to_string()),
+            },
+        ]
+    }
+
+    fn read_resource(&self, uri: &str) -> Result<Vec<ResourceContents>, ResourceError> {
+        match uri {
+            "fission://skill" => Ok(vec![ResourceContents::text(
+                uri,
+                Some("text/markdown"),
+                crate::cli::skill::SKILL_MD,
+            )]),
+            "fission://instructions" => Ok(vec![ResourceContents::text(
+                uri,
+                Some("text/plain"),
+                INSTRUCTIONS,
+            )]),
+            other => Err(ResourceError::NotFound(other.to_string())),
+        }
+    }
+
+    fn prompts(&self) -> Vec<Prompt> {
+        vec![
+            Prompt {
+                name: "triage_binary".to_string(),
+                title: Some("Triage a binary".to_string()),
+                description: Some(
+                    "Initial reverse-engineering triage workflow using Fission read-only tools"
+                        .to_string(),
+                ),
+                arguments: vec![PromptArgument {
+                    name: "binary".to_string(),
+                    description: Some("Path to the target ELF, PE, or Mach-O binary".to_string()),
+                    required: true,
+                }],
+            },
+            Prompt {
+                name: "audit_function".to_string(),
+                title: Some("Audit and verify a function".to_string()),
+                description: Some(
+                    "Decompile, inspect assembly/xrefs, and verify semantics for one function"
+                        .to_string(),
+                ),
+                arguments: vec![
+                    PromptArgument {
+                        name: "binary".to_string(),
+                        description: Some("Path to the target binary".to_string()),
+                        required: true,
+                    },
+                    PromptArgument {
+                        name: "target".to_string(),
+                        description: Some("Function entry hex address or exact name".to_string()),
+                        required: true,
+                    },
+                ],
+            },
+            Prompt {
+                name: "find_vuln_leads".to_string(),
+                title: Some("Find vulnerability leads".to_string()),
+                description: Some(
+                    "Trace sink-to-source leads and validate reachability inside the emulator"
+                        .to_string(),
+                ),
+                arguments: vec![
+                    PromptArgument {
+                        name: "binary".to_string(),
+                        description: Some("Path to the target binary".to_string()),
+                        required: true,
+                    },
+                    PromptArgument {
+                        name: "sinks".to_string(),
+                        description: Some(
+                            "Optional comma-separated sink specifications".to_string(),
+                        ),
+                        required: false,
+                    },
+                ],
+            },
+        ]
+    }
+
+    fn get_prompt(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<PromptResult, PromptError> {
+        let required_arg = |key: &str| -> Result<String, PromptError> {
+            arguments
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .ok_or_else(|| PromptError::InvalidArguments(format!("`{key}` is required")))
+        };
+        match name {
+            "triage_binary" => {
+                let binary = required_arg("binary")?;
+                Ok(PromptResult {
+                    description: Some("Binary triage workflow".to_string()),
+                    messages: vec![PromptMessage::user(format!(
+                        "Triage `{binary}` using Fission MCP tools:\n\
+                         1. Call `info` and `program_metadata` to confirm format, ISA, entry point, and protections.\n\
+                         2. Call `list_functions` and `strings` (narrow with `min_len`/filters if large) to map key subsystems.\n\
+                         3. Inspect suspicious callers/callees via `xrefs` and `callgraph`.\n\
+                         4. Decompile priority functions with `decompile` and confirm critical branches or bounds with `verify` or `disassemble`."
+                    ))],
+                })
+            }
+            "audit_function" => {
+                let binary = required_arg("binary")?;
+                let target = required_arg("target")?;
+                let selector = if target.starts_with("0x") || target.starts_with("0X") {
+                    format!("`address: \"{target}\"`")
+                } else {
+                    format!("`name: \"{target}\"`")
+                };
+                Ok(PromptResult {
+                    description: Some("Function audit and verification workflow".to_string()),
+                    messages: vec![PromptMessage::user(format!(
+                        "Audit function {target} in `{binary}`:\n\
+                         1. Call `decompile` with {selector}.\n\
+                         2. Call `disassemble` (`function: true`) and `xrefs` to check callers, callees, and data references.\n\
+                         3. If control flow or width looks uncertain, inspect `raw_pcode` and run `verify` (reporting exact checked run counts next to the verdict)."
+                    ))],
+                })
+            }
+            "find_vuln_leads" => {
+                let binary = required_arg("binary")?;
+                let sinks_note = arguments
+                    .get("sinks")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!(" focusing on sinks: {s}"))
+                    .unwrap_or_default();
+                Ok(PromptResult {
+                    description: Some("Vulnerability lead discovery workflow".to_string()),
+                    messages: vec![PromptMessage::user(format!(
+                        "Find and validate potential vulnerability leads in `{binary}`{sinks_note}:\n\
+                         1. Run `leads` (and `strings`/`xrefs` for interesting error/input paths).\n\
+                         2. Decompile candidate functions and verify critical checks with `verify`/`disassemble`.\n\
+                         3. Validate concrete or symbolic reachability inside Fission's emulator using `sandbox` (`taint: true` / `sym_explore: true`) or `fuzz`."
+                    ))],
+                })
+            }
+            other => Err(PromptError::UnknownPrompt(other.to_string())),
         }
     }
 }

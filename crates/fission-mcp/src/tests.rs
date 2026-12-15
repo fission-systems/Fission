@@ -189,6 +189,7 @@ fn a_valid_tool_call_is_run_off_the_reading_thread() {
             id: json!(7),
             tool: "echo".to_string(),
             arguments: arguments(json!({"text": "hi"})),
+            progress_token: None,
         })
     );
 }
@@ -290,6 +291,7 @@ fn missing_envelope_reports_child_exit_status() {
         id: json!(1),
         tool: "echo".to_string(),
         arguments: arguments(json!({"text": "echo boom >&2; exit 42"})),
+        progress_token: None,
     });
     let text = reply["result"]["content"][0]["text"].as_str().unwrap();
     assert_eq!(reply["result"]["isError"], true);
@@ -331,6 +333,7 @@ fn child_sees_manifest_dir<R: ToolRunner>(runner: R) -> bool {
         arguments: arguments(json!({
             "text": r#"if [ -n "${CARGO_MANIFEST_DIR+x}" ]; then echo '{"seen":true}'; else echo '{"seen":false}'; fi"#
         })),
+        progress_token: None,
     });
     let text: Value =
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -424,6 +427,7 @@ fn a_call_past_its_timeout_names_the_program() {
         id: json!(1),
         tool: "echo".to_string(),
         arguments: arguments(json!({"text": "sleep 5"})),
+        progress_token: None,
     });
     assert_eq!(reply["result"]["isError"], true);
     assert_eq!(
@@ -470,6 +474,7 @@ fn per_call_timeout_overrides_child_default() {
         id: json!(1),
         tool: "echo".to_string(),
         arguments: arguments(json!({"text": "sleep 5"})),
+        progress_token: None,
     });
     assert_eq!(reply["result"]["isError"], true);
     assert!(
@@ -828,6 +833,7 @@ fn an_output_limit_stops_the_call_without_waiting_for_the_deadline() {
         arguments: arguments(json!({
             "text": format!("head -c {} /dev/zero; sleep 10", MAX_CHILD_OUTPUT_BYTES + 1)
         })),
+        progress_token: None,
     });
     assert_eq!(reply["result"]["isError"], true);
     let msg = reply["result"]["content"][0]["text"].as_str().unwrap();
@@ -901,4 +907,183 @@ fn a_missing_envelope_quotes_a_bounded_tail_of_both_streams() {
     assert_eq!(tail("abcé", 2), "cé");
     assert_eq!(tail("ab", 5), "ab");
     assert_eq!(tail("ab", 0), "");
+}
+
+struct RichRunner;
+
+impl ToolRunner for RichRunner {
+    fn tools(&self) -> Vec<Value> {
+        vec![
+            json!({ "name": "t1", "inputSchema": { "type": "object", "properties": {} } }),
+            json!({ "name": "t2", "inputSchema": { "type": "object", "properties": {} } }),
+            json!({ "name": "t3", "inputSchema": { "type": "object", "properties": {} } }),
+        ]
+    }
+
+    fn argv(&self, tool: &str, _arguments: &Map<String, Value>) -> Result<Vec<String>, ArgvError> {
+        match tool {
+            "t1" | "t2" | "t3" => Ok(vec![r#"printf '{"ok":true}'"#.to_string()]),
+            other => Err(ArgvError::UnknownTool(other.to_string())),
+        }
+    }
+
+    fn resources(&self) -> Vec<Resource> {
+        vec![
+            Resource {
+                uri: "mem://a".to_string(),
+                name: "a".to_string(),
+                title: Some("Alpha".to_string()),
+                description: Some("First resource".to_string()),
+                mime_type: Some("text/plain".to_string()),
+            },
+            Resource {
+                uri: "mem://b".to_string(),
+                name: "b".to_string(),
+                title: None,
+                description: None,
+                mime_type: None,
+            },
+        ]
+    }
+
+    fn read_resource(&self, uri: &str) -> Result<Vec<ResourceContents>, ResourceError> {
+        match uri {
+            "mem://a" => Ok(vec![ResourceContents::text(
+                uri,
+                Some("text/plain"),
+                "alpha-body",
+            )]),
+            "mem://b" => Ok(vec![ResourceContents::text(uri, None, "beta-body")]),
+            other => Err(ResourceError::NotFound(other.to_string())),
+        }
+    }
+
+    fn prompts(&self) -> Vec<Prompt> {
+        vec![Prompt {
+            name: "greet".to_string(),
+            title: Some("Greet".to_string()),
+            description: Some("Say hello".to_string()),
+            arguments: vec![PromptArgument {
+                name: "who".to_string(),
+                description: Some("Target name".to_string()),
+                required: true,
+            }],
+        }]
+    }
+
+    fn get_prompt(
+        &self,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<PromptResult, PromptError> {
+        if name != "greet" {
+            return Err(PromptError::UnknownPrompt(name.to_string()));
+        }
+        let Some(who) = arguments.get("who").and_then(Value::as_str) else {
+            return Err(PromptError::InvalidArguments("`who` is required".into()));
+        };
+        Ok(PromptResult {
+            description: Some("Greeting".to_string()),
+            messages: vec![PromptMessage::user(format!("Hello, {who}"))],
+        })
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn resources_prompts_logging_progress_and_pagination_work_end_to_end() {
+    let server = Server {
+        info: INFO,
+        runner: RichRunner,
+        child: ChildCommand {
+            program: PathBuf::from("sh"),
+            display_name: "sh".to_string(),
+            leading_args: vec![OsString::from("-c")],
+            timeout: Duration::from_secs(5),
+        },
+    };
+    let limits = ServerLimits {
+        workers: 1,
+        page_size: Some(2),
+        ..ServerLimits::default()
+    };
+    let input = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"cursor":"2"}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"cursor":"bad"}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"resources/list"}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"mem://a"}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"mem://missing"}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"resources/templates/list"}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"prompts/list"}"#,
+        r#"{"jsonrpc":"2.0","id":10,"method":"prompts/get","params":{"name":"greet","arguments":{"who":"world"}}}"#,
+        r#"{"jsonrpc":"2.0","id":11,"method":"prompts/get","params":{"name":"greet","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":12,"method":"logging/setLevel","params":{"level":"info"}}"#,
+        r#"{"jsonrpc":"2.0","id":13,"method":"logging/setLevel","params":{"level":"bogus"}}"#,
+        r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"t1","arguments":{},"_meta":{"progressToken":"tok-1"}}}"#,
+    ]
+    .join("\n");
+    let mut output = Vec::new();
+    server
+        .serve_with_limits(limits, input.as_bytes(), &mut output)
+        .unwrap();
+    let messages: Vec<Value> = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let by_id = |id: i64| {
+        messages
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(id)))
+            .unwrap_or_else(|| panic!("missing reply {id}: {messages:?}"))
+            .clone()
+    };
+
+    let init = &by_id(1)["result"];
+    assert_eq!(init["capabilities"]["resources"]["listChanged"], false);
+    assert_eq!(init["capabilities"]["prompts"]["listChanged"], false);
+    assert!(init["capabilities"]["logging"].is_object());
+
+    assert_eq!(by_id(2)["result"]["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(by_id(2)["result"]["nextCursor"], "2");
+    assert_eq!(by_id(3)["result"]["tools"].as_array().unwrap().len(), 1);
+    assert!(by_id(3)["result"].get("nextCursor").is_none());
+    assert_eq!(by_id(4)["error"]["code"], -32602);
+
+    assert_eq!(by_id(5)["result"]["resources"].as_array().unwrap().len(), 2);
+    assert_eq!(by_id(6)["result"]["contents"][0]["text"], "alpha-body");
+    assert_eq!(by_id(7)["error"]["code"], -32002);
+    assert_eq!(by_id(8)["result"]["resourceTemplates"], json!([]));
+
+    assert_eq!(by_id(9)["result"]["prompts"][0]["name"], "greet");
+    assert_eq!(
+        by_id(10)["result"]["messages"][0]["content"]["text"],
+        "Hello, world"
+    );
+    assert_eq!(by_id(11)["error"]["code"], -32602);
+
+    assert_eq!(by_id(12)["result"], json!({}));
+    assert_eq!(by_id(13)["error"]["code"], -32602);
+    assert_eq!(by_id(14)["result"]["isError"], false);
+
+    let progress: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m.get("method") == Some(&json!("notifications/progress")))
+        .collect();
+    assert_eq!(progress.len(), 2, "{messages:?}");
+    assert_eq!(progress[0]["params"]["progressToken"], "tok-1");
+    assert_eq!(progress[0]["params"]["progress"], 0);
+    assert_eq!(progress[1]["params"]["progress"], 2);
+
+    let logs: Vec<&Value> = messages
+        .iter()
+        .filter(|m| m.get("method") == Some(&json!("notifications/message")))
+        .collect();
+    assert!(
+        logs.iter()
+            .any(|l| l["params"]["level"] == "info" && l["params"]["data"]["tool"] == "t1"),
+        "{logs:?}"
+    );
 }

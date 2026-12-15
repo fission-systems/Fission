@@ -239,9 +239,59 @@ fn an_oversized_mcp_message_does_not_block_the_next_request() {
     ]);
 
     assert_eq!(replies["1"]["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(
+        replies["1"]["result"]["capabilities"]["resources"]["listChanged"],
+        false
+    );
+    assert_eq!(
+        replies["1"]["result"]["capabilities"]["prompts"]["listChanged"],
+        false
+    );
+    assert!(replies["1"]["result"]["capabilities"]["logging"].is_object());
     assert_eq!(replies["2"]["error"]["code"], -32600);
     assert_eq!(replies["3"]["result"], json!({}));
     assert_eq!(replies["4"]["error"]["code"], -32602);
+}
+
+#[test]
+fn resources_prompts_logging_and_progress_work_over_the_wire() {
+    let replies = session(&[
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "resources/list"}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "fission://skill"}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "prompts/list"}),
+        json!({"jsonrpc": "2.0", "id": 5, "method": "prompts/get", "params": {
+            "name": "triage_binary", "arguments": {"binary": FIXTURE}}}),
+        json!({"jsonrpc": "2.0", "id": 6, "method": "logging/setLevel", "params": {"level": "warning"}}),
+    ]);
+
+    assert!(
+        replies["2"]["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["uri"] == "fission://skill")
+    );
+    assert!(
+        replies["3"]["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fission_cli")
+    );
+    assert_eq!(
+        replies["4"]["result"]["prompts"].as_array().unwrap().len(),
+        3
+    );
+    assert!(
+        replies["5"]["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .contains(FIXTURE)
+    );
+    assert_eq!(replies["6"]["result"], json!({}));
 }
 
 /// The tools added after the first five answer what their commands answer,

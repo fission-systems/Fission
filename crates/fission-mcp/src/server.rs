@@ -1,21 +1,25 @@
-//! Concurrent call queue, admission control, cancellation, and worker loop.
+//! Concurrent call queue, admission control, cancellation, logging, progress, and worker loop.
 
+use crate::model::{LogLevel, PromptError, ResourceError, ServerCapabilities};
 use crate::process::{ChildOutcome, output_until_with_limit};
 use crate::protocol::{
-    Action, Protocol, ToolCall, failure, success, tool_error, tool_result_with_limits,
+    Action, Protocol, ToolCall, failure, notification, paginate, success, tool_error,
+    tool_result_with_limits,
 };
 use crate::{ArgvError, ChildCommand, ServerInfo, ServerLimits, ToolRunner};
 use anyhow::{Context, Result};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// A tools-only MCP server whose calls run as child processes.
+const LOG_LEVEL_UNSET: u8 = u8::MAX;
+
+/// A tools-only/resource/prompt MCP server whose tool calls run as child processes.
 pub struct Server<R> {
     pub info: ServerInfo,
     pub runner: R,
@@ -43,6 +47,8 @@ struct Session<W> {
     /// Set once writing to `out` fails (e.g. client closed the pipe), so
     /// remaining queued jobs are dropped instead of spawning doomed children.
     output_closed: AtomicBool,
+    /// Minimum log level enabled by `logging/setLevel`; `LOG_LEVEL_UNSET` until set.
+    min_log_level: AtomicU8,
     queue: Mutex<Queue>,
     /// Wakes workers and the timer when the queue changes.
     changed: Condvar,
@@ -66,6 +72,40 @@ impl<W: Write> Session<W> {
             return false;
         }
         true
+    }
+
+    fn set_log_level(&self, level: LogLevel) {
+        self.min_log_level.store(level as u8, Ordering::Release);
+    }
+
+    fn log(&self, level: LogLevel, logger: &str, data: Value) {
+        let min = self.min_log_level.load(Ordering::Acquire);
+        if min == LOG_LEVEL_UNSET || (level as u8) < min {
+            return;
+        }
+        self.reply(&notification(
+            "notifications/message",
+            json!({
+                "level": level.as_str(),
+                "logger": logger,
+                "data": data,
+            }),
+        ));
+    }
+
+    fn progress(&self, token: Option<&Value>, progress: u64, total: u64, message: &str) {
+        let Some(token) = token else {
+            return;
+        };
+        self.reply(&notification(
+            "notifications/progress",
+            json!({
+                "progressToken": token,
+                "progress": progress,
+                "total": total,
+                "message": message,
+            }),
+        ));
     }
 
     fn abort_all_on_disconnect(&self) {
@@ -104,6 +144,7 @@ pub(crate) fn verify_admitted_guard_cleans_up_on_panic() {
     let session = Session {
         out: Mutex::new(Vec::<u8>::new()),
         output_closed: AtomicBool::new(false),
+        min_log_level: AtomicU8::new(LOG_LEVEL_UNSET),
         queue: Mutex::new(Queue::default()),
         changed: Condvar::new(),
         admitted: Mutex::new(HashMap::from([(
@@ -123,6 +164,16 @@ pub(crate) fn verify_admitted_guard_cleans_up_on_panic() {
 }
 
 impl<R: ToolRunner> Server<R> {
+    /// Capabilities advertised by this server based on `ToolRunner` hooks.
+    pub fn capabilities(&self) -> ServerCapabilities {
+        ServerCapabilities {
+            tools: true,
+            resources: !self.runner.resources().is_empty(),
+            prompts: !self.runner.prompts().is_empty(),
+            logging: true,
+        }
+    }
+
     /// The child process for one call: its arguments, and an environment
     /// without the variables the runner removes.
     fn child_command(&self, argv: &[String]) -> Command {
@@ -137,20 +188,27 @@ impl<R: ToolRunner> Server<R> {
 
     /// Answer one `tools/call`.
     pub fn call(&self, call: ToolCall) -> Value {
-        self.call_until(call, &ServerLimits::default(), &|| false)
+        self.call_until(
+            call,
+            &ServerLimits::default(),
+            None::<&Session<std::io::Sink>>,
+            &|| false,
+        )
     }
 
     /// Answer one `tools/call`, stopping its child once `cancelled` holds.
-    fn call_until(
+    fn call_until<W: Write>(
         &self,
         call: ToolCall,
         limits: &ServerLimits,
+        session: Option<&Session<W>>,
         cancelled: &impl Fn() -> bool,
     ) -> Value {
         let ToolCall {
             id,
             tool,
             arguments,
+            progress_token,
         } = call;
         let timeout = self
             .runner
@@ -163,6 +221,14 @@ impl<R: ToolRunner> Server<R> {
             }
             Err(ArgvError::InvalidArguments(message)) => return success(id, tool_error(message)),
         };
+        if let Some(session) = session {
+            session.progress(progress_token.as_ref(), 0, 2, &format!("starting {tool}"));
+            session.log(
+                LogLevel::Info,
+                "fission.mcp.worker",
+                json!({ "event": "start", "tool": tool }),
+            );
+        }
         let child = &self.child;
         let mut command = self.child_command(&argv);
         let result = match output_until_with_limit(
@@ -179,18 +245,72 @@ impl<R: ToolRunner> Server<R> {
                 &String::from_utf8_lossy(&output.stderr),
                 limits.diagnostic_tail_chars,
             ),
-            Ok(ChildOutcome::Cancelled) => tool_error("tool call cancelled"),
-            Ok(ChildOutcome::TimedOut) => tool_error(format!(
-                "{} timed out after {} seconds",
-                child.display_name,
-                timeout.as_secs()
-            )),
-            Ok(ChildOutcome::OutputLimitExceeded { stream, limit }) => tool_error(format!(
-                "{} {stream} exceeded the {limit} byte limit",
-                child.display_name
-            )),
-            Err(error) => tool_error(format!("cannot run {}: {error}", child.program.display())),
+            Ok(ChildOutcome::Cancelled) => {
+                if let Some(session) = session {
+                    session.log(
+                        LogLevel::Notice,
+                        "fission.mcp.worker",
+                        json!({ "event": "cancelled", "tool": tool }),
+                    );
+                }
+                tool_error("tool call cancelled")
+            }
+            Ok(ChildOutcome::TimedOut) => {
+                if let Some(session) = session {
+                    session.log(
+                        LogLevel::Warning,
+                        "fission.mcp.worker",
+                        json!({
+                            "event": "timeout",
+                            "tool": tool,
+                            "timeout_secs": timeout.as_secs(),
+                        }),
+                    );
+                }
+                tool_error(format!(
+                    "{} timed out after {} seconds",
+                    child.display_name,
+                    timeout.as_secs()
+                ))
+            }
+            Ok(ChildOutcome::OutputLimitExceeded { stream, limit }) => {
+                if let Some(session) = session {
+                    session.log(
+                        LogLevel::Warning,
+                        "fission.mcp.worker",
+                        json!({
+                            "event": "output_limit_exceeded",
+                            "tool": tool,
+                            "stream": stream,
+                            "limit_bytes": limit,
+                        }),
+                    );
+                }
+                tool_error(format!(
+                    "{} {stream} exceeded the {limit} byte limit",
+                    child.display_name
+                ))
+            }
+            Err(error) => {
+                if let Some(session) = session {
+                    session.log(
+                        LogLevel::Error,
+                        "fission.mcp.worker",
+                        json!({
+                            "event": "spawn_error",
+                            "tool": tool,
+                            "error": error.to_string(),
+                        }),
+                    );
+                }
+                tool_error(format!("cannot run {}: {error}", child.program.display()))
+            }
         };
+        if let Some(session) = session
+            && !cancelled()
+        {
+            session.progress(progress_token.as_ref(), 2, 2, &format!("finished {tool}"));
+        }
         success(id, result)
     }
 
@@ -208,6 +328,7 @@ impl<R: ToolRunner> Server<R> {
         output: impl Write + Send,
     ) -> Result<()> {
         let limits = limits.normalized();
+        let capabilities = self.capabilities();
         let protocol = Protocol {
             info: self.info.clone(),
             tools: self.runner.tools(),
@@ -215,6 +336,7 @@ impl<R: ToolRunner> Server<R> {
         let session = Session {
             out: Mutex::new(output),
             output_closed: AtomicBool::new(false),
+            min_log_level: AtomicU8::new(LOG_LEVEL_UNSET),
             queue: Mutex::new(Queue::default()),
             changed: Condvar::new(),
             admitted: Mutex::new(HashMap::new()),
@@ -229,7 +351,7 @@ impl<R: ToolRunner> Server<R> {
             }
             thread::Builder::new()
                 .spawn_scoped(scope, move || expire_queued(session, limits.queue_wait))?;
-            let read = self.read_requests(&protocol, &limits, &mut input, session);
+            let read = self.read_requests(&protocol, capabilities, &limits, &mut input, session);
             // Close the queue even if reading failed, so the scope can end:
             // workers answer what is queued, then stop.
             lock_unpoisoned(&session.queue).closed = true;
@@ -241,13 +363,20 @@ impl<R: ToolRunner> Server<R> {
     fn read_requests<W: Write>(
         &self,
         protocol: &Protocol,
+        capabilities: ServerCapabilities,
         limits: &ServerLimits,
         input: &mut impl BufRead,
         session: &Session<W>,
     ) -> Result<()> {
         let mut line = Vec::new();
         while let Some(action) = protocol
-            .read_message_with_limit(input, &mut line, limits.max_message_bytes)
+            .read_message_with(
+                input,
+                &mut line,
+                limits.max_message_bytes,
+                capabilities,
+                limits.page_size,
+            )
             .context("reading an MCP message from stdin")?
         {
             if session.output_closed.load(Ordering::Acquire) {
@@ -261,6 +390,75 @@ impl<R: ToolRunner> Server<R> {
                 }
                 Action::Silent => {}
                 Action::Cancel(request) => cancel(session, &request.to_string()),
+                Action::SetLogLevel { id, level } => {
+                    session.set_log_level(level);
+                    if !session.reply(&success(id, json!({}))) {
+                        break;
+                    }
+                }
+                Action::ListResources { id, cursor } => {
+                    let resources: Vec<Value> = self
+                        .runner
+                        .resources()
+                        .iter()
+                        .map(|r| r.to_json())
+                        .collect();
+                    let reply = match paginate(&resources, cursor.as_deref(), limits.page_size) {
+                        Ok((page, Some(next))) => {
+                            success(id, json!({ "resources": page, "nextCursor": next }))
+                        }
+                        Ok((page, None)) => success(id, json!({ "resources": page })),
+                        Err(msg) => failure(id, -32602, msg),
+                    };
+                    if !session.reply(&reply) {
+                        break;
+                    }
+                }
+                Action::ReadResource { id, uri } => {
+                    let reply = match self.runner.read_resource(&uri) {
+                        Ok(contents) => {
+                            let items: Vec<Value> = contents.iter().map(|c| c.to_json()).collect();
+                            success(id, json!({ "contents": items }))
+                        }
+                        Err(ResourceError::NotFound(missing)) => {
+                            failure(id, -32002, format!("resource not found: {missing}"))
+                        }
+                        Err(ResourceError::Internal(msg)) => failure(id, -32603, msg),
+                    };
+                    if !session.reply(&reply) {
+                        break;
+                    }
+                }
+                Action::ListPrompts { id, cursor } => {
+                    let prompts: Vec<Value> =
+                        self.runner.prompts().iter().map(|p| p.to_json()).collect();
+                    let reply = match paginate(&prompts, cursor.as_deref(), limits.page_size) {
+                        Ok((page, Some(next))) => {
+                            success(id, json!({ "prompts": page, "nextCursor": next }))
+                        }
+                        Ok((page, None)) => success(id, json!({ "prompts": page })),
+                        Err(msg) => failure(id, -32602, msg),
+                    };
+                    if !session.reply(&reply) {
+                        break;
+                    }
+                }
+                Action::GetPrompt {
+                    id,
+                    name,
+                    arguments,
+                } => {
+                    let reply = match self.runner.get_prompt(&name, &arguments) {
+                        Ok(result) => success(id, result.to_json()),
+                        Err(PromptError::UnknownPrompt(unknown)) => {
+                            failure(id, -32602, format!("unknown prompt: {unknown}"))
+                        }
+                        Err(PromptError::InvalidArguments(msg)) => failure(id, -32602, msg),
+                    };
+                    if !session.reply(&reply) {
+                        break;
+                    }
+                }
                 Action::Call(call) => {
                     let key = call.id.to_string();
                     let cancelled = Arc::new(AtomicBool::new(false));
@@ -279,6 +477,15 @@ impl<R: ToolRunner> Server<R> {
                         }
                         if admitted.len() >= limits.max_admitted {
                             drop(admitted);
+                            session.log(
+                                LogLevel::Warning,
+                                "fission.mcp.queue",
+                                json!({
+                                    "event": "server_busy",
+                                    "tool": call.tool,
+                                    "max_admitted": limits.max_admitted,
+                                }),
+                            );
                             if !session.reply(&success(call.id, tool_error("MCP server is busy"))) {
                                 break;
                             }
@@ -331,7 +538,7 @@ impl<R: ToolRunner> Server<R> {
                     || session.output_closed.load(Ordering::Acquire)
             };
             if !is_cancelled() {
-                let reply = self.call_until(job.call, limits, &is_cancelled);
+                let reply = self.call_until(job.call, limits, Some(session), &is_cancelled);
                 if !is_cancelled() {
                     session.reply(&reply);
                 }
@@ -400,6 +607,15 @@ fn expire_queued<W: Write>(session: &Session<W>, queue_wait: Duration) {
             if !job.cancelled.load(Ordering::Acquire)
                 && !session.output_closed.load(Ordering::Acquire)
             {
+                session.log(
+                    LogLevel::Warning,
+                    "fission.mcp.queue",
+                    json!({
+                        "event": "queue_timeout",
+                        "tool": job.call.tool,
+                        "queue_wait_ms": queue_wait.as_millis(),
+                    }),
+                );
                 session.reply(&success(
                     job.call.id,
                     tool_error(format!(
