@@ -3527,6 +3527,35 @@ impl ArchInfo {
         }
     }
 
+    /// nanoMIPS32 base integer ISA (MIPS I7200).
+    pub fn nanomips(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "nanoMIPS:BE:32:default"
+            } else {
+                "nanoMIPS:LE:32:default"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "zero", "at", "t4", "t5", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0",
+                "t1", "t2", "t3", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "t8", "t9", "k0",
+                "k1", "gp", "sp", "fp", "ra", "pc",
+            ],
+            cc: Box::new(NanoMipsCc),
+        }
+    }
+
     // ── Factory ──────────────────────────────────────────────────────────────
 
     /// Derive `ArchInfo` from a Sleigh Language ID and (optionally) a binary.
@@ -3806,6 +3835,8 @@ impl ArchInfo {
             s if s == "V8Ignition:LE:32:13.6" => ArchInfo::v8ignition(),
             s if s == "WE32100:BE:32:default" => ArchInfo::we32100(),
             s if s == "unsp:LE:16:default" => ArchInfo::unsp(),
+            s if s == "nanoMIPS:BE:32:default" => ArchInfo::nanomips(true),
+            s if s == "nanoMIPS:LE:32:default" => ArchInfo::nanomips(false),
             _ => bail!("Unsupported Sleigh Language ID: {}", lang_id),
         };
         tracing::debug!(

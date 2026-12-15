@@ -136,11 +136,13 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ARC
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `arcompact_be`, `arcompact_le`, `arcv2_be`, `arcv2_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ARC`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
-- Statements: none in the snapshot (README.md)
+- Statements (README.md):
+  - "The encodings follow the ARCv2 ISA; the decode vectors in `decompiler/crates/kuna-sleigh/tests/arcv2_decode.tsv` were assembled with the GNU ARC assembler. `docs/spec/02-lift-and-flow.md` describes the model."
 
 ## Blackfin
 
@@ -725,11 +727,13 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## nanoMIPS
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `nanomips32be`, `nanomips32le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/nanoMIPS`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
-- Statements: none in the snapshot (README.md)
+- Statements (README.md):
+  - "SLEIGH processor module for **nanoMIPS32**, the instruction set of MIPS I7200 cores. Language ids `nanoMIPS:LE:32:default` and `nanoMIPS:BE:32:default`; an ELF with `e_machine` 249 selects one by its byte order."
 
 ## ND100
 

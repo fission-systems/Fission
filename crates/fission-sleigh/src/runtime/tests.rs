@@ -172,8 +172,8 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 371);
-    assert_eq!(compile_only, 23);
+    assert_eq!(executable_candidates, 377);
+    assert_eq!(compile_only, 17);
 
     for language_id in [
         "s390x:BE:64:default",
@@ -407,6 +407,12 @@ fn runtime_registry_covers_all_ghidra_processors() {
         "V8Ignition:LE:32:13.6",
         "WE32100:BE:32:default",
         "unsp:LE:16:default",
+        "ARC:BE:32:ARCompact",
+        "ARC:LE:32:ARCompact",
+        "ARC:BE:32:ARCv2",
+        "ARC:LE:32:ARCv2",
+        "nanoMIPS:BE:32:default",
+        "nanoMIPS:LE:32:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -417,13 +423,8 @@ fn runtime_registry_covers_all_ghidra_processors() {
         );
     }
 
-    for compile_only_id in [
-        "nanoMIPS:LE:32:default",
-        // No provenance in the Unlace snapshot (PROVENANCE.md): stays
-        // compile-only whatever the oracle shows.
-        "ARC:LE:32:ARCv2",
-        "ARC:BE:32:ARCompact",
-    ] {
+    // Sibling entries of promoted processors with no oracle stay compile-only.
+    for compile_only_id in ["C7x:LE:64:C7120", "propeller2:LE:32:default"] {
         let entry = registry
             .frontends()
             .iter()

@@ -4380,3 +4380,81 @@ fn wave22_tilegx_match_oracle() {
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     assert_eq!(emu.read_register_u64("r2").unwrap(), 42);
 }
+
+#[test]
+fn wave23_arc_match_oracle() {
+    // Synopsys ARC: the same 26-halfword sequence (add/sub/mul/load/store
+    // and a return path) in both byte orders and both language variants.
+    let arc_le: [u8; 52] = [
+        0x4a, 0x20, 0x80, 0x02, 0x4a, 0x21, 0x00, 0x08, 0x00, 0x20, 0x42, 0x00, 0x42, 0x22, 0x42,
+        0x01, 0x47, 0x22, 0xc2, 0x00, 0x40, 0x2a, 0x83, 0x00, 0x04, 0x1c, 0xc0, 0x00, 0x04, 0x14,
+        0x05, 0x00, 0x4a, 0x26, 0x00, 0x00, 0x4a, 0x27, 0x80, 0x02, 0x00, 0x26, 0xc6, 0x01, 0x42,
+        0x27, 0x47, 0x80, 0xf8, 0x07, 0xc2, 0xff,
+    ];
+    let arc_be: [u8; 52] = [
+        0x20, 0x4a, 0x02, 0x80, 0x21, 0x4a, 0x08, 0x00, 0x20, 0x00, 0x00, 0x42, 0x22, 0x42, 0x01,
+        0x42, 0x22, 0x47, 0x00, 0xc2, 0x2a, 0x40, 0x00, 0x83, 0x1c, 0x04, 0x00, 0xc0, 0x14, 0x04,
+        0x00, 0x05, 0x26, 0x4a, 0x00, 0x00, 0x27, 0x4a, 0x02, 0x80, 0x26, 0x00, 0x01, 0xc6, 0x27,
+        0x42, 0x80, 0x47, 0x07, 0xf8, 0xff, 0xc2,
+    ];
+
+    let (elf, _) = make_elf32(195, false, 0, &arc_le);
+    let (mut emu, entry) = build_emulator(elf, "ARC:LE:32:ARCv2", 128);
+    emu.write_register_u64("r4", DATA_ADDR).unwrap();
+    let outcome = emu
+        .run_until_pc(entry + arc_le.len() as u64)
+        .expect("ARCv2 LE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r6").unwrap(), 55);
+
+    let (elf, _) = make_elf32(195, true, 0, &arc_be);
+    let (mut emu, entry) = build_emulator(elf, "ARC:BE:32:ARCv2", 128);
+    emu.write_register_u64("r4", DATA_ADDR).unwrap();
+    let outcome = emu
+        .run_until_pc(entry + arc_be.len() as u64)
+        .expect("ARCv2 BE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r6").unwrap(), 55);
+
+    let (elf, _) = make_elf32(93, false, 0, &arc_le);
+    let (mut emu, entry) = build_emulator(elf, "ARC:LE:32:ARCompact", 128);
+    emu.write_register_u64("r4", DATA_ADDR).unwrap();
+    let outcome = emu
+        .run_until_pc(entry + arc_le.len() as u64)
+        .expect("ARCompact LE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r6").unwrap(), 55);
+
+    let (elf, _) = make_elf32(93, true, 0, &arc_be);
+    let (mut emu, entry) = build_emulator(elf, "ARC:BE:32:ARCompact", 128);
+    emu.write_register_u64("r4", DATA_ADDR).unwrap();
+    let outcome = emu
+        .run_until_pc(entry + arc_be.len() as u64)
+        .expect("ARCompact BE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r6").unwrap(), 55);
+}
+
+#[test]
+fn wave23_nanomips_match_oracle() {
+    // nanoMIPS32: li a0,10; addiu a0,a0,32; addiu a0,a0,110; bc +0.
+    let le_code: [u8; 14] = [
+        0x80, 0x00, 0x0a, 0x00, 0x84, 0x00, 0x20, 0x00, 0x84, 0x00, 0x6e, 0x00, 0x00, 0x18,
+    ];
+    let mut emu = build_raw_emulator_at(&le_code, "nanoMIPS:LE:32:default", 0x1000, 64);
+    let outcome = emu.run_until_pc(0x100e).expect("nanoMIPS LE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("a0").unwrap(), 152);
+
+    let be_code: [u8; 14] = [
+        0x00, 0x80, 0x00, 0x0a, 0x00, 0x84, 0x00, 0x20, 0x00, 0x84, 0x00, 0x6e, 0x18, 0x00,
+    ];
+    let mut emu = build_raw_emulator_at(&be_code, "nanoMIPS:BE:32:default", 0x1000, 64);
+    let outcome = emu.run_until_pc(0x100e).expect("nanoMIPS BE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("a0").unwrap(), 152);
+}

@@ -3583,6 +3583,29 @@ impl CallingConvention for UnspCc {
     }
 }
 
+/// nanoMIPS32 p32 convention (`nanomips_p32.cspec`).
+pub struct NanoMipsCc;
+impl CallingConvention for NanoMipsCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "at", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3", "t4",
+            "t5", "t8", "t9", "k0", "k1", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -3687,7 +3710,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 112] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 113] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -3712,6 +3735,7 @@ mod killed_by_call_tests {
             (&EbcCc { arg_stride: 4 }, &[]),
             (&AmdgpuCc, &[]),
             (&ArcCc, &[]),
+            (&NanoMipsCc, &[]),
             (&CskyV2Cc, &[]),
             (&CskyV1Cc, &[]),
             (&BlackfinCc, &[]),
@@ -4234,6 +4258,12 @@ mod cspec_parity_tests {
             (ArchInfo::v8ignition(), "V8Ignition:LE:32:13.6"),
             (ArchInfo::we32100(), "WE32100:BE:32:default"),
             (ArchInfo::unsp(), "unsp:LE:16:default"),
+            (ArchInfo::arc32(true), "ARC:BE:32:ARCompact"),
+            (ArchInfo::arc32(false), "ARC:LE:32:ARCompact"),
+            (ArchInfo::arc32(true), "ARC:BE:32:ARCv2"),
+            (ArchInfo::arc32(false), "ARC:LE:32:ARCv2"),
+            (ArchInfo::nanomips(true), "nanoMIPS:BE:32:default"),
+            (ArchInfo::nanomips(false), "nanoMIPS:LE:32:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

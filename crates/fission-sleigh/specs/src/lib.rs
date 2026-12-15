@@ -543,8 +543,13 @@ mod tests {
         assert!(is_promoted_imported_processor("MMIX"));
         assert!(is_promoted_imported_processor("LM32"));
         assert!(is_promoted_imported_processor("MN103"));
-        assert!(!is_promoted_imported_processor("nanoMIPS"));
-        assert!(!is_promoted_imported_language("ARC:LE:32:ARCv2"));
+        assert!(is_promoted_imported_processor("ARC"));
+        assert!(is_promoted_imported_processor("nanoMIPS"));
+        assert!(is_executable_entry("ARC", "arcv2_le"));
+        assert!(is_executable_entry("nanoMIPS", "nanomips32le"));
+        // A sibling entry with no oracle still stays compile-only.
+        assert!(!is_executable_entry("C7x", "c7120"));
+        assert!(!is_promoted_imported_language("C7x:LE:64:C7120"));
         // Not imported: the policy does not touch it.
         assert!(is_executable_entry("x86", "x86-64"));
     }

@@ -1779,6 +1779,7 @@ mod tests {
                 "A29K",
                 "ADSP218x",
                 "AMDGPU",
+                "ARC",
                 "Allegrex",
                 "Alpha",
                 "Blackfin",
@@ -1900,6 +1901,7 @@ mod tests {
                 "Z8000",
                 "eZ80",
                 "i860",
+                "nanoMIPS",
                 "s390x",
                 "sBPF",
                 "uPD7725",
@@ -1954,6 +1956,10 @@ mod tests {
                 "AMDGPU:LE:64:GFX9",
                 "AMDGPU:LE:64:GFX90A",
                 "AMDGPU:LE:64:GFX942",
+                "ARC:BE:32:ARCompact",
+                "ARC:BE:32:ARCv2",
+                "ARC:LE:32:ARCompact",
+                "ARC:LE:32:ARCv2",
                 "Allegrex:LE:32:default",
                 "Blackfin:LE:32:default",
                 "C7x:LE:64:C7100",
@@ -2115,6 +2121,8 @@ mod tests {
                 "mn10300:LE:32:mn10300",
                 "moxie:BE:32:default",
                 "moxie:LE:32:default",
+                "nanoMIPS:BE:32:default",
+                "nanoMIPS:LE:32:default",
                 "nios2:BE:32:R1",
                 "nios2:LE:32:R1",
                 "oakdsp:LE:16:default",
@@ -2153,10 +2161,11 @@ mod tests {
         );
         assert!(is_promoted_imported_language("mn10300:LE:32:default"));
         assert!(is_promoted_imported_language("TC32:LE:32:default"));
-        assert!(!is_promoted_imported_language("ARC:LE:32:ARCv2"));
+        assert!(is_promoted_imported_language("ARC:LE:32:ARCv2"));
         assert!(is_promoted_imported_language("Rabbit2000:LE:16:default"));
         assert!(is_promoted_imported_language("pdk13:LE:16:default"));
-        assert!(!is_promoted_imported_language("nanoMIPS:LE:32:default"));
+        assert!(is_promoted_imported_language("nanoMIPS:LE:32:default"));
+        assert!(!is_promoted_imported_language("C7x:LE:64:C7120"));
         assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
     }
 
@@ -2327,14 +2336,15 @@ mod tests {
             );
         }
 
-        assert!(not_selected(
-            select_elf_load_spec(EM_ARC_COMPACT, ELFCLASS32, ELFDATA2MSB, 0, 0),
-            "ARC:BE:32:ARCompact"
-        ));
-        assert!(not_selected(
-            select_elf_load_spec(EM_ARC_COMPACT2, ELFCLASS32, ELFDATA2LSB, 0, 0),
-            "ARC:LE:32:ARCv2"
-        ));
+        for (machine, data, expected) in [
+            (EM_ARC_COMPACT, ELFDATA2MSB, "ARC:BE:32:ARCompact"),
+            (EM_ARC_COMPACT, ELFDATA2LSB, "ARC:LE:32:ARCompact"),
+            (EM_ARC_COMPACT2, ELFDATA2MSB, "ARC:BE:32:ARCv2"),
+            (EM_ARC_COMPACT2, ELFDATA2LSB, "ARC:LE:32:ARCv2"),
+        ] {
+            let (_, arc) = select_elf_load_spec(machine, ELFCLASS32, data, 0, 0).expect(expected);
+            assert_eq!(arc.pair.language_id.as_str(), expected);
+        }
 
         for (be, flags, expected) in [
             (false, 0x2000_0000, "CSKY:LE:32:v2"),
@@ -2470,7 +2480,10 @@ mod tests {
         assert!(known.contains("AMDGPU:LE:64:GFX10"));
         assert!(known.contains("AMDGPU:LE:64:GFX11"));
         assert!(known.contains("AMDGPU:LE:64:GFX12"));
-        assert!(!known.contains("ARC:LE:32:ARCv2"));
+        assert!(known.contains("ARC:LE:32:ARCv2"));
+        assert!(known.contains("ARC:BE:32:ARCv2"));
+        assert!(known.contains("ARC:LE:32:ARCompact"));
+        assert!(known.contains("ARC:BE:32:ARCompact"));
         assert!(known.contains("CSKY:LE:32:v1"));
         assert!(known.contains("CSKY:LE:32:v2"));
         assert!(known.contains("CSKY:BE:32:v2"));
@@ -2502,7 +2515,8 @@ mod tests {
         assert!(known.contains("CPython:LE:32:3.12"));
         assert!(known.contains("Lua:LE:32:5.1"));
         assert!(known.contains("Lua:LE:32:5.4"));
-        assert!(!known.contains("nanoMIPS:LE:32:default"));
+        assert!(known.contains("nanoMIPS:LE:32:default"));
+        assert!(known.contains("nanoMIPS:BE:32:default"));
         assert!(!known.contains("lua54:LE:32:default"));
         assert!(known.contains("s390x:BE:64:default"));
         assert!(known.contains("RX:LE:32:RXv1"));
