@@ -1113,7 +1113,7 @@ impl<'a> PreviewBuilder<'a> {
         expr
     }
 
-    fn lookup_expr_source_type(&self, expr: &PreHirExpr) -> NirType {
+    pub(in crate::midend::builder) fn lookup_expr_source_type(&self, expr: &PreHirExpr) -> NirType {
         if let PreHirExpr::Var(name) = expr {
             self.temps
                 .get(name)

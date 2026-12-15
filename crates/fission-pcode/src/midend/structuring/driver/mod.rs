@@ -210,6 +210,7 @@ pub(crate) fn promote_single_entry_guarded_tail_regions_for_test(
         pspec_programcounter: None,
         pspec_tracked_context: Vec::new(),
         pspec_hidden_registers: Default::default(),
+        pspec_incidental_copy_registers: Default::default(),
     };
     let mut builder = PreviewBuilder::new(&dummy, &options, None);
     builder.promote_guarded_tail_regions_until_stable(body);
@@ -264,6 +265,7 @@ pub(crate) fn discover_guarded_tail_candidates_for_stats(body: &[PreHirStmt]) ->
         pspec_programcounter: None,
         pspec_tracked_context: Vec::new(),
         pspec_hidden_registers: Default::default(),
+        pspec_incidental_copy_registers: Default::default(),
     };
     let mut builder = PreviewBuilder::new(&dummy, &options, None);
     builder.discover_guarded_tail_candidates(body);
@@ -406,6 +408,7 @@ mod tests {
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: Default::default(),
+            pspec_incidental_copy_registers: Default::default(),
         }));
         PreviewBuilder::new(dummy, options, None)
     }
