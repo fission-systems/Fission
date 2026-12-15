@@ -15,6 +15,46 @@ fn register(space_id: u64, offset: u64, size: u32) -> Varnode {
     }
 }
 
+/// A register-named local declared by a narrower write of the register is
+/// widened when a wider read goes through it, and never narrowed.
+#[test]
+fn a_register_binding_is_declared_as_wide_as_its_widest_read() {
+    let rbx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let pcode = pcode_function(vec![block(vec![op(
+        0,
+        PcodeOpcode::Copy,
+        Some(rbx.clone()),
+        vec![rbx],
+    )])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.temps.insert(
+        "rbx".to_string(),
+        PreHirBinding {
+            name: "rbx".to_string(),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        },
+    );
+    assert_eq!(builder.ensure_live_register_binding("rbx", 8), "rbx");
+    assert!(
+        matches!(builder.temps["rbx"].ty, NirType::Int { bits: 64, .. }),
+        "{:?}",
+        builder.temps["rbx"].ty
+    );
+    builder.ensure_live_register_binding("rbx", 4);
+    assert!(
+        matches!(builder.temps["rbx"].ty, NirType::Int { bits: 64, .. }),
+        "{:?}",
+        builder.temps["rbx"].ty
+    );
+}
+
 #[test]
 fn escaped_fixed_frame_accesses_share_one_byte_backing_object() {
     let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
