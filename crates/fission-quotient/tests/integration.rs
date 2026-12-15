@@ -1,4 +1,4 @@
-//! Quotients of the step functions in `testdata/quotient_fixture.S` (and its
+//! Quotients of the step functions in `fixtures/quotient_fixture.S` (and its
 //! AArch64 twin), with the real emulator as the membership oracle.
 
 use std::path::PathBuf;
@@ -11,8 +11,8 @@ use fission_quotient::{
     QuotientBudget, QuotientEngine, QuotientStatus, Wbcq,
 };
 
-const X86_64: &str = "testdata/quotient_fixture.elf";
-const AARCH64: &str = "testdata/quotient_fixture_aarch64.elf";
+const X86_64: &str = "fixtures/quotient_fixture.elf";
+const AARCH64: &str = "fixtures/quotient_fixture_aarch64.elf";
 
 fn fixture(file: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(file)
