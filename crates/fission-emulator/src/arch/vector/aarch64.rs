@@ -18,6 +18,8 @@ pub(super) fn is_known(name: &str) -> bool {
             | "NEON_fmax"
             | "NEON_fminnm"
             | "NEON_fmaxnm"
+            | "NEON_fpmuladd"
+            | "NEON_fpmulsub"
             | "NEON_scvtf"
             | "NEON_ucvtf"
             | "NEON_sqadd"
@@ -92,6 +94,29 @@ pub(super) fn answer(emu: &mut Emulator, name: &str, op: &PcodeOp, out: &Varnode
             let is_max = name.contains("max");
             let is_nm = name.ends_with("nm");
             neon_fp_minmax(&a, &b, esize, is_max, is_nm)
+                .filter(|r| r.len() == out.size as usize)
+                .is_some_and(|r| write_neon_result(emu, out, &r))
+        }
+        "NEON_fpmuladd" | "NEON_fpmulsub" => {
+            let negate_op1 = name == "NEON_fpmulsub";
+            let (Ok(acc), Ok(op1), Ok(op2)) = (
+                read_bytes(emu, op, 1),
+                read_bytes(emu, op, 2),
+                read_bytes(emu, op, 3),
+            ) else {
+                return false;
+            };
+            let esize = match nargs {
+                3 => out.size as usize,
+                4 => {
+                    let Some(e) = read_const_u64(op, 4) else {
+                        return false;
+                    };
+                    e as usize
+                }
+                _ => return false,
+            };
+            neon_fp_muladd(&acc, &op1, &op2, esize, negate_op1)
                 .filter(|r| r.len() == out.size as usize)
                 .is_some_and(|r| write_neon_result(emu, out, &r))
         }
@@ -421,7 +446,7 @@ fn f64_to_f16(val: f64) -> u16 {
         let half = 1u64 << 41;
         if rem > half || (rem == half && (q & 1) != 0) {
             q += 1;
-            if q == 0x0400 {
+            if q == 0x0800 {
                 e16 += 1;
                 q = 0;
                 if e16 >= 31 {
@@ -474,6 +499,97 @@ fn fp_to_f64(bits: u64, esize: usize) -> Option<f64> {
         8 => Some(f64::from_bits(bits)),
         _ => None,
     }
+}
+
+fn neon_fp_muladd(
+    acc: &[u8],
+    op1: &[u8],
+    op2: &[u8],
+    esize: usize,
+    negate_op1: bool,
+) -> Option<Vec<u8>> {
+    if acc.len() != op1.len()
+        || !matches!(esize, 2 | 4 | 8)
+        || !(acc.len() == esize || matches!(acc.len(), 8 | 16))
+        || acc.len() % esize != 0
+        || (op2.len() != acc.len() && op2.len() != esize)
+    {
+        return None;
+    }
+    let sign_bit = 1u64 << (esize * 8 - 1);
+    let lanes = acc.len() / esize;
+    let broadcast = op2.len() == esize && acc.len() != esize;
+    let mut out = vec![0u8; acc.len()];
+    for i in 0..lanes {
+        let a = read_elem_u64(acc, i, esize);
+        let raw_b = read_elem_u64(op1, i, esize);
+        let b = if negate_op1 { raw_b ^ sign_bit } else { raw_b };
+        let c = read_elem_u64(op2, if broadcast { 0 } else { i }, esize);
+        let res = neon_fp_muladd_lane(a, b, c, esize)?;
+        write_elem_u64(&mut out, i, esize, res);
+    }
+    Some(out)
+}
+
+/// Evaluate a single fused `a + b * c` lane with Arm ARM `FPProcessNaNs3`
+/// rules (after `FPNeg` has already been applied to operands where required).
+fn neon_fp_muladd_lane(a: u64, b: u64, c: u64, esize: usize) -> Option<u64> {
+    let (default_nan, inf_bits) = match esize {
+        2 => (0x7E00u64, 0x7C00u64),
+        4 => (0x7FC0_0000u64, 0x7F80_0000u64),
+        8 => (0x7FF8_0000_0000_0000u64, 0x7FF0_0000_0000_0000u64),
+        _ => return None,
+    };
+    let mag_mask = (1u64 << (esize * 8 - 1)) - 1;
+
+    let ca = classify_nan(a, esize);
+    let cb = classify_nan(b, esize);
+    let cc = classify_nan(c, esize);
+    if ca.is_some() || cb.is_some() || cc.is_some() {
+        for classified in [ca, cb, cc] {
+            if let Some((true, q)) = classified {
+                return Some(q);
+            }
+        }
+        if ca.is_some() {
+            let b_abs = b & mag_mask;
+            let c_abs = c & mag_mask;
+            if (b_abs == inf_bits && c_abs == 0) || (b_abs == 0 && c_abs == inf_bits) {
+                return Some(default_nan);
+            }
+        }
+        for classified in [ca, cb, cc] {
+            if let Some((_, q)) = classified {
+                return Some(q);
+            }
+        }
+    }
+
+    let bits = match esize {
+        2 => {
+            let r = f16_to_f64(b as u16).mul_add(f16_to_f64(c as u16), f16_to_f64(a as u16));
+            if r.is_nan() {
+                default_nan
+            } else {
+                u64::from(f64_to_f16(r))
+            }
+        }
+        4 => {
+            let r = f32::from_bits(b as u32)
+                .mul_add(f32::from_bits(c as u32), f32::from_bits(a as u32));
+            if r.is_nan() {
+                default_nan
+            } else {
+                u64::from(r.to_bits())
+            }
+        }
+        8 => {
+            let r = f64::from_bits(b).mul_add(f64::from_bits(c), f64::from_bits(a));
+            if r.is_nan() { default_nan } else { r.to_bits() }
+        }
+        _ => return None,
+    };
+    Some(bits)
 }
 
 fn neon_fp_minmax(a: &[u8], b: &[u8], esize: usize, is_max: bool, is_nm: bool) -> Option<Vec<u8>> {
@@ -1106,5 +1222,96 @@ mod tests {
         let rn = (-5i32).to_le_bytes();
         let narrow = neon_xtn(&[0u8; 2], &rn, 4, NarrowSatKind::SignedToUnsigned, false).unwrap();
         assert_eq!(narrow, vec![0, 0]);
+    }
+
+    #[test]
+    fn fpmuladd_and_fpmulsub_round_once_and_respect_nans3() {
+        // Repro case from native_differential (#1072): fmsub s0, s1, s2, s3#78
+        // s1=-13.0 (0xc1500000), s2=0xe98bfbdc, s3=2.5 (0x40200000) -> FPNeg(s1)=+13.0 (0x41500000).
+        let ra = 0x4020_0000u32.to_le_bytes();
+        let rn_neg = 0x4150_0000u32.to_le_bytes();
+        let rm = 0xe98b_fbdcu32.to_le_bytes();
+        let fused = neon_fp_muladd(&ra, &rn_neg, &rm, 4, false).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(fused.try_into().unwrap()),
+            0xeb63_7945,
+            "single rounding must match native fmsub result"
+        );
+
+        // Product overflow: -inf + MAX * 2.0 -> -inf (unfused overflows product to +inf, then NaN).
+        let inf_neg = f64::NEG_INFINITY.to_bits().to_le_bytes();
+        let max_val = f64::MAX.to_bits().to_le_bytes();
+        let two = 2.0f64.to_bits().to_le_bytes();
+        let out_fnmsub = neon_fp_muladd(&inf_neg, &max_val, &two, 8, false).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(out_fnmsub.try_into().unwrap()),
+            f64::NEG_INFINITY.to_bits()
+        );
+
+        // Midpoint cancellation: (1 + eps) * (1 - 0.5*eps) - 1 = 0.5*eps * (1 - eps)
+        // (unfused product 1 + 0.5*eps - 0.5*eps^2 rounds down to 1.0, giving 0.0).
+        let neg_one = (-1.0f32).to_bits().to_le_bytes();
+        let plus_ulp = (1.0f32 + f32::EPSILON).to_bits().to_le_bytes();
+        let minus_half_ulp = (1.0f32 - 0.5 * f32::EPSILON).to_bits().to_le_bytes();
+        let diff_fused = neon_fp_muladd(&neg_one, &plus_ulp, &minus_half_ulp, 4, false).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(diff_fused.try_into().unwrap()),
+            0x337f_fffe
+        );
+
+        // FP16 scalar + vector .4H broadcast + FMLS op1 sign flip on NaN
+        let mut h_acc = Vec::new();
+        let mut h_rn = Vec::new();
+        for bits in [0x3c00u16, 0x4000, 0x3c00, 0x8000] {
+            h_acc.extend_from_slice(&bits.to_le_bytes());
+        }
+        for bits in [0x3e00u16, 0x3c00, 0x7c01, 0x8000] {
+            h_rn.extend_from_slice(&bits.to_le_bytes());
+        }
+        let h_elem = 0x4000u16.to_le_bytes(); // 2.0f16
+        let fmls_vec = neon_fp_muladd(&h_acc, &h_rn, &h_elem, 2, true).unwrap();
+        // Lane 0: 1.0 - 1.5 * 2.0 = -2.0 (0xc000)
+        assert_eq!(
+            u16::from_le_bytes(fmls_vec[0..2].try_into().unwrap()),
+            0xc000
+        );
+        // Lane 1: 2.0 - 1.0 * 2.0 = +0.0 (0x0000)
+        assert_eq!(
+            u16::from_le_bytes(fmls_vec[2..4].try_into().unwrap()),
+            0x0000
+        );
+        // Lane 2: op1 is +sNaN (0x7c01) -> FPNeg flips to 0xfc01, then quieted -> 0xfe01
+        assert_eq!(
+            u16::from_le_bytes(fmls_vec[4..6].try_into().unwrap()),
+            0xfe01
+        );
+        // Lane 3: -0.0 - (-0.0) * 2.0 = -0.0 + +0.0 = +0.0 (0x0000)
+        assert_eq!(
+            u16::from_le_bytes(fmls_vec[6..8].try_into().unwrap()),
+            0x0000
+        );
+
+        // FPProcessNaNs3: quiet addend + inf * 0 -> default NaN
+        let qnan_d = 0x7ff8_0000_0000_1234u64.to_le_bytes();
+        let inf_d = f64::INFINITY.to_bits().to_le_bytes();
+        let zero_d = 0.0f64.to_bits().to_le_bytes();
+        let defnan = neon_fp_muladd(&qnan_d, &inf_d, &zero_d, 8, false).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(defnan.try_into().unwrap()),
+            0x7ff8_0000_0000_0000
+        );
+
+        // FP16 carry into next binade (f64_to_f16 q == 0x0800): scvtf/ucvtf 32767 -> 32768 (0x7800),
+        // and fmls -0.125 - (2^-24) * (-small) rounding up into -0.125 (0xb000).
+        assert_eq!(f64_to_f16(32767.0), 0x7800);
+        let fmls_binade = neon_fp_muladd(
+            &0xb000u16.to_le_bytes(),
+            &0x0001u16.to_le_bytes(),
+            &0x989fu16.to_le_bytes(),
+            2,
+            true,
+        )
+        .unwrap();
+        assert_eq!(u16::from_le_bytes(fmls_binade.try_into().unwrap()), 0xb000);
     }
 }
