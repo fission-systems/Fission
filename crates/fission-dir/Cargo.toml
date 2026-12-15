@@ -33,5 +33,9 @@ tracing = "0.1"
 fission-core = { path = "../fission-core" }
 serde_json = "1.0"
 
+[[bench]]
+name = "dir_bench"
+harness = false
+
 [lints]
 workspace = true

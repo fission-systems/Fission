@@ -30,5 +30,9 @@ fission-analysis-kernel = { path = ".", features = ["emulator"] }
 fission-emulator = { path = "../fission-emulator" }
 fission-util = { path = "../fission-util" }
 
+[[bench]]
+name = "analysis_kernel_bench"
+harness = false
+
 [lints]
 workspace = true

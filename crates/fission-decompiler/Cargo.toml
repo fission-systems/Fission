@@ -53,5 +53,9 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 fission-loader = { path = "../fission-loader" }
 
+[[bench]]
+name = "decompiler_bench"
+harness = false
+
 [lints]
 workspace = true

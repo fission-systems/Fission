@@ -27,5 +27,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 
 [dev-dependencies]
 
+[[bench]]
+name = "core_bench"
+harness = false
+
 [lints]
 workspace = true

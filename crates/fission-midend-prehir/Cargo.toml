@@ -19,5 +19,9 @@ tracing = "0.1"
 
 [dev-dependencies]
 
+[[bench]]
+name = "midend_prehir_bench"
+harness = false
+
 [lints]
 workspace = true

@@ -15,5 +15,9 @@ serde = { version = "1.0", features = ["derive"] }
 [dev-dependencies]
 serde_json = "1.0"
 
+[[bench]]
+name = "analysis_db_bench"
+harness = false
+
 [lints]
 workspace = true

@@ -19,5 +19,9 @@ indexmap = "2"
 rustc-hash = "2.1"
 tracing = "0.1"
 
+[[bench]]
+name = "midend_normalize_bench"
+harness = false
+
 [lints]
 workspace = true

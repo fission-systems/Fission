@@ -17,5 +17,9 @@ path = "src/bin/fission_slacomp.rs"
 flate2 = "1.1"
 fission-util = { path = "../fission-util" }
 
+[[bench]]
+name = "slacomp_bench"
+harness = false
+
 [lints]
 workspace = true

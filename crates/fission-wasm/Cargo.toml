@@ -27,5 +27,9 @@ fission-cli = { path = "../fission-cli", default-features = false }
 fission-dynamic = { path = "../fission-dynamic", default-features = false }
 serde_json = "1.0"
 
+[[bench]]
+name = "wasm_bench"
+harness = false
+
 [lints]
 workspace = true

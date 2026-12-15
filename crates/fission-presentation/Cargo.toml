@@ -13,3 +13,10 @@ categories = ["development-tools"]
 [dependencies]
 fission-midend-core = { path = "../fission-midend-core" }
 rustc-hash = "2.1"
+
+[[bench]]
+name = "presentation_bench"
+harness = false
+
+[lints]
+workspace = true

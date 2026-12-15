@@ -296,3 +296,34 @@ the fixture, the module's `verify` answer equals the native
 `verify` of `main.main` (ground truth, 16 runs) took 866 ms and the second
 12 ms, the part that is not kept; the answers on 17 of its functions, asked
 in turn of one loaded program, equal the native command's.
+
+## Testing
+
+```bash
+cargo nextest run -p fission-wasm
+```
+
+The native tests drive the module's `handle` entry point, so they run
+without a wasm toolchain:
+
+- `tests/integration.rs`: the contract on the checked-in fixture. The
+  analysis ops answer with the CLI's payloads, `verify` answers with the
+  object `fission_cli verify --addr --json` prints, and an emulator session
+  runs `sum_bytes(buf, 5)` with a breakpoint, a step, a step back and
+  memory and register reads. Bad requests, failed loads and run budgets are
+  error answers, not panics.
+- `tests/boundary.rs`: a `load` whose embedded resource fails the CLI's
+  resource check answers with an error. It is its own test binary because
+  the override it sets is process-wide.
+- `tests/node/smoke.mjs`: the same sequences under node's WASI against the
+  wasm build (see [Build](#build)); CI runs it.
+
+## Verification obligations
+
+| Level | Applies as |
+|---|---|
+| L0 | `cargo fmt --check`, `cargo clippy -p fission-wasm` (native) and the `wasm32-wasip1` build CI runs |
+| L1 | `tests/integration.rs`, `tests/boundary.rs` |
+| L2 | the size, memory and time figures above, measured by hand |
+| L3 | the module parses untrusted requests and binaries; it exports raw-pointer C functions, so its ABI boundary is the `unsafe` surface; no fuzz target yet |
+| L4 | `tests/node/smoke.mjs` under node's WASI in CI, and Fission Studio over the deployed module |

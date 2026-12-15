@@ -8,5 +8,9 @@ license = "Apache-2.0"
 anyhow = "1.0"
 tracing = "0.1"
 
+[[bench]]
+name = "solver_bench"
+harness = false
+
 [lints]
 workspace = true
