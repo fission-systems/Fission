@@ -18,9 +18,9 @@
 
 use anyhow::{Context, Result};
 use fission_mcp::{
-    ArgvError, ChildCommand, DEFAULT_CALL_TIMEOUT_SECS, Prompt, PromptArgument, PromptError,
-    PromptMessage, PromptResult, Resource, ResourceContents, ResourceError, Server, ServerInfo,
-    ToolRunner,
+    ArgvError, ChildCommand, CompletionArgument, CompletionRef, CompletionResult,
+    DEFAULT_CALL_TIMEOUT_SECS, Prompt, PromptArgument, PromptError, PromptMessage, PromptResult,
+    Resource, ResourceContents, ResourceError, ResourceTemplate, Server, ServerInfo, ToolRunner,
 };
 use serde_json::{Map, Value};
 use std::ffi::OsString;
@@ -694,6 +694,31 @@ impl ToolRunner for FissionTools {
     }
 
     fn read_resource(&self, uri: &str) -> Result<Vec<ResourceContents>, ResourceError> {
+        if let Some(name) = uri.strip_prefix("fission://tool/") {
+            let Some(tool) = tool_definitions()
+                .into_iter()
+                .find(|t| t["name"].as_str() == Some(name))
+            else {
+                return Err(ResourceError::NotFound(uri.to_string()));
+            };
+            let body = serde_json::to_string_pretty(&tool)
+                .map_err(|e| ResourceError::Internal(e.to_string()))?;
+            return Ok(vec![ResourceContents::text(
+                uri,
+                Some("application/json"),
+                body,
+            )]);
+        }
+        if let Some(section) = uri.strip_prefix("fission://skill/") {
+            let Some(body) = find_skill_section(section) else {
+                return Err(ResourceError::NotFound(uri.to_string()));
+            };
+            return Ok(vec![ResourceContents::text(
+                uri,
+                Some("text/markdown"),
+                body,
+            )]);
+        }
         match uri {
             "fission://skill" => Ok(vec![ResourceContents::text(
                 uri,
@@ -707,6 +732,31 @@ impl ToolRunner for FissionTools {
             )]),
             other => Err(ResourceError::NotFound(other.to_string())),
         }
+    }
+
+    fn resource_templates(&self) -> Vec<ResourceTemplate> {
+        vec![
+            ResourceTemplate {
+                uri_template: "fission://tool/{name}".to_string(),
+                name: "fission-tool-schema".to_string(),
+                title: Some("Fission MCP Tool Schema".to_string()),
+                description: Some(
+                    "Full JSON definition (inputSchema, outputSchema, annotations, description) for one Fission tool"
+                        .to_string(),
+                ),
+                mime_type: Some("application/json".to_string()),
+            },
+            ResourceTemplate {
+                uri_template: "fission://skill/{section}".to_string(),
+                name: "fission-skill-section".to_string(),
+                title: Some("Fission Skill Guide Section".to_string()),
+                description: Some(
+                    "One `##` section of `fission_cli skill` addressed by lowercase hyphenated slug"
+                        .to_string(),
+                ),
+                mime_type: Some("text/markdown".to_string()),
+            },
+        ]
     }
 
     fn prompts(&self) -> Vec<Prompt> {
@@ -837,6 +887,96 @@ impl ToolRunner for FissionTools {
             other => Err(PromptError::UnknownPrompt(other.to_string())),
         }
     }
+
+    fn complete(
+        &self,
+        reference: &CompletionRef,
+        argument: &CompletionArgument,
+        _context: &Map<String, Value>,
+    ) -> CompletionResult {
+        let candidates: Vec<String> = match (reference, argument.name.as_str()) {
+            (CompletionRef::Resource { uri }, "name") if uri == "fission://tool/{name}" => {
+                tool_definitions()
+                    .into_iter()
+                    .filter_map(|t| t["name"].as_str().map(str::to_string))
+                    .collect()
+            }
+            (CompletionRef::Resource { uri }, "section") if uri == "fission://skill/{section}" => {
+                skill_sections().into_iter().map(|(slug, _)| slug).collect()
+            }
+            (CompletionRef::Prompt { name }, "sinks") if name == "find_vuln_leads" => [
+                "system:0",
+                "popen:0",
+                "strcpy:0",
+                "strcat:0",
+                "sprintf:0",
+                "memcpy:2",
+                "doSystemCmd:0",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+            (CompletionRef::Prompt { name }, "target") if name == "audit_function" => {
+                vec!["0x".to_string(), "main".to_string()]
+            }
+            _ => Vec::new(),
+        };
+        let prefix = argument.value.as_str();
+        let filtered = candidates
+            .into_iter()
+            .filter(|c| c.starts_with(prefix))
+            .collect();
+        CompletionResult::from_values(filtered)
+    }
+}
+
+fn slugify_heading(heading: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in heading.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+fn skill_sections() -> Vec<(String, String)> {
+    let mut sections = Vec::new();
+    let mut current_slug: Option<String> = None;
+    let mut current_body = String::new();
+    for line in crate::cli::skill::SKILL_MD.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            if let Some(slug) = current_slug.take() {
+                sections.push((slug, current_body.trim_end().to_string()));
+                current_body.clear();
+            }
+            current_slug = Some(slugify_heading(heading));
+            current_body.push_str(line);
+            current_body.push('\n');
+        } else if current_slug.is_some() {
+            current_body.push_str(line);
+            current_body.push('\n');
+        }
+    }
+    if let Some(slug) = current_slug {
+        sections.push((slug, current_body.trim_end().to_string()));
+    }
+    sections
+}
+
+fn find_skill_section(slug: &str) -> Option<String> {
+    skill_sections()
+        .into_iter()
+        .find(|(candidate, _)| candidate == slug)
+        .map(|(_, body)| body)
 }
 
 fn server_info() -> ServerInfo {

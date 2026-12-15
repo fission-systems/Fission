@@ -899,4 +899,58 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
         FissionTools.get_prompt("audit_function", &arguments(json!({"binary": "app.elf"}))),
         Err(fission_mcp::PromptError::InvalidArguments(_))
     ));
+
+    // Every tool declares the canonical envelope `outputSchema`.
+    for tool in FissionTools.tools() {
+        assert_eq!(tool["outputSchema"]["type"], "object", "{tool}");
+        assert_eq!(tool["outputSchema"]["required"], json!(["ok"]), "{tool}");
+    }
+
+    // Parameterized resource templates and completions work without spawning children.
+    let templates = FissionTools.resource_templates();
+    assert_eq!(templates.len(), 2);
+    let decomp_schema = FissionTools
+        .read_resource("fission://tool/decompile")
+        .unwrap();
+    assert!(
+        decomp_schema[0]
+            .text
+            .as_deref()
+            .unwrap()
+            .contains("\"name\": \"decompile\"")
+    );
+    let section = FissionTools
+        .read_resource("fission://skill/decompile")
+        .unwrap();
+    assert!(
+        section[0]
+            .text
+            .as_deref()
+            .unwrap()
+            .starts_with("## Decompile")
+    );
+
+    let tool_completion = FissionTools.complete(
+        &fission_mcp::CompletionRef::Resource {
+            uri: "fission://tool/{name}".to_string(),
+        },
+        &fission_mcp::CompletionArgument {
+            name: "name".to_string(),
+            value: "dec".to_string(),
+        },
+        &Map::new(),
+    );
+    assert_eq!(tool_completion.values, vec!["decompile"]);
+
+    let skill_completion = FissionTools.complete(
+        &fission_mcp::CompletionRef::Resource {
+            uri: "fission://skill/{section}".to_string(),
+        },
+        &fission_mcp::CompletionArgument {
+            name: "section".to_string(),
+            value: "dec".to_string(),
+        },
+        &Map::new(),
+    );
+    assert_eq!(skill_completion.values, vec!["decompile"]);
 }

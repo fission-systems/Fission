@@ -1,6 +1,6 @@
 //! JSON-RPC 2.0 and MCP protocol framing, validation, and result envelopes.
 
-use crate::model::{LogLevel, ServerCapabilities};
+use crate::model::{CompletionArgument, CompletionRef, LogLevel, ServerCapabilities};
 use crate::{
     DIAGNOSTIC_TAIL_CHARS, MAX_MESSAGE_BYTES, OVERSIZED_PREFIX_BYTES, PROTOCOL_VERSIONS, ServerInfo,
 };
@@ -23,6 +23,11 @@ pub enum Action {
         id: Value,
         cursor: Option<String>,
     },
+    /// `resources/templates/list` (optionally paginated).
+    ListResourceTemplates {
+        id: Value,
+        cursor: Option<String>,
+    },
     /// `resources/read`.
     ReadResource {
         id: Value,
@@ -39,10 +44,37 @@ pub enum Action {
         name: String,
         arguments: Map<String, Value>,
     },
+    /// `completion/complete`.
+    Complete {
+        id: Value,
+        reference: CompletionRef,
+        argument: CompletionArgument,
+        context: Map<String, Value>,
+    },
     /// `logging/setLevel`.
     SetLogLevel {
         id: Value,
         level: LogLevel,
+    },
+    /// `tasks/list`.
+    ListTasks {
+        id: Value,
+        cursor: Option<String>,
+    },
+    /// `tasks/get`.
+    GetTask {
+        id: Value,
+        task_id: String,
+    },
+    /// `tasks/result`.
+    TaskResult {
+        id: Value,
+        task_id: String,
+    },
+    /// `tasks/cancel`.
+    CancelTask {
+        id: Value,
+        task_id: String,
     },
 }
 
@@ -52,6 +84,8 @@ pub struct ToolCall {
     pub tool: String,
     pub arguments: Map<String, Value>,
     pub progress_token: Option<Value>,
+    /// `Some(ttl)` when the client requested task-augmented execution via `params.task`.
+    pub task_ttl: Option<Option<u64>>,
 }
 
 pub fn success(id: Value, result: Value) -> Value {
@@ -124,6 +158,88 @@ fn optional_cursor(params: Option<&Map<String, Value>>) -> Result<Option<String>
         Some(Value::String(cursor)) => Ok(Some(cursor.clone())),
         Some(_) => Err("`cursor` must be a string"),
     }
+}
+
+fn parse_task_param(
+    params: &Map<String, Value>,
+    tasks_enabled: bool,
+) -> Result<Option<Option<u64>>, &'static str> {
+    match params.get("task") {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) if !tasks_enabled => Err("task-augmented calls are not enabled"),
+        Some(Value::Object(task)) => match task.get("ttl") {
+            None | Some(Value::Null) => Ok(Some(None)),
+            Some(v) => match v.as_u64() {
+                Some(ttl) if ttl >= 1 => Ok(Some(Some(ttl))),
+                _ => Err("`task.ttl` must be a positive integer or null"),
+            },
+        },
+        Some(_) => Err("`task` must be an object"),
+    }
+}
+
+fn parse_completion_ref(params: &Map<String, Value>) -> Result<CompletionRef, &'static str> {
+    let Some(ref_obj) = params.get("ref").and_then(Value::as_object) else {
+        return Err("completion/complete needs a `ref` object");
+    };
+    match ref_obj.get("type").and_then(Value::as_str) {
+        Some("ref/prompt") => {
+            let Some(name) = ref_obj
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err("`ref/prompt` needs a `name`");
+            };
+            Ok(CompletionRef::Prompt {
+                name: name.to_string(),
+            })
+        }
+        Some("ref/resource") => {
+            let Some(uri) = ref_obj
+                .get("uri")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return Err("`ref/resource` needs a `uri`");
+            };
+            Ok(CompletionRef::Resource {
+                uri: uri.to_string(),
+            })
+        }
+        _ => Err("`ref.type` must be `ref/prompt` or `ref/resource`"),
+    }
+}
+
+fn parse_completion_argument(
+    params: &Map<String, Value>,
+) -> Result<CompletionArgument, &'static str> {
+    let Some(arg_obj) = params.get("argument").and_then(Value::as_object) else {
+        return Err("completion/complete needs an `argument` object");
+    };
+    let Some(name) = arg_obj
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err("`argument.name` is required");
+    };
+    let Some(value) = arg_obj.get("value").and_then(Value::as_str) else {
+        return Err("`argument.value` must be a string");
+    };
+    Ok(CompletionArgument {
+        name: name.to_string(),
+        value: value.to_string(),
+    })
+}
+
+fn required_task_id(params: Option<&Map<String, Value>>) -> Result<String, &'static str> {
+    params
+        .and_then(|p| p.get("taskId"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or("`taskId` is required")
 }
 
 /// The JSON-RPC side of a server: what it says about itself and its tools.
@@ -287,6 +403,10 @@ impl Protocol {
                         return Action::Reply(failure(id, -32602, "`_meta` must be an object"));
                     }
                 };
+                let task_ttl = match parse_task_param(params, capabilities.tasks) {
+                    Ok(ttl) => ttl,
+                    Err(msg) => return Action::Reply(failure(id, -32602, msg)),
+                };
                 if !self.tools.iter().any(|t| t["name"] == tool) {
                     return Action::Reply(failure(id, -32602, format!("unknown tool: {tool}")));
                 }
@@ -295,6 +415,7 @@ impl Protocol {
                     tool: tool.to_string(),
                     arguments,
                     progress_token,
+                    task_ttl,
                 })
             }
             "resources/list" if capabilities.resources => {
@@ -305,10 +426,11 @@ impl Protocol {
                 Action::ListResources { id, cursor }
             }
             "resources/templates/list" if capabilities.resources => {
-                if let Err(msg) = optional_cursor(params) {
-                    return Action::Reply(failure(id, -32602, msg));
-                }
-                Action::Reply(success(id, json!({ "resourceTemplates": [] })))
+                let cursor = match optional_cursor(params) {
+                    Ok(cursor) => cursor,
+                    Err(msg) => return Action::Reply(failure(id, -32602, msg)),
+                };
+                Action::ListResourceTemplates { id, cursor }
             }
             "resources/read" if capabilities.resources => {
                 let Some(uri) = params
@@ -354,6 +476,44 @@ impl Protocol {
                     arguments,
                 }
             }
+            "completion/complete" if capabilities.completions => {
+                let Some(params) = params else {
+                    return Action::Reply(failure(
+                        id,
+                        -32602,
+                        "completion/complete needs `ref` and `argument`",
+                    ));
+                };
+                let reference = match parse_completion_ref(params) {
+                    Ok(reference) => reference,
+                    Err(msg) => return Action::Reply(failure(id, -32602, msg)),
+                };
+                let argument = match parse_completion_argument(params) {
+                    Ok(argument) => argument,
+                    Err(msg) => return Action::Reply(failure(id, -32602, msg)),
+                };
+                let context = match params
+                    .get("context")
+                    .and_then(Value::as_object)
+                    .and_then(|ctx| ctx.get("arguments"))
+                {
+                    None | Some(Value::Null) => Map::new(),
+                    Some(Value::Object(args)) => args.clone(),
+                    Some(_) => {
+                        return Action::Reply(failure(
+                            id,
+                            -32602,
+                            "`context.arguments` must be an object",
+                        ));
+                    }
+                };
+                Action::Complete {
+                    id,
+                    reference,
+                    argument,
+                    context,
+                }
+            }
             "logging/setLevel" if capabilities.logging => {
                 let Some(level) = params
                     .and_then(|p| p.get("level"))
@@ -368,6 +528,25 @@ impl Protocol {
                 };
                 Action::SetLogLevel { id, level }
             }
+            "tasks/list" if capabilities.tasks => {
+                let cursor = match optional_cursor(params) {
+                    Ok(cursor) => cursor,
+                    Err(msg) => return Action::Reply(failure(id, -32602, msg)),
+                };
+                Action::ListTasks { id, cursor }
+            }
+            "tasks/get" if capabilities.tasks => match required_task_id(params) {
+                Ok(task_id) => Action::GetTask { id, task_id },
+                Err(msg) => Action::Reply(failure(id, -32602, msg)),
+            },
+            "tasks/result" if capabilities.tasks => match required_task_id(params) {
+                Ok(task_id) => Action::TaskResult { id, task_id },
+                Err(msg) => Action::Reply(failure(id, -32602, msg)),
+            },
+            "tasks/cancel" if capabilities.tasks => match required_task_id(params) {
+                Ok(task_id) => Action::CancelTask { id, task_id },
+                Err(msg) => Action::Reply(failure(id, -32602, msg)),
+            },
             other => Action::Reply(failure(id, -32601, format!("method not found: {other}"))),
         }
     }

@@ -4,17 +4,19 @@
 //! supervises child processes; it knows nothing about Fission's commands. The
 //! caller supplies a [`ToolRunner`]: the tool table `tools/list` returns, the
 //! command line each `tools/call` becomes, and optionally read-only MCP
-//! resources and prompt templates. Every tool call runs as a child process
-//! (`fission_cli` runs its own executable) and returns the JSON envelope the
-//! child prints, so a tool answers what the command answers and a crash or a
-//! stuck call ends one child, not the server.
+//! resources, resource templates, prompt templates, and argument completions.
+//! Every tool call runs as a child process (`fission_cli` runs its own
+//! executable) and returns the JSON envelope the child prints, so a tool
+//! answers what the command answers and a crash or a stuck call ends one child,
+//! not the server.
 //! Design: `docs/proposals/2026-12-04-agent-plugin-and-mcp.md`.
 //!
 //! The transport is newline-delimited JSON-RPC 2.0 on stdin/stdout using
 //! `serde_json` only (no MCP SDK, no async runtime). Supported methods include
 //! `initialize`, `ping`, `tools/list`, `tools/call`, `logging/setLevel`,
 //! `resources/list`, `resources/templates/list`, `resources/read`,
-//! `prompts/list`, `prompts/get`, `notifications/cancelled`, and
+//! `prompts/list`, `prompts/get`, `completion/complete`, `tasks/list`,
+//! `tasks/get`, `tasks/result`, `tasks/cancel`, `notifications/cancelled`, and
 //! `notifications/progress` (when `_meta.progressToken` is supplied).
 //!
 //! Every resource a client can drive is bounded: a message is at most
@@ -41,8 +43,9 @@ use std::thread;
 use std::time::Duration;
 
 pub use model::{
-    LogLevel, Prompt, PromptArgument, PromptError, PromptMessage, PromptResult, PromptRole,
-    Resource, ResourceContents, ResourceError, ServerCapabilities,
+    CompletionArgument, CompletionRef, CompletionResult, LogLevel, MAX_COMPLETION_VALUES, Prompt,
+    PromptArgument, PromptError, PromptMessage, PromptResult, PromptRole, Resource,
+    ResourceContents, ResourceError, ResourceTemplate, ServerCapabilities, TaskInfo, TaskStatus,
 };
 pub use process::output_with_timeout;
 pub use protocol::{
@@ -89,8 +92,8 @@ pub struct ServerLimits {
     pub max_message_bytes: usize,
     pub max_child_output_bytes: usize,
     pub diagnostic_tail_chars: usize,
-    /// Optional page size for `tools/list`, `resources/list`, and `prompts/list`.
-    /// `None` returns all items in one response without a `nextCursor`.
+    /// Optional page size for `tools/list`, `resources/list`, `resources/templates/list`,
+    /// `prompts/list`, and `tasks/list`. `None` returns all items in one response.
     pub page_size: Option<usize>,
 }
 
@@ -143,8 +146,8 @@ pub enum ArgvError {
     InvalidArguments(String),
 }
 
-/// The tools (and optional resources/prompts) a server offers and the command
-/// line each tool call becomes.
+/// The tools (and optional resources, templates, prompts, and completions) a
+/// server offers and the command line each tool call becomes.
 pub trait ToolRunner: Sync {
     /// The tools, as `tools/list` returns them. Each has a string `name`.
     fn tools(&self) -> Vec<Value>;
@@ -176,7 +179,12 @@ pub trait ToolRunner: Sync {
         Vec::new()
     }
 
-    /// Read one MCP resource by URI.
+    /// Parameterized MCP resource templates offered via `resources/templates/list`.
+    fn resource_templates(&self) -> Vec<ResourceTemplate> {
+        Vec::new()
+    }
+
+    /// Read one MCP resource or resource template URI.
     fn read_resource(&self, uri: &str) -> Result<Vec<ResourceContents>, ResourceError> {
         Err(ResourceError::NotFound(uri.to_string()))
     }
@@ -193,6 +201,16 @@ pub trait ToolRunner: Sync {
         _arguments: &Map<String, Value>,
     ) -> Result<PromptResult, PromptError> {
         Err(PromptError::UnknownPrompt(name.to_string()))
+    }
+
+    /// Autocomplete prompt arguments or resource template parameters (`completion/complete`).
+    fn complete(
+        &self,
+        _reference: &CompletionRef,
+        _argument: &CompletionArgument,
+        _context: &Map<String, Value>,
+    ) -> CompletionResult {
+        CompletionResult::default()
     }
 }
 

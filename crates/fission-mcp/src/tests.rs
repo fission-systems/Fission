@@ -190,6 +190,7 @@ fn a_valid_tool_call_is_run_off_the_reading_thread() {
             tool: "echo".to_string(),
             arguments: arguments(json!({"text": "hi"})),
             progress_token: None,
+            task_ttl: None,
         })
     );
 }
@@ -292,6 +293,7 @@ fn missing_envelope_reports_child_exit_status() {
         tool: "echo".to_string(),
         arguments: arguments(json!({"text": "echo boom >&2; exit 42"})),
         progress_token: None,
+        task_ttl: None,
     });
     let text = reply["result"]["content"][0]["text"].as_str().unwrap();
     assert_eq!(reply["result"]["isError"], true);
@@ -334,6 +336,7 @@ fn child_sees_manifest_dir<R: ToolRunner>(runner: R) -> bool {
             "text": r#"if [ -n "${CARGO_MANIFEST_DIR+x}" ]; then echo '{"seen":true}'; else echo '{"seen":false}'; fi"#
         })),
         progress_token: None,
+        task_ttl: None,
     });
     let text: Value =
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -428,6 +431,7 @@ fn a_call_past_its_timeout_names_the_program() {
         tool: "echo".to_string(),
         arguments: arguments(json!({"text": "sleep 5"})),
         progress_token: None,
+        task_ttl: None,
     });
     assert_eq!(reply["result"]["isError"], true);
     assert_eq!(
@@ -475,6 +479,7 @@ fn per_call_timeout_overrides_child_default() {
         tool: "echo".to_string(),
         arguments: arguments(json!({"text": "sleep 5"})),
         progress_token: None,
+        task_ttl: None,
     });
     assert_eq!(reply["result"]["isError"], true);
     assert!(
@@ -834,6 +839,7 @@ fn an_output_limit_stops_the_call_without_waiting_for_the_deadline() {
             "text": format!("head -c {} /dev/zero; sleep 10", MAX_CHILD_OUTPUT_BYTES + 1)
         })),
         progress_token: None,
+        task_ttl: None,
     });
     assert_eq!(reply["result"]["isError"], true);
     let msg = reply["result"]["content"][0]["text"].as_str().unwrap();
@@ -954,8 +960,23 @@ impl ToolRunner for RichRunner {
                 "alpha-body",
             )]),
             "mem://b" => Ok(vec![ResourceContents::text(uri, None, "beta-body")]),
+            other if other.starts_with("mem://item/") => Ok(vec![ResourceContents::text(
+                uri,
+                Some("text/plain"),
+                format!("item:{}", &other["mem://item/".len()..]),
+            )]),
             other => Err(ResourceError::NotFound(other.to_string())),
         }
+    }
+
+    fn resource_templates(&self) -> Vec<ResourceTemplate> {
+        vec![ResourceTemplate {
+            uri_template: "mem://item/{id}".to_string(),
+            name: "item".to_string(),
+            title: Some("Item by id".to_string()),
+            description: Some("Reads a dynamic item".to_string()),
+            mime_type: Some("text/plain".to_string()),
+        }]
     }
 
     fn prompts(&self) -> Vec<Prompt> {
@@ -986,6 +1007,27 @@ impl ToolRunner for RichRunner {
             description: Some("Greeting".to_string()),
             messages: vec![PromptMessage::user(format!("Hello, {who}"))],
         })
+    }
+
+    fn complete(
+        &self,
+        reference: &CompletionRef,
+        argument: &CompletionArgument,
+        _context: &Map<String, Value>,
+    ) -> CompletionResult {
+        let candidates: &[&str] = match (reference, argument.name.as_str()) {
+            (CompletionRef::Prompt { name }, "who") if name == "greet" => &["world", "rust", "mcp"],
+            (CompletionRef::Resource { uri }, "id") if uri == "mem://item/{id}" => {
+                &["alpha", "beta", "gamma"]
+            }
+            _ => &[],
+        };
+        let values = candidates
+            .iter()
+            .filter(|c| c.starts_with(&argument.value))
+            .map(|c| (*c).to_string())
+            .collect();
+        CompletionResult::from_values(values)
     }
 }
 
@@ -1022,6 +1064,9 @@ fn resources_prompts_logging_progress_and_pagination_work_end_to_end() {
         r#"{"jsonrpc":"2.0","id":12,"method":"logging/setLevel","params":{"level":"info"}}"#,
         r#"{"jsonrpc":"2.0","id":13,"method":"logging/setLevel","params":{"level":"bogus"}}"#,
         r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"t1","arguments":{},"_meta":{"progressToken":"tok-1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":15,"method":"resources/read","params":{"uri":"mem://item/42"}}"#,
+        r#"{"jsonrpc":"2.0","id":16,"method":"completion/complete","params":{"ref":{"type":"ref/prompt","name":"greet"},"argument":{"name":"who","value":"r"}}}"#,
+        r#"{"jsonrpc":"2.0","id":17,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"mem://item/{id}"},"argument":{"name":"id","value":"al"}}}"#,
     ]
     .join("\n");
     let mut output = Vec::new();
@@ -1044,7 +1089,9 @@ fn resources_prompts_logging_progress_and_pagination_work_end_to_end() {
     let init = &by_id(1)["result"];
     assert_eq!(init["capabilities"]["resources"]["listChanged"], false);
     assert_eq!(init["capabilities"]["prompts"]["listChanged"], false);
+    assert!(init["capabilities"]["completions"].is_object());
     assert!(init["capabilities"]["logging"].is_object());
+    assert!(init["capabilities"]["tasks"].is_object());
 
     assert_eq!(by_id(2)["result"]["tools"].as_array().unwrap().len(), 2);
     assert_eq!(by_id(2)["result"]["nextCursor"], "2");
@@ -1055,7 +1102,16 @@ fn resources_prompts_logging_progress_and_pagination_work_end_to_end() {
     assert_eq!(by_id(5)["result"]["resources"].as_array().unwrap().len(), 2);
     assert_eq!(by_id(6)["result"]["contents"][0]["text"], "alpha-body");
     assert_eq!(by_id(7)["error"]["code"], -32002);
-    assert_eq!(by_id(8)["result"]["resourceTemplates"], json!([]));
+    assert_eq!(
+        by_id(8)["result"]["resourceTemplates"][0]["uriTemplate"],
+        "mem://item/{id}"
+    );
+    assert_eq!(by_id(15)["result"]["contents"][0]["text"], "item:42");
+    assert_eq!(by_id(16)["result"]["completion"]["values"], json!(["rust"]));
+    assert_eq!(
+        by_id(17)["result"]["completion"]["values"],
+        json!(["alpha"])
+    );
 
     assert_eq!(by_id(9)["result"]["prompts"][0]["name"], "greet");
     assert_eq!(
@@ -1086,4 +1142,94 @@ fn resources_prompts_logging_progress_and_pagination_work_end_to_end() {
             .any(|l| l["params"]["level"] == "info" && l["params"]["data"]["tool"] == "t1"),
         "{logs:?}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn task_augmented_calls_support_create_list_get_result_and_cancel() {
+    fn reply_for(client: &Client, id: i64) -> Value {
+        for _ in 0..8 {
+            let msg = client.reply(Duration::from_secs(3));
+            if msg.get("id") == Some(&json!(id)) {
+                return msg;
+            }
+        }
+        panic!("did not receive reply for id {id}");
+    }
+
+    let mut client = Client::start(limits(1, 4, Duration::from_secs(30)));
+    // 1. Start a fast task, wait for completion via `tasks/result`, and inspect `tasks/list`.
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "echo",
+            "arguments": { "text": r#"printf '{"ok":true,"data":[{"v":7}]}'"# },
+            "task": { "ttl": 60000 }
+        }
+    }));
+    let created = reply_for(&client, 1);
+    let task_id = created["result"]["task"]["taskId"]
+        .as_str()
+        .expect("taskId")
+        .to_string();
+    assert_eq!(created["result"]["task"]["status"], "working");
+    assert_eq!(created["result"]["task"]["ttl"], 60000);
+
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tasks/result",
+        "params": { "taskId": task_id }
+    }));
+    let result_reply = reply_for(&client, 2);
+    assert_eq!(result_reply["result"]["isError"], false, "{result_reply}");
+    assert_eq!(
+        result_reply["result"]["structuredContent"]["data"][0]["v"],
+        7
+    );
+    assert_eq!(
+        result_reply["result"]["_meta"]["io.modelcontextprotocol/related-task"]["taskId"],
+        task_id
+    );
+
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tasks/get",
+        "params": { "taskId": task_id }
+    }));
+    let got = reply_for(&client, 3);
+    assert_eq!(got["result"]["status"], "completed");
+
+    // 2. Start a sleeping task and cancel it via `tasks/cancel`.
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 4,
+        "method": "tools/call",
+        "params": {
+            "name": "echo",
+            "arguments": { "text": "sleep 20" },
+            "task": {}
+        }
+    }));
+    let slow_created = reply_for(&client, 4);
+    let slow_id = slow_created["result"]["task"]["taskId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    client.send(json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "tasks/cancel",
+        "params": { "taskId": slow_id }
+    }));
+    let cancelled_reply = reply_for(&client, 5);
+    assert_eq!(cancelled_reply["result"]["status"], "cancelled");
+
+    client.send(json!({"jsonrpc":"2.0","id":6,"method":"tasks/list"}));
+    let list_reply = reply_for(&client, 6);
+    assert_eq!(list_reply["result"]["tasks"].as_array().unwrap().len(), 2);
+    let _ = client.finish();
 }

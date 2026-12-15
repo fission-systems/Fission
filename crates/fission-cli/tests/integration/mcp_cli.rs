@@ -248,6 +248,8 @@ fn an_oversized_mcp_message_does_not_block_the_next_request() {
         false
     );
     assert!(replies["1"]["result"]["capabilities"]["logging"].is_object());
+    assert!(replies["1"]["result"]["capabilities"]["completions"].is_object());
+    assert!(replies["1"]["result"]["capabilities"]["tasks"].is_object());
     assert_eq!(replies["2"]["error"]["code"], -32600);
     assert_eq!(replies["3"]["result"], json!({}));
     assert_eq!(replies["4"]["error"]["code"], -32602);
@@ -266,6 +268,13 @@ fn resources_prompts_logging_and_progress_work_over_the_wire() {
         json!({"jsonrpc": "2.0", "id": 5, "method": "prompts/get", "params": {
             "name": "triage_binary", "arguments": {"binary": FIXTURE}}}),
         json!({"jsonrpc": "2.0", "id": 6, "method": "logging/setLevel", "params": {"level": "warning"}}),
+        json!({"jsonrpc": "2.0", "id": 7, "method": "resources/templates/list"}),
+        json!({"jsonrpc": "2.0", "id": 8, "method": "resources/read", "params": {"uri": "fission://tool/info"}}),
+        json!({"jsonrpc": "2.0", "id": 9, "method": "completion/complete", "params": {
+            "ref": {"type": "ref/resource", "uri": "fission://tool/{name}"},
+            "argument": {"name": "name", "value": "ver"}}}),
+        json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {
+            "name": "info", "arguments": {"binary": FIXTURE}, "task": {"ttl": 30000}}}),
     ]);
 
     assert!(
@@ -292,6 +301,24 @@ fn resources_prompts_logging_and_progress_work_over_the_wire() {
             .contains(FIXTURE)
     );
     assert_eq!(replies["6"]["result"], json!({}));
+    assert_eq!(
+        replies["7"]["result"]["resourceTemplates"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        replies["8"]["result"]["contents"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"outputSchema\"")
+    );
+    assert_eq!(
+        replies["9"]["result"]["completion"]["values"],
+        json!(["verify"])
+    );
+    assert_eq!(replies["10"]["result"]["task"]["status"], "working");
 }
 
 /// The tools added after the first five answer what their commands answer,

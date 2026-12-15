@@ -1,6 +1,9 @@
-//! Typed MCP capability, logging, resource, and prompt contracts.
+//! Typed MCP capability, logging, resource, prompt, completion, and task contracts.
 
 use serde_json::{Value, json};
+
+/// Maximum completion values returned in one `completion/complete` response per MCP spec.
+pub const MAX_COMPLETION_VALUES: usize = 100;
 
 /// Server capabilities advertised during `initialize`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8,7 +11,9 @@ pub struct ServerCapabilities {
     pub tools: bool,
     pub resources: bool,
     pub prompts: bool,
+    pub completions: bool,
     pub logging: bool,
+    pub tasks: bool,
 }
 
 impl Default for ServerCapabilities {
@@ -17,7 +22,9 @@ impl Default for ServerCapabilities {
             tools: true,
             resources: false,
             prompts: false,
+            completions: false,
             logging: false,
+            tasks: false,
         }
     }
 }
@@ -37,8 +44,21 @@ impl ServerCapabilities {
         if self.prompts {
             caps.insert("prompts".to_string(), json!({ "listChanged": false }));
         }
+        if self.completions {
+            caps.insert("completions".to_string(), json!({}));
+        }
         if self.logging {
             caps.insert("logging".to_string(), json!({}));
+        }
+        if self.tasks {
+            caps.insert(
+                "tasks".to_string(),
+                json!({
+                    "list": {},
+                    "cancel": {},
+                    "requests": { "tools": { "call": {} } },
+                }),
+            );
         }
         Value::Object(caps)
     }
@@ -101,6 +121,34 @@ impl Resource {
     pub(crate) fn to_json(&self) -> Value {
         let mut obj = serde_json::Map::new();
         obj.insert("uri".to_string(), json!(self.uri));
+        obj.insert("name".to_string(), json!(self.name));
+        if let Some(title) = &self.title {
+            obj.insert("title".to_string(), json!(title));
+        }
+        if let Some(description) = &self.description {
+            obj.insert("description".to_string(), json!(description));
+        }
+        if let Some(mime_type) = &self.mime_type {
+            obj.insert("mimeType".to_string(), json!(mime_type));
+        }
+        Value::Object(obj)
+    }
+}
+
+/// A parameterized MCP resource template returned by `resources/templates/list`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceTemplate {
+    pub uri_template: String,
+    pub name: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub mime_type: Option<String>,
+}
+
+impl ResourceTemplate {
+    pub(crate) fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("uriTemplate".to_string(), json!(self.uri_template));
         obj.insert("name".to_string(), json!(self.name));
         if let Some(title) = &self.title {
             obj.insert("title".to_string(), json!(title));
@@ -271,4 +319,106 @@ impl PromptResult {
 pub enum PromptError {
     UnknownPrompt(String),
     InvalidArguments(String),
+}
+
+/// Reference target for `completion/complete`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompletionRef {
+    Prompt { name: String },
+    Resource { uri: String },
+}
+
+/// Argument name and partial value supplied to `completion/complete`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompletionArgument {
+    pub name: String,
+    pub value: String,
+}
+
+/// Completion suggestions returned by `ToolRunner::complete`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CompletionResult {
+    pub values: Vec<String>,
+    pub total: Option<usize>,
+    pub has_more: bool,
+}
+
+impl CompletionResult {
+    /// Build a completion result, capping `values` at [`MAX_COMPLETION_VALUES`].
+    pub fn from_values(mut values: Vec<String>) -> Self {
+        let total = values.len();
+        let has_more = total > MAX_COMPLETION_VALUES;
+        values.truncate(MAX_COMPLETION_VALUES);
+        Self {
+            values,
+            total: Some(total),
+            has_more,
+        }
+    }
+
+    pub(crate) fn to_json(&self) -> Value {
+        let limit = self.values.len().min(MAX_COMPLETION_VALUES);
+        let has_more = self.has_more || self.values.len() > MAX_COMPLETION_VALUES;
+        let mut completion = serde_json::Map::new();
+        completion.insert("values".to_string(), json!(&self.values[..limit]));
+        if let Some(total) = self.total {
+            completion.insert("total".to_string(), json!(total));
+        }
+        completion.insert("hasMore".to_string(), json!(has_more));
+        json!({ "completion": Value::Object(completion) })
+    }
+}
+
+/// Lifecycle state of an MCP task (`tasks/*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskStatus {
+    Working,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl TaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Working => "working",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn is_terminal(self) -> bool {
+        !matches!(self, Self::Working)
+    }
+}
+
+/// Metadata for a task tracked by `Server` (`tasks/get`, `tasks/list`, `tasks/cancel`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskInfo {
+    pub task_id: String,
+    pub status: TaskStatus,
+    pub status_message: Option<String>,
+    pub created_at: String,
+    pub last_updated_at: String,
+    pub ttl: Option<u64>,
+    pub poll_interval: Option<u64>,
+}
+
+impl TaskInfo {
+    pub(crate) fn to_json(&self) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("taskId".to_string(), json!(self.task_id));
+        obj.insert("status".to_string(), json!(self.status.as_str()));
+        if let Some(msg) = &self.status_message {
+            obj.insert("statusMessage".to_string(), json!(msg));
+        }
+        obj.insert("createdAt".to_string(), json!(self.created_at));
+        obj.insert("lastUpdatedAt".to_string(), json!(self.last_updated_at));
+        obj.insert("ttl".to_string(), json!(self.ttl));
+        if let Some(poll) = self.poll_interval {
+            obj.insert("pollInterval".to_string(), json!(poll));
+        }
+        Value::Object(obj)
+    }
 }

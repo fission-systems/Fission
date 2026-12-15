@@ -96,6 +96,29 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         }),
     ];
     tools.extend(more_tool_definitions(&binary, &read_only));
+    let output_schema = json!({
+        "type": "object",
+        "properties": {
+            "ok": { "type": "boolean" },
+            "command": { "type": "string" },
+            "contract": { "type": "string" },
+            "data": {},
+            "error": {
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string" },
+                    "message": { "type": "string" },
+                    "hint": { "type": "string" }
+                }
+            }
+        },
+        "required": ["ok"]
+    });
+    for definition in &mut tools {
+        if let Some(obj) = definition.as_object_mut() {
+            obj.insert("outputSchema".to_string(), output_schema.clone());
+        }
+    }
     tools
 }
 
