@@ -583,10 +583,6 @@ impl<'a> PreviewBuilder<'a> {
         if is_compiler_runtime_param_suppressed_name(name) || is_cspec_alloca_probe_target {
             return true;
         }
-        let lower = name.to_ascii_lowercase();
-        if lower == "main" || lower == "wmain" || lower == "winmain" || lower == "wwinmain" {
-            return true;
-        }
         self.binary
             .is_some_and(|binary| binary.entry_point != 0 && binary.entry_point == address)
     }
