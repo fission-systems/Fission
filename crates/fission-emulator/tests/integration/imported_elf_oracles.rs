@@ -3288,6 +3288,107 @@ fn wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles() {
     assert_eq!(emu.read_register_u64("A").unwrap(), 152);
 }
 
+#[test]
+fn wave15_tms320c1x_tlcs870_and_propeller_match_oracles() {
+    // 1. TI TMS320C1x (big- and little-endian word order):
+    //    LACK #10; ADD data[0] (32); ADD data[2] (110) = 152; B next.
+    //    Program space is word-addressed (wordsize=2), so entry byte 0x200 is
+    //    word 0x100, the five instruction words end at word 0x105 (byte 0x20A),
+    //    and the branch target word is 0x0105.
+    let words: [u16; 5] = [0x7E0A, 0x0000, 0x0002, 0xF900, 0x0105];
+    let entry = 0x200u64;
+    let stop = entry + 10;
+
+    let mut be_code = Vec::new();
+    for w in words {
+        be_code.extend_from_slice(&w.to_be_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&be_code, "TMS320C1x:BE:16:default", entry, 128);
+    let data = emu.state.spaces_layout.by_name["data"];
+    for (offset, value) in [(0u64, 32u16), (2, 110)] {
+        emu.state
+            .write_space(data, offset, &value.to_be_bytes())
+            .expect("write TMS320 data");
+    }
+    let outcome = emu.run_until_pc(stop).expect("TMS320C1x BE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 152);
+
+    let mut le_code = Vec::new();
+    for w in words {
+        le_code.extend_from_slice(&w.to_le_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&le_code, "TMS320C1x:LE:16:default", entry, 128);
+    let data = emu.state.spaces_layout.by_name["data"];
+    for (offset, value) in [(0u64, 32u16), (2, 110)] {
+        emu.state
+            .write_space(data, offset, &value.to_le_bytes())
+            .expect("write TMS320 data");
+    }
+    let outcome = emu.run_until_pc(stop).expect("TMS320C1x LE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 152);
+
+    // 2. Toshiba TLCS-870 / TLCS-870C: LD A,#10; ADD A,#32; SUB A,#5;
+    //    XOR A,#3; ADD A,#0x72 (=152); JP 0x0200.
+    let tlcs870_code: [u8; 13] = [
+        0x30, 0x0A, // LD A, #10
+        0x71, 0x20, // ADD A, #32
+        0x73, 0x05, // SUB A, #5
+        0x75, 0x03, // XOR A, #3
+        0x71, 0x72, // ADD A, #0x72
+        0xFE, 0x00, 0x02, // JP 0x0200
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&tlcs870_code, "TLCS870:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("TLCS870");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    // TLCS-870/C uses different encodings for register-immediate loads and
+    // accumulator immediates (LD A,#n8 is 0x18|r, ADD/SUB/XOR are 0x61/0x63/0x65).
+    let tlcs870c_code: [u8; 13] = [
+        0x18, 0x0A, // LD A, #10
+        0x61, 0x20, // ADD A, #32
+        0x63, 0x05, // SUB A, #5
+        0x65, 0x03, // XOR A, #3
+        0x61, 0x72, // ADD A, #0x72
+        0xFE, 0x00, 0x02, // JP 0x0200
+    ];
+    let mut emu = build_raw_emulator_at(&tlcs870c_code, "TLCS870C:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("TLCS870C");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 3. Parallax Propeller 1: MOV r0,#10; ADD r0,#32; SUB r0,#5; XOR r0,#3;
+    //    ADD r0,#0x72 (=152); JMP next. Each instruction carries the always
+    //    condition (con=15), immediate source (im=1), and result write (wr=1).
+    let prop_instr = |op6: u32, wr: u32, s: u32| -> u32 {
+        (op6 << 26) | (wr << 23) | (1 << 22) | (15 << 18) | s
+    };
+    let prop_words = [
+        prop_instr(0x28, 1, 10),   // mov r0, #10
+        prop_instr(0x20, 1, 32),   // add r0, #32
+        prop_instr(0x21, 1, 5),    // sub r0, #5
+        prop_instr(0x1B, 1, 3),    // xor r0, #3
+        prop_instr(0x20, 1, 0x72), // add r0, #0x72
+        prop_instr(0x17, 0, 0x46), // jmp #byte 0x118
+    ];
+    let entry = 0x100u64;
+    let stop = 0x118u64;
+    let mut code = Vec::new();
+    for w in prop_words {
+        code.extend_from_slice(&w.to_le_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&code, "propeller:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("Propeller");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let cog = emu.state.spaces_layout.by_name["cog"];
+    assert_eq!(
+        emu.state.read_space(cog, 0, 4).unwrap(),
+        152u32.to_le_bytes()
+    );
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

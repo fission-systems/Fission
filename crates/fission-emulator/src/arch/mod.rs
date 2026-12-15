@@ -1658,6 +1658,67 @@ impl ArchInfo {
         }
     }
 
+    /// Texas Instruments TMS320C1x DSP (big- or little-endian word order).
+    pub fn tms320c1x(name: &'static str, big_endian: bool) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "ACC", "PREG", "ACCH", "ACCL", "PH", "PL", "TREG", "AR0", "AR1", "STK0", "STK1",
+                "STK2", "STK3", "SP", "PC", "ARP", "DP", "OV", "OVM", "INTM",
+            ],
+            cc: Box::new(Tms320c1xCc),
+        }
+    }
+
+    /// Toshiba TLCS-870 / TLCS-870C 8-bit microcontroller.
+    pub fn tlcs870(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "W", "C", "B", "E", "D", "L", "H", "WA", "BC", "DE", "HL", "IX", "IY", "SP",
+                "PC", "JF", "ZF", "CF", "HF", "RBS",
+            ],
+            cc: Box::new(Tlcs870Cc),
+        }
+    }
+
+    /// Parallax Propeller 1 (P8X32A) cog.
+    pub fn propeller() -> Self {
+        Self {
+            name: "propeller:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["res", "RA", "SP", "PC", "Z", "C", "zf", "cf"],
+            cc: Box::new(PropellerCc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2365,6 +2426,15 @@ impl ArchInfo {
             s if s.starts_with("TLCS900H:LE:32") => ArchInfo::tlcs900h(),
             s if s.starts_with("upd78:LE:16") => ArchInfo::upd78(),
             s if s.starts_with("uPD7810:LE:16") => ArchInfo::upd7810(),
+            s if s.starts_with("TMS320C1x:BE:16") => {
+                ArchInfo::tms320c1x("TMS320C1x:BE:16:default", true)
+            }
+            s if s.starts_with("TMS320C1x:LE:16") => {
+                ArchInfo::tms320c1x("TMS320C1x:LE:16:default", false)
+            }
+            s if s.starts_with("TLCS870C:LE:16") => ArchInfo::tlcs870("TLCS870C:LE:16:default"),
+            s if s.starts_with("TLCS870:LE:16") => ArchInfo::tlcs870("TLCS870:LE:16:default"),
+            s if s.starts_with("propeller:LE:16") => ArchInfo::propeller(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

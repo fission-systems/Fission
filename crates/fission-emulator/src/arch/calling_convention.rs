@@ -2278,6 +2278,66 @@ impl CallingConvention for Upd7810Cc {
     }
 }
 
+/// Texas Instruments TMS320C1x assembly convention (`tms320c1x.cspec`).
+pub struct Tms320c1xCc;
+impl CallingConvention for Tms320c1xCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["ACC", "PREG", "OV", "OVM", "INTM", "ARP", "DP"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["ACC"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "ACC"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// Toshiba TLCS-870 / TLCS-870C assembly convention (`tlcs870.cspec`).
+pub struct Tlcs870Cc;
+impl CallingConvention for Tlcs870Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL", "JF", "ZF", "CF", "HF"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Parallax Propeller 1 assembly convention (`propeller.cspec`).
+pub struct PropellerCc;
+impl CallingConvention for PropellerCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["res", "zf", "cf"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "res"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2382,7 +2442,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 87] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 90] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2470,6 +2530,9 @@ mod killed_by_call_tests {
             (&Tlcs900hCc, &[]),
             (&Upd78Cc, &[]),
             (&Upd7810Cc, &[]),
+            (&Tms320c1xCc, &[]),
+            (&Tlcs870Cc, &[]),
+            (&PropellerCc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2796,6 +2859,23 @@ mod cspec_parity_tests {
             (ArchInfo::tlcs900h(), "TLCS900H:LE:32:default"),
             (ArchInfo::upd78(), "upd78:LE:16:default"),
             (ArchInfo::upd7810(), "uPD7810:LE:16:default"),
+            (
+                ArchInfo::tms320c1x("TMS320C1x:BE:16:default", true),
+                "TMS320C1x:BE:16:default",
+            ),
+            (
+                ArchInfo::tms320c1x("TMS320C1x:LE:16:default", false),
+                "TMS320C1x:LE:16:default",
+            ),
+            (
+                ArchInfo::tlcs870("TLCS870:LE:16:default"),
+                "TLCS870:LE:16:default",
+            ),
+            (
+                ArchInfo::tlcs870("TLCS870C:LE:16:default"),
+                "TLCS870C:LE:16:default",
+            ),
+            (ArchInfo::propeller(), "propeller:LE:16:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

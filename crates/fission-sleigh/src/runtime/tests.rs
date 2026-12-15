@@ -172,8 +172,8 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 302);
-    assert_eq!(compile_only, 92);
+    assert_eq!(executable_candidates, 307);
+    assert_eq!(compile_only, 87);
 
     for language_id in [
         "s390x:BE:64:default",
@@ -335,6 +335,11 @@ fn runtime_registry_covers_all_ghidra_processors() {
         "TLCS900H:LE:32:default",
         "uPD7810:LE:16:default",
         "upd78:LE:16:default",
+        "TLCS870:LE:16:default",
+        "TLCS870C:LE:16:default",
+        "TMS320C1x:BE:16:default",
+        "TMS320C1x:LE:16:default",
+        "propeller:LE:16:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));

@@ -801,7 +801,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Propeller
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `propeller` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Propeller`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1167,7 +1168,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TLCS870
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tlcs870`, `tlcs870c` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TLCS870`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1200,7 +1202,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TMS320C1x
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tms320c1x`, `tms320c1x_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TMS320C1x`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
