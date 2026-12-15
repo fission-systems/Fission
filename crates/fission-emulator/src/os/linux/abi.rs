@@ -53,6 +53,8 @@ pub(super) enum LibcStatCall {
     Stat { glibc: bool },
     Xstat { version: u64 },
     Xstat64,
+    Fstat { glibc: bool },
+    Fstat64,
 }
 
 impl StatLayout {
@@ -90,11 +92,11 @@ impl StatLayout {
             return None;
         }
         match call {
-            LibcStatCall::Stat { glibc: true } | LibcStatCall::Xstat { version: 3 } => {
-                Some(Self::Glibc32)
-            }
+            LibcStatCall::Stat { glibc: true }
+            | LibcStatCall::Xstat { version: 3 }
+            | LibcStatCall::Fstat { glibc: true } => Some(Self::Glibc32),
             LibcStatCall::Xstat { version: 1 } => Some(Self::Old32),
-            LibcStatCall::Xstat64 => Some(Self::for_syscall(arch, 0)),
+            LibcStatCall::Xstat64 | LibcStatCall::Fstat64 => Some(Self::for_syscall(arch, 0)),
             // Bare stat can use a different libc or time_t ABI.
             _ => None,
         }

@@ -597,7 +597,7 @@ impl<'a> PreviewBuilder<'a> {
     /// Push operand-side metatype evidence onto the builder's own slots.
     fn apply_operand_metatypes_to_slots(&mut self, body: &mut [PreHirStmt]) {
         if self.operand_metatypes.is_empty() {
-            fission_midend_normalize::set_operand_metatype_names(HashSet::default());
+            fission_midend_core::operand_metatypes::set_operand_metatype_names(HashSet::default());
             return;
         }
         let evidence = std::mem::take(&mut self.operand_metatypes);
@@ -670,7 +670,7 @@ impl<'a> PreviewBuilder<'a> {
         // Always set, never conditionally: an empty set has to overwrite the
         // previous function's names, or a function with no evidence of its own
         // inherits them.
-        fission_midend_normalize::set_operand_metatype_names(refined_names);
+        fission_midend_core::operand_metatypes::set_operand_metatype_names(refined_names);
         if diag {
             eprintln!(
                 "[METATYPE] evidence={} matched={} refined={} r_param={} r_local={} r_temp={}",
@@ -982,6 +982,12 @@ impl<'a> PreviewBuilder<'a> {
         self.trace_materialize_owner_repartition_summary();
 
         if preview_builder_diag_enabled() {
+            // Entry FP evidence is not yet a source-level prototype. Report
+            // the carrier/lane facts without manufacturing scalar/vector types
+            // or a source order for independent register-bank ABIs.
+            if let Some(line) = self.entry_fp_reads_diag(name, address) {
+                eprintln!("{line}");
+            }
             let violations = self.scan_cover_violations();
             if !violations.is_empty() {
                 eprintln!(
@@ -1447,7 +1453,10 @@ impl<'a> PreviewBuilder<'a> {
             return binding;
         }
 
-        let ty = pcode_output_type_from_size(op.opcode, output.size);
+        let ty = self
+            .packed_callother_result_type(op)
+            .filter(|_| op.output.as_ref().is_some_and(|out| out == output))
+            .unwrap_or_else(|| pcode_output_type_from_size(op.opcode, output.size));
 
         let mut name = None;
         if is_register_space_id(output.space_id) {
@@ -1691,6 +1700,25 @@ impl<'a> PreviewBuilder<'a> {
             .unwrap_or_else(|| "reg".to_string())
     }
 
+    /// The `[DIAG] entry_fp_reads` line: entry FP-lane read evidence, or
+    /// `None` when there is none or entry register params are suppressed.
+    fn entry_fp_reads_diag(&self, name: &str, address: u64) -> Option<String> {
+        if self.suppress_entry_register_params {
+            return None;
+        }
+        let evidence = crate::midend::cspec::infer_entry_fp_reads(
+            self.pcode,
+            self.register_namer(),
+            self.options.is_big_endian,
+        );
+        (!evidence.reads.is_empty()).then(|| {
+            format!(
+                "[DIAG] entry_fp_reads fn={name} addr=0x{address:x} positional_slots={} reads={:?}",
+                evidence.positional_slots, evidence.reads
+            )
+        })
+    }
+
     #[inline]
     pub(crate) fn register_namer(&self) -> &crate::midend::cspec::RegisterNamer {
         self.register_namer_cache
@@ -1737,6 +1765,75 @@ mod entry_param_suppression_tests {
         let builder = PreviewBuilder::new(&pcode, &options, None);
 
         assert!(builder.should_suppress_entry_register_params("chkstk_ms", 0x1000));
+    }
+}
+
+#[cfg(test)]
+mod entry_fp_diag_tests {
+    use super::PreviewBuilder;
+    use crate::midend::MlilPreviewOptions;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_pcode_ir::space::REGISTER_SPACE_ID;
+
+    fn reg(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn negate_from(input: Varnode, output: Varnode) -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    address: 0x1000,
+                    opcode: PcodeOpcode::FloatNeg,
+                    output: Some(output),
+                    inputs: vec![input],
+                    asm_mnemonic: None,
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn entry_fp_read_is_reported_unless_entry_params_are_suppressed() {
+        let mut options = MlilPreviewOptions {
+            calling_convention: crate::midend::CallingConvention::SystemVAmd64,
+            is_64bit: true,
+            pointer_size: 8,
+            format: "ELF64".into(),
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+        let empty = PcodeFunction { blocks: Vec::new() };
+        let probe = PreviewBuilder::new(&empty, &options, None);
+        let xmm0 = probe.register_namer().float_param_offsets[0];
+        let scratch = xmm0 + 0x10000;
+
+        let pcode = negate_from(reg(xmm0, 8), reg(scratch, 8));
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let line = builder.entry_fp_reads_diag("f", 0x1000).unwrap();
+        assert!(
+            line.starts_with("[DIAG] entry_fp_reads fn=f addr=0x1000"),
+            "{line}"
+        );
+        assert!(line.contains("bank_index: 0"), "{line}");
+
+        builder.suppress_entry_register_params = true;
+        assert!(builder.entry_fp_reads_diag("f", 0x1000).is_none());
+
+        // A value written before it is read is not entry evidence.
+        let written = negate_from(reg(scratch, 8), reg(scratch + 8, 8));
+        let builder = PreviewBuilder::new(&written, &options, None);
+        assert!(builder.entry_fp_reads_diag("f", 0x1000).is_none());
     }
 }
 

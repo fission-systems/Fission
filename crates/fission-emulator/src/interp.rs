@@ -20,6 +20,7 @@
 //! a *signed* op distance, so reading it as an unsigned index would send a
 //! backward branch off the end.
 
+use crate::fp_environment::{FpEnvironment, FpRegisters};
 use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
@@ -615,6 +616,13 @@ pub(crate) fn dead_value_ops(
                 | PcodeOpcode::Load
                 | PcodeOpcode::Store
                 | PcodeOpcode::Unknown
+                | PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv
+                | PcodeOpcode::FloatSqrt
+                | PcodeOpcode::FloatInt2Float
+                | PcodeOpcode::FloatFloat2Float
         ) || op.output.iter().any(memory)
             || op.inputs.iter().any(memory)
     };
@@ -667,6 +675,78 @@ pub(crate) fn pcode_budget(max_inst: u64) -> u64 {
 }
 
 impl Emulator {
+    fn ieee_fp_environment(&mut self, op: &PcodeOp) -> anyhow::Result<Option<FpEnvironment>> {
+        let Some(out) = &op.output else {
+            return Ok(None);
+        };
+        let x86 = self.arch.name.starts_with("x86:");
+        let arm = self.arch.name.starts_with("AARCH64");
+        // Extended-width arithmetic and narrowing conversions belong to
+        // x87, independently of the SSE MXCSR control/status register.
+        let x87_domain = match (op.opcode, op.inputs.as_slice()) {
+            (PcodeOpcode::FloatFloat2Float, [a]) if matches!(out.size, 4 | 8) && a.size == 10 => {
+                Some(FpRegisters::X87Store)
+            }
+            (
+                PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv,
+                [a, b],
+            ) if out.size == 10 && a.size == 10 && b.size == 10 => Some(FpRegisters::X87Arithmetic),
+            (PcodeOpcode::FloatSqrt, [a]) if out.size == 10 && a.size == 10 => {
+                Some(FpRegisters::X87Arithmetic)
+            }
+            _ => None,
+        };
+        if x86 && let Some(domain) = x87_domain {
+            anyhow::ensure!(
+                !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic),
+                "symbolic x87 dynamic rounding not implemented"
+            );
+            let control = self.read_register_u64("FPUControlWord")?;
+            let status = self.read_register_u64("FPUStatusWord")?;
+            self.read_register_u64("C1")?;
+            return Ok(Some(FpEnvironment::new(domain, control, status)?));
+        }
+        let ieee_size = |size| matches!(size, 4 | 8) || (arm && size == 2);
+        if !(x86 || arm) || !ieee_size(out.size) {
+            return Ok(None);
+        }
+        let admitted = match (op.opcode, op.inputs.as_slice()) {
+            (
+                PcodeOpcode::FloatAdd
+                | PcodeOpcode::FloatSub
+                | PcodeOpcode::FloatMult
+                | PcodeOpcode::FloatDiv,
+                [a, b],
+            ) => a.size == out.size && b.size == out.size,
+            (PcodeOpcode::FloatSqrt, [a]) => a.size == out.size,
+            (PcodeOpcode::FloatFloat2Float, [a]) => ieee_size(a.size),
+            (PcodeOpcode::FloatInt2Float, [a]) => matches!(a.size, 1 | 2 | 4 | 8),
+            _ => false,
+        };
+        if !admitted {
+            return Ok(None);
+        }
+        let env = if x86 {
+            let mxcsr = self.read_register_u64("MXCSR")?;
+            FpEnvironment::new(FpRegisters::Mxcsr, mxcsr, mxcsr)?
+        } else {
+            let fpcr = self.read_register_u64("FPCR")?;
+            let fpsr = self.read_register_u64("FPSR")?;
+            FpEnvironment::new(FpRegisters::Arm, fpcr, fpsr)?
+        };
+        // The existing symbolic arithmetic uses nearest-even. Never claim
+        // a result from it under a different dynamic rounding direction.
+        anyhow::ensure!(
+            !matches!(self.shadow_mode, crate::observe::ShadowMode::Symbolic)
+                || env.rounding == crate::softfloat::RoundingMode::NearestEven,
+            "symbolic FP dynamic rounding not implemented"
+        );
+        Ok(Some(env))
+    }
+
     /// Run one translation block by interpreting its p-code.
     ///
     /// Advances `inst_count` at each guest-instruction boundary and notifies
@@ -943,19 +1023,60 @@ impl Emulator {
                 None
             };
 
-            let (step, unimplemented) = {
+            // IEEE arithmetic on x86 SSE and AArch64 reads live guest
+            // control/status registers, including generic signed-integer and
+            // IEEE format conversions. Explicit rounding is separate.
+            // x87 arithmetic and narrowing stores use FCW instead of MXCSR;
+            // physical x87 stack management remains separate.
+            let fp_env = self.ieee_fp_environment(op)?;
+            // The x87 status writes are interpreter-side effects rather than
+            // explicit p-code outputs. Save them before a potentially faulting
+            // direct memory conversion or the following STORE.
+            if enforce_page_faults
+                && fp_env.is_some_and(|env| {
+                    matches!(
+                        env.registers,
+                        FpRegisters::X87Store | FpRegisters::X87Arithmetic
+                    )
+                })
+            {
+                let (_, status_offset, status_size) = self.register_location("FPUStatusWord")?;
+                let (_, c1_offset, c1_size) = self.register_location("C1")?;
+                self.extend_instruction_checkpoint(&[
+                    (status_offset, status_size),
+                    (c1_offset, c1_size),
+                ]);
+            }
+            let (step, unimplemented, fp_status) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy)
                     .with_default_nan(self.arch.default_nan)
                     .with_trunc_overflow(self.arch.trunc_overflow)
                     .with_float_arithmetic(self.arch.float_arithmetic);
+                evaluator.fp_environment = fp_env;
                 let step = if facts.wide {
                     evaluator.step(op)?
                 } else {
                     evaluator.step_narrow(op)?
                 };
-                (step, evaluator.unimplemented)
+                (step, evaluator.unimplemented, evaluator.fp_status)
             };
+            if let (Some(env), Some(status)) = (fp_env, fp_status) {
+                if status != env.status {
+                    let name = match env.registers {
+                        FpRegisters::Mxcsr => "MXCSR",
+                        FpRegisters::Arm => "FPSR",
+                        FpRegisters::X87Store | FpRegisters::X87Arithmetic => "FPUStatusWord",
+                    };
+                    self.write_register_u64(name, status)?;
+                }
+                if matches!(
+                    env.registers,
+                    FpRegisters::X87Store | FpRegisters::X87Arithmetic
+                ) {
+                    self.write_register_u64("C1", (status >> 9) & 1)?;
+                }
+            }
             if let Some(opcode) = unimplemented {
                 self.metrics.note_unimplemented(opcode);
             }
@@ -1109,7 +1230,7 @@ impl Emulator {
                 } => {
                     if crate::arch::vector::is_vector_userop(&flat[idx], &self.userop_map) {
                         let op = flat[idx].clone();
-                        if !crate::arch::vector::answer_vector_userop(self, &op) {
+                        if !crate::arch::vector::answer_vector_userop_checked(self, &op)? {
                             let name = self
                                 .userop_map
                                 .get(&userop_id)
@@ -1846,6 +1967,47 @@ mod tests {
             .read_space(emu.state.register_space(), 0x210, 1)
             .expect("read counter");
         assert_eq!(counter, vec![2], "the loop ran to its end");
+    }
+
+    #[test]
+    fn floating_arithmetic_is_not_dead_when_its_value_is_overwritten() {
+        let output = Varnode {
+            space_id: REG,
+            offset: 0x200,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let arithmetic = value_op(
+            PcodeOpcode::FloatAdd,
+            output.clone(),
+            vec![constant(0x3f800000, 4), constant(1, 4)],
+        );
+        let overwrite = value_op(PcodeOpcode::Copy, output, vec![constant(0, 4)]);
+        assert_eq!(
+            dead_value_ops(&[arithmetic, overwrite], REG, UNIQ, &[]),
+            [false, false]
+        );
+    }
+
+    #[test]
+    fn floating_conversions_are_status_barriers_even_when_overwritten() {
+        let output = Varnode {
+            space_id: REG,
+            offset: 0x200,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        for opcode in [PcodeOpcode::FloatInt2Float, PcodeOpcode::FloatFloat2Float] {
+            let conversion = value_op(opcode, output.clone(), vec![constant(0, 8)]);
+            let overwrite = value_op(PcodeOpcode::Copy, output.clone(), vec![constant(0, 4)]);
+            assert_eq!(
+                dead_value_ops(&[conversion, overwrite], REG, UNIQ, &[]),
+                [false, false],
+                "{opcode:?}"
+            );
+        }
     }
 
     /// The liveness pass itself: a userop instruction's end is a barrier.

@@ -63,6 +63,7 @@ fn collect_commands(args: &DebugSessionArgs) -> Result<Vec<String>> {
                 .context("read commands from standard input")?
         } else {
             std::fs::read_to_string(script)
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("read commands from {script}"))?
         };
         for line in text.lines() {
