@@ -16,7 +16,7 @@ reports is a benchmark or readability claim.
 
 | Module | Owns |
 |---|---|
-| `boundary.rs` | `QuotientBoundary` (inputs, hidden context, pointer regions, observed result) and the one byte space they are laid out in (`layout`), `QuotientBudget`, `AbiModel` read from the SLEIGH register/space tables and the emulator's calling-convention table (argument, return, preserved registers) |
+| `boundary.rs` | `QuotientBoundary` (inputs, hidden context, pointer regions, observed result) and the one byte space they are laid out in (`layout`), `QuotientBudget`, `AbiModel` read from the SLEIGH register/space tables and the emulator's calling-convention table (argument, return, preserved registers), plus the compiler spec's no-op user ops and register-state facts; `fold_abi_proven_branches` removes the instruction-local branches those facts prove constant (x87 stack-fault checks) before the slice is summarized |
 | `calls.rs` | Call facts per site (`fission_dir::call_sites` for no-return and tail jumps, symbol/PLT names, `fission-signatures` prototypes) and the `CallModel` both sides observe a call through |
 | `summary.rs` | One-step symbolic execution of the slice over a separated memory model (register file, stack frame, context, pointer regions); per-path `(guard, result, context', calls, exit)`; solver-pruned dead branch sides; how each call site is observed; pointer-field discovery and indexed (`buf[i]`) reads and writes within a region |
 | `expr.rs` | Folding `SymExpr` constructors, the concrete evaluator they fold with, substitution, rendering |
