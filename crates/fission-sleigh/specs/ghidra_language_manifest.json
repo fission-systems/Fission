@@ -235,7 +235,7 @@
         "78k0s.cspec",
         "78k0s.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -256,7 +256,7 @@
         "78k0s.cspec",
         "78k0s.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -6879,7 +6879,7 @@
         "picoblaze.ldefs",
         "picoblaze_common.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -6901,7 +6901,7 @@
         "picoblaze.ldefs",
         "picoblaze_common.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10493,7 +10493,7 @@
         "vmu.sinc",
         "vmu_ops.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10514,7 +10514,7 @@
         "vmu.sinc",
         "vmu_ops.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10862,7 +10862,7 @@
         "z8001.cspec",
         "z8002.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10883,7 +10883,7 @@
         "z8001.cspec",
         "z8002.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

@@ -1196,6 +1196,127 @@ impl ArchInfo {
         }
     }
 
+    /// Xilinx PicoBlaze KCPSM3 / KCPSM6 8-bit soft cores.
+    pub fn picoblaze(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "s0",
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5",
+                "s6",
+                "s7",
+                "s8",
+                "s9",
+                "sA",
+                "sB",
+                "sC",
+                "sD",
+                "sE",
+                "sF",
+                "s0_b",
+                "s1_b",
+                "s2_b",
+                "s3_b",
+                "s4_b",
+                "s5_b",
+                "s6_b",
+                "s7_b",
+                "s8_b",
+                "s9_b",
+                "sA_b",
+                "sB_b",
+                "sC_b",
+                "sD_b",
+                "sE_b",
+                "sF_b",
+                "SP",
+                "Z",
+                "C",
+                "INT_ENABLE",
+                "Z_SAVED",
+                "C_SAVED",
+                "PC",
+            ],
+            cc: Box::new(PicoblazeCc),
+        }
+    }
+
+    /// Sanyo LC8670 (Sega Dreamcast VMU), default and dynamic bank variants.
+    pub fn vmu(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "pc", "acc", "psw", "b", "c", "trl", "trh", "sp", "pcon", "ie", "ip",
+            ],
+            cc: Box::new(VmuCc),
+        }
+    }
+
+    /// Zilog Z8000 (Z8001 segmented / Z8002 non-segmented).
+    pub fn z8000(name: &'static str, segmented: bool) -> Self {
+        Self {
+            name,
+            pointer_size: if segmented { 4 } else { 2 },
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: if segmented { "RR14" } else { "R15" },
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "RR0", "RR2", "RR4", "RR6", "RR8", "RR10", "RR12", "RR14",
+                "C", "Z", "S", "V", "D", "H",
+            ],
+            cc: if segmented {
+                Box::new(Z8001Cc)
+            } else {
+                Box::new(Z8002Cc)
+            },
+        }
+    }
+
+    /// NEC 78K/0 / 78K/0S 8-bit microcontroller cores.
+    pub fn nec78k0(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "X", "A", "C", "B", "E", "D", "L", "H", "AX", "BC", "DE", "HL", "PC", "SP", "CY",
+                "Z", "AC", "IE", "PSWO", "PSW",
+            ],
+            cc: Box::new(Nec78k0Cc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -1864,6 +1985,16 @@ impl ArchInfo {
             s if s.starts_with("SAM8:BE:16") => ArchInfo::sam8("SAM8:BE:16:default"),
             s if s.starts_with("SAM88RCRI:BE:16") => ArchInfo::sam8("SAM88RCRI:BE:16:default"),
             s if s.starts_with("SCMP:LE:16") => ArchInfo::scmp(),
+            s if s.starts_with("KCPSM3:BE:24") => ArchInfo::picoblaze("KCPSM3:BE:24:default"),
+            s if s.starts_with("KCPSM6:BE:24") => ArchInfo::picoblaze("KCPSM6:BE:24:default"),
+            s if s.starts_with("LC8670:LE:8:VMU-dynamic") => {
+                ArchInfo::vmu("LC8670:LE:8:VMU-dynamic")
+            }
+            s if s.starts_with("LC8670:LE:8") => ArchInfo::vmu("LC8670:LE:8:VMU"),
+            s if s.starts_with("Z8001:BE:32") => ArchInfo::z8000("Z8001:BE:32:segmented", true),
+            s if s.starts_with("Z8002:BE:16") => ArchInfo::z8000("Z8002:BE:16:default", false),
+            s if s.starts_with("78K0S:LE:16") => ArchInfo::nec78k0("78K0S:LE:16:default"),
+            s if s.starts_with("78K0:LE:16") => ArchInfo::nec78k0("78K0:LE:16:default"),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

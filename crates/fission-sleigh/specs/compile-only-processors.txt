@@ -1,5 +1,4 @@
 # Imported from coleleavitt/unlace; compiler parity is not semantic validation.
-78K0
 A29K
 ADSP218x
 ARC
@@ -40,7 +39,6 @@ Nova
 PDP11
 PIC16F153xx
 PXF
-PicoBlaze
 Propeller
 R32C
 ROMP
@@ -72,13 +70,11 @@ TeakLite
 TopSM
 V60
 V8Ignition
-VMU
 Visium
 WE32100
 XA
 XaviX
 Z380
-Z8000
 nanoMIPS
 uPD7725
 uPD7810

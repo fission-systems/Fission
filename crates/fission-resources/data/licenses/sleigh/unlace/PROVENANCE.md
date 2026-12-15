@@ -60,7 +60,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## 78K0
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `78k0`, `78k0s` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/78K0`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -783,7 +784,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## PicoBlaze
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `KCPSM3`, `KCPSM6` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/PicoBlaze`
 - Licence texts: `LICENSE`, `PicoBlaze/LICENSE`
 - NOTICE section: yes
@@ -1383,7 +1385,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## VMU
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `vmu`, `vmu_dyn` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/VMU`
 - Licence texts: `LICENSE`, `VMU/LICENSE`
 - NOTICE section: yes
@@ -1472,7 +1475,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Z8000
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `z8001`, `z8002` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Z8000`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot

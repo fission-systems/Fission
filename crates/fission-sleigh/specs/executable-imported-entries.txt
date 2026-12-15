@@ -9,6 +9,8 @@
 2650/2650                    # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 4004/4004                    # wave7_sm83_v810_cdp1802_8008_4004_match_oracles
 65816/65816                  # wave5_lm32_evm_65816_and_m6800_match_oracles
+78K0/78k0                 # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
+78K0/78k0s                # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
 8008/8008                    # wave7_sm83_v810_cdp1802_8008_4004_match_oracles
 AMDGPU/amdgcn_gfx10          # wave3_pe_ebc_and_elf_architectures_match_oracles
 AMDGPU/amdgcn_gfx10_w64      # wave4_amdgpu_and_csky_variants_match_llvm_and_specs
@@ -86,6 +88,8 @@ PRU/pru_v1                   # wave4_alpha_pru_and_xcore_siblings_match_oracles
 PRU/pru_v2                   # wave4_alpha_pru_and_xcore_siblings_match_oracles
 PRU/pru_v3                   # wave4_alpha_pru_and_xcore_siblings_match_oracles
 PRU/pru_v4                   # wave3_pe_ebc_and_elf_architectures_match_oracles
+PicoBlaze/KCPSM3          # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
+PicoBlaze/KCPSM6          # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
 RL78/rl78                    # wave3_pe_ebc_and_elf_architectures_match_oracles
 RL78/rl78_s2                 # wave4_promoted_variants_and_mmix_match_oracles
 RX/rx_v1                     # rx_v1_and_sh_variants_match_qemu
@@ -114,11 +118,15 @@ TMS9900/tms9900              # wave8_tms9900_match_oracle
 Uxn/uxn                      # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 V810/v810                    # wave7_sm83_v810_cdp1802_8008_4004_match_oracles
 VAX/vax                      # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles
+VMU/vmu                   # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
+VMU/vmu_dyn               # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
 VideoCore4/vc4               # wave6_mn103_tc32_vc4_and_i860_match_oracles
 Wasm/Wasm                    # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles
 WonderSwan/v30mz             # wave7_v30mz_and_n64rsp_match_unicorn_oracles
 Z8/z8                        # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 Z8/z8_extstack               # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
+Z8000/z8001               # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
+Z8000/z8002               # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
 eZ80/ez80                    # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 i860/i860xp                  # wave6_mn103_tc32_vc4_and_i860_match_oracles
 i860/i860xr                  # wave6_mn103_tc32_vc4_and_i860_match_oracles

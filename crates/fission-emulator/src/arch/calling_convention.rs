@@ -1851,6 +1851,111 @@ impl CallingConvention for ScmpCc {
     }
 }
 
+/// Xilinx PicoBlaze KCPSM3 / KCPSM6 assembly convention (`picoblaze` cspecs).
+pub struct PicoblazeCc;
+impl CallingConvention for PicoblazeCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "SP", "Z", "C", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "sA", "sB",
+            "sC", "sD", "sE", "sF",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // The prototype has no register output; SP is the frame carrier.
+        "SP"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Sanyo LC8670 VMU assembly convention (`vmu.cspec`).
+pub struct VmuCc;
+impl CallingConvention for VmuCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["acc", "psw", "b", "c"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // No register output in the __stdcall prototype; ACC is the accumulator.
+        "acc"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Zilog Z8001 segmented assembly convention (`z8001.cspec`).
+pub struct Z8001Cc;
+impl CallingConvention for Z8001Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R4", "R5", "R6", "R7", "C", "Z", "S", "V", "D", "H"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R7", "R6", "R5", "R4"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R7"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 2
+    }
+}
+
+/// Zilog Z8002 non-segmented assembly convention (`z8002.cspec`).
+pub struct Z8002Cc;
+impl CallingConvention for Z8002Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R4", "R5", "R6", "R7", "C", "Z", "S", "V", "D", "H"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R7", "R6", "R5", "R4"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R7"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// NEC 78K/0 / 78K/0S assembly convention (`78k0.cspec` / `78k0s.cspec`).
+pub struct Nec78k0Cc;
+impl CallingConvention for Nec78k0Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["X", "A", "C", "B", "E", "D", "L", "H", "CY", "Z", "AC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -1955,7 +2060,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 66] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 71] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2022,6 +2127,11 @@ mod killed_by_call_tests {
             (&Tms9900Cc, &[]),
             (&MoxieCc, &[]),
             (&ScmpCc, &[]),
+            (&PicoblazeCc, &[]),
+            (&VmuCc, &[]),
+            (&Z8001Cc, &[]),
+            (&Z8002Cc, &[]),
+            (&Nec78k0Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2271,6 +2381,35 @@ mod cspec_parity_tests {
                 "SAM88RCRI:BE:16:default",
             ),
             (ArchInfo::scmp(), "SCMP:LE:16:default"),
+            (
+                ArchInfo::picoblaze("KCPSM3:BE:24:default"),
+                "KCPSM3:BE:24:default",
+            ),
+            (
+                ArchInfo::picoblaze("KCPSM6:BE:24:default"),
+                "KCPSM6:BE:24:default",
+            ),
+            (ArchInfo::vmu("LC8670:LE:8:VMU"), "LC8670:LE:8:VMU"),
+            (
+                ArchInfo::vmu("LC8670:LE:8:VMU-dynamic"),
+                "LC8670:LE:8:VMU-dynamic",
+            ),
+            (
+                ArchInfo::z8000("Z8001:BE:32:segmented", true),
+                "Z8001:BE:32:segmented",
+            ),
+            (
+                ArchInfo::z8000("Z8002:BE:16:default", false),
+                "Z8002:BE:16:default",
+            ),
+            (
+                ArchInfo::nec78k0("78K0:LE:16:default"),
+                "78K0:LE:16:default",
+            ),
+            (
+                ArchInfo::nec78k0("78K0S:LE:16:default"),
+                "78K0S:LE:16:default",
+            ),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

@@ -2589,17 +2589,18 @@ fn wave8_uxn_ez80_z8_spc700_s1c88_match_oracles() {
         0x18, 0x00, // JR next
     ];
     let entry = 0x100u64;
-    for language_id in ["eZ80:LE:24:ADL", "eZ80:LE:24:Z80"] {
-        let mut emu = build_raw_emulator_at(&ez80_code, language_id, entry, 128);
-        let outcome = emu
-            .run_until_pc(entry + ez80_code.len() as u64)
-            .expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
-        assert_eq!(emu.read_register_u64("A").unwrap(), 152, "{language_id}");
-    }
+    let mut emu = build_raw_emulator_at(&ez80_code, "eZ80:LE:24:ADL", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + ez80_code.len() as u64)
+        .expect("eZ80 ADL");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&ez80_code, "eZ80:LE:24:Z80", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + ez80_code.len() as u64)
+        .expect("eZ80 Z80");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
 
     // 3. Z8 (internal and external stack): LD R4,#10; ADD R4,#32; SUB R4,#5;
     //    XOR R4,#3; ADD R4,#0x72 (=152); JP 0x0200.
@@ -2612,20 +2613,16 @@ fn wave8_uxn_ez80_z8_spc700_s1c88_match_oracles() {
         0x8D, 0x02, 0x00, // JP 0x0200
     ];
     let entry = 0x100u64;
-    for language_id in ["Z8:BE:16:default", "Z8:BE:16:extstack"] {
-        let mut emu = build_raw_emulator_at(&z8_code, language_id, entry, 128);
-        let outcome = emu.run_until_pc(0x0200).expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
-        let rf = emu.state.spaces_layout.by_name["rf"];
-        assert_eq!(
-            emu.state.read_space(rf, 0x04, 1).unwrap(),
-            [152],
-            "{language_id}"
-        );
-    }
+    let mut emu = build_raw_emulator_at(&z8_code, "Z8:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Z8 default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
+    let mut emu = build_raw_emulator_at(&z8_code, "Z8:BE:16:extstack", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Z8 extstack");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
 
     // 4. SPC700 native and 65816 mnemonic variants: MOV A,#10; MOV X,#32;
     //    MOV Y,#5; MOV A,#19; ASL A x3 (=152); BRA next.
@@ -2640,19 +2637,22 @@ fn wave8_uxn_ez80_z8_spc700_s1c88_match_oracles() {
         0x2F, 0x00, // BRA next
     ];
     let entry = 0x200u64;
-    for language_id in ["spc700:LE:16:default", "spc700:LE:16:65816"] {
-        let mut emu = build_raw_emulator_at(&spc700_code, language_id, entry, 128);
-        let outcome = emu
-            .run_until_pc(entry + spc700_code.len() as u64)
-            .expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
-        assert_eq!(emu.read_register_u64("A").unwrap(), 152, "{language_id}");
-        assert_eq!(emu.read_register_u64("X").unwrap(), 32, "{language_id}");
-        assert_eq!(emu.read_register_u64("Y").unwrap(), 5, "{language_id}");
-    }
+    let mut emu = build_raw_emulator_at(&spc700_code, "spc700:LE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + spc700_code.len() as u64)
+        .expect("spc700");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("X").unwrap(), 32);
+    assert_eq!(emu.read_register_u64("Y").unwrap(), 5);
+    let mut emu = build_raw_emulator_at(&spc700_code, "spc700:LE:16:65816", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + spc700_code.len() as u64)
+        .expect("spc700 65816");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("X").unwrap(), 32);
+    assert_eq!(emu.read_register_u64("Y").unwrap(), 5);
 
     // 5. Seiko Epson S1C88: LD A,#10; ADD A,#32; SUB A,#5; XOR A,#3;
     //    ADD A,A; ADD A,A (=152); JRL next.
@@ -2716,10 +2716,7 @@ fn wave8_moxie_match_oracles() {
     // Moxie: LDI r0,10; LDI r1,32; ADD r0,r1 (=42); LDI r2,5; SUB r0,r2
     // (=37); LDI r3,3; XOR r0,r3 (=38); LDI r4,2; ASHL r0,r4 (=152);
     // JMPA 0x0200.
-    for (big_endian, language_id) in [
-        (true, "moxie:BE:32:default"),
-        (false, "moxie:LE:32:default"),
-    ] {
+    let build_code = |big_endian: bool| -> Vec<u8> {
         let mut code = Vec::new();
         let push16 = |code: &mut Vec<u8>, v: u16| {
             code.extend_from_slice(&if big_endian {
@@ -2752,13 +2749,9 @@ fn wave8_moxie_match_oracles() {
         push16(&mut code, 0x2826); // ASHL r0, r4
         push16(&mut code, 0x1A00); // JMPA target
         push32(&mut code, 0x0200);
-        let entry = 0x100u64;
-        let mut emu = build_raw_emulator_at(&code, language_id, entry, 128);
-        let outcome = emu.run_until_pc(0x0200).expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
+        code
+    };
+    let check_regs = |emu: &mut Emulator, language_id: &str| {
         for (reg, want) in [("r0", 152), ("r1", 32), ("r2", 5), ("r3", 3), ("r4", 2)] {
             assert_eq!(
                 emu.read_register_u64(reg).unwrap(),
@@ -2766,7 +2759,18 @@ fn wave8_moxie_match_oracles() {
                 "{language_id} {reg}"
             );
         }
-    }
+    };
+    let entry = 0x100u64;
+    let be_code = build_code(true);
+    let mut emu = build_raw_emulator_at(&be_code, "moxie:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("moxie:BE:32:default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    check_regs(&mut emu, "moxie:BE:32:default");
+    let le_code = build_code(false);
+    let mut emu = build_raw_emulator_at(&le_code, "moxie:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("moxie:LE:32:default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    check_regs(&mut emu, "moxie:LE:32:default");
 }
 
 #[test]
@@ -2782,20 +2786,16 @@ fn wave9_sam8_and_scmp_match_oracles() {
         0x8D, 0x02, 0x00, // JP 0x0200
     ];
     let entry = 0x100u64;
-    for language_id in ["SAM8:BE:16:default", "SAM88RCRI:BE:16:default"] {
-        let mut emu = build_raw_emulator_at(&sam8_code, language_id, entry, 128);
-        let outcome = emu.run_until_pc(0x0200).expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
-        let rf = emu.state.spaces_layout.by_name["rf"];
-        assert_eq!(
-            emu.state.read_space(rf, 0x04, 1).unwrap(),
-            [152],
-            "{language_id}"
-        );
-    }
+    let mut emu = build_raw_emulator_at(&sam8_code, "SAM8:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("SAM8");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
+    let mut emu = build_raw_emulator_at(&sam8_code, "SAM88RCRI:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("SAM88RCRI");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
 
     // 2. National Semiconductor SC/MP: LDI #19; ADI #19; ADI #38; ADI #76
     //    (=152); JMP relD +0 (next).
@@ -2813,6 +2813,115 @@ fn wave9_sam8_and_scmp_match_oracles() {
         .expect("SCMP");
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     assert_eq!(emu.read_register_u64("AC").unwrap(), 152);
+}
+
+#[test]
+fn wave10_picoblaze_vmu_z8000_and_78k0_match_oracles() {
+    // 1. Xilinx PicoBlaze: LOAD s0,#10; ADD s0,#32; SUB s0,#5; XOR s0,#3;
+    //    ADD s0,#0x72 (=152); JUMP to the next instruction.
+    // The 18-bit instruction word is stored big-endian; instruction addresses
+    // are 3-byte units, so entry 0x300 is word 0x100 and the next word is 0x106.
+    let kcpsm3_code: [u8; 18] = [
+        0x00, 0x00, 0x0A, // LOAD s0, #10
+        0x01, 0x80, 0x20, // ADD s0, #32
+        0x01, 0xC0, 0x05, // SUB s0, #5
+        0x00, 0xE0, 0x03, // XOR s0, #3
+        0x01, 0x80, 0x72, // ADD s0, #0x72
+        0x03, 0x41, 0x06, // JUMP 0x106
+    ];
+    let entry = 0x300u64;
+    let stop = 0x312u64;
+    let mut emu = build_raw_emulator_at(&kcpsm3_code, "KCPSM3:BE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("KCPSM3");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("s0").unwrap(), 152);
+
+    let kcpsm6_code: [u8; 18] = [
+        0x00, 0x10, 0x0A, // LOAD s0, #10
+        0x01, 0x10, 0x20, // ADD s0, #32
+        0x01, 0x90, 0x05, // SUB s0, #5
+        0x00, 0x70, 0x03, // XOR s0, #3
+        0x01, 0x10, 0x72, // ADD s0, #0x72
+        0x02, 0x21, 0x06, // JUMP 0x106
+    ];
+    let mut emu = build_raw_emulator_at(&kcpsm6_code, "KCPSM6:BE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("KCPSM6");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("s0").unwrap(), 152);
+
+    // 2. Sanyo LC8670 VMU (default and dynamic bank variants):
+    //    MOV #10, 0x100 (ACC); ADD #32; SUB #5; XOR #3; ADD #0x72 (=152);
+    //    BR to the next instruction.
+    let vmu_code: [u8; 13] = [
+        0x23, 0x00, 0x0A, // MOV #10, 0x100 (ACC)
+        0x81, 0x20, // ADD #32
+        0xA1, 0x05, // SUB #5
+        0xF1, 0x03, // XOR #3
+        0x81, 0x72, // ADD #0x72
+        0x01, 0x00, // BR next
+    ];
+    let entry = 0x100u64;
+    let stop = entry + vmu_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&vmu_code, "LC8670:LE:8:VMU", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("VMU");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let ram = emu.state.spaces_layout.by_name["ram"];
+    assert_eq!(emu.state.read_space(ram, 0x100, 1).unwrap(), [152]);
+    let mut emu = build_raw_emulator_at(&vmu_code, "LC8670:LE:8:VMU-dynamic", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("VMU-dynamic");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let ram = emu.state.spaces_layout.by_name["ram"];
+    assert_eq!(emu.state.read_space(ram, 0x100, 1).unwrap(), [152]);
+
+    // 3. Zilog Z8001/Z8002: ADD R0,#10; ADD R0,#32; ADD R0,#110 (=152);
+    //    JR to the next word.
+    let z8000_code: [u8; 14] = [
+        0x01, 0x00, 0x00, 0x0A, // ADD R0, #10
+        0x01, 0x00, 0x00, 0x20, // ADD R0, #32
+        0x01, 0x00, 0x00, 0x6E, // ADD R0, #110
+        0xE8, 0x00, // JR next
+    ];
+    let entry = 0x100u64;
+    let stop = entry + z8000_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&z8000_code, "Z8001:BE:32:segmented", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("Z8001");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&z8000_code, "Z8002:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("Z8002");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 152);
+
+    // 4. NEC 78K/0: MOV A,#10; ADD A,#32; SUB A,#5; XOR A,#3;
+    //    ADD A,#0x72 (=152); BR to the next byte.
+    let k78_code: [u8; 12] = [
+        0xA1, 0x0A, // MOV A, #10
+        0x0D, 0x20, // ADD A, #32
+        0x1D, 0x05, // SUB A, #5
+        0x7D, 0x03, // XOR A, #3
+        0x0D, 0x72, // ADD A, #0x72
+        0xFA, 0x00, // BR next
+    ];
+    let entry = 0x100u64;
+    let stop = entry + k78_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&k78_code, "78K0:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("78K0");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    let k78s_code: [u8; 13] = [
+        0x0A, 0xF3, 0x0A, // MOV A, #10
+        0x83, 0x20, // ADD A, #32
+        0x93, 0x05, // SUB A, #5
+        0x43, 0x03, // XOR A, #3
+        0x83, 0x72, // ADD A, #0x72
+        0x30, 0x00, // BR next
+    ];
+    let stop = entry + k78s_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&k78s_code, "78K0S:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("78K0S");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
 }
 
 /// Every executable entry of an imported processor can run: the emulator has
