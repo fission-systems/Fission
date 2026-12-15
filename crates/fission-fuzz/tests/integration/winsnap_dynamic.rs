@@ -1,6 +1,6 @@
 //! A restored Windows process that loads a DLL the snapshot does not hold.
 //!
-//! The host fixture (`testdata/src/winsnap_host.c`) reads one file and, for
+//! The host fixture (`fixtures/src/winsnap_host.c`) reads one file and, for
 //! a leading `P`, does what the closed-source filters do to reach the next
 //! filter: `LoadLibraryA`, then `GetProcAddress` by name and by ordinal, then
 //! calls what it got. Every expected number below is computed here from the
@@ -10,11 +10,9 @@
 //! `GetProcAddress` a trampoline, so the first call into the plugin stopped
 //! the run with `unmodelled Win32 API: Filter`.
 
-mod support;
-
+use crate::common::*;
 use fission_fuzz::harness::{CrashKind, ExecStatus, FuzzTarget};
 use fission_fuzz::winsnap::{SnapImage, WinSnapHarness, WinSnapOptions};
-use support::*;
 
 const PLUGIN: &str = "winsnap_plug.dll";
 

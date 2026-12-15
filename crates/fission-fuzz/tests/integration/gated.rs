@@ -1,4 +1,4 @@
-//! The harder fixture (`testdata/src/gated.c`): two 32-bit magics compared
+//! The harder fixture (`fixtures/src/gated.c`): two 32-bit magics compared
 //! as whole words and a checksum over the input's body, also one word. No
 //! partial match opens an edge, so edge coverage alone has nothing to climb;
 //! these tests measure the input-to-state (cmp-log) stage apart from havoc.
@@ -57,7 +57,7 @@ fn passes_every_gate(input: &[u8]) -> bool {
 
 fn path(fixture: Fixture) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture.file)
 }
 

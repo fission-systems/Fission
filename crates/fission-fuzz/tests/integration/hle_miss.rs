@@ -1,7 +1,7 @@
 //! An execution that called a function the emulator does not model is not
 //! evidence about the target. The HLE answers such a call with a synthetic
 //! 0, and whatever follows -- a crash, a hang, an exit -- may be that
-//! answer's doing. The fixture (`testdata/src/hle_miss.S`) calls an import
+//! answer's doing. The fixture (`fixtures/src/hle_miss.S`) calls an import
 //! no HLE models and stores through the 0 it gets back: on hardware, with
 //! the real library, it would not fault. Every number below is an
 //! execution or instruction budget, not time.
@@ -11,7 +11,7 @@ use fission_fuzz::{Feedback, FuzzConfig, HarnessSpec, ProgramInput, fuzz};
 use std::path::PathBuf;
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/hle_miss_x64.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/hle_miss_x64.elf")
 }
 
 fn config() -> FuzzConfig {

@@ -17,7 +17,7 @@ const PICK: &str = "0x2014e0";
 /// derived from its input after the four bytes `FZ!\x7f`.
 const PLANTED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-fuzz/testdata/planted_x64.elf"
+    "/../fission-fuzz/fixtures/planted_x64.elf"
 );
 
 /// Send `messages` to one server, close stdin, and return its replies by id.
