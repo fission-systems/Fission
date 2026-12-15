@@ -373,7 +373,7 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         // 5 args / 20 bytes
         "VirtualAllocEx" | "WriteConsoleA" | "WriteConsoleW" | "WriteFile" | "ReadConsoleA"
         | "ReadConsoleW" | "ReadFile" | "SetFilePointerEx" | "GetStringTypeW" | "RegOpenKeyExA"
-        | "RegOpenKeyExW" => Some(20),
+        | "RegOpenKeyExW" | "NtQueryInformationProcess" => Some(20),
 
         // 6 args (24 bytes)
         "CreateThread"
