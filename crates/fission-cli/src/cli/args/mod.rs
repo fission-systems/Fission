@@ -1055,7 +1055,9 @@ pub struct SandboxArgs {
     #[arg(long)]
     pub max_inst: Option<u64>,
 
-    /// Mock UTF-8 standard input string to feed into console reads
+    /// Mock UTF-8 standard input: the argument itself is the text the guest reads
+    /// (`--stdin-mock -` feeds the one character `-`, not this process's stdin; use
+    /// `--stdin-file -` to pipe)
     #[arg(long, conflicts_with = "stdin_file")]
     pub stdin_mock: Option<String>,
 
@@ -2589,6 +2591,21 @@ mod tests {
         assert_eq!(parse_call_bytes("0x410042"), Ok(vec![0x41, 0, 0x42]));
         assert!(parse_call_bytes("abc").is_err());
         assert!(parse_call_bytes("gg").is_err());
+    }
+
+    #[test]
+    fn stdin_mock_help_says_it_is_literal_text_and_points_to_stdin_file_for_pipes() {
+        let command = CliArgs::command();
+        let sandbox = command
+            .find_subcommand("sandbox")
+            .expect("sandbox subcommand");
+        let help = sandbox
+            .get_arguments()
+            .find(|arg| arg.get_id() == "stdin_mock")
+            .and_then(|arg| arg.get_help())
+            .expect("--stdin-mock help")
+            .to_string();
+        assert!(help.contains("--stdin-file -"), "{help}");
     }
 
     #[test]
