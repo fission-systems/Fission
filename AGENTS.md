@@ -32,13 +32,13 @@ Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). Sy
 | Static facts | `crates/fission-static/src/analysis/` (`decomp/` has `FactStore`) |
 | ABI / register model | `crates/fission-cspec/` |
 | Semantic verification | `fission_cli verify` (`crates/fission-dir/`); CI gate `scripts/ci/verify_gate.py` with `.github/verify-gate/{manifest,baseline}.txt` |
-| End-to-end semantic fuzzing (Csmith) | `cargo xtask semantic-fuzz` (`xtask/src/semantic_fuzz/`, `docs/SEMANTIC_FUZZ.md`); a bug finder, external to `verify` and not correctness evidence. Its sandboxed host execution is ADR 0026, still Proposed: until it is accepted, the native-execution rule below stands |
+| End-to-end semantic fuzzing (Csmith) | `cargo xtask semantic-fuzz` (`xtask/src/semantic_fuzz/`, `docs/SEMANTIC_FUZZ.md`); a bug finder, external to `verify` and not correctness evidence. Its sandboxed host execution is the narrow exception accepted in ADR 0026: Csmith-generated programs and their reconstructions only, never corpus or user binaries |
 | Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); `benchmark/patch_validation_pool/` is go/stop evidence only |
 
 ## Commands
 
 ```bash
-cargo build -p fission-cli --release            # CI/release profile: fat LTO, slow
+cargo build -p fission-cli --release            # CI/release profile: thin LTO, slow
 cargo build --profile quick-release -p fission-cli   # fast dev loop, still -O3 runtime
 cargo nextest run -p fission-pcode <filter>     # default runner; nextest has fail-fast=true
 cargo test --doc -p <crate>                     # doctests are NOT run by nextest
