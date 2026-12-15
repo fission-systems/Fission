@@ -2323,7 +2323,9 @@ impl RuntimeSleighFrontend {
         initial_context_override: Option<PackedContextOverride>,
         seed: Option<RawDecodeSeed>,
     ) -> Result<DecodedPcodeFunction> {
+        let had = seed.is_some();
         let mut seed = seed.filter(|seed| seed.matches(self, bytes, entry_address));
+        if std::env::var_os("FISSION_SEEDDIAG").is_some() { eprintln!("SEEDDIAG had={} matched={}", had, seed.is_some()); }
         self.lift_raw_pcode_function_impl(
             bytes,
             entry_address,
