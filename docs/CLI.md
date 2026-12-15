@@ -185,6 +185,40 @@ fission_cli info app.exe --detections --json
 
 Use `info` when you want quick metadata and binary inventory without starting a decompilation workflow.
 
+### Containers and members
+
+```bash
+fission_cli info libfoo.a --json                         # lists the members
+fission_cli decomp libfoo.a --member foo.o --addr 0x0
+fission_cli info app.zip --json
+fission_cli decomp app.zip --member lib/arm64-v8a/libx.so --addr 0x1000
+fission_cli decomp image.elf.gz --addr 0x401000          # gzip: one payload, no --member needed
+```
+
+A file that holds other files is not loaded as a program. `info` on it, with
+no `--member`, lists the members, and `--member NAME[@N]` selects one, which
+then loads as any other binary. The containers read this way are `ar`
+archives (`.a`, `.rlib`, MSVC `.lib`), ZIP, gzip, xz (LZMA2, optionally behind
+the x86 branch filter), 7z (Copy, LZMA, LZMA2, Deflate, x86 BCJ; encrypted
+folders and other methods are listed and refused by name), Microsoft Cabinet
+(stored and MSZIP folders; LZX, Quantum and multi-cabinet sets are listed and
+refused by name), OLE compound files (`.msi`, `.doc`, ...: each stream is a
+member, named by its path; Windows Installer packs a stream's name, and the
+listing shows it as stored) and WebAssembly components (their core modules are
+members named `moduleN`, `componentK/moduleN`). A gzip or xz file has one
+payload, so `--member` is optional there. Other analysis commands on a container without `--member`
+fail with a message naming the flag.
+
+The listing's `format` says which container it is: `ar archive`, `ZIP
+archive`, `gzip file`, `xz file`, `7z archive`, `cabinet`, `compound file` or
+`WebAssembly component`. Before ZIP, gzip,
+cabinet and component support, every listing said `ar archive`; a reader that
+matched that string must accept the other values (`docs/schemas/cli-info-data.v1.schema.json`).
+Each member row has `name`, `offset` (where its stored bytes begin), `size`
+(its size once expanded) and `kind`. A compressed member is expanded only when
+selected, checked against its CRC-32 or block checksums, and refused if it
+expands past the size its header states or past 512 MiB.
+
 ### List discovered functions
 
 ```bash
