@@ -213,8 +213,7 @@ impl<'a> PreviewBuilder<'a> {
                         .any(|input| VarnodeKey::from(input) == VarnodeKey::from(output))
                 })?;
         let def_op = block.ops.get(op_idx)?;
-        let old_def_has_pre_redef_use =
-            !Self::collect_output_use_sites_in_block(block, op_idx, output).is_empty();
+        let old_def_has_pre_redef_use = self.has_output_use_in_block_indexed(block, op_idx, output);
         let def_block_idx = self.block_position(block)?;
         let redef_dominates_consumer = self.dom_tree.dominates(def_block_idx, consumer_block_idx)
             && self
@@ -264,8 +263,7 @@ impl<'a> PreviewBuilder<'a> {
                         .iter()
                         .any(|input| VarnodeKey::from(input) == VarnodeKey::from(output))
                 })?;
-        let old_def_has_pre_redef_use =
-            !Self::collect_output_use_sites_in_block(block, op_idx, output).is_empty();
+        let old_def_has_pre_redef_use = self.has_output_use_in_block_indexed(block, op_idx, output);
         let def_block_idx = self.block_position(block)?;
         let redef_dominates_predicate = self.dom_tree.dominates(def_block_idx, consumer_block_idx)
             && self

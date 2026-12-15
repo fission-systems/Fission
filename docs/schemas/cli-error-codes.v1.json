@@ -55,7 +55,7 @@
       "exit_code": 4,
       "kind": "partial",
       "retryable": false,
-      "summary": "Some batch items failed and --fail-on-partial was given; data has all."
+      "summary": "Some batch items failed and --fail-on-partial was given (or skill installation failed in part); data has all."
     },
     {
       "code": "output_not_json",

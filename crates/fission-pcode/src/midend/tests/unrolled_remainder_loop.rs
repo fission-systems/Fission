@@ -14,7 +14,7 @@ const FIB_ITER_O2: [u8; 93] = [
     0x89, 0xf0, 0x01, 0xf2, 0x89, 0xd6, 0x89, 0xc2, 0xff, 0xc9, 0x75, 0xf4, 0xc3,
 ];
 
-fn lift_x86_64(code: &[u8], base: u64) -> PcodeFunction {
+pub(super) fn lift_x86_64(code: &[u8], base: u64) -> PcodeFunction {
     let frontend =
         RuntimeSleighFrontend::new_for_language("x86:LE:64:default").expect("x86-64 runtime");
     let (mut ops, mut lengths, mut addresses) = (Vec::new(), BTreeMap::new(), Vec::new());
@@ -51,7 +51,7 @@ fn render_fib_iter(code: &[u8]) -> String {
 /// Locals the body mentions that no statement assigns. A loop counter that is
 /// decremented and tested but never assigned (`iVar6--`) is a read of a
 /// variable nothing defines.
-fn locals_never_assigned(code: &str) -> Vec<String> {
+pub(super) fn locals_never_assigned(code: &str) -> Vec<String> {
     let (_, body) = code.split_once("{\n").expect("function body");
     let (declarations, statements) = body.split_once("\n\n").expect("declarations, statements");
     declarations

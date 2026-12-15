@@ -1,5 +1,6 @@
 use super::workers::BatchLedgerSummary;
 use crate::cli::oneshot::function_select::BatchSelectionAccounting;
+use serde::Serialize;
 use serde_json::json;
 
 #[derive(Clone, Copy, Debug)]
@@ -67,7 +68,96 @@ pub(crate) fn capture_process_cpu_snapshot() -> Option<ProcessCpuSnapshot> {
     None
 }
 
+#[derive(Serialize)]
+pub(crate) struct BenchmarkEnvelope<'a, F: Serialize> {
+    #[serde(rename = "_meta")]
+    pub meta: BenchmarkMeta<'a>,
+    pub functions: &'a [F],
+}
+
+#[derive(Serialize)]
+pub(crate) struct BenchmarkMeta<'a> {
+    pub tool: &'static str,
+    pub version: &'static str,
+    pub engine: &'static str,
+    pub function_count: usize,
+    pub worker_count: usize,
+    pub worker_fanout_enabled: bool,
+    pub available_parallelism: usize,
+    pub worker_env_requested: &'a Option<String>,
+    pub decomp_stack_mb: usize,
+    pub functions_discovered_total: usize,
+    pub functions_selected_total: usize,
+    pub functions_excluded_import_count: usize,
+    pub functions_excluded_runtime_wrapper_count: usize,
+    pub functions_excluded_provenance_count: usize,
+    pub include_nonuser_functions: bool,
+    pub batch_accounting: &'a BatchLedgerSummary,
+    pub init_sec: f64,
+    pub total_decomp_sec: f64,
+    pub total_postprocess_sec: f64,
+    pub wall_clock_sec: f64,
+    pub cpu_user_sec: Option<f64>,
+    pub cpu_system_sec: Option<f64>,
+    pub cpu_total_sec: Option<f64>,
+    pub cpu_utilization_pct: Option<f64>,
+    pub effective_parallelism: Option<f64>,
+}
+
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn build_benchmark_envelope<'a, F: Serialize>(
+    functions: &'a [F],
+    result_len: usize,
+    worker_count: usize,
+    use_worker_fanout: bool,
+    available_parallelism: usize,
+    worker_env_requested: &'a Option<String>,
+    stack_size_bytes: usize,
+    selection_accounting: &BatchSelectionAccounting,
+    batch_accounting: &'a BatchLedgerSummary,
+    total_decomp_secs: f64,
+    total_postprocess_secs: f64,
+    wall_clock_sec: f64,
+    cpu_start: Option<ProcessCpuSnapshot>,
+) -> BenchmarkEnvelope<'a, F> {
+    let cpu_delta = cpu_start.and_then(|start| {
+        capture_process_cpu_snapshot().map(|end| process_cpu_delta(start, end, wall_clock_sec))
+    });
+    BenchmarkEnvelope {
+        meta: BenchmarkMeta {
+            tool: "fission",
+            version: env!("CARGO_PKG_VERSION"),
+            engine: "rust-sleigh",
+            function_count: result_len,
+            worker_count,
+            worker_fanout_enabled: use_worker_fanout,
+            available_parallelism,
+            worker_env_requested,
+            decomp_stack_mb: stack_size_bytes / (1024 * 1024),
+            functions_discovered_total: selection_accounting.functions_discovered_total,
+            functions_selected_total: selection_accounting.functions_selected_total,
+            functions_excluded_import_count: selection_accounting.functions_excluded_import_count,
+            functions_excluded_runtime_wrapper_count: selection_accounting
+                .functions_excluded_runtime_wrapper_count,
+            functions_excluded_provenance_count: selection_accounting
+                .functions_excluded_provenance_count,
+            include_nonuser_functions: selection_accounting.include_nonuser_functions,
+            batch_accounting,
+            init_sec: 0.0,
+            total_decomp_sec: round_six(total_decomp_secs),
+            total_postprocess_sec: round_six(total_postprocess_secs),
+            wall_clock_sec,
+            cpu_user_sec: cpu_delta.map(|delta| round_six(delta.user_sec)),
+            cpu_system_sec: cpu_delta.map(|delta| round_six(delta.system_sec)),
+            cpu_total_sec: cpu_delta.map(|delta| round_six(delta.total_sec)),
+            cpu_utilization_pct: cpu_delta.map(|delta| round_three(delta.utilization_pct)),
+            effective_parallelism: cpu_delta.map(|delta| round_three(delta.effective_parallelism)),
+        },
+        functions,
+    }
+}
+
+#[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn benchmark_envelope_json(
     json_results: Vec<serde_json::Value>,
     result_len: usize,

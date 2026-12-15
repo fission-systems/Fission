@@ -523,12 +523,15 @@ class InstallShTests(unittest.TestCase):
         # 10. Read-only releases directory (copy/commit failure) keeps 0.3.0 runnable.
         v4 = build_release_archive(self.fixtures, "0.4.0")
         releases_dir = self.prefix / "lib" / "fission" / "releases"
-        releases_dir.chmod(0o555)
-        try:
-            res = self.run_install("--archive", str(v4), check=False)
-            self.assertNotEqual(res.returncode, 0)
-        finally:
-            releases_dir.chmod(0o755)
+        with self.subTest("read-only releases directory"):
+            if getattr(os, "geteuid", lambda: None)() == 0:
+                self.skipTest("uid 0 can bypass the chmod-based write fault")
+            releases_dir.chmod(0o555)
+            try:
+                res = self.run_install("--archive", str(v4), check=False)
+                self.assertNotEqual(res.returncode, 0)
+            finally:
+                releases_dir.chmod(0o755)
         self.assert_active_pair("0.3.0")
         self.assertEqual(list((self.prefix / "lib" / "fission").glob(".stage.*")), [])
 

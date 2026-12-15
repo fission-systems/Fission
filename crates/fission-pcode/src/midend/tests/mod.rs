@@ -21,11 +21,14 @@ pub(super) fn print_prehir_function(func: &fission_midend_prehir::PreHirFunction
 }
 
 mod bootstrap_x86;
+mod callee_saved_home_spill;
 mod calling_convention;
 mod clamp_dump;
 mod cross_pass_validation;
 mod entry_param_promotion;
+mod lane_web;
 mod line_provenance;
+mod movw_movt_pair;
 mod normalize_arith;
 mod normalize_defuse;
 mod normalize_flag_recovery;

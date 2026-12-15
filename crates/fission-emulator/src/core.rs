@@ -214,6 +214,12 @@ pub struct Emulator {
     /// When set, the run loop executes exactly one guest instruction (or one
     /// HLE dispatch) and returns. See [`Self::step_instruction`].
     single_step: bool,
+    /// Whether the interpreter runs a cached block's compact ops as
+    /// threaded runs of pre-resolved closures (`interp::Threaded`) rather
+    /// than op by op. On by default; off only to compare the two. Not an
+    /// API: public only so the integration tests can turn it off.
+    #[doc(hidden)]
+    pub thread_blocks: bool,
 
     /// The guest's exit code, once it has asked to terminate.
     pub exit_code: Option<u32>,
@@ -635,6 +641,7 @@ impl Emulator {
             solver: fission_solver::Solver::new(),
             block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
+            thread_blocks: true,
             exit_code: None,
             scratch: None,
             watchpoints: Vec::new(),
@@ -682,6 +689,16 @@ impl Emulator {
         let sp_init = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
+        // Architectural reset values for ordinary x86 floating-point state.
+        // Some minimal language variants do not expose these registers.
+        if emu.arch.name.starts_with("x86:") {
+            if emu.register_location("MXCSR").is_ok() {
+                emu.write_register_u64("MXCSR", 0x1f80)?;
+            }
+            if emu.register_location("FPUControlWord").is_ok() {
+                emu.write_register_u64("FPUControlWord", 0x037f)?;
+            }
+        }
         if emu.arch.name.starts_with("AARCH64") {
             crate::arch::aarch64::initialize_cpu_state(&mut emu)?;
         }
@@ -690,6 +707,55 @@ impl Emulator {
         emu.state.enforce_page_faults = true;
 
         Ok(emu)
+    }
+
+    /// Construct an emulator over a memory image that has no file behind it:
+    /// a process snapshot, a memory dump, a region a debugger read.
+    ///
+    /// `state` already holds the image. `language_id` is the Sleigh language
+    /// (`"x86:LE:32:default"`) and `format` the container the process came
+    /// from (`"PE"`, `"ELF"`), which is what picks the calling convention and
+    /// the OS model's width. Nothing else about a binary is needed, and
+    /// nothing in `state` is written: [`Self::new`] patches the import table
+    /// of the binary it is given, which for a snapshot would overwrite slots
+    /// the captured process had already resolved. The OS environment still
+    /// gets its `patch_imports` call (that is where it learns the process's
+    /// width), with a binary that imports nothing.
+    ///
+    /// The program counter is left at 0; the caller sets it.
+    pub fn from_image(
+        state: MachineState,
+        language_id: &str,
+        format: &str,
+        os: Box<dyn OsEnvironment>,
+    ) -> Result<Self> {
+        let bitness: u8 = language_id
+            .split(':')
+            .nth(2)
+            .and_then(|size| size.parse().ok())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "`{language_id}` is not a Sleigh language id (processor:endian:size:variant)"
+                )
+            })?;
+        let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+            "<memory image>".to_string(),
+            fission_loader::loader::DataBuffer::Heap(Vec::new()),
+        )
+        .format(format)
+        .arch_spec(language_id)
+        .is_64bit(bitness == 64)
+        .build()?;
+        let load_spec = binary
+            .load_spec()
+            .ok_or_else(|| anyhow::anyhow!("no load spec for `{language_id}`"))?;
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec)
+            .map_err(|e| anyhow::anyhow!("no Sleigh frontend for `{language_id}`: {e}"))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("no Sleigh frontend for `{language_id}`"))?;
+        let arch = ArchInfo::from_language_id(language_id, Some(&binary))?;
+        Self::new(state, binary, sleigh, arch, os)
     }
 
     /// Bump-allocate `size` bytes from the guest heap (extends `brk` as needed).
@@ -939,7 +1005,7 @@ impl Emulator {
     pub fn process_pending_signals(&mut self) -> Result<bool> {
         use crate::os::linux::signal::DeliverResult;
         // Checked between every two blocks; nearly always nothing is pending.
-        if self.signals.pending == 0 {
+        if self.signals.pending_mask() == 0 {
             return Ok(true);
         }
         match self.signals.take_delivery(self.pc) {
@@ -1218,6 +1284,11 @@ impl Emulator {
     /// fault inside the instruction can put them back.
     pub(crate) fn checkpoint_instruction(&mut self, writes: &[(u64, u32)]) {
         self.insn_checkpoint.clear();
+        self.extend_instruction_checkpoint(writes);
+    }
+
+    /// Save interpreter-side register effects not present in lifted p-code.
+    pub(crate) fn extend_instruction_checkpoint(&mut self, writes: &[(u64, u32)]) {
         let reg = self.state.register_space();
         for &(offset, size) in writes {
             let size = size.min(8);
@@ -2696,7 +2767,7 @@ impl Emulator {
                 })
                 .collect();
             for (address, old) in pending.iter().rev().chain(later_memory.iter().rev()) {
-                self.state.write_space(ram, *address, old)?;
+                self.state.restore_space(ram, *address, old)?;
             }
             for (space, address, old) in
                 pending_shadow.iter().rev().chain(later_shadow.iter().rev())
@@ -2723,7 +2794,7 @@ impl Emulator {
             for s in &between {
                 for delta in &s.memory_deltas {
                     self.state
-                        .write_space(ram, delta.address, &delta.new_value)?;
+                        .restore_space(ram, delta.address, &delta.new_value)?;
                 }
                 for delta in &s.shadow_deltas {
                     set_shadow(
@@ -2735,13 +2806,9 @@ impl Emulator {
                 }
             }
         }
-        // The restore itself is not execution; do not let it be recorded as such.
-        self.state.trace_mem_writes.clear();
-        self.state.trace_shadow_writes.clear();
-
         for delta in &snap.memory_deltas {
             self.state
-                .write_space(ram, delta.address, &delta.new_value)?;
+                .restore_space(ram, delta.address, &delta.new_value)?;
         }
         for delta in &snap.shadow_deltas {
             set_shadow(
@@ -2751,6 +2818,10 @@ impl Emulator {
                 delta.new_node,
             );
         }
+        // Shadow setters also trace writes. Drop the complete restore's
+        // trace, including the target snapshot's own deltas.
+        self.state.trace_mem_writes.clear();
+        self.state.trace_shadow_writes.clear();
         Ok(())
     }
 
@@ -3341,7 +3412,7 @@ impl Emulator {
         for ((space, offset, size), value) in registers {
             let mut bytes = value.to_bytes();
             bytes.resize(size as usize, 0);
-            self.state.write_space(space, offset, &bytes)?;
+            self.state.restore_space(space, offset, &bytes)?;
         }
         self.pc = snap.registers.pc;
         self.inst_count = snap.step_index;
@@ -3353,7 +3424,7 @@ impl Emulator {
         let enforce = std::mem::replace(&mut self.state.enforce_page_faults, false);
         let restored = self.ttd_restore_memory(&snap, came_from);
         self.state.enforce_page_faults = enforce;
-        // The rewind wrote old bytes through `write_space`, which does not
+        // The rewind restored old bytes through `restore_space`, which does not
         // tell the block cache: a block decoded from self-modified code, a
         // different ISA mode or a mapping the page map no longer has would
         // run on. Flushed whether or not the memory restore succeeded -- the
@@ -3412,7 +3483,7 @@ impl Emulator {
     /// Callers name registers in the map's own case or in its upper case
     /// (`arch` tables say `rsp`, Sleigh says `RSP`), so both are looked up
     /// directly first; the scan stays for anything else.
-    fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
+    pub(crate) fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
         if let Some(v) = self.register_map.get(name) {
             return Ok(*v);
         }
@@ -3816,7 +3887,7 @@ impl Emulator {
             || self.observe.insn
             || self.is_breakpoint(self.pc)
             || (self.ttd_snapshot_interval > 0 && self.ttd.is_recording())
-            || self.signals.pending != 0
+            || self.signals.pending_mask() != 0
             || self.pc_override.is_some()
             || self.sym_stop_requested
         {
@@ -3963,7 +4034,7 @@ impl Emulator {
             // the host before the run: delivered before the next instruction,
             // as on return to user mode.
             let frames_before = self.signals.frames.len();
-            if self.signals.pending != 0
+            if self.signals.pending_mask() != 0
                 && !self.halt_requested
                 && !self.deliver_pending_signals()?
             {
@@ -4108,7 +4179,7 @@ impl Emulator {
                 // on: a debugger step onto a stub must not stop with a
                 // signal undelivered, or the machine it stops at is one no
                 // unbounded run has.
-                if self.signals.pending != 0
+                if self.signals.pending_mask() != 0
                     && !self.halt_requested
                     && !self.deliver_pending_signals()?
                 {
@@ -4529,6 +4600,44 @@ mod tests {
         let mut emu = fixture_emulator().with_ttd(u64::MAX);
         emu.record_ttd_snapshot();
         emu
+    }
+
+    #[test]
+    fn ttd_restores_shadow_overwritten_by_concrete_writes() {
+        let mut emu = fixture_emulator();
+        let ram = emu.state.ram_space();
+        let addr = emu.heap_alloc(16).unwrap();
+        let (reg, offset, size) = emu.lookup_register("RAX").unwrap();
+        emu.state.write_space(ram, addr, b"a").unwrap();
+        emu.state.set_shadow_memory(ram, addr, 7);
+        emu.state.set_shadow_memory(reg, offset, 9);
+        let mut emu = emu.with_ttd(u64::MAX);
+        emu.record_ttd_snapshot();
+
+        emu.state.write_space(ram, addr, b"b").unwrap();
+        emu.state
+            .write_space(reg, offset, &vec![0; size as usize])
+            .unwrap();
+        emu.inst_count = 1;
+        emu.record_ttd_snapshot();
+        assert_eq!(emu.state.get_shadow_memory(ram, addr), None);
+        assert_eq!(emu.state.get_shadow_memory(reg, offset), None);
+
+        for _ in 0..2 {
+            emu.ttd_seek(0).unwrap();
+            assert_eq!(emu.state.read_space(ram, addr, 1).unwrap(), b"a");
+            assert_eq!(emu.state.get_shadow_memory(ram, addr), Some(7));
+            assert_eq!(emu.state.get_shadow_memory(reg, offset), Some(9));
+            assert!(emu.state.trace_mem_writes.is_empty());
+            assert!(emu.state.trace_shadow_writes.is_empty());
+
+            emu.ttd_seek(1).unwrap();
+            assert_eq!(emu.state.read_space(ram, addr, 1).unwrap(), b"b");
+            assert_eq!(emu.state.get_shadow_memory(ram, addr), None);
+            assert_eq!(emu.state.get_shadow_memory(reg, offset), None);
+            assert!(emu.state.trace_mem_writes.is_empty());
+            assert!(emu.state.trace_shadow_writes.is_empty());
+        }
     }
 
     /// The guest writes `bytes` to stdout, one instruction retires, and a

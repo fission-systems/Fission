@@ -40,7 +40,7 @@ CPU and in Fission's lift and interpreter, comparing every register, flag,
 vector register and buffer byte (ADR 0017 §2.1).
 
 The product contract in `product.rs` (`DirArtifact`, `DirCandidate`,
-assurance reports) and the native pure-region reconstructor (`native.rs`)
+assurance reports) and the native pure-region reconstructor (`native/`)
 have no user outside the crate. The one exception in `product.rs` is the
 foundation identity (`PcodeFoundation`, `FoundationIdentity`), which
 `fission-quotient` uses; it names the validated p-code a check ran against
@@ -89,7 +89,9 @@ checks the decompiler; it does not produce an output of its own.
   removed in #1607) and `fission-solver`. No Unicorn, no SMT bindings, no
   external execution engine. Native execution is allowed only as the existing
   instruction-level differential in `fission-emulator`'s tests, on single
-  generated instructions, never on corpus binaries.
+  generated instructions, never on corpus binaries. ADR 0026 allows one narrow,
+  external exception: Csmith-generated programs and their reconstructions may
+  execute natively only inside a Linux sandbox, outside `fission-dir` and `verify`.
 
 ### 2. Semantic equivalence is the primary quality target
 

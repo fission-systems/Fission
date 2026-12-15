@@ -370,6 +370,29 @@ pub fn const_offset(vn: &Varnode) -> Option<i64> {
     }
 }
 
+/// Interpret the constant as a signed displacement at the varnode's width.
+/// Use `const_offset` instead for raw addresses, sizes and unsigned constants.
+///
+/// A 32-bit lift stores `[ebp-0x42c]` as the four-byte constant `0xfffffbd4`.
+/// Read unsigned it is a stack offset four gigabytes up, which a stack-slot
+/// consumer turns into a formal parameter index near 2^30. A constant of 8
+/// bytes or wider (or of width 0) is returned as stored.
+pub fn signed_const_displacement(vn: &Varnode) -> Option<i64> {
+    let raw = const_offset(vn)?;
+    let bits = vn.size.checked_mul(8)?;
+    if !(1..64).contains(&bits) {
+        return Some(raw);
+    }
+    let mask = (1_u64 << bits) - 1;
+    let value = (raw as u64) & mask;
+    let sign_bit = 1_u64 << (bits - 1);
+    Some(if value & sign_bit == 0 {
+        value as i64
+    } else {
+        (value | !mask) as i64
+    })
+}
+
 /// Return the code address targeted by branch varnode `vn`, if it can be determined.
 pub fn branch_target_address(vn: &Varnode) -> Option<u64> {
     if vn.is_constant {
@@ -1254,5 +1277,46 @@ mod block_target_key_tests {
         let b = allocate_virtual_block_target_key(&pcode, &keys, 1);
         assert_ne!(a, b);
         assert!(!keys[..2].contains(&a) && !keys[..2].contains(&b));
+    }
+}
+
+#[cfg(test)]
+mod signed_const_displacement_tests {
+    use super::*;
+
+    #[test]
+    fn sign_extends_at_the_varnode_width() {
+        assert_eq!(
+            signed_const_displacement(&Varnode::constant(0xffff_fbd4, 4)),
+            Some(-0x42c)
+        );
+        assert_eq!(
+            signed_const_displacement(&Varnode::constant(0x7fff_fffc, 4)),
+            Some(0x7fff_fffc)
+        );
+        assert_eq!(
+            signed_const_displacement(&Varnode::constant(0xf0, 1)),
+            Some(-0x10)
+        );
+        assert_eq!(
+            signed_const_displacement(&Varnode::constant(0xfff0, 2)),
+            Some(-0x10)
+        );
+        assert_eq!(
+            signed_const_displacement(&Varnode::constant(-0x10, 8)),
+            Some(-0x10)
+        );
+    }
+
+    #[test]
+    fn non_constants_have_no_displacement() {
+        let register = Varnode {
+            space_id: 1,
+            offset: 0x10,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        assert_eq!(signed_const_displacement(&register), None);
     }
 }

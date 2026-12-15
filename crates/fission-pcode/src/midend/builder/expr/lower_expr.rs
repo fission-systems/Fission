@@ -168,12 +168,22 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         vn: &Varnode,
     ) -> Option<String> {
+        self.live_call_result_for_return_register(vn)
+            .map(|(_, name)| name)
+    }
+
+    /// The call whose result the return register `vn` still holds at the
+    /// current lowering site, and that result's binding.
+    pub(in crate::midend::builder) fn live_call_result_for_return_register(
+        &self,
+        vn: &Varnode,
+    ) -> Option<(LoweringSite, String)> {
         if !self.register_namer().is_primary_return_register(vn) {
             return None;
         }
         let site = self.current_lowering_site?;
         match self.return_register_in_block(vn, site.block_idx, site.op_idx) {
-            ReturnRegisterInBlock::CallResult(_, name) => return Some(name),
+            ReturnRegisterInBlock::CallResult(call_site, name) => return Some((call_site, name)),
             // A write between the block start and this read is the value the
             // read sees; no call result from a predecessor reaches past it.
             ReturnRegisterInBlock::Redefined => return None,
@@ -191,7 +201,56 @@ impl<'a> PreviewBuilder<'a> {
             .or_else(|| self.lookup_dominating_def_site(vn))
             .map(|(site, _)| site);
         self.call_result_site_outranks_def_site(call_site, def_site)
-            .then_some(name)
+            .then_some((call_site, name))
+    }
+
+    /// A read of the return register while it holds `call_site`'s result.
+    ///
+    /// The result binding is as wide as the widest read of it
+    /// (`observed_call_result_use_width`), so a narrower read -- `eax` of a
+    /// result also read as `rax` -- is the binding's low part, exactly as the
+    /// p-code's narrower varnode is the register's low bytes. Without the
+    /// truncation, `test eax, eax` would compare the bytes the machine
+    /// ignores too.
+    ///
+    /// Only a read of the carrier's least-significant bytes is its low part:
+    /// the same offset on a little-endian target and the same end on a
+    /// big-endian one. Offsets are comparable only within one numbering: both
+    /// in register space (whose ids share register offsets), or both in the
+    /// same other space (the unique-space `rax`/`eax` spelling). A read and a
+    /// carrier in different spaces are not compared, so the read is not
+    /// claimed as a low part. Any read that is not a low part keeps the
+    /// binding as before.
+    fn call_result_read(&self, call_site: LoweringSite, name: String, vn: &Varnode) -> PreHirExpr {
+        let read = PreHirExpr::Var(name);
+        let is_low_part = self
+            .call_result_carriers
+            .get(&call_site)
+            .is_some_and(|carrier| {
+                let same_numbering = carrier.space_id == vn.space_id
+                    || (is_register_space_id(carrier.space_id)
+                        && is_register_space_id(vn.space_id));
+                if !same_numbering {
+                    return false;
+                }
+                if self.options.is_big_endian {
+                    vn.offset.checked_add(u64::from(vn.size))
+                        == carrier.offset.checked_add(u64::from(carrier.size))
+                } else {
+                    vn.offset == carrier.offset
+                }
+            });
+        match self.call_result_types.get(&call_site) {
+            Some(NirType::Int { bits, .. })
+                if is_low_part && u64::from(vn.size) * 8 < u64::from(*bits) =>
+            {
+                PreHirExpr::Cast {
+                    ty: type_from_size(vn.size, false),
+                    expr: Box::new(read),
+                }
+            }
+            _ => read,
+        }
     }
 
     /// A read of the stack pointer at the current lowering site.
@@ -641,6 +700,12 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
+        if self.join_web.aborted.get().is_some() {
+            // A join-web rebuild that is already discarded: stop lowering.
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web rebuild discarded",
+            ));
+        }
         let created_trace = if self.active_trace_id.is_none() {
             let trace_id = self.next_trace_id();
             self.active_trace_id = Some(trace_id);
@@ -649,6 +714,9 @@ impl<'a> PreviewBuilder<'a> {
             false
         };
         let result = self.lower_varnode_inner(vn, visiting);
+        if !self.join_web.applied_is_empty() {
+            self.note_join_web_read_result(vn, &result);
+        }
         if created_trace {
             self.last_trace_id = self.active_trace_id;
             self.active_trace_id = None;
@@ -791,6 +859,19 @@ impl<'a> PreviewBuilder<'a> {
                 vn.constant_val,
                 type_from_size(vn.size, false),
             ));
+        }
+
+        // A pointer can be materialized as arithmetic over a literal's base
+        // (for example, `lea rdi, [literal]; add rdi, 5`). When the complete
+        // definition chain resolves to an address in read-only string data,
+        // use the NUL-terminated suffix at that address just as for a direct
+        // constant pointer.
+        if let Some(address) = self.resolve_global_address(vn, 16)
+            && !self.options.global_names.contains_key(&address)
+            && let Some(literal) = self.read_string_literal_from_binary(address)
+        {
+            self.record_string_literal_address(&literal, address);
+            return Ok(PreHirExpr::AddressOfGlobal(literal));
         }
 
         // A temporary carried around a loop inside one instruction lives in a
@@ -953,8 +1034,8 @@ impl<'a> PreviewBuilder<'a> {
         // Its expression is the value on one path only.
         let naming_def_site = def_site.or_else(|| self.lookup_dominating_def_site(vn));
         let merged_read = def_site.is_none() && naming_def_site.is_some();
-        if let Some(name) = self.live_call_result_binding_for_return_register(vn) {
-            return Ok(PreHirExpr::Var(name));
+        if let Some((call_site, name)) = self.live_call_result_for_return_register(vn) {
+            return Ok(self.call_result_read(call_site, name, vn));
         }
         // The definition reaching this use was settled as explicit before any
         // lowering began, so it ships as its own statement and this use is a
@@ -1136,7 +1217,7 @@ impl<'a> PreviewBuilder<'a> {
                 let mut prior_visiting = visiting.clone();
                 self.varnode_redirect_depth += 1;
                 let result = self
-                    .with_lowering_site(site, |this| this.lower_def_op(op, &mut prior_visiting))
+                    .lower_def_op_at(site, op, &mut prior_visiting)
                     .map(|expr| self.project_alias_def_expr(vn, op, expr))
                     .map_err(|err| {
                         let classified = self.classify_varnode_lowering_error(op, err);
@@ -1194,7 +1275,7 @@ impl<'a> PreviewBuilder<'a> {
                 ty: type_from_size(vn.size, false),
             }),
             Some((site, op)) => self
-                .with_lowering_site(site, |this| this.lower_def_op(op, visiting))
+                .lower_def_op_at(site, op, visiting)
                 .map(|expr| self.project_alias_def_expr(vn, op, expr))
                 .map_err(|err| {
                     let classified = self.classify_varnode_lowering_error(op, err);

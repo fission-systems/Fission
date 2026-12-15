@@ -207,6 +207,7 @@ const MAX_IMPORT_THUNK_INSTRUCTIONS: usize = 4;
 /// `None` when the convention is unknown: every register is then treated as
 /// preserved, so only a thunk that writes nothing but its own jump target
 /// (`jmp [slot]`) is recognized.
+#[derive(Clone)]
 pub(super) struct ThunkAbi {
     preserved: Option<Vec<(u64, u64)>>,
 }

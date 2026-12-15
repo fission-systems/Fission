@@ -2604,3 +2604,208 @@ fn signed_greater_branch_after_destructive_sub_reads_the_input() {
     let code = render_destructive_sub_flag_branch(&pcode);
     assert!(code.contains("if (xVar0 + 3 <= 3)"), "{code}");
 }
+
+/// Issue #2112: `lower_varnode` returns `Err(UnsupportedPattern("join web rebuild discarded"))`
+/// immediately when `join_web.aborted` is set. On an implicit widening alias chain such as
+/// `RAX = IntZExt(EAX)`, `lower_wrapped_varnode(EAX)` previously resolved `lookup_def_site(EAX)`
+/// back to `RAX = IntZExt(EAX)` and tail-recursed infinitely on `EAX`.
+#[test]
+fn lower_wrapped_varnode_terminates_on_aborted_join_web_with_zext_self_alias() {
+    use crate::midend::builder::join_web::JoinWebRepairFailure;
+    use crate::midend::ir::MlilPreviewError;
+
+    let eax = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x0,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rax = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x0,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(eax.clone()),
+                    inputs: vec![Varnode::constant(1, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntZExt,
+                    address: 0x1000,
+                    output: Some(rax),
+                    inputs: vec![eax.clone()],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x1003,
+                    output: None,
+                    inputs: vec![Varnode::constant(0, 8), eax.clone()],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let options = preview_options_with_cspec(MlilPreviewOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::SystemVAmd64,
+            ..Default::default()
+        });
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder
+            .join_web
+            .aborted
+            .set(Some(JoinWebRepairFailure::Validation));
+        let mut visiting = Default::default();
+        let res = builder.lower_wrapped_varnode(&eax, &mut visiting);
+        let _ = tx.send(res);
+    });
+    let res = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("lower_wrapped_varnode hung instead of terminating on aborted join web");
+    assert_eq!(
+        res,
+        Err(MlilPreviewError::UnsupportedPattern(
+            "join web rebuild discarded"
+        ))
+    );
+}
+
+/// Even without an aborted join web, `lower_wrapped_varnode` must stop after
+/// `MAX_WRAPPER_PEEL_DEPTH` (32) peels on a long failing `Copy` chain rather
+/// than peeling arbitrarily deep.
+#[test]
+fn lower_wrapped_varnode_caps_peel_depth_on_failing_chain() {
+    use crate::midend::ir::MlilPreviewError;
+
+    let tmp = |idx: u64| Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: 0x200 + idx * 8,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let chain_len = 40u64;
+    let mut ops = Vec::with_capacity((chain_len + 1) as usize);
+    // Malformed 1-input Load always fails lowering with UnsupportedExprMemoryBackedVarnode.
+    ops.push(PcodeOp {
+        seq_num: 0,
+        opcode: PcodeOpcode::Load,
+        address: 0x1000,
+        output: Some(tmp(chain_len)),
+        inputs: vec![Varnode::constant(0, 8)],
+        asm_mnemonic: None,
+    });
+    for i in (0..chain_len).rev() {
+        ops.push(PcodeOp {
+            seq_num: (chain_len - i) as u32,
+            opcode: PcodeOpcode::Copy,
+            address: 0x1000 + (chain_len - i) * 4,
+            output: Some(tmp(i)),
+            inputs: vec![tmp(i + 1)],
+            asm_mnemonic: None,
+        });
+    }
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops,
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let mut visiting = Default::default();
+    let res = builder.lower_wrapped_varnode(&tmp(0), &mut visiting);
+    assert_eq!(
+        res,
+        Err(MlilPreviewError::UnsupportedExprMemoryBackedVarnode)
+    );
+    // Uncapped peeling through all 40 copies + Load takes 41+40+...+1 = 861
+    // varnode lowerings; stopping at depth 32 takes 41+40+...+9 = 825.
+    assert!(
+        builder.varnode_lowering_work <= 825,
+        "expected peel depth cap to bound varnode work (got {})",
+        builder.varnode_lowering_work
+    );
+}
+
+/// Issue #2112: once a join-web rebuild is aborted, `lower_block_terminator`
+/// (even on a cache hit) and `lower_block_stmts` must abort immediately instead
+/// of letting SESE structuring keep driving further lowering passes.
+#[test]
+fn lower_block_terminator_and_stmts_short_circuit_when_join_web_aborted() {
+    use super::LoweredTerminator;
+    use crate::midend::builder::join_web::JoinWebRepairFailure;
+    use crate::midend::ir::MlilPreviewError;
+
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::Return,
+                address: 0x1000,
+                output: None,
+                inputs: vec![Varnode::constant(0, 8)],
+                asm_mnemonic: None,
+            }],
+        }],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .terminator_cache
+        .insert(0, LoweredTerminator::Return(None, Default::default()));
+    builder
+        .lowered_block_stmts_cache
+        .insert(0, std::rc::Rc::new(Vec::new()));
+    builder
+        .join_web
+        .aborted
+        .set(Some(JoinWebRepairFailure::Validation));
+
+    assert_eq!(
+        builder.lower_block_terminator(0),
+        Err(MlilPreviewError::UnsupportedPattern(
+            "join web rebuild discarded"
+        ))
+    );
+    assert_eq!(
+        builder.lower_block_stmts(&pcode.blocks[0]),
+        Err(MlilPreviewError::UnsupportedPattern(
+            "join web rebuild discarded"
+        ))
+    );
+}

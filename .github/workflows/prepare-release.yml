@@ -110,6 +110,8 @@ jobs:
           set -euo pipefail
           mkdir -p out
           # A re-run keeps what the maintainer wrote in the notes' maintainer blocks.
+          # draft refuses a version smaller than the PRs since the previous tag
+          # allow (docs/VERSIONING.md, "Bump rule") and names the PRs; dry_run too.
           git -C candidate show "origin/release/$TAG:docs/changelog/$TAG.md" > out/previous-notes.md 2>/dev/null \
             || rm -f out/previous-notes.md
           python3 tools/scripts/release/draft_notes.py draft \

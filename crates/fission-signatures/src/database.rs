@@ -46,7 +46,9 @@ impl SignatureDatabase {
             first_byte_index: HashMap::with_capacity(64),
             wildcard_signatures: Vec::new(),
         };
-        msvc_sigs::load_msvc_signatures(&mut db.signatures);
+        if let Err(error) = msvc_sigs::load_msvc_signatures(&mut db.signatures) {
+            tracing::error!("CRT signature corpus unavailable: {error}");
+        }
         db.build_index();
         db
     }
