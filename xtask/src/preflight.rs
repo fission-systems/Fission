@@ -419,6 +419,17 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
         .in_ci(CI_WORKFLOW, "Resource path literal guard (ADR 0022)");
         literals.requires = Some("rg");
         checks.push(literals);
+        checks.push(
+            Check::new(
+                "phase-spec-anchors",
+                "python3",
+                &["scripts/check/phase_spec_anchors.py"],
+            )
+            .in_ci(
+                CI_WORKFLOW,
+                "Phase spec anchors (docs/architecture/PHASES.md)",
+            ),
+        );
     }
 
     // CI enforces this on pull requests whenever tests run.
@@ -1082,6 +1093,7 @@ mod tests {
                 "max-structuring-passes",
                 "owner-boundaries",
                 "resource-path-literals",
+                "phase-spec-anchors",
                 "targeted-tests",
                 "nextest",
                 "doctests",
@@ -1223,7 +1235,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 18, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 19, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),
