@@ -4,7 +4,7 @@
 //! regressions that leave unreadable or observationally broken trees:
 //! undefined locals, call/load re-execution, fully empty control arms.
 //!
-//! On violation, [`super::apply_hir_presentation`] restores the pre-polish tree
+//! On violation, [`crate::apply_hir_presentation`] restores the pre-polish tree
 //! so HIR never ships a worse-than-NIR broken form from a bad pass interaction.
 
 use super::{HirExpr, HirFunction, HirLValue, HirStmt};
@@ -596,7 +596,7 @@ fn count_empty_if_shells(stmts: &[HirStmt], out: &mut usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::midend::{
+    use fission_midend_core::ir::{
         HirBinaryOp, HirExpr, HirLValue, HirStmt, NirBinding, NirBindingOrigin, NirType,
     };
 
