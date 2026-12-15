@@ -27,7 +27,7 @@ def record(addr, sec, build=10, normalize=4, structuring=3, render=2, passes=Non
 
 def run(functions, wall=1.0, cpu=2.0):
     return {
-        "meta": {"wall_clock_sec": wall, "cpu_total_sec": cpu, "effective_parallelism": cpu / wall},
+        "_meta": {"wall_clock_sec": wall, "cpu_total_sec": cpu, "effective_parallelism": cpu / wall},
         "functions": functions,
     }
 

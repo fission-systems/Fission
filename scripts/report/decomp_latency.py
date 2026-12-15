@@ -2,15 +2,16 @@
 """Per-function latency, phase time and pass time from `decomp --benchmark` output.
 
 Reads the JSON that `fission_cli decomp <bin> --all --benchmark` writes
-(`{"meta": {...}, "functions": [...]}`) and prints a Markdown report:
+(`{"_meta": {...}, "functions": [...]}`) and prints a Markdown report:
 
-- run totals from `meta`: functions, wall and CPU seconds, effective
+- run totals from `_meta`: functions, wall and CPU seconds, effective
   parallelism, failures;
 - per-function `decomp_sec`: mean, P50/P95/P99 (nearest rank) and max;
 - the disjoint phases from each function's `preview_build_stats` (`build`,
   `structuring`, `normalize`, `render`; the raw durations nest:
   `build_duration_ms` contains structuring and normalize), summed and at P95;
-- the normalize passes that took the most time, summed over functions.
+- the normalize passes that took the most time, summed over functions (pass
+  times nest: a stage pass includes the passes it runs).
 
 With `--before OLD.json` it compares two runs. Latency percentiles are taken
 over the functions both runs decompiled (matched by address), so a run that
@@ -46,8 +47,8 @@ def load_run(path: Path) -> dict:
     data = json.loads(path.read_text())
     if isinstance(data, list):  # `--json` without `--benchmark`: no timings
         raise ValueError(f"{path}: no benchmark envelope; rerun with --benchmark")
-    if "functions" not in data or "meta" not in data:
-        raise ValueError(f"{path}: expected {{'meta': ..., 'functions': [...]}}")
+    if "functions" not in data or "_meta" not in data:
+        raise ValueError(f"{path}: expected {{'_meta': ..., 'functions': [...]}}")
     return data
 
 
@@ -89,7 +90,7 @@ def peak_rss_kb(text: str) -> int | None:
 
 
 def summarize(run: dict, only: set[str] | None = None) -> dict:
-    meta = run["meta"]
+    meta = run["_meta"]
     functions = run["functions"]
     picked = [f for f in functions if only is None or f.get("address") in only]
     secs = [float(f["decomp_sec"]) for f in picked if "decomp_sec" in f]
@@ -173,7 +174,10 @@ def report(after: dict, before: dict | None, extra: dict) -> str:
         row("peak RSS (KiB)", lambda s: s.get("peak_rss_kb"))
 
     out.append("")
-    out.append(f"Top {TOP_PASSES} normalize passes by summed time (after):")
+    out.append(
+        f"Top {TOP_PASSES} normalize passes by summed time (after). Pass times nest: "
+        "a stage pass such as `merge` includes the passes it runs, so do not add rows up."
+    )
     out.append("")
     out.append("| pass | total ms | runs | changed |")
     out.append("|---|---|---|---|")
