@@ -1,6 +1,6 @@
 # ADR 0029: Every workspace crate follows one standard layout
 
-**Status:** Proposed  
+**Status:** Accepted, 2026-12-16 (owner accepted in #2485)  
 **Last verified:** 2026-12-16, against `origin/main` at `3b513ca1c`  
 **Related:** [ADR 0012](0012-midend-rename-and-crate-extraction.md) (crate
 extraction), [ADR 0028](0028-presentation-crate-extraction.md) (the same
