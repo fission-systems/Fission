@@ -328,10 +328,33 @@ impl OsEnvironment for WindowsEnv {
         // of those slots point into it.
         let globals = CrtGlobals::build(state, binary.inner().is_64bit)?;
         *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = Some(globals);
-        self.imports
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .patch_iat(state, binary, &globals)
+        let mut imports = self.imports.lock().unwrap_or_else(|e| e.into_inner());
+        imports.patch_iat(state, binary, &globals)?;
+        if binary.format != "PE" {
+            return Ok(());
+        }
+        // Programs without an import table find their APIs through
+        // `PEB.Ldr`; the module list's stubs follow the IAT's trampolines.
+        let inner = binary.inner();
+        let image_size = inner
+            .sections
+            .iter()
+            .map(|s| s.virtual_address.saturating_add(s.virtual_size))
+            .max()
+            .map_or(0, |end| end.saturating_sub(inner.image_base));
+        let exe_name = std::path::Path::new(&inner.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image.exe");
+        crate::os::windows::ldr::install(
+            state,
+            inner.is_64bit,
+            inner.image_base,
+            image_size,
+            inner.entry_point,
+            exe_name,
+            &mut imports,
+        )
     }
 
     fn resolve_stub(&self, _binary: &LoadedBinary, magic_addr: u64) -> Option<String> {
@@ -704,6 +727,9 @@ impl OsEnvironment for WindowsEnv {
             }
             "GetCurrentProcessId" => {
                 emu.write_return_val(1000)?;
+            }
+            "NtQueryInformationProcess" => {
+                crate::os::windows::nt_info::handle_query_information_process(emu, 1000)?
             }
             "GetCurrentThread" => {
                 // The pseudo-handle is -2; -1 is the process's.
@@ -3363,5 +3389,87 @@ mod concolic_state_tests {
         let foreign: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(0u32);
         assert!(env.restore_concolic_state(Some(&*foreign)).is_err());
         assert!(env.restore_concolic_state(None).is_err());
+    }
+}
+
+/// The guest-facing half of `NtQueryInformationProcess`: argument handling,
+/// the length check and the `ReturnLength` write.
+#[cfg(test)]
+mod nt_query_tests {
+    use super::heap_realloc_tests::emulator;
+    use super::*;
+    use crate::pcode::page_map::prot;
+
+    const BUFFER: u64 = 0x5000_0000;
+    const RETURN_LENGTH: u64 = 0x5000_0100;
+
+    fn call(emu: &mut Emulator, class: u64, buffer: u64, length: u64, return_length: u64) -> u32 {
+        for (reg, value) in ["rdi", "rsi", "rdx", "rcx", "r8"].into_iter().zip([
+            !0u64,
+            class,
+            buffer,
+            length,
+            return_length,
+        ]) {
+            emu.write_register_u64(reg, value).unwrap();
+        }
+        crate::os::windows::nt_info::handle_query_information_process(emu, 1000).unwrap();
+        emu.read_register_u64("rax").unwrap() as u32
+    }
+
+    fn mapped() -> Emulator {
+        let mut emu = emulator();
+        emu.state
+            .page_map
+            .map_region(BUFFER, 0x1000, prot::RW | prot::ANON, true);
+        emu
+    }
+
+    #[test]
+    fn debug_flags_are_written_with_the_length() {
+        let mut emu = mapped();
+        let ram = emu.state.ram_space();
+        let status = call(&mut emu, 31, BUFFER, 4, RETURN_LENGTH);
+        assert_eq!(status, 0);
+        assert_eq!(emu.state.read_space(ram, BUFFER, 4).unwrap(), [1, 0, 0, 0]);
+        assert_eq!(
+            emu.state.read_space(ram, RETURN_LENGTH, 4).unwrap(),
+            [4, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn a_short_buffer_gets_the_length_mismatch_and_is_left_alone() {
+        let mut emu = mapped();
+        let ram = emu.state.ram_space();
+        emu.state.write_space(ram, BUFFER, &[0xAA; 8]).unwrap();
+        let status = call(&mut emu, 7, BUFFER, 4, RETURN_LENGTH);
+        assert_eq!(status, 0xC000_0004);
+        assert_eq!(emu.state.read_space(ram, BUFFER, 8).unwrap(), [0xAA; 8]);
+        // The needed size: a pointer.
+        assert_eq!(
+            emu.state.read_space(ram, RETURN_LENGTH, 4).unwrap(),
+            [8, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn a_missing_debug_object_is_reported_and_its_handle_is_zero() {
+        let mut emu = mapped();
+        let ram = emu.state.ram_space();
+        emu.state.write_space(ram, BUFFER, &[0xAA; 8]).unwrap();
+        assert_eq!(call(&mut emu, 30, BUFFER, 8, 0), 0xC000_0353);
+        assert_eq!(emu.state.read_space(ram, BUFFER, 8).unwrap(), [0; 8]);
+    }
+
+    #[test]
+    fn an_unmodelled_class_is_a_counted_miss_not_an_invented_answer() {
+        let mut emu = mapped();
+        let before = emu.metrics.hle_miss_count("NtQueryInformationProcess");
+        assert_eq!(call(&mut emu, 27, BUFFER, 64, 0), 0xC000_0002);
+        assert_eq!(
+            emu.metrics.hle_miss_count("NtQueryInformationProcess"),
+            before + 1
+        );
     }
 }

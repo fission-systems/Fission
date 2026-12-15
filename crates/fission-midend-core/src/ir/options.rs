@@ -352,6 +352,15 @@ pub struct NirRenderOptions {
     /// register-space varnodes that map to hidden registers.
     #[serde(default, skip)]
     pub pspec_hidden_registers: std::collections::HashSet<String>,
+
+    /// Register names from `.pspec` `<incidentalcopy>`.
+    ///
+    /// A COPY into one of these registers is bookkeeping, not evidence that the
+    /// register carries the function's output (Ghidra's semantics). On x86 these
+    /// are the x87 stack registers `ST0`..`ST7`, which the physical-stack model
+    /// rotates on every push, pop and `FNINIT`.
+    #[serde(default, skip)]
+    pub pspec_incidental_copy_registers: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -816,6 +825,12 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::Mips32
             }
+        } else if lang_upper.starts_with("RISCV:") {
+            if binary.is_64bit {
+                CallingConvention::RiscV64
+            } else {
+                CallingConvention::RiscV32
+            }
         } else if lang_upper.starts_with("X86:") {
             if binary.is_64bit {
                 if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
@@ -829,10 +844,9 @@ impl NirRenderOptions {
         } else if fission_core::architecture::is_promoted_imported_language(sleigh_language) {
             // The imported processors promoted out of compile-only have no
             // ABI table of their own here and rely on their `.cspec`. Every
-            // other language without a table above (RISC-V, SPARC, Hexagon,
-            // ...) keeps the format's x86-64 fallback it had before them;
-            // moving those needs a before/after `decomp`/`verify` measurement
-            // of its own.
+            // other language without a table above (SPARC, Hexagon, ...) keeps
+            // the format's x86-64 fallback it had before them; moving those
+            // needs a before/after `decomp`/`verify` measurement of its own.
             CallingConvention::Generic
         } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
             CallingConvention::SystemVAmd64
@@ -878,6 +892,7 @@ impl NirRenderOptions {
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: std::collections::HashSet::new(),
+            pspec_incidental_copy_registers: std::collections::HashSet::new(),
             // The scored objective by default; a caller wanting the
             // readable layer sets `SelectionAxis::Jumps` on the options it
             // passes, which is what makes the split per-layer rather than
@@ -1617,6 +1632,7 @@ mod resource_limits_tests {
             ("RX:LE:32:RXv3", false, false),
             ("Allegrex:LE:32:default", false, false),
             ("sh3:LE:32:default", false, false),
+            ("sh3:BE:32:default", false, true),
             ("r5900:LE:32:default", false, false),
             ("VAX:LE:32:default", false, false),
             ("lanai:BE:32:default", false, true),
@@ -1632,6 +1648,17 @@ mod resource_limits_tests {
             ("PRU:LE:32:v4", false, false),
             ("M32R:BE:32:default", false, true),
             ("SPU:BE:32:default", false, true),
+            // Promoted siblings, each listed in `executable-imported-entries.txt`.
+            ("MMIX:BE:64:default", true, true),
+            ("21264:LE:64:nt", true, false),
+            ("MicroBlaze:BE:64:default", true, true),
+            ("sBPF:LE:64:v1", true, false),
+            ("xCORE:LE:32:XS1", false, false),
+            ("EBC:LE:32:default", false, false),
+            ("AMDGPU:LE:64:GFX9", true, false),
+            ("CSKY:BE:32:v2", false, true),
+            ("PRU:LE:32:v0", false, false),
+            ("RL78:LE:16:S2", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(options.language_id.as_deref(), Some(lang_id));
@@ -1641,27 +1668,26 @@ mod resource_limits_tests {
             assert_eq!(options.is_big_endian, is_be);
         }
 
-        // Languages that were supported before the import keep the
-        // format's fallback: Generic changed their output unmeasured.
+        // Dedicated RISC-V calling conventions map directly from `RISCV:*`.
+        assert_eq!(
+            options_for("RISCV:LE:64:RV64GC", true, false).calling_convention,
+            CallingConvention::RiscV64
+        );
+        assert_eq!(
+            options_for("RISCV:LE:32:RV32GC", false, false).calling_convention,
+            CallingConvention::RiscV32
+        );
+
+        // Languages without a dedicated ABI table above (and not promoted
+        // imported processors) keep the format's fallback.
         for (lang_id, is_64bit, is_be) in [
-            ("RISCV:LE:64:RV64GC", true, false),
             ("sparc:BE:64:default", true, true),
             ("Hexagon:LE:32:default", false, false),
             // Imported but still compile-only: no oracle has checked them.
-            ("MMIX:BE:64:default", true, true),
             ("PDP-11:LE:16:default", false, false),
             // Siblings of a promoted entry that no oracle has run.
-            ("sh3:BE:32:default", false, true),
-            ("21264:LE:64:nt", true, false),
-            ("MicroBlaze:BE:64:default", true, true),
-            ("sBPF:LE:64:v1", true, false),
-            ("xCORE:LE:32:XS1", false, false),
-            ("EBC:LE:32:default", false, false),
-            ("AMDGPU:LE:64:GFX9", true, false),
+            ("sh2:BE:32:default", false, true),
             ("ARC:LE:32:ARCv2", false, false),
-            ("CSKY:BE:32:v2", false, true),
-            ("PRU:LE:32:v0", false, false),
-            ("RL78:LE:16:S2", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(

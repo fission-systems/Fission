@@ -527,9 +527,97 @@ impl<'a> PreviewBuilder<'a> {
                     .filter(|output| {
                         self.register_namer().is_primary_return_register(output)
                             && !self.is_return_target_copy(op, output)
+                            && !self.is_unproduced_incidental_copy_register(output)
                     })
                     .map(|output| (op_idx, output.clone()))
             })
+    }
+
+    /// True when `vn` names a pspec `<incidentalcopy>` register and nothing in
+    /// the function gives any such register a value of its own.
+    ///
+    /// Ghidra's `<incidentalcopy>` contract: a COPY into one of these registers
+    /// is not evidence that the register carries a function output. x86 lists
+    /// the x87 stack `ST0`..`ST7`, which the physical-stack model rotates on
+    /// every push, pop, `FINCSTP` and `FNINIT`. When every write to the family
+    /// is such a rotation, `ST0` at the return holds some entry value of the
+    /// x87 stack, which this function did not produce and so is not its
+    /// return value. One real producer anywhere (a load, an arithmetic op, a
+    /// call that may leave a result) keeps today's behavior.
+    pub(in crate::midend::builder) fn is_unproduced_incidental_copy_register(
+        &self,
+        vn: &Varnode,
+    ) -> bool {
+        self.names_incidental_copy_register(vn)
+            && *self
+                .incidental_copy_rotation_cache
+                .get_or_init(|| self.incidental_copy_registers_only_rotate())
+    }
+
+    fn names_incidental_copy_register(&self, vn: &Varnode) -> bool {
+        let registers = &self.options.pspec_incidental_copy_registers;
+        if registers.is_empty() || !is_register_varnode(vn) {
+            return false;
+        }
+        // `hw_name_at` lowercases; the pspec keeps the spec's case.
+        self.sla_hw_name(vn.offset, vn.size)
+            .is_some_and(|name| registers.iter().any(|r| r.eq_ignore_ascii_case(&name)))
+    }
+
+    /// Every write to an incidental-copy register is a COPY whose source is
+    /// another one, directly or through a unique temp that is only ever such a
+    /// copy, and no call can leave a value in one.
+    fn incidental_copy_registers_only_rotate(&self) -> bool {
+        let ops = || self.pcode.blocks.iter().flat_map(|block| block.ops.iter());
+        if ops().any(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)) {
+            return false;
+        }
+        // Storage of the family, to catch a partial write that names none of it.
+        let ranges: Vec<(u64, u64)> = ops()
+            .flat_map(|op| op.output.iter().chain(op.inputs.iter()))
+            .filter(|vn| self.names_incidental_copy_register(vn))
+            .map(|vn| (vn.offset, vn.offset + u64::from(vn.size)))
+            .collect();
+        if ranges.is_empty() {
+            return false;
+        }
+        let mut rotation_temps: HashMap<(u64, u32), bool> = HashMap::default();
+        for op in ops() {
+            let Some(output) = op.output.as_ref() else {
+                continue;
+            };
+            if !is_unique_space_id(output.space_id) {
+                continue;
+            }
+            let copies_family = op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && self.names_incidental_copy_register(&op.inputs[0]);
+            *rotation_temps
+                .entry((output.offset, output.size))
+                .or_insert(true) &= copies_family;
+        }
+        ops().all(|op| {
+            let Some(output) = op.output.as_ref() else {
+                return true;
+            };
+            if !is_register_varnode(output) {
+                return true;
+            }
+            if !self.names_incidental_copy_register(output) {
+                let end = output.offset + u64::from(output.size);
+                return !ranges
+                    .iter()
+                    .any(|&(start, stop)| output.offset < stop && start < end);
+            }
+            op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && (self.names_incidental_copy_register(&op.inputs[0])
+                    || (is_unique_space_id(op.inputs[0].space_id)
+                        && rotation_temps
+                            .get(&(op.inputs[0].offset, op.inputs[0].size))
+                            .copied()
+                            .unwrap_or(false)))
+        })
     }
 
     fn arm32_return_pair_def_after_barrier(
@@ -727,6 +815,8 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
     }
 
@@ -885,6 +975,19 @@ impl<'a> PreviewBuilder<'a> {
                 return None;
             }
             if !self.register_namer().is_primary_return_register(input) {
+                // Only treat `input` as a predecessor live-in if `return_block`
+                // does not write (or alias-clobber) `input` before this copy/ext;
+                // otherwise the edge-bypass return skips `return_block`'s computation.
+                let redefined_before_cursor = block.ops[..cursor_idx].iter().any(|prior| {
+                    prior.output.as_ref().is_some_and(|prior_out| {
+                        self.varnode_aliases_value(prior_out, input)
+                            || self.varnode_aliases_value(input, prior_out)
+                            || predicate_matching::varnodes_overlap(prior_out, input)
+                    })
+                });
+                if redefined_before_cursor {
+                    return None;
+                }
                 return Some(input.clone());
             }
 

@@ -96,8 +96,7 @@ fn instruction_cbranch_exits_to_fallthrough(ops: &[PcodeOp], fallthrough: u64) -
             let Some(target_seq) = relative_pcode_target_seq(op, target) else {
                 return false;
             };
-            !ops.iter()
-                .any(|candidate| candidate.address == op.address && candidate.seq_num == target_seq)
+            !ops.iter().any(|candidate| candidate.seq_num == target_seq)
         })
 }
 

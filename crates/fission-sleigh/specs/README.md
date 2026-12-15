@@ -1,7 +1,9 @@
 # SLEIGH Specs Snapshot
 
 This directory is the canonical checked-in SLEIGH spec source for Fission
-([ADR 0022](../../../docs/adr/0022-one-binary-embedded-resources.md)). It is also the
+([ADR 0022](../../../docs/adr/0022-one-binary-embedded-resources.md)). See
+[`docs/SLEIGH_SPECS.md`](../../../docs/SLEIGH_SPECS.md) for the workflow guide on
+writing, adapting, verifying, and changing SLEIGH processor modules. It is also the
 `fission-sleigh-specs` crate (`Cargo.toml`, `build.rs`, `src/`), which compiles the
 source into `fission_cli`.
 
@@ -37,22 +39,24 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
 - `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
 - `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
   `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
-  Promotion is per entry: the other entries of a listed processor stay compile-only. Twenty-two
-  entries are listed (s390x, Alpha 21264 Unix, MicroBlaze BE32, Nios II LE, SH-3 LE, RXv3,
-  Allegrex, R5900, Lanai, VAX, Wasm, sBPF v2, xCORE XS3, EBC 64, AMDGPU GFX10, CSKY v2 LE,
-  CSKY v1 BE, Blackfin, RL78, PRU v4, M32R, Cell SPU); `ghidra_language_manifest.json` has
-  172 `executable_candidate` and 222 `registered_compile_only` entries.
+  Promotion is per entry: the other entries of a listed processor stay compile-only. 108 entries
+  across 43 processors are listed (see the file for the exact rows); the manifest has 258
+  `executable_candidate` and 136 `registered_compile_only` entries. Some promoted entries have no
+  loader opinion path and are reached only by naming the language explicitly (for example Alpha
+  NT/VMS siblings, AMDGPU wave64 variants, PRU revisions V0-V3, xCORE XS1/XS2, and several raw
+  bytecode/firmware targets).
 - xCORE variants: `xCORE/xcore.opinion` keys on `e_machine` alone (203, or the pre-registration
-  0xB49E) and selects XS3 for every xCORE ELF. XS1 and XS2 stay compile-only, so XS1 or XS2
-  firmware is decoded and run as XS3. XS3 extends the XS2 ISA (`xcore.ldefs`); an instruction an
-  older core encodes differently is not detected.
+  0xB49E) and selects XS3 for every xCORE ELF. XS1 and XS2 are executable entries now, but are
+  selected only when the language is named explicitly; auto-selected XS1 or XS2 firmware is
+  decoded and run as XS3. XS3 extends the XS2 ISA (`xcore.ldefs`); an instruction an older core
+  encodes differently is not detected.
 - AMDGPU variants: `AMDGPU/amdgpu.opinion` maps each listed `EF_AMDGPU_MACH` (low byte of
   `e_flags`) to its family and has no fallback, so MACH 0 or an unlisted value selects nothing.
-  Only GFX10 runs; GFX9, GFX90A, GFX942, GFX11 and GFX12 ELFs select their own compile-only
-  entries and are refused (the GFX12 entry also takes gfx1250/gfx1251, MACH 0x49/0x5a). A GFX10
-  ELF always selects `GFX10` (wave32), never `GFX10-W64`: `e_flags` does not record the wave
-  size (LLVM's `ELF.h` defines no wave-size bit in it), so a wave64 kernel is decoded and run as
-  wave32.
+  GFX9, GFX90A, GFX942, GFX10, GFX11 and GFX12 are executable entries (the GFX12 entry also takes
+  gfx1250/gfx1251, MACH 0x49/0x5a). A GFX10 ELF always selects `GFX10` (wave32), never
+  `GFX10-W64`: `e_flags` does not record the wave size (LLVM's `ELF.h` defines no wave-size bit
+  in it), so a wave64 kernel is decoded and run as wave32 unless the W64 language is named
+  explicitly.
 - Local ELF opinions: `AMDGPU`, `ARC`, `Blackfin`, `CSKY` and `M32R` have no opinion in the
   Unlace snapshot; Fission wrote them. `e_machine` values come from binutils
   `include/elf/common.h`, `EF_AMDGPU_MACH` values from LLVM
@@ -64,11 +68,11 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
   (AVR8, HC12/HCS12, HC05/HCS08, MSP430/MSP430X, M8C, CR16C) stay unselected: their opinions
   pick a default variant without reading the `e_flags` that tell variants apart.
 - CSKY variants: `CSKY/csky.opinion` reads the ABI nibble (bits 31..28) and the CPU bits. ABIv1
-  (`0x1`) selects v1, which runs only big-endian; ck860 and ck810v are compile-only and refused.
-  Any other `e_flags`, including an ABI nibble of 0, falls back to v2, so such an ELF runs as
-  ABIv2 (little-endian only).
+  (`0x1`) selects v1; ck860 and ck810v select their own entries; any other `e_flags`, including an
+  ABI nibble of 0, falls back to v2, so such an ELF runs as ABIv2 (little-endian only).
 - PRU variants: TI and GNU PRU ELFs carry no core revision, so `PRU/pru.opinion` selects v4 for
-  every PRU ELF; V3 firmware runs as v4 (V3 plus the two TSEN words, reserved on V3).
+  every PRU ELF; V0-V3 firmware is decoded as v4 unless its language is named explicitly (V4 is
+  V3 plus the two TSEN words, reserved on V3).
 
 To promote an entry, commit an oracle that runs its language, list the entry, regenerate the
 manifest, and give the emulator an `ArchInfo` for it (a test checks every listed entry has both).
@@ -134,6 +138,7 @@ and logged here.
 | 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
 | 2026-12-07 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | PowerPC `fctid[z]`/`fctiw[z]` select the saturating result and a NaN's most negative value instead of a raw `FLOAT_TRUNC` | #1996 |
 | 2026-12-07 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Fused single-rounding `NEON_fpmuladd`/`NEON_fpmulsub` for scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` and vector/by-element `FMLA`/`FMLS` (`AARCH64neon.sinc`, `AARCH64instructions.sinc`); control: unchanged source reproduced all 381 digests first | #1072 |
+| 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -322,6 +327,15 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `XCHG m32, r32` zero-extends the register into 64 bits (`check_Reg32_dest`), as every
   32-bit register write does in 64-bit mode (#1060). Re-apply with
   `scripts/sleigh/apply_x86_xadd_xchg_memory_forms.py`.
+- `x86/ia.sinc` (both x86 entry streams): x87 non-faulting stack operations maintain
+  the physical Tag Word using `(TOP + logical_index) & 7`; logical ST views rotate
+  when TOP changes without discarding physical register bytes. Push and pop change
+  the physical slot tag, FFREE uses its encoded index, result writers classify
+  canonical ext80 payloads, and comparison preserves sticky status and TOP.
+  The existing 28-byte FLDENV layout rotates the views to the restored TOP;
+  FRSTOR loads logical ST values and synchronizes C0–C3. Re-apply with
+  `scripts/sleigh/apply_x86_x87_stack_state.py`. This is not full stack-fault
+  delivery, MMX aliasing, or coverage of alternate environment layouts.
 - `x86/ia.sinc` (and the compiled `x86.sla`, `x86-64.sla`): `0x90` is a NOP, and `F3 90`
   PAUSE, only when REX.B is 0; with REX.B it is `xchg r8d, eax` (`90+rd`), and REX.W/R/X
   alone no longer turn it into a 32-bit `xchg eax, eax` that clears RAX[63:32] (#1059). A
