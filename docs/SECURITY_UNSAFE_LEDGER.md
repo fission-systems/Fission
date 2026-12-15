@@ -71,9 +71,9 @@ What this does not measure:
 ### 1.2 Checklist item 2 today
 
 `clippy::undocumented_unsafe_blocks` (production code, same two targets) reports
-**103** `unsafe` blocks without an adjacent `// SAFETY:` comment: `fission-dynamic`
-95, `fission-util` 4, `fission-cli` 2, `fission-wasm` 2. `fission-decompiler` has
-none. The lint covers `unsafe {}` blocks only; `unsafe fn` and `unsafe impl` sites
+**95** `unsafe` blocks without an adjacent `// SAFETY:` comment, all in
+`fission-dynamic` (the figure was 103 before `fission-util` 4, `fission-cli` 2 and
+`fission-wasm` 2 were documented on 2026-12-15). Every other crate has none. The lint covers `unsafe {}` blocks only; `unsafe fn` and `unsafe impl` sites
 (for example `ApiTypeDatabase`'s `Send`/`Sync`, and `fission-wasm`'s exports)
 are not checked by it. `fission-emulator`'s test-only `unsafe` blocks were
 documented on 2026-12-15.
