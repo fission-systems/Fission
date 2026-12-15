@@ -1,6 +1,7 @@
 use crate::prelude::*;
 
 pub mod archive;
+mod cab;
 mod gzip;
 pub mod inflate;
 pub mod members;

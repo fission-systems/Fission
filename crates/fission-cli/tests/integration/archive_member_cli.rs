@@ -199,3 +199,21 @@ fn a_wasm_component_lists_and_loads_its_modules() {
         stderr(&out)
     );
 }
+
+const CAB: &str = "crates/fission-loader/tests/fixtures/cab/mszip_gcab.cab";
+
+#[test]
+fn a_cabinet_lists_and_loads_its_files() {
+    let info = json(&run(&["info", CAB, "--json", "--no-db"]));
+    assert_eq!(info["format"], "cabinet");
+    assert_eq!(info["member_counts"]["object"], 3);
+    assert_eq!(info["members"][3]["name"], "sub/r.so");
+    let loaded = json(&run(&[
+        "info", CAB, "--member", "sub/r.so", "--json", "--no-db",
+    ]));
+    assert_eq!(loaded["archive_member"], "sub/r.so");
+    assert_eq!(loaded["format"], "ELF64");
+    let out = run(&["info", CAB, "--member", "notes.txt", "--no-db"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("notes.txt"), "{}", stderr(&out));
+}

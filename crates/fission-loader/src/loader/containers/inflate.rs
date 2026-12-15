@@ -221,9 +221,27 @@ pub fn inflate_prefix(input: &[u8], want: usize) -> Result<Vec<u8>> {
     inflate_inner(input, want, true).map(|(out, _)| out)
 }
 
+/// Inflate a raw DEFLATE stream whose back-references may reach into `history`
+/// (the preceding output of the same stream of blocks, as CAB's MSZIP does).
+/// Returns only the bytes this stream produced.
+pub fn inflate_with_history(input: &[u8], history: &[u8], limit: usize) -> Result<Vec<u8>> {
+    let skip = history.len();
+    let (mut out, _) = inflate_from(input, history.to_vec(), skip.saturating_add(limit), false)?;
+    out.drain(..skip);
+    Ok(out)
+}
+
 fn inflate_inner(input: &[u8], limit: usize, prefix: bool) -> Result<(Vec<u8>, usize)> {
+    inflate_from(input, Vec::new(), limit, prefix)
+}
+
+fn inflate_from(
+    input: &[u8],
+    mut out: Vec<u8>,
+    limit: usize,
+    prefix: bool,
+) -> Result<(Vec<u8>, usize)> {
     let mut reader = BitReader::new(input);
-    let mut out: Vec<u8> = Vec::new();
     loop {
         let last = reader.bits(1)?;
         match reader.bits(2)? {
