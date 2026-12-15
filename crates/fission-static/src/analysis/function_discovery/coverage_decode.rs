@@ -12,6 +12,8 @@
 //! reach -- another mode, a start inside a swept instruction, a chunk boundary
 //! -- is decoded again.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fission_sleigh::runtime::{
@@ -318,6 +320,23 @@ impl SweptRun {
 /// address and the byte position, each with how many bytes its decode read,
 /// and serves one only to a decode that starts in the context the sweep
 /// decoded in. A decode it cannot serve goes to the frontend and is counted.
+/// See [`DecodeCache::is_no_return_target`].
+struct ThunkProbe {
+    abi: super::targets::ThunkAbi,
+    /// Whether each target asked about is a thunk into a no-return import.
+    verdicts: Mutex<HashMap<u64, bool>>,
+}
+
+impl ThunkProbe {
+    fn lock_verdicts(&self) -> std::sync::MutexGuard<'_, HashMap<u64, bool>> {
+        // A verdict is a pure function of the target, so one a panicking
+        // thread left behind is still right.
+        self.verdicts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 pub(super) struct DecodeCache {
     context: Option<PackedContextOverride>,
     /// Sorted by address; each spans at most [`MAX_RUN_BYTES`].
@@ -329,6 +348,10 @@ pub(super) struct DecodeCache {
     /// Import thunks whose import does not return, sorted: a call to one ends
     /// its block although the thunk has no name of its own yet.
     no_return_thunks: Vec<u64>,
+    /// Asks whether a call target the sweep never saw called is such a thunk.
+    /// A Thumb function's `blx` into an ARM PLT stub is decoded only by a
+    /// later walk, so the sweep's call targets miss the stub.
+    thunk_probe: Option<ThunkProbe>,
     /// The conditional branches the sweep decoded, as
     /// `(destination, branch address)`, sorted.
     conditional_branches: Vec<(u64, u64)>,
@@ -353,6 +376,7 @@ impl DecodeCache {
             runs,
             literal_slots: Vec::new(),
             no_return_thunks: Vec::new(),
+            thunk_probe: None,
             conditional_branches: Vec::new(),
             jumps: Vec::new(),
             decodes: AtomicUsize::new(sweep_decodes),
@@ -383,13 +407,43 @@ impl DecodeCache {
 
     /// Whether a call to `target` does not return: a named no-return function,
     /// or an import thunk into a no-return import.
+    ///
+    /// With a [`Self::with_thunk_probe`] convention, a target outside the
+    /// precomputed thunks is lifted as a possible thunk on first ask, and the
+    /// verdict is kept.
     pub(super) fn is_no_return_target(
         &self,
         binary: &fission_loader::LoadedBinary,
+        frontend: &RuntimeSleighFrontend,
         target: u64,
     ) -> bool {
-        self.no_return_thunks.binary_search(&target).is_ok()
+        if self.no_return_thunks.binary_search(&target).is_ok()
             || super::targets::is_target_no_return(binary, target)
+        {
+            return true;
+        }
+        let Some(probe) = &self.thunk_probe else {
+            return false;
+        };
+        if let Some(&verdict) = probe.lock_verdicts().get(&target) {
+            return verdict;
+        }
+        // Not under the lock: the lift below reads this cache.
+        let verdict = super::targets::import_thunk_slot(binary, frontend, &probe.abi, target, self)
+            .is_some_and(|(slot, _)| super::targets::is_target_no_return(binary, slot));
+        probe.lock_verdicts().insert(target, verdict);
+        verdict
+    }
+
+    /// This cache, able to recognize a no-return import thunk under `abi` at
+    /// any call target, not only the ones [`Self::with_no_return_thunks`]
+    /// listed.
+    pub(super) fn with_thunk_probe(mut self, abi: super::targets::ThunkAbi) -> Self {
+        self.thunk_probe = Some(ThunkProbe {
+            abi,
+            verdicts: Mutex::new(HashMap::new()),
+        });
+        self
     }
 
     pub(super) fn no_return_thunk_count(&self) -> usize {

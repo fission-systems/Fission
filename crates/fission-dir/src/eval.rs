@@ -40,6 +40,8 @@
 use fission_midend_core::ir::NirType;
 use std::collections::HashMap;
 
+mod fp;
+
 /// A single scalar value: the raw two's-complement bit pattern, meaningful
 /// in its low declared-type-width bits -- every value entering or leaving
 /// an interpreter's environment is normalized to its declared type
@@ -54,11 +56,11 @@ pub type Value = i64;
 pub fn width_of(ty: &NirType) -> u32 {
     match ty {
         NirType::Bool => 1,
-        NirType::Int { bits, .. } => *bits,
+        NirType::Int { bits, .. } | NirType::Float { bits } => *bits,
         NirType::Ptr(_) => 64,
-        // Float values are refused by the interpreter preflight. This helper
-        // also serves external width queries; keep a non-panicking fallback.
-        NirType::Aggregate { .. } | NirType::Float { .. } | NirType::Unknown => 64,
+        NirType::Vector(shape) => (shape.bytes() * 8) as u32,
+        // Aggregate carrier values are not supported by this scalar tier.
+        NirType::Aggregate { .. } | NirType::Unknown => 64,
     }
 }
 
@@ -205,6 +207,8 @@ pub struct Run {
     pub calls: Vec<CallEvent>,
     /// Every byte the body stored to memory, with its final value.
     pub writes: std::collections::BTreeMap<u64, u8>,
+    /// Distinct bytes read by the typed scalar interpreter (empty in legacy modes).
+    pub reads: std::collections::BTreeSet<u64>,
 }
 
 /// Unwinds a run that reached a call which does not return.
@@ -291,3 +295,9 @@ mod world_tests;
 
 #[cfg(test)]
 mod free_names_tests;
+
+#[cfg(test)]
+mod typed_fp_tests;
+
+#[cfg(test)]
+mod vector_admission_tests;

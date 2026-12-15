@@ -37,6 +37,9 @@ use self::scans::DefinitionReachesReturnProof;
 struct SameBlockRegisterJoinProof {
     binding_name: String,
     prior_op_idx: usize,
+    /// The guarded write is narrower than the variable it joins; the byte
+    /// width it must be zero-extended to so the variable holds a clean value.
+    widen_to_bytes: Option<u32>,
 }
 
 impl<'a> PreviewBuilder<'a> {
@@ -1430,6 +1433,7 @@ impl<'a> PreviewBuilder<'a> {
             })
         };
         let mut lhs_name_is_proven_loop_carried = false;
+        let mut guarded_join_widen_to: Option<u32> = None;
         let mut lhs_name = if let Some(name) =
             self.instruction_select_half_binding_name(block, op_idx, output)
         {
@@ -1527,9 +1531,9 @@ impl<'a> PreviewBuilder<'a> {
             self.ensure_live_register_binding(&name, binding_size);
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
-        } else if let Some(name) =
-            self.same_block_prior_register_binding_name(block, op_idx, output)
-        {
+        } else if let Some(proof) = self.prove_same_block_register_join(block, op_idx, output) {
+            let name = proof.binding_name;
+            guarded_join_widen_to = proof.widen_to_bytes;
             // Reuse the prior same-block binding for register redefs (cmov default
             // + overrides on EAX/RAX). Without this, each write to the primary
             // return register gets a fresh temp and the cmov chain cannot compose.
@@ -1661,6 +1665,28 @@ impl<'a> PreviewBuilder<'a> {
             output,
             &lhs_name,
         );
+        // A guarded write narrower than the variable it joins is zero-extended
+        // into it, as the machine's 32-bit write is. The bytes above the write
+        // are never observed (`guarded_write_observed_only_at_its_own_width`),
+        // but the variable is declared wider and a bare signed source would
+        // sign-extend into it where the machine zero-extends, changing the
+        // value of the variable itself.
+        let rhs = match guarded_join_widen_to {
+            Some(bytes) if bytes > output.size => {
+                let unsigned = |bytes: u32| NirType::Int {
+                    bits: bytes * 8,
+                    signed: false,
+                };
+                PreHirExpr::Cast {
+                    ty: unsigned(bytes),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: unsigned(output.size),
+                        expr: Box::new(rhs),
+                    }),
+                }
+            }
+            _ => rhs,
+        };
         let assign = PreHirStmt::Assign {
             origin: Default::default(),
             lhs: PreHirLValue::Var(lhs_name),
@@ -1677,6 +1703,8 @@ impl<'a> PreviewBuilder<'a> {
 #[path = "mod_tests.rs"]
 mod materialize_tests;
 
+#[cfg(test)]
+mod cmov_default_join_tests;
 #[cfg(test)]
 mod join_web_repair_tests;
 #[cfg(test)]

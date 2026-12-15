@@ -7,13 +7,18 @@
 //! build_concolic_sys.py`) reads one byte of stdin at entry 0x400078, exits 0
 //! from 0x4000a2 when it is `A`, and from 0x4000ab otherwise.
 use serde_json::Value;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const CONCOLIC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../fission-emulator/testdata/x64_concolic_branch_sys.elf"
+);
+const BINARY_STDIN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../fission-emulator/testdata/x64_binary_stdin_sys.elf"
 );
 
 fn run(args: &[&str]) -> Output {
@@ -30,10 +35,51 @@ fn report(args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).expect("sandbox json")
 }
 
+fn run_with_stdin(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .args(args)
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run fission_cli");
+    child
+        .stdin
+        .take()
+        .expect("child stdin")
+        .write_all(input)
+        .expect("write binary stdin");
+    child.wait_with_output().expect("wait for fission_cli")
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("fission-sandbox-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
+}
+
+#[test]
+fn sandbox_reads_nul_containing_stdin_from_a_file_or_process_stdin() {
+    let bytes = [b'A', 0, b'B', 0xff];
+    let path = scratch("binary-input.bin");
+    std::fs::write(&path, bytes).expect("write binary input");
+    let path = path.to_str().expect("temporary path is UTF-8");
+
+    let from_file = report(&["sandbox", BINARY_STDIN, "--stdin-file", path, "--json"]);
+    assert_eq!(
+        from_file["guest_output"]["stdout"],
+        serde_json::json!(bytes)
+    );
+
+    let piped = run_with_stdin(
+        &["sandbox", BINARY_STDIN, "--stdin-file", "-", "--json"],
+        &bytes,
+    );
+    assert!(piped.status.success(), "{piped:?}");
+    let report: Value =
+        serde_json::from_slice(&piped.stdout).unwrap_or_else(|error| panic!("{error}: {piped:?}"));
+    assert_eq!(report["guest_output"]["stdout"], serde_json::json!(bytes));
 }
 
 /// Given `B`, exploration toward the success branch solves the byte that

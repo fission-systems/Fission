@@ -241,6 +241,9 @@ pub enum ValidationError {
     InvalidAssertionSort {
         sort: Sort,
     },
+    MalformedNode {
+        op: &'static str,
+    },
 }
 
 impl fmt::Display for ValidationError {
@@ -329,6 +332,9 @@ impl fmt::Display for ValidationError {
             ),
             Self::InvalidAssertionSort { sort } => {
                 write!(f, "assertion must have sort BitVector(1), got {sort:?}")
+            }
+            Self::MalformedNode { op } => {
+                write!(f, "{op} is missing an expected child operand")
             }
         }
     }
@@ -1138,6 +1144,10 @@ impl ValidatedDag {
         let c0 = frame.children[0];
         let c1 = frame.children[1];
         let c2 = frame.children[2];
+        let op_name_str = op_name(expr);
+        let req = |child: Option<DagNodeId>| {
+            child.ok_or(ValidationError::MalformedNode { op: op_name_str })
+        };
 
         let (op, sort, is_pure_bv, height) = match expr {
             SymExpr::Add(..)
@@ -1148,8 +1158,8 @@ impl ValidatedDag {
             | SymExpr::And(..)
             | SymExpr::Or(..)
             | SymExpr::Xor(..) => {
-                let a = c0.unwrap();
-                let b = c1.unwrap();
+                let a = req(c0)?;
+                let b = req(c1)?;
                 let na = self.node(a);
                 let nb = self.node(b);
                 let op_str = if pure_bv_only {
@@ -1177,8 +1187,8 @@ impl ValidatedDag {
             | SymExpr::Shl(..)
             | SymExpr::Lshr(..)
             | SymExpr::Ashr(..) => {
-                let a = c0.unwrap();
-                let b = c1.unwrap();
+                let a = req(c0)?;
+                let b = req(c1)?;
                 let na = self.node(a);
                 let nb = self.node(b);
                 let op_str = if pure_bv_only {
@@ -1200,8 +1210,8 @@ impl ValidatedDag {
                 (build_bin_op(expr, a, b), Sort::BitVector(wa), pure, h)
             }
             SymExpr::Eq(..) | SymExpr::Neq(..) => {
-                let a = c0.unwrap();
-                let b = c1.unwrap();
+                let a = req(c0)?;
+                let b = req(c1)?;
                 let na = self.node(a);
                 let nb = self.node(b);
                 let h = na.height.max(nb.height) + 1;
@@ -1221,8 +1231,8 @@ impl ValidatedDag {
                 }
             }
             SymExpr::Ult(..) | SymExpr::Ule(..) => {
-                let a = c0.unwrap();
-                let b = c1.unwrap();
+                let a = req(c0)?;
+                let b = req(c1)?;
                 let na = self.node(a);
                 let nb = self.node(b);
                 let op_str = if pure_bv_only {
@@ -1237,8 +1247,8 @@ impl ValidatedDag {
                 (build_bin_op(expr, a, b), Sort::BitVector(1), pure, h)
             }
             SymExpr::Slt(..) | SymExpr::Sle(..) | SymExpr::Sgt(..) => {
-                let a = c0.unwrap();
-                let b = c1.unwrap();
+                let a = req(c0)?;
+                let b = req(c1)?;
                 let na = self.node(a);
                 let nb = self.node(b);
                 let op_str = if pure_bv_only {
@@ -1260,7 +1270,7 @@ impl ValidatedDag {
                 (build_bin_op(expr, a, b), Sort::BitVector(1), pure, h)
             }
             SymExpr::FNeg(..) | SymExpr::FAbs(..) | SymExpr::FSqrt(..) => {
-                let a = c0.unwrap();
+                let a = req(c0)?;
                 let na = self.node(a);
                 let w = expect_float_like_node(na, op_name(expr))?;
                 let op = match expr {
@@ -1271,8 +1281,8 @@ impl ValidatedDag {
                 (op, Sort::Float(w), false, na.height + 1)
             }
             SymExpr::FpEval { op, flags, .. } => {
-                let mode = c0.unwrap();
-                let a = c1.unwrap();
+                let mode = req(c0)?;
+                let a = req(c1)?;
                 let b = c2;
                 let nm = self.node(mode);
                 let na = self.node(a);
@@ -1331,7 +1341,7 @@ impl ValidatedDag {
                 )
             }
             SymExpr::FpBitcast { to_float, .. } => {
-                let a = c0.unwrap();
+                let a = req(c0)?;
                 let na = self.node(a);
                 let w = match (&na.sort, to_float) {
                     (Sort::BitVector(w), true) | (Sort::Float(w), false)
@@ -1358,7 +1368,7 @@ impl ValidatedDag {
                 )
             }
             SymExpr::FConvert { conversion, .. } => {
-                let a = c0.unwrap();
+                let a = req(c0)?;
                 let na = self.node(a);
                 let source_width = match conversion {
                     FpConversion::IntToFloat { .. } => expect_bv_sort(&na.sort, "FConvert", false)?,
@@ -1387,14 +1397,14 @@ impl ValidatedDag {
                 (DagOp::FConvert(a, *conversion), sort, false, na.height + 1)
             }
             SymExpr::FIsNan(..) => {
-                let a = c0.unwrap();
+                let a = req(c0)?;
                 let na = self.node(a);
                 let _ = expect_float_like_node(na, "FIsNan")?;
                 (DagOp::FIsNan(a), Sort::BitVector(1), false, na.height + 1)
             }
             SymExpr::FAdd(..) | SymExpr::FSub(..) | SymExpr::FMul(..) | SymExpr::FDiv(..) => {
-                let a = c0.unwrap();
-                let b = c1.unwrap();
+                let a = req(c0)?;
+                let b = req(c1)?;
                 let na = self.node(a);
                 let nb = self.node(b);
                 let op_str = op_name(expr);
@@ -1415,8 +1425,8 @@ impl ValidatedDag {
                 )
             }
             SymExpr::FEq(..) | SymExpr::FNeq(..) | SymExpr::FLt(..) | SymExpr::FLe(..) => {
-                let a = c0.unwrap();
-                let b = c1.unwrap();
+                let a = req(c0)?;
+                let b = req(c1)?;
                 let na = self.node(a);
                 let nb = self.node(b);
                 let op_str = op_name(expr);
@@ -1437,9 +1447,9 @@ impl ValidatedDag {
                 )
             }
             SymExpr::Ite { .. } => {
-                let cond = c0.unwrap();
-                let t = c1.unwrap();
-                let f = c2.unwrap();
+                let cond = req(c0)?;
+                let t = req(c1)?;
+                let f = req(c2)?;
                 let nc = self.node(cond);
                 let nt = self.node(t);
                 let nf = self.node(f);
@@ -1492,7 +1502,7 @@ impl ValidatedDag {
                 }
             }
             SymExpr::Extract { lsb, size, .. } => {
-                let inner = c0.unwrap();
+                let inner = req(c0)?;
                 let ni = self.node(inner);
                 let src_bits = expect_bv_sort(&ni.sort, "Extract", pure_bv_only)?;
                 if *size == 0 || lsb.checked_add(*size).is_none_or(|end| end > src_bits) {
@@ -1515,8 +1525,8 @@ impl ValidatedDag {
                 )
             }
             SymExpr::Concat(..) => {
-                let a = c0.unwrap();
-                let b = c1.unwrap();
+                let a = req(c0)?;
+                let b = req(c1)?;
                 let na = self.node(a);
                 let nb = self.node(b);
                 let wa = expect_bv_sort(&na.sort, "Concat", pure_bv_only)?;
@@ -1540,8 +1550,8 @@ impl ValidatedDag {
                 (DagOp::Concat(a, b), Sort::BitVector(sum), pure, h)
             }
             SymExpr::ArraySelect { .. } => {
-                let array = c0.unwrap();
-                let index = c1.unwrap();
+                let array = req(c0)?;
+                let index = req(c1)?;
                 let na = self.node(array);
                 let ni = self.node(index);
                 let Sort::Array { domain, range } = &na.sort else {
@@ -1566,9 +1576,9 @@ impl ValidatedDag {
                 )
             }
             SymExpr::ArrayStore { .. } => {
-                let array = c0.unwrap();
-                let index = c1.unwrap();
-                let value = c2.unwrap();
+                let array = req(c0)?;
+                let index = req(c1)?;
+                let value = req(c2)?;
                 let na = self.node(array);
                 let ni = self.node(index);
                 let nv = self.node(value);

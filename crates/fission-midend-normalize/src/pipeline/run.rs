@@ -33,7 +33,7 @@ use super::super::cleanup::{
     elide_unused_popcount_assigns, eliminate_dead_local_clobber_assigns,
     eliminate_dead_temp_assigns, eliminate_redundant_var_assigns,
     fuse_single_predecessor_boundaries, inline_loop_condition_trailing_temps,
-    inline_single_use_temps, normalize_dowhile_decrement_condition,
+    inline_single_use_temps_with_bindings, normalize_dowhile_decrement_condition,
     promote_guarded_jump_target_tail, prune_unused_dead_local_bindings, prune_unused_temp_bindings,
     remove_unreferenced_leading_labels, rescue_undeclared_bindings,
     simplify_empty_and_constant_ifs, simplify_empty_and_constant_ifs_recursive,
@@ -174,6 +174,11 @@ impl FunctionFingerprintHasher {
                     self.write_nir_type(&field.ty);
                     self.write_str(&field.name);
                 }
+            }
+            NirType::Vector(shape) => {
+                self.write_u8(6);
+                self.write_u8(shape.lane().tag());
+                self.write_usize(shape.lanes());
             }
             NirType::Float { bits } => {
                 self.write_u8(5);
@@ -803,6 +808,7 @@ pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
         .collect();
     let mut address_taken = HashSet::default();
     crate::global_opt::collect_address_taken_in_func(func, &mut address_taken);
+    let binding_types = binding_type_map(func);
     cleanup_stmt_list_with_options_and_preserved(
         &mut func.body,
         &func.name,
@@ -810,6 +816,7 @@ pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
         CleanupStmtOptions {
             include_boundary_labels: true,
             round_limit,
+            binding_types: Some(&binding_types),
         },
         &preserved_temps,
         Some(&global_refs),
@@ -1851,6 +1858,7 @@ pub fn run_cleanup_family_passes(
                 let before = hir_shape(f);
                 let mut address_taken = HashSet::default();
                 crate::global_opt::collect_address_taken_in_func(f, &mut address_taken);
+                let binding_types = binding_type_map(f);
                 cleanup_stmt_list_with_options(
                     &mut f.body,
                     &f.name,
@@ -1858,6 +1866,7 @@ pub fn run_cleanup_family_passes(
                     CleanupStmtOptions {
                         include_boundary_labels: false,
                         round_limit: budget.round_limit,
+                        binding_types: Some(&binding_types),
                     },
                     &address_taken,
                 );
@@ -2383,9 +2392,20 @@ fn normalize_condition_logical_operands(expr: &mut PreHirExpr) {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct CleanupStmtOptions {
+struct CleanupStmtOptions<'a> {
     include_boundary_labels: bool,
     round_limit: usize,
+    /// The function's parameter and local binding types, when the list is a
+    /// function body: inlining keeps the extension a binding held.
+    binding_types: Option<&'a HashMap<String, NirType>>,
+}
+
+fn binding_type_map(func: &PreHirFunction) -> HashMap<String, NirType> {
+    func.params
+        .iter()
+        .chain(func.locals.iter())
+        .map(|binding| (binding.name.clone(), binding.ty.clone()))
+        .collect()
 }
 
 fn cleanup_stmt_list(stmts: &mut Vec<PreHirStmt>, func_name: &str, depth: usize) {
@@ -2415,6 +2435,7 @@ fn cleanup_stmt_list(stmts: &mut Vec<PreHirStmt>, func_name: &str, depth: usize)
         CleanupStmtOptions {
             include_boundary_labels: true,
             round_limit: 16,
+            binding_types: None,
         },
         &preserved_temps,
         global_refs.as_ref(),
@@ -2629,7 +2650,9 @@ fn cleanup_stmt_list_with_options_and_preserved(
             changed = true;
             last_changed_pass = Some("recover_guarded_loop_tail_accumulator_returns");
         }
-        if depth == 0 && inline_single_use_temps(stmts, preserved_temps) {
+        if depth == 0
+            && inline_single_use_temps_with_bindings(stmts, preserved_temps, options.binding_types)
+        {
             changed = true;
             last_changed_pass = Some("inline_single_use_temps");
         }

@@ -13,19 +13,80 @@
 //! - the payload mapping of a NaN across a precision change;
 //! - float-to-integer truncation of NaN and of out-of-range values.
 //!
-//! Rounding is round-to-nearest-even, which is what every guest FPU defaults
-//! to; the guest's FP control/status state is #1243, not modelled here.
+//! The compatibility API rounds to nearest-even. Explicit context APIs
+//! expose all four IEEE rounding modes and sticky IEEE arithmetic flags
+//! for binary16/32/64 and canonical x87 extended values. Mapping these to guest control/status registers,
+//! traps, DAZ and FTZ is separate from the arithmetic core.
 //!
-//! Formats: IEEE binary16, binary32 and binary64 are computed natively. The
-//! x87 80-bit extended format is decoded, encoded, compared and converted
-//! exactly, but its arithmetic is carried out in binary64 and widened back
-//! (a documented approximation: the 64-bit significand does not fit the
-//! 128-bit intermediate the division and square root need).
+//! Formats: IEEE binary16, binary32, binary64 and canonical x87 extended80
+//! values use native significand precision; x87 division and square root
+//! use bounded long arithmetic without truncating to binary64. The x87
+//! precision-control field, tag stack and hardware-specific NaN selection
+//! are not modeled by this arithmetic layer.
 
 use std::cmp::Ordering;
 
 use crate::arch::{DefaultNan, NanPolicy};
 use crate::float_ops::FloatBinOp;
+
+/// IEEE 754 rounding direction for operations that obey a dynamic mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoundingMode {
+    #[default]
+    NearestEven,
+    TowardZero,
+    TowardPositive,
+    TowardNegative,
+}
+
+impl RoundingMode {
+    fn directed_up(self, sign: bool) -> bool {
+        matches!(
+            (self, sign),
+            (Self::TowardPositive, false) | (Self::TowardNegative, true)
+        )
+    }
+}
+
+/// Sticky IEEE arithmetic exception flags, independent of architecture
+/// encoding. Underflow uses tininess after rounding. No denormal-operand
+/// flag or trapping/exception masks are modeled here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FpFlags {
+    pub invalid: bool,
+    pub divide_by_zero: bool,
+    pub overflow: bool,
+    pub underflow: bool,
+    pub inexact: bool,
+}
+
+/// x87 significand precision; the extended exponent range is unchanged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum X87Precision {
+    Single,
+    Double,
+    #[default]
+    Extended,
+}
+
+impl X87Precision {
+    fn bits(self) -> i32 {
+        match self {
+            Self::Single => 24,
+            Self::Double => 53,
+            Self::Extended => 64,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FpContext {
+    pub rounding: RoundingMode,
+    pub flags: FpFlags,
+    pub x87_precision: X87Precision,
+    /// Whether the last rounding incremented the result's magnitude.
+    pub rounded_up: bool,
+}
 
 /// A guest float format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,48 +280,111 @@ fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
 /// (jamming) and keeps at least two bits of `m` below the rounding position,
 /// so the rounding decision is exact.
 fn round_pack(fmt: Format, sign: bool, e: i32, m: u128) -> u128 {
+    round_pack_context(fmt, sign, e, m, &mut FpContext::default())
+}
+
+/// IEEE tininess detected after rounding (the x86 rule): the nonzero
+/// `m * 2^e`, rounded to the format's precision as if the exponent range
+/// were unbounded, lies below the smallest normal. Rounding at the subnormal
+/// floor instead can carry a value into the smallest normal that the
+/// unbounded rounding leaves below it, and that value still underflows.
+///
+/// `p` is the rounding precision: the format's, or for x87 the significand
+/// precision selected by the control word (SDM: "taking into account
+/// precision control").
+fn tiny_after_rounding(
+    fmt: Format,
+    p: i32,
+    sign: bool,
+    e: i32,
+    m: u128,
+    rounding: RoundingMode,
+) -> bool {
+    let emin = 1 - fmt.bias();
+    let n = bit_len(m);
+    let lsb = e + n - p;
+    if lsb + p - 1 >= emin {
+        return false;
+    }
+    if lsb <= e {
+        // Exact at full precision, and its leading bit is below emin.
+        return true;
+    }
+    let s = (lsb - e) as u32;
+    let (q, rem, half) = (m >> s, m & low_mask(s), 1u128 << (s - 1));
+    let up = match rounding {
+        RoundingMode::NearestEven => rem > half || (rem == half && q & 1 == 1),
+        mode => rem != 0 && mode.directed_up(sign),
+    };
+    let carried = q + u128::from(up) == 1u128 << p;
+    lsb + p - 1 + i32::from(carried) < emin
+}
+
+fn round_pack_context(fmt: Format, sign: bool, e: i32, m: u128, ctx: &mut FpContext) -> u128 {
+    ctx.rounded_up = false;
     if m == 0 {
         return zero(fmt, sign);
     }
-    let p = fmt.precision() as i32;
-    let frac_bits = fmt.frac_bits() as i32;
+    let storage_precision = fmt.precision() as i32;
+    let p = if fmt == Format::X87 {
+        ctx.x87_precision.bits()
+    } else {
+        storage_precision
+    };
+    let padding = (storage_precision - p) as u32;
+    let frac_bits = p - 1;
     let n = bit_len(m);
-    // Exponent of the lowest bit the result keeps: `p` bits from the top,
-    // or the subnormal floor, whichever is higher.
     let floor = 1 - fmt.bias() - frac_bits;
     let mut lsb = (e + n - p).max(floor);
     let shift = lsb - e;
-    let mut sig = if shift <= 0 {
-        m << (-shift) as u32
-    } else if shift > n {
-        // Strictly below half a unit in the last place.
-        0
+    let (mut sig, inexact) = if shift <= 0 {
+        (m << (-shift) as u32, false)
     } else {
-        let s = shift as u32;
-        let (q, rem, half) = if s == 128 {
-            (0, m, 1u128 << 127)
+        let (q, rem, nearest_up) = if shift > n {
+            (0, m, false)
         } else {
-            (m >> s, m & low_mask(s), 1u128 << (s - 1))
+            let s = shift as u32;
+            let (q, rem, half) = if s == 128 {
+                (0, m, 1u128 << 127)
+            } else {
+                (m >> s, m & low_mask(s), 1u128 << (s - 1))
+            };
+            (q, rem, rem > half || (rem == half && q & 1 == 1))
         };
-        q + u128::from(rem > half || (rem == half && q & 1 == 1))
+        let up = match ctx.rounding {
+            RoundingMode::NearestEven => nearest_up,
+            mode => rem != 0 && mode.directed_up(sign),
+        };
+        ctx.rounded_up = up;
+        (q + u128::from(up), rem != 0)
     };
+    ctx.flags.inexact |= inexact;
+    // Underflow is tiny and inexact; an exact subnormal is not underflow.
+    ctx.flags.underflow |= inexact && tiny_after_rounding(fmt, p, sign, e, m, ctx.rounding);
     if sig == 1u128 << p {
         sig >>= 1;
         lsb += 1;
     }
-    if sig == 0 {
-        return zero(fmt, sign);
-    }
-    if bit_len(sig) < p {
-        // Subnormal: biased exponent 0, the significand is the whole field.
-        return pack(fmt, sign, 0, sig);
+    if sig == 0 || bit_len(sig) < p {
+        return pack(fmt, sign, 0, sig << padding);
     }
     let biased = lsb + p - 1 + fmt.bias();
     if biased as i64 >= fmt.exp_all_ones() as i64 {
-        return inf(fmt, sign);
+        ctx.flags.overflow = true;
+        ctx.flags.inexact = true;
+        return if ctx.rounding == RoundingMode::NearestEven || ctx.rounding.directed_up(sign) {
+            inf(fmt, sign)
+        } else {
+            let field = if fmt == Format::X87 {
+                low_mask(p as u32) << padding
+            } else {
+                low_mask(fmt.frac_bits())
+            };
+            pack(fmt, sign, fmt.exp_all_ones() - 1, field)
+        };
     }
     let field = match fmt {
-        Format::X87 => sig,
+        Format::X87 => sig << padding,
         _ => sig & low_mask(fmt.frac_bits()),
     };
     pack(fmt, sign, biased as u128, field)
@@ -326,16 +450,26 @@ const DIV_SHIFT: u32 = 72;
 /// integer).
 const SQRT_SHIFT: u32 = 68;
 
-fn add(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan) -> u128 {
+fn add(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContext) -> u128 {
     use Class::{Finite, Inf, Zero};
     match (a.class, b.class) {
-        (Inf, Inf) if a.sign != b.sign => default_nan(fmt, dn),
+        (Inf, Inf) if a.sign != b.sign => {
+            ctx.flags.invalid = true;
+            default_nan(fmt, dn)
+        }
         (Inf, _) => inf(fmt, a.sign),
         (_, Inf) => inf(fmt, b.sign),
-        // Round-to-nearest: an exact zero sum is +0 unless both are -0.
-        (Zero, Zero) => zero(fmt, a.sign && b.sign),
-        (Zero, Finite { e, m }) => round_pack(fmt, b.sign, e, m),
-        (Finite { e, m }, Zero) => round_pack(fmt, a.sign, e, m),
+        // Opposite-signed exact zeros use -0 only when rounding downward.
+        (Zero, Zero) => zero(
+            fmt,
+            if a.sign == b.sign {
+                a.sign
+            } else {
+                ctx.rounding == RoundingMode::TowardNegative
+            },
+        ),
+        (Zero, Finite { e, m }) => round_pack_context(fmt, b.sign, e, m, ctx),
+        (Finite { e, m }, Zero) => round_pack_context(fmt, a.sign, e, m, ctx),
         (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
             // Normalised significands: a larger exponent is a larger value.
             let (big_sign, be, bm, small_sign, se, sm) = if (ea, ma) >= (eb, mb) {
@@ -358,45 +492,75 @@ fn add(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan) -> u128 {
                 big - small
             };
             if mag == 0 {
-                return zero(fmt, false);
+                return zero(fmt, ctx.rounding == RoundingMode::TowardNegative);
             }
-            round_pack(fmt, big_sign, be - ADD_GUARD, mag)
+            round_pack_context(fmt, big_sign, be - ADD_GUARD, mag, ctx)
         }
-        _ => default_nan(fmt, dn),
+        _ => {
+            ctx.flags.invalid = true;
+            default_nan(fmt, dn)
+        }
     }
 }
 
-fn mul(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan) -> u128 {
+fn mul(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContext) -> u128 {
     use Class::{Finite, Inf, Zero};
     let sign = a.sign != b.sign;
     match (a.class, b.class) {
-        (Inf, Zero) | (Zero, Inf) => default_nan(fmt, dn),
+        (Inf, Zero) | (Zero, Inf) => {
+            ctx.flags.invalid = true;
+            default_nan(fmt, dn)
+        }
         (Inf, _) | (_, Inf) => inf(fmt, sign),
         (Zero, _) | (_, Zero) => zero(fmt, sign),
         (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
-            round_pack(fmt, sign, ea + eb, ma * mb)
+            round_pack_context(fmt, sign, ea + eb, ma * mb, ctx)
         }
-        _ => default_nan(fmt, dn),
+        _ => {
+            ctx.flags.invalid = true;
+            default_nan(fmt, dn)
+        }
     }
 }
 
-fn div(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan) -> u128 {
+fn div(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan, ctx: &mut FpContext) -> u128 {
     use Class::{Finite, Inf, Zero};
     let sign = a.sign != b.sign;
     match (a.class, b.class) {
-        (Inf, Inf) | (Zero, Zero) => default_nan(fmt, dn),
+        (Inf, Inf) | (Zero, Zero) => {
+            ctx.flags.invalid = true;
+            default_nan(fmt, dn)
+        }
         (Inf, _) => inf(fmt, sign),
         (_, Inf) => zero(fmt, sign),
         (Zero, _) => zero(fmt, sign),
         // Finite divided by zero.
-        (_, Zero) => inf(fmt, sign),
-        (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
-            let num = ma << DIV_SHIFT;
-            let q = num / mb;
-            let sticky = u128::from(num % mb != 0);
-            round_pack(fmt, sign, ea - eb - DIV_SHIFT as i32, q | sticky)
+        (_, Zero) => {
+            ctx.flags.divide_by_zero = true;
+            inf(fmt, sign)
         }
-        _ => default_nan(fmt, dn),
+        (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
+            let (q, sticky) = if fmt == Format::X87 {
+                // Produce quotient bits without constructing a 136-bit
+                // numerator. The remainder always stays below mb (< 2^64).
+                let mut q = ma / mb;
+                let mut rem = ma % mb;
+                for _ in 0..DIV_SHIFT {
+                    rem <<= 1;
+                    q = (q << 1) | (rem / mb);
+                    rem %= mb;
+                }
+                (q, u128::from(rem != 0))
+            } else {
+                let num = ma << DIV_SHIFT;
+                (num / mb, u128::from(num % mb != 0))
+            };
+            round_pack_context(fmt, sign, ea - eb - DIV_SHIFT as i32, q | sticky, ctx)
+        }
+        _ => {
+            ctx.flags.invalid = true;
+            default_nan(fmt, dn)
+        }
     }
 }
 
@@ -414,7 +578,31 @@ fn isqrt(n: u128) -> u128 {
     }
 }
 
-fn sqrt_unpacked(fmt: Format, a: Unpacked, dn: DefaultNan) -> u128 {
+// Digit-by-digit square root of m << shift, whose radicand can exceed
+// u128. The partial root and remainder are at most 70 bits here.
+fn sqrt_shifted(m: u128, shift: u32) -> (u128, bool) {
+    let pairs = (bit_len(m) as u32 + shift).div_ceil(2);
+    let mut root = 0u128;
+    let mut rem = 0u128;
+    for pair in (0..pairs).rev() {
+        let bit = 2 * pair;
+        let digit = if bit >= shift {
+            (m >> (bit - shift)) & 3
+        } else {
+            0
+        };
+        rem = (rem << 2) | digit;
+        let trial = (root << 2) | 1;
+        root <<= 1;
+        if rem >= trial {
+            rem -= trial;
+            root |= 1;
+        }
+    }
+    (root, rem == 0)
+}
+
+fn sqrt_unpacked(fmt: Format, a: Unpacked, dn: DefaultNan, ctx: &mut FpContext) -> u128 {
     match a.class {
         Class::Zero => zero(fmt, a.sign),
         Class::Inf if !a.sign => inf(fmt, false),
@@ -424,17 +612,26 @@ fn sqrt_unpacked(fmt: Format, a: Unpacked, dn: DefaultNan) -> u128 {
                 m <<= 1;
                 e -= 1;
             }
-            let radicand = m << SQRT_SHIFT;
-            let root = isqrt(radicand);
-            let exact = root * root == radicand;
-            round_pack(
+            let shift = if fmt == Format::X87 { 74 } else { SQRT_SHIFT };
+            let (root, exact) = if fmt == Format::X87 {
+                sqrt_shifted(m, shift)
+            } else {
+                let radicand = m << shift;
+                let root = isqrt(radicand);
+                (root, root * root == radicand)
+            };
+            round_pack_context(
                 fmt,
                 false,
-                (e - SQRT_SHIFT as i32) / 2,
+                (e - shift as i32) / 2,
                 root | u128::from(!exact),
+                ctx,
             )
         }
-        _ => default_nan(fmt, dn),
+        _ => {
+            ctx.flags.invalid = true;
+            default_nan(fmt, dn)
+        }
     }
 }
 
@@ -460,7 +657,13 @@ fn compare(fmt: Format, a: u128, b: u128) -> Option<Ordering> {
     })
 }
 
-/// A binary operation in one native format. x87 is carried out in binary64.
+/// Reject x87 unsupported encodings (unnormals and pseudo-specials).
+/// Pseudo-denormals are accepted and normalize upon arithmetic.
+fn unsupported_x87(fmt: Format, bits: u128) -> bool {
+    fmt == Format::X87 && ((bits >> 64) & 0x7fff) != 0 && bits & (1u128 << 63) == 0
+}
+
+/// A binary operation at the format's native precision.
 pub fn binop(
     op: FloatBinOp,
     fmt: Format,
@@ -469,34 +672,66 @@ pub fn binop(
     a: u128,
     b: u128,
 ) -> u128 {
-    if fmt == Format::X87 {
+    if unsupported_x87(fmt, a) || unsupported_x87(fmt, b) {
         return match op {
-            FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div => {
-                let (x, y) = (
-                    convert(Format::X87, Format::Double, a),
-                    convert(Format::X87, Format::Double, b),
-                );
-                let r = binop(op, Format::Double, policy, dn, x, y);
-                convert(Format::Double, Format::X87, r)
-            }
-            _ => compare_op(op, Format::X87, a, b),
+            FloatBinOp::NotEqual => 1,
+            FloatBinOp::Equal | FloatBinOp::Less | FloatBinOp::LessEqual => 0,
+            _ => default_nan(fmt, dn),
         };
     }
+    native_binop(op, fmt, policy, dn, a, b, &mut FpContext::default())
+}
+
+/// Explicit rounding and sticky flags at native precision. Comparison flags
+/// depend on the ISA's quiet/signaling predicate and are not admitted here.
+pub fn binop_with_context(
+    op: FloatBinOp,
+    fmt: Format,
+    policy: NanPolicy,
+    dn: DefaultNan,
+    a: u128,
+    b: u128,
+    ctx: &mut FpContext,
+) -> Option<u128> {
+    ctx.rounded_up = false;
+    if !matches!(
+        op,
+        FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div
+    ) {
+        return None;
+    }
+    if unsupported_x87(fmt, a) || unsupported_x87(fmt, b) {
+        ctx.flags.invalid = true;
+        return Some(default_nan(fmt, dn));
+    }
+    Some(native_binop(op, fmt, policy, dn, a, b, ctx))
+}
+
+fn native_binop(
+    op: FloatBinOp,
+    fmt: Format,
+    policy: NanPolicy,
+    dn: DefaultNan,
+    a: u128,
+    b: u128,
+    ctx: &mut FpContext,
+) -> u128 {
     match op {
         FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div => {
+            ctx.flags.invalid |= is_snan(fmt, a) || is_snan(fmt, b);
             if let Some(n) = propagate_nan(fmt, a, b, policy) {
                 return n;
             }
             let ua = unpack(fmt, a);
             let mut ub = unpack(fmt, b);
             match op {
-                FloatBinOp::Add => add(fmt, ua, ub, dn),
+                FloatBinOp::Add => add(fmt, ua, ub, dn, ctx),
                 FloatBinOp::Sub => {
                     ub.sign = !ub.sign;
-                    add(fmt, ua, ub, dn)
+                    add(fmt, ua, ub, dn, ctx)
                 }
-                FloatBinOp::Mul => mul(fmt, ua, ub, dn),
-                _ => div(fmt, ua, ub, dn),
+                FloatBinOp::Mul => mul(fmt, ua, ub, dn, ctx),
+                _ => div(fmt, ua, ub, dn, ctx),
             }
         }
         _ => compare_op(op, fmt, a, b),
@@ -517,14 +752,25 @@ fn compare_op(op: FloatBinOp, fmt: Format, a: u128, b: u128) -> u128 {
 /// Square root. A NaN input comes back quieted; the root of a negative
 /// number is the guest's default NaN.
 pub fn sqrt(fmt: Format, dn: DefaultNan, a: u128) -> u128 {
-    if fmt == Format::X87 {
-        let r = sqrt(Format::Double, dn, convert(Format::X87, Format::Double, a));
-        return convert(Format::Double, Format::X87, r);
+    sqrt_with_context(fmt, dn, a, &mut FpContext::default()).expect("native format")
+}
+
+pub fn sqrt_with_context(
+    fmt: Format,
+    dn: DefaultNan,
+    a: u128,
+    ctx: &mut FpContext,
+) -> Option<u128> {
+    ctx.rounded_up = false;
+    if unsupported_x87(fmt, a) {
+        ctx.flags.invalid = true;
+        return Some(default_nan(fmt, dn));
     }
     if is_nan(fmt, a) {
-        return quiet(fmt, a);
+        ctx.flags.invalid |= is_snan(fmt, a);
+        return Some(quiet(fmt, a));
     }
-    sqrt_unpacked(fmt, unpack(fmt, a), dn)
+    Some(sqrt_unpacked(fmt, unpack(fmt, a), dn, ctx))
 }
 
 /// How [`round_integral`] picks the integer.
@@ -570,6 +816,25 @@ pub fn round_integral(fmt: Format, mode: IntegralRound, a: u128) -> u128 {
 /// payload and is quieted, on x86 and AArch64 alike (Intel SDM `CVTSS2SD`,
 /// Arm ARM `FPConvertNaN`).
 pub fn convert(src: Format, dst: Format, bits: u128) -> u128 {
+    convert_context_impl(src, dst, bits, &mut FpContext::default())
+}
+
+/// Convert canonical IEEE/x87 values under an explicit rounding context.
+/// Unsupported x87 encodings are refused without changing sticky state.
+pub fn convert_with_context(
+    src: Format,
+    dst: Format,
+    bits: u128,
+    ctx: &mut FpContext,
+) -> Option<u128> {
+    if unsupported_x87(src, bits) {
+        return None;
+    }
+    Some(convert_context_impl(src, dst, bits, ctx))
+}
+
+fn convert_context_impl(src: Format, dst: Format, bits: u128, ctx: &mut FpContext) -> u128 {
+    ctx.flags.invalid |= is_snan(src, bits);
     let u = unpack(src, bits);
     match u.class {
         Class::Zero => zero(dst, u.sign),
@@ -583,13 +848,66 @@ pub fn convert(src: Format, dst: Format, bits: u128) -> u128 {
             };
             nan(dst, u.sign, payload | dst.quiet_bit())
         }
-        Class::Finite { e, m } => round_pack(dst, u.sign, e, m),
+        Class::Finite { e, m } => round_pack_context(dst, u.sign, e, m, ctx),
     }
 }
 
 /// A signed integer as a float of `fmt`, rounded to nearest-even.
 pub fn int_to_float(fmt: Format, value: i64) -> u128 {
     round_pack(fmt, value < 0, 0, u128::from(value.unsigned_abs()))
+}
+
+/// An unsigned integer converted directly at the destination precision.
+/// Going through i64 or binary64 would lose the high bit or double-round a
+/// conversion to binary32.
+pub fn uint_to_float(fmt: Format, value: u64) -> u128 {
+    round_pack(fmt, false, 0, u128::from(value))
+}
+
+/// Explicit rounding and sticky flags for integer-to-native-float casts.
+pub fn int_to_float_with_context(fmt: Format, value: i64, ctx: &mut FpContext) -> Option<u128> {
+    Some(round_pack_context(
+        fmt,
+        value < 0,
+        0,
+        u128::from(value.unsigned_abs()),
+        ctx,
+    ))
+}
+
+pub fn uint_to_float_with_context(fmt: Format, value: u64, ctx: &mut FpContext) -> Option<u128> {
+    Some(round_pack_context(fmt, false, 0, u128::from(value), ctx))
+}
+
+/// Truncate towards zero to an unsigned integer. Refuse NaN, infinity and
+/// values outside the destination range rather than saturating or wrapping.
+/// A negative fraction with an integer part of zero is representable.
+pub fn float_to_uint(fmt: Format, bits: u128, width: u32) -> Option<u64> {
+    if !(1..=64).contains(&width) {
+        return None;
+    }
+    let u = unpack(fmt, bits);
+    match u.class {
+        Class::Zero => Some(0),
+        Class::Finite { e, m } => {
+            let mag = if e >= 0 {
+                if bit_len(m) + e > width as i32 {
+                    return None;
+                }
+                m << e as u32
+            } else if (-e) as u32 >= 128 {
+                0
+            } else {
+                m >> (-e) as u32
+            };
+            if (u.sign && mag != 0) || mag > low_mask(width) {
+                None
+            } else {
+                Some(mag as u64)
+            }
+        }
+        _ => None,
+    }
 }
 
 /// What truncating a float toward zero to a signed integer gave.
@@ -678,6 +996,172 @@ pub fn abs(fmt: Format, bits: u128) -> u128 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_rounding_modes_cover_ties_signed_zero_and_overflow() {
+        use RoundingMode::*;
+        let arithmetic = |op, a, b, ctx: &mut FpContext| {
+            binop_with_context(
+                op,
+                Format::Single,
+                NanPolicy::FirstOperand,
+                DefaultNan::Negative,
+                a,
+                b,
+                ctx,
+            )
+            .unwrap()
+        };
+        // 1 + 2^-24: exactly halfway between 1 and the next binary32.
+        for (rounding, positive, negative, cancellation, over) in [
+            (NearestEven, 0x3f800000, 0xbf800000, 0, 0x7f800000),
+            (TowardZero, 0x3f800000, 0xbf800000, 0, 0x7f7fffff),
+            (TowardPositive, 0x3f800001, 0xbf800000, 0, 0x7f800000),
+            (
+                TowardNegative,
+                0x3f800000,
+                0xbf800001,
+                0x80000000,
+                0x7f7fffff,
+            ),
+        ] {
+            let mut ctx = FpContext {
+                rounding,
+                ..Default::default()
+            };
+            assert_eq!(
+                arithmetic(FloatBinOp::Add, 0x3f800000, 0x33800000, &mut ctx),
+                positive
+            );
+            assert!(ctx.flags.inexact);
+            assert_eq!(
+                arithmetic(FloatBinOp::Add, 0xbf800000, 0xb3800000, &mut ctx),
+                negative
+            );
+            assert_eq!(
+                arithmetic(FloatBinOp::Add, 0x3f800000, 0xbf800000, &mut ctx),
+                cancellation
+            );
+            assert_eq!(
+                arithmetic(FloatBinOp::Mul, 0x7f7fffff, 0x40000000, &mut ctx),
+                over
+            );
+            assert!(ctx.flags.overflow && ctx.flags.inexact);
+        }
+    }
+
+    #[test]
+    fn underflow_tininess_is_detected_after_rounding_at_full_precision() {
+        let narrow = |v: f64, rounding| {
+            let mut ctx = FpContext {
+                rounding,
+                ..Default::default()
+            };
+            let r =
+                convert_with_context(Format::Double, Format::Single, v.to_bits().into(), &mut ctx)
+                    .unwrap();
+            (r, ctx.flags)
+        };
+        let min_normal = 2f64.powi(-126);
+        // 2^-126 * (1 - 0.75 * 2^-24): the subnormal grid rounds it up to the
+        // smallest normal, but at 24 bits with an unbounded exponent it
+        // rounds to 2^-126 - 2^-150, which is tiny: underflow.
+        let (r, flags) = narrow(
+            min_normal * (1.0 - 0.75 * 2f64.powi(-24)),
+            RoundingMode::NearestEven,
+        );
+        assert_eq!(r, 0x0080_0000);
+        assert!(flags.inexact && flags.underflow, "{flags:?}");
+        // 2^-126 * (1 - 0.25 * 2^-24) rounds to 2^-126 either way: not tiny.
+        let (r, flags) = narrow(
+            min_normal * (1.0 - 0.25 * 2f64.powi(-24)),
+            RoundingMode::NearestEven,
+        );
+        assert_eq!(r, 0x0080_0000);
+        assert!(flags.inexact && !flags.underflow, "{flags:?}");
+        // Upward rounding carries both roundings to 2^-126: not tiny.
+        let (r, flags) = narrow(
+            min_normal * (1.0 - 0.75 * 2f64.powi(-24)),
+            RoundingMode::TowardPositive,
+        );
+        assert_eq!(r, 0x0080_0000);
+        assert!(flags.inexact && !flags.underflow, "{flags:?}");
+    }
+
+    #[test]
+    fn sticky_flags_distinguish_exact_subnormal_underflow_invalid_and_divzero() {
+        let run = |op, a, b, ctx: &mut FpContext| {
+            binop_with_context(
+                op,
+                Format::Single,
+                NanPolicy::FirstOperand,
+                DefaultNan::Negative,
+                a,
+                b,
+                ctx,
+            )
+            .unwrap()
+        };
+        let mut ctx = FpContext::default();
+        assert_eq!(
+            run(FloatBinOp::Div, 0x00800000, 0x40000000, &mut ctx),
+            0x00400000
+        );
+        assert_eq!(ctx.flags, FpFlags::default());
+        assert_eq!(run(FloatBinOp::Div, 1, 0x40000000, &mut ctx), 0);
+        assert!(ctx.flags.underflow && ctx.flags.inexact);
+        assert_eq!(run(FloatBinOp::Div, 0x3f800000, 0, &mut ctx), 0x7f800000);
+        assert!(ctx.flags.divide_by_zero && !ctx.flags.invalid);
+        assert_eq!(run(FloatBinOp::Div, 0, 0, &mut ctx), 0xffc00000);
+        assert!(ctx.flags.invalid && ctx.flags.divide_by_zero && ctx.flags.underflow);
+        let mut ctx = FpContext {
+            rounding: RoundingMode::TowardPositive,
+            ..Default::default()
+        };
+        assert_eq!(run(FloatBinOp::Div, 1, 0x40000000, &mut ctx), 1);
+        assert!(ctx.flags.underflow && ctx.flags.inexact);
+        ctx.flags = FpFlags::default();
+        let _ = run(FloatBinOp::Add, 0x7f800001, 0x3f800000, &mut ctx);
+        assert!(ctx.flags.invalid);
+        ctx.flags = FpFlags::default();
+        let _ = run(FloatBinOp::Add, 0x7fc00001, 0x3f800000, &mut ctx);
+        assert_eq!(ctx.flags, FpFlags::default());
+    }
+
+    #[test]
+    fn explicit_rounding_applies_to_float_conversion_integer_conversion_and_sqrt() {
+        let mut ctx = FpContext {
+            rounding: RoundingMode::TowardPositive,
+            ..Default::default()
+        };
+        // 2^24 + 1 is precisely halfway between binary32 integers.
+        assert_eq!(
+            int_to_float_with_context(Format::Single, 16_777_217, &mut ctx),
+            Some(0x4b800001)
+        );
+        assert!(ctx.flags.inexact);
+        ctx.flags = FpFlags::default();
+        assert_eq!(
+            convert_with_context(Format::Double, Format::Single, 0x3ff0000010000000, &mut ctx),
+            Some(0x3f800001)
+        );
+        assert!(ctx.flags.inexact);
+        ctx.flags = FpFlags::default();
+        assert_eq!(
+            sqrt_with_context(Format::Single, DefaultNan::Negative, 0x40000000, &mut ctx),
+            Some(0x3fb504f4)
+        );
+        assert!(ctx.flags.inexact);
+        ctx.rounding = RoundingMode::TowardNegative;
+        assert_eq!(
+            sqrt_with_context(Format::Single, DefaultNan::Negative, 0x40000000, &mut ctx),
+            Some(0x3fb504f3)
+        );
+        assert_eq!(
+            sqrt_with_context(Format::X87, DefaultNan::Negative, 0, &mut ctx),
+            Some(0)
+        );
+    }
+
     use super::*;
 
     const ADD: FloatBinOp = FloatBinOp::Add;
@@ -925,6 +1409,150 @@ mod tests {
             convert(Format::Single, Format::Half, f32_bits(65519.0)),
             0x7bff
         );
+    }
+
+    #[test]
+    fn x87_tininess_uses_the_precision_control_significand() {
+        // 2^-16382 * (1 - 2^-30): exact at 64 bits and below the smallest
+        // normal, but under single precision control it rounds up to
+        // exactly 2^-16382, so it is not tiny and must not raise UE.
+        let (m, e) = ((1u128 << 30) - 1, -16382 - 30);
+        let mut ctx = FpContext {
+            x87_precision: X87Precision::Single,
+            ..Default::default()
+        };
+        let bits = round_pack_context(Format::X87, false, e, m, &mut ctx);
+        assert_eq!(bits, (1u128 << 64) | (1u128 << 63));
+        assert!(ctx.flags.inexact);
+        assert!(!ctx.flags.underflow);
+        // Control: at full extended precision the same value is exact.
+        let mut ctx = FpContext::default();
+        round_pack_context(Format::X87, false, e, m, &mut ctx);
+        assert!(!ctx.flags.inexact && !ctx.flags.underflow);
+    }
+
+    #[test]
+    fn x87_context_conversions_do_not_double_round_or_lose_integer_bits() {
+        let x = |exp: u128, sig: u128| (exp << 64) | sig;
+        // 1 + 2^-53 + 2^-63: above the binary64 halfway point by one x87 ulp.
+        let just_above = x(0x3fff, 0x8000_0000_0000_0401);
+        let halfway = x(0x3fff, 0x8000_0000_0000_0400);
+        for (mode, half, above) in [
+            (
+                RoundingMode::NearestEven,
+                0x3ff0_0000_0000_0000,
+                0x3ff0_0000_0000_0001,
+            ),
+            (
+                RoundingMode::TowardNegative,
+                0x3ff0_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+            ),
+            (
+                RoundingMode::TowardPositive,
+                0x3ff0_0000_0000_0001,
+                0x3ff0_0000_0000_0001,
+            ),
+            (
+                RoundingMode::TowardZero,
+                0x3ff0_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+            ),
+        ] {
+            let mut ctx = FpContext {
+                rounding: mode,
+                ..Default::default()
+            };
+            assert_eq!(
+                convert_with_context(Format::X87, Format::Double, halfway, &mut ctx),
+                Some(half)
+            );
+            assert!(ctx.flags.inexact);
+            ctx.flags = FpFlags::default();
+            assert_eq!(
+                convert_with_context(Format::X87, Format::Double, just_above, &mut ctx),
+                Some(above)
+            );
+            assert!(ctx.flags.inexact);
+            ctx.flags = FpFlags::default();
+            assert_eq!(
+                uint_to_float_with_context(Format::X87, u64::MAX, &mut ctx),
+                Some(x(0x403e, u64::MAX as u128))
+            );
+            assert_eq!(
+                int_to_float_with_context(Format::X87, i64::MIN, &mut ctx),
+                Some(x(0xc03e, 0x8000_0000_0000_0000))
+            );
+            assert_eq!(
+                convert_with_context(Format::Double, Format::X87, 0x3ff0_0000_0000_0001, &mut ctx),
+                Some(x(0x3fff, 0x8000_0000_0000_0800))
+            );
+            assert_eq!(ctx.flags, FpFlags::default());
+        }
+    }
+
+    #[test]
+    fn x87_context_conversion_refuses_unnormals_transactionally() {
+        let mut ctx = FpContext::default();
+        ctx.flags.inexact = true;
+        let before = ctx;
+        let invalid_encoding = (0x3fffu128 << 64) | 1;
+        assert_eq!(
+            convert_with_context(Format::X87, Format::Double, invalid_encoding, &mut ctx),
+            None
+        );
+        assert_eq!(ctx, before);
+    }
+
+    #[test]
+    fn x87_full_significand_and_exponent_arithmetic() {
+        let x = |exp: u128, sig: u128| (exp << 64) | sig;
+        let one = x(0x3fff, 0x8000000000000000);
+        let one_ulp = x(0x3fc0, 0x8000000000000000); // 2^-63
+        let three = x(0x4000, 0xc000000000000000);
+        let two = x(0x4000, 0x8000000000000000);
+        let mut ctx = FpContext::default();
+        let run = |op, a, b, ctx: &mut FpContext| {
+            binop_with_context(
+                op,
+                Format::X87,
+                NanPolicy::FirstOperand,
+                DefaultNan::Negative,
+                a,
+                b,
+                ctx,
+            )
+            .unwrap()
+        };
+        assert_eq!(run(FloatBinOp::Add, one, one_ulp, &mut ctx), one + 1);
+        assert_eq!(run(FloatBinOp::Sub, one + 1, one, &mut ctx), one_ulp);
+        assert_eq!(run(FloatBinOp::Mul, one + 1, two, &mut ctx), two + 1);
+        let huge = x(0x5000, 0x8000000000000000);
+        assert_eq!(run(FloatBinOp::Mul, huge, two, &mut ctx), huge + (1 << 64));
+        assert_eq!(run(FloatBinOp::Div, huge, huge, &mut ctx), one);
+        assert_eq!(ctx.flags, FpFlags::default());
+        assert_eq!(
+            run(FloatBinOp::Div, one, three, &mut ctx),
+            x(0x3ffd, 0xaaaaaaaaaaaaaaab)
+        );
+        assert!(ctx.flags.inexact);
+        ctx.rounding = RoundingMode::TowardZero;
+        assert_eq!(
+            run(FloatBinOp::Div, one, three, &mut ctx),
+            x(0x3ffd, 0xaaaaaaaaaaaaaaaa)
+        );
+        assert_eq!(
+            sqrt_with_context(Format::X87, DefaultNan::Negative, two, &mut ctx),
+            Some(x(0x3fff, 0xb504f333f9de6484))
+        );
+        ctx.rounding = RoundingMode::TowardPositive;
+        assert_eq!(
+            sqrt_with_context(Format::X87, DefaultNan::Negative, two, &mut ctx),
+            Some(x(0x3fff, 0xb504f333f9de6485))
+        );
+        ctx.flags = FpFlags::default();
+        let _ = run(FloatBinOp::Add, (0x3fff_u128 << 64) | 1, one, &mut ctx);
+        assert!(ctx.flags.invalid);
     }
 
     #[test]
