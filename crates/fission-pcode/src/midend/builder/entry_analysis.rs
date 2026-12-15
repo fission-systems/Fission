@@ -2428,6 +2428,49 @@ mod tests {
         assert_eq!(bias, 8);
     }
 
+    /// `new_with_binary` builds one namer and stores it as the builder's
+    /// cache, so `register_namer()` must hand back what `from_options` of the
+    /// same options builds, and the `*_with_namer` entry points must read a
+    /// shared namer exactly as the wrappers that build their own do.
+    #[test]
+    fn shared_register_namer_matches_one_built_from_the_options() {
+        let options = x64_options();
+        let func = pcode(vec![op(
+            0,
+            PcodeOpcode::Copy,
+            Some(reg(0x0, 8)),
+            vec![reg(0x8, 8)],
+        )]);
+        let builder = crate::midend::builder::PreviewBuilder::new(&func, &options, None);
+        let shared = builder.register_namer();
+        let fresh = RegisterNamer::from_options(&options);
+
+        assert_eq!(shared.abi, fresh.abi);
+        assert_eq!(shared.int_param_offsets, fresh.int_param_offsets);
+        assert_eq!(shared.float_param_offsets, fresh.float_param_offsets);
+        assert_eq!(shared.return_offset, fresh.return_offset);
+        assert_eq!(shared.stack_pointer_offset, fresh.stack_pointer_offset);
+        assert_eq!(shared.pointer_size, fresh.pointer_size);
+        assert_eq!(shared.sla_map, fresh.sla_map);
+        for offset in [0x0, 0x8, 0x20, 0x28] {
+            assert_eq!(
+                shared.hw_name_at(offset, 8),
+                fresh.hw_name_at(offset, 8),
+                "register at offset {offset:#x}"
+            );
+        }
+
+        // The entry points that take a namer give what the wrappers give.
+        assert_eq!(
+            infer_entry_stack_layout_with_namer(&func, &options, None, false, &fresh),
+            infer_entry_stack_layout(&func, &options, None, false),
+        );
+        assert_eq!(
+            frame_pointer_holds_frame_with_namer(&func, &options, &fresh),
+            frame_pointer_holds_frame(&func, &options),
+        );
+    }
+
     fn x86_32_options() -> MlilPreviewOptions {
         let mut options = MlilPreviewOptions {
             pe_x64_only: false,
