@@ -284,7 +284,12 @@ pub(super) fn descriptor(name: &str) -> Option<(&'static str, &'static [usize], 
     let (base, family) = name.split_once('_')?;
     let widths: &[usize] = match family {
         "avx" => &[16],
-        "avx2" if matches!(base, "vpsllvd" | "vpsllvq" | "vpsrlvd" | "vpsrlvq" | "vpsravd") => {
+        "avx2"
+            if matches!(
+                base,
+                "vpsllvd" | "vpsllvq" | "vpsrlvd" | "vpsrlvq" | "vpsravd"
+            ) =>
+        {
             &[16, 32]
         }
         "avx2" => &[32],
@@ -360,10 +365,11 @@ pub(super) fn evaluate(name: &str, a: &[u8], b: Option<&[u8]>, imm: Option<u8>) 
             | "pminuq" | "pmaxsb" | "pmaxsw" | "pmaxsd" | "pmaxsq" | "pmaxub" | "pmaxuw"
             | "pmaxud" | "pmaxuq" | "pcmpeqb" | "pcmpeqw" | "pcmpeqd" | "pcmpgtb" | "pcmpgtw"
             | "pcmpgtd" | "pcmpgtq" => compare_lanes(a, b, op),
-            "psllvw" | "psllvd" | "psllvq" | "psrlvw" | "psrlvd" | "psrlvq"
-            | "psravw" | "psravd" | "psravq" => variable_shift(a, b, op),
-            "prold" | "prolq" | "prord" | "prorq" | "prolvd" | "prolvq" | "prorvd"
-            | "prorvq" => rotate_lanes(a, b, imm, op),
+            "psllvw" | "psllvd" | "psllvq" | "psrlvw" | "psrlvd" | "psrlvq" | "psravw"
+            | "psravd" | "psravq" => variable_shift(a, b, op),
+            "prold" | "prolq" | "prord" | "prorq" | "prolvd" | "prolvq" | "prorvd" | "prorvq" => {
+                rotate_lanes(a, b, imm, op)
+            }
             "pand" | "pandd" | "pandq" => Some(a.iter().zip(b).map(|(&a, &b)| a & b).collect()),
             "pandn" | "pandnd" | "pandnq" => Some(a.iter().zip(b).map(|(&a, &b)| !a & b).collect()),
             "por" | "pord" | "porq" => Some(a.iter().zip(b).map(|(&a, &b)| a | b).collect()),
@@ -411,13 +417,7 @@ pub(super) fn ternary_shape(name: &str) -> Option<(&'static str, &'static [usize
     })
 }
 
-pub(super) fn ternary_logic(
-    name: &str,
-    a: &[u8],
-    b: &[u8],
-    c: &[u8],
-    imm: u8,
-) -> Option<Vec<u8>> {
+pub(super) fn ternary_logic(name: &str, a: &[u8], b: &[u8], c: &[u8], imm: u8) -> Option<Vec<u8>> {
     let (_, widths) = ternary_shape(name)?;
     if !widths.contains(&a.len()) || a.len() != b.len() || a.len() != c.len() {
         return None;

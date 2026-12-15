@@ -1,23 +1,24 @@
 use crate::analysis::callgraph::CallGraph;
 use crate::analysis::control_flow_facts::{decode_memory_context_for, function_max_bytes};
+use crate::analysis::runtime_callback::{
+    entry_register_namer, is_libc_start_main_symbol, runtime_callback_from_entry_pcode,
+};
 use crate::analysis::xrefs::XrefDatabase;
 use fission_analysis_db::{
     CheckedProgramView, FactSource, ProgramJoinError, ProgramSnapshot, RejectedRow,
     SnapshotIntegrityIssue, SnapshotPublication, SymbolKind,
 };
-use fission_cspec::register_model_for_language;
-use fission_cspec::{RegisterNamer, infer_entry_register_param_arity};
+use fission_cspec::{infer_entry_register_param_arity, register_model_for_language};
 use fission_loader::loader::LoadedBinary;
 use fission_loader::loader::types::{
     DwarfFrameBase, DwarfFunctionInfo, InferredFieldInfo, InferredTypeInfo, PdbFunctionInfo,
 };
-use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use fission_signatures::fidbf::{FidRelationContext, FidbfDatabase};
 use fission_signatures::{FidDatabaseSet, fid::FidDatabase};
 use fission_sleigh::runtime::{
     DecodeContract, DecodeStopReason, DecodedPcodeFunction, RuntimeSleighFrontend,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -139,10 +140,6 @@ impl Default for FactStore {
     }
 }
 
-fn is_libc_start_main_symbol(name: &str) -> bool {
-    name.trim().split('@').next() == Some("__libc_start_main")
-}
-
 fn libc_start_main_import_slots(program: &ProgramSnapshot) -> HashSet<u64> {
     let mut slots = program
         .symbols()
@@ -152,6 +149,15 @@ fn libc_start_main_import_slots(program: &ProgramSnapshot) -> HashSet<u64> {
         })
         .map(|symbol| symbol.address)
         .collect::<HashSet<_>>();
+    slots.extend(
+        program
+            .functions()
+            .iter()
+            .filter(|func| {
+                (func.is_import || func.is_thunk) && is_libc_start_main_symbol(&func.name)
+            })
+            .map(|func| func.entry),
+    );
     slots.extend(
         program
             .relocations()
@@ -166,114 +172,6 @@ fn libc_start_main_import_slots(program: &ProgramSnapshot) -> HashSet<u64> {
     );
     slots.remove(&0);
     slots
-}
-
-fn preceding_definition<'a>(
-    ops: &'a [PcodeOp],
-    before: usize,
-    value: &Varnode,
-) -> Option<(usize, &'a PcodeOp)> {
-    ops[..before]
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, op)| op.output.as_ref() == Some(value))
-}
-
-fn resolve_constant_before(
-    ops: &[PcodeOp],
-    before: usize,
-    value: &Varnode,
-    depth: usize,
-) -> Option<u64> {
-    if value.is_constant {
-        return Some(value.offset);
-    }
-    if depth == 0 {
-        return None;
-    }
-    let (definition_index, definition) = preceding_definition(ops, before, value)?;
-    if !matches!(
-        definition.opcode,
-        PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
-    ) {
-        return None;
-    }
-    resolve_constant_before(ops, definition_index, definition.inputs.first()?, depth - 1)
-}
-
-fn resolves_to_import_slot_before(
-    ops: &[PcodeOp],
-    before: usize,
-    value: &Varnode,
-    import_slots: &HashSet<u64>,
-    depth: usize,
-) -> bool {
-    if !value.is_constant && import_slots.contains(&value.offset) {
-        return true;
-    }
-    if depth == 0 || value.is_constant {
-        return false;
-    }
-    let Some((definition_index, definition)) = preceding_definition(ops, before, value) else {
-        return false;
-    };
-    if !matches!(
-        definition.opcode,
-        PcodeOpcode::Copy | PcodeOpcode::Load | PcodeOpcode::Cast
-    ) {
-        return false;
-    }
-    definition.inputs.iter().any(|input| {
-        resolves_to_import_slot_before(ops, definition_index, input, import_slots, depth - 1)
-    })
-}
-
-/// Prove one unique runtime callback using only same-block reaching
-/// definitions. Keeping the proof block-local deliberately declines startup
-/// variants that need phi/path reasoning instead of guessing across CFG joins.
-fn runtime_callback_from_entry_pcode(
-    pcode: &PcodeFunction,
-    register_namer: &RegisterNamer,
-    import_slots: &HashSet<u64>,
-    internal_entries: &HashSet<u64>,
-) -> Option<u64> {
-    let mut callbacks = BTreeSet::new();
-    for block in &pcode.blocks {
-        for (call_index, call) in block.ops.iter().enumerate() {
-            if !matches!(call.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                || !call.inputs.first().is_some_and(|target| {
-                    resolves_to_import_slot_before(&block.ops, call_index, target, import_slots, 8)
-                })
-            {
-                continue;
-            }
-
-            let (definition_index, definition) = block.ops[..call_index]
-                .iter()
-                .enumerate()
-                .rev()
-                .find(|(_, op)| {
-                op.output.as_ref().is_some_and(|output| {
-                    register_namer
-                        .register_name_with_param_owned(output.offset, output.size)
-                        .is_some_and(|(_, param_index)| {
-                            param_index == Some(0) && output.size >= register_namer.pointer_size
-                        })
-                })
-            })?;
-            let callback = resolve_constant_before(
-                &block.ops,
-                definition_index,
-                definition.inputs.first()?,
-                8,
-            )?;
-            if internal_entries.contains(&callback) {
-                callbacks.insert(callback);
-            }
-        }
-    }
-    (callbacks.len() == 1).then(|| *callbacks.first().expect("one callback"))
 }
 
 /// What publishing the loader's facts left out of [`FactStore::program`].
@@ -499,6 +397,8 @@ impl FactStore {
                             .collect(),
                         size: user_struct.size,
                         metadata_address: 0,
+                        vtables: Vec::new(),
+                        bases: Vec::new(),
                     };
                     Arc::make_mut(&mut store.loader_type_facts).push(info);
                 }
@@ -533,27 +433,12 @@ impl FactStore {
             return;
         }
 
+        let Some(register_namer) = entry_register_namer(binary) else {
+            return;
+        };
         let Some(load_spec) = binary.load_spec() else {
             return;
         };
-        let Some(register_model) = register_model_for_language(load_spec.pair.language_id.as_str())
-        else {
-            return;
-        };
-        let mut options = fission_cspec::seed_nir_render_options(binary);
-        let register_map = register_model.to_sla_register_map();
-        if !fission_cspec::apply::apply_cspec_for_pair(
-            &mut options,
-            load_spec.pair.language_id.as_str(),
-            load_spec.pair.compiler_spec_id.as_str(),
-            &register_map,
-        ) {
-            return;
-        }
-        let register_namer = RegisterNamer::from_options(&options);
-        if register_namer.int_param_offsets.is_empty() {
-            return;
-        }
 
         let Some(frontend) = RuntimeSleighFrontend::new_for_load_spec(load_spec).ok() else {
             return;
@@ -576,7 +461,7 @@ impl FactStore {
             &entry.function,
             &register_namer,
             &import_slots,
-            &internal_entries,
+            Some(&internal_entries),
         ) else {
             return;
         };
@@ -1402,6 +1287,12 @@ fn merge_type_fact_layers(
             if existing.size == 0 && ty.size != 0 {
                 existing.size = ty.size;
             }
+            if existing.vtables.is_empty() {
+                existing.vtables = ty.vtables.clone();
+            }
+            if existing.bases.is_empty() {
+                existing.bases = ty.bases.clone();
+            }
             let is_union = existing.kind.eq_ignore_ascii_case("union")
                 || ty.kind.eq_ignore_ascii_case("union");
             merge_type_fields(&mut existing.fields, ty.fields, is_union);
@@ -1416,8 +1307,10 @@ fn merge_type_fact_layers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fission_cspec::RegisterNamer;
     use fission_loader::loader::types::{DwarfLocalVar, DwarfLocation, DwarfParamInfo};
     use fission_loader::loader::{DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo};
+    use fission_pcode_ir::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
     use fission_signatures::fidbf::{FidbfDatabase, FidbfFunction, FidbfLibrary};
 
     /// Serialize tests that construct a `RuntimeSleighFrontend` -- mirrors
@@ -1688,6 +1581,8 @@ mod tests {
                 .collect(),
             size: 0,
             metadata_address,
+            vtables: Vec::new(),
+            bases: Vec::new(),
         }
     }
 
@@ -2081,7 +1976,7 @@ mod tests {
                 &pcode,
                 &runtime_callback_test_namer(),
                 &HashSet::from([import_slot]),
-                &HashSet::from([callback]),
+                Some(&HashSet::from([callback])),
             ),
             Some(callback)
         );
@@ -2090,7 +1985,7 @@ mod tests {
                 &pcode,
                 &runtime_callback_test_namer(),
                 &HashSet::new(),
-                &HashSet::from([callback]),
+                Some(&HashSet::from([callback])),
             ),
             None
         );
@@ -2099,7 +1994,7 @@ mod tests {
                 &pcode,
                 &runtime_callback_test_namer(),
                 &HashSet::from([import_slot]),
-                &HashSet::new(),
+                Some(&HashSet::new()),
             ),
             None
         );
@@ -2121,7 +2016,7 @@ mod tests {
                 &clobbered,
                 &runtime_callback_test_namer(),
                 &HashSet::from([import_slot]),
-                &HashSet::from([callback]),
+                Some(&HashSet::from([callback])),
             ),
             None
         );

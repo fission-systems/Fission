@@ -33,7 +33,7 @@ use super::super::cleanup::{
     elide_unused_popcount_assigns, eliminate_dead_local_clobber_assigns,
     eliminate_dead_temp_assigns, eliminate_redundant_var_assigns,
     fuse_single_predecessor_boundaries, inline_loop_condition_trailing_temps,
-    inline_single_use_temps, normalize_dowhile_decrement_condition,
+    inline_single_use_temps_with_bindings, normalize_dowhile_decrement_condition,
     promote_guarded_jump_target_tail, prune_unused_dead_local_bindings, prune_unused_temp_bindings,
     remove_unreferenced_leading_labels, rescue_undeclared_bindings,
     simplify_empty_and_constant_ifs, simplify_empty_and_constant_ifs_recursive,
@@ -67,6 +67,7 @@ use super::super::types::{
     apply_type_inference_pass, apply_use_driven_type_infer_pass, apply_variadic_stack_region_pass,
 };
 use crate::prelude::*;
+use fission_midend_core::ir::FixpointTermination;
 use fission_midend_core::wave_stats;
 use fission_midend_prehir::action_pipeline::{
     EARLY_CLEANUP_BLOCK_BLOCK_LIMIT, EARLY_CLEANUP_BLOCK_STMT_LIMIT, PassBudget,
@@ -707,10 +708,17 @@ fn prehir_function_fingerprint(func: &PreHirFunction) -> (u64, u64) {
     h.finish()
 }
 
+/// `NirBuildStats::fixpoint_metrics` key of [`apply_type_signature_fixed_point`].
+pub const TYPE_SIGNATURE_FIXPOINT_KEY: &str = "type_signature";
+
 pub fn apply_type_signature_fixed_point(func: &mut PreHirFunction, diag: bool, perf: bool) {
     let mut interproc_signature_rounds = 0usize;
     let mut round_start_fp = prehir_function_fingerprint(func);
+    let mut rounds = 0usize;
+    // Running out of rounds without breaking means the cap stopped the loop.
+    let mut termination = FixpointTermination::RoundCapHit;
     for round in 0..TYPE_SIGNATURE_FIXED_POINT_MAX_ROUNDS {
+        rounds = round + 1;
         let (before_stmts, before_locals) = if perf { hir_shape(func) } else { (0, 0) };
         let round_start = if perf { Some(Instant::now()) } else { None };
 
@@ -773,14 +781,17 @@ pub fn apply_type_signature_fixed_point(func: &mut PreHirFunction, diag: bool, p
         }
 
         if !round_changed {
+            termination = FixpointTermination::Converged;
             break;
         }
         let next_fp = prehir_function_fingerprint(func);
         if next_fp == round_start_fp {
+            termination = FixpointTermination::Cycle;
             break;
         }
         round_start_fp = next_fp;
     }
+    wave_stats::add_fixpoint_run(TYPE_SIGNATURE_FIXPOINT_KEY, rounds, termination);
 
     if interproc_signature_rounds > 0 {
         wave_stats::add_interproc_constraint_rounds(interproc_signature_rounds);
@@ -806,6 +817,7 @@ pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
         .collect();
     let mut address_taken = HashSet::default();
     crate::global_opt::collect_address_taken_in_func(func, &mut address_taken);
+    let binding_types = binding_type_map(func);
     cleanup_stmt_list_with_options_and_preserved(
         &mut func.body,
         &func.name,
@@ -813,6 +825,7 @@ pub fn cleanup_func_stmt_list(func: &mut PreHirFunction) {
         CleanupStmtOptions {
             include_boundary_labels: true,
             round_limit,
+            binding_types: Some(&binding_types),
         },
         &preserved_temps,
         Some(&global_refs),
@@ -1854,6 +1867,7 @@ pub fn run_cleanup_family_passes(
                 let before = hir_shape(f);
                 let mut address_taken = HashSet::default();
                 crate::global_opt::collect_address_taken_in_func(f, &mut address_taken);
+                let binding_types = binding_type_map(f);
                 cleanup_stmt_list_with_options(
                     &mut f.body,
                     &f.name,
@@ -1861,6 +1875,7 @@ pub fn run_cleanup_family_passes(
                     CleanupStmtOptions {
                         include_boundary_labels: false,
                         round_limit: budget.round_limit,
+                        binding_types: Some(&binding_types),
                     },
                     &address_taken,
                 );
@@ -2386,9 +2401,20 @@ fn normalize_condition_logical_operands(expr: &mut PreHirExpr) {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct CleanupStmtOptions {
+struct CleanupStmtOptions<'a> {
     include_boundary_labels: bool,
     round_limit: usize,
+    /// The function's parameter and local binding types, when the list is a
+    /// function body: inlining keeps the extension a binding held.
+    binding_types: Option<&'a HashMap<String, NirType>>,
+}
+
+fn binding_type_map(func: &PreHirFunction) -> HashMap<String, NirType> {
+    func.params
+        .iter()
+        .chain(func.locals.iter())
+        .map(|binding| (binding.name.clone(), binding.ty.clone()))
+        .collect()
 }
 
 fn cleanup_stmt_list(stmts: &mut Vec<PreHirStmt>, func_name: &str, depth: usize) {
@@ -2418,6 +2444,7 @@ fn cleanup_stmt_list(stmts: &mut Vec<PreHirStmt>, func_name: &str, depth: usize)
         CleanupStmtOptions {
             include_boundary_labels: true,
             round_limit: 16,
+            binding_types: None,
         },
         &preserved_temps,
         global_refs.as_ref(),
@@ -2632,7 +2659,9 @@ fn cleanup_stmt_list_with_options_and_preserved(
             changed = true;
             last_changed_pass = Some("recover_guarded_loop_tail_accumulator_returns");
         }
-        if depth == 0 && inline_single_use_temps(stmts, preserved_temps) {
+        if depth == 0
+            && inline_single_use_temps_with_bindings(stmts, preserved_temps, options.binding_types)
+        {
             changed = true;
             last_changed_pass = Some("inline_single_use_temps");
         }

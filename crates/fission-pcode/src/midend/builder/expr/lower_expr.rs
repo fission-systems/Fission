@@ -747,7 +747,25 @@ impl<'a> PreviewBuilder<'a> {
         }
         let materialized_key = MaterializedVarnodeKey::new(vn, op);
         if let Some(name) = self.materialized_vns.get(&materialized_key) {
-            return Some(PreHirExpr::Var(name.clone()));
+            let expr = PreHirExpr::Var(name.clone());
+            // `prove_same_block_register_join` intentionally lets an implicit
+            // 32->64 widening op (`IntZExt`/`IntSExt`) share the narrow carrier
+            // so 32-bit functions stay 32-bit. When a consumer reads that wider
+            // `vn` (e.g. 64-bit `cmovneq %rdx, %rax`), returning a bare narrow
+            // `Var` would sign-extend if the carrier is typed `int`; re-state
+            // the widening cast over `Var` so PreHIR and normalize keep the
+            // extension kind.
+            if matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt)
+                && let NirType::Int { bits, .. } = self.lookup_expr_source_type(&expr)
+                && bits > 0
+                && bits < vn.size.saturating_mul(8)
+            {
+                return Some(PreHirExpr::Cast {
+                    ty: pcode_output_type_from_size(op.opcode, vn.size),
+                    expr: Box::new(expr),
+                });
+            }
+            return Some(expr);
         }
         // Look-through passthrough: when the best def op is a widening passthrough
         // (ZExt/SExt/Copy/Cast) that reads exactly `vn` (same space/offset/size), the
@@ -859,6 +877,19 @@ impl<'a> PreviewBuilder<'a> {
                 vn.constant_val,
                 type_from_size(vn.size, false),
             ));
+        }
+
+        // A pointer can be materialized as arithmetic over a literal's base
+        // (for example, `lea rdi, [literal]; add rdi, 5`). When the complete
+        // definition chain resolves to an address in read-only string data,
+        // use the NUL-terminated suffix at that address just as for a direct
+        // constant pointer.
+        if let Some(address) = self.resolve_global_address(vn, 16)
+            && !self.options.global_names.contains_key(&address)
+            && let Some(literal) = self.read_string_literal_from_binary(address)
+        {
+            self.record_string_literal_address(&literal, address);
+            return Ok(PreHirExpr::AddressOfGlobal(literal));
         }
 
         // A temporary carried around a loop inside one instruction lives in a

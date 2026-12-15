@@ -305,6 +305,69 @@ fn a_load_is_not_inlined_into_an_if_arm_past_a_store() {
     assert_eq!(argument_of_f(&stmts), load());
 }
 
+/// A global is read as `Var(g)` but written through its address,
+/// `*(&g) = ..`, so a store there is a write to the copy's source too.
+/// `t = a; if (rax) { *(&a) = 0; rax = f(t); }` passes the old `a`; inlining
+/// it read the new one (a Csmith program then divided by the 0 it had just
+/// stored).
+#[test]
+fn a_copy_of_a_global_is_not_inlined_into_an_if_arm_past_a_store_to_it() {
+    let global = || PreHirExpr::Var("a".to_string());
+    let store_to = |ptr: PreHirExpr| PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Deref {
+            ptr: Box::new(ptr),
+            ty: int(32),
+        },
+        rhs: PreHirExpr::Const(0, int(32)),
+    };
+    let whole = || PreHirExpr::AddressOfGlobal("a".to_string());
+    // A store to one byte of it, through an offset from its address.
+    let part = || PreHirExpr::Cast {
+        ty: NirType::Ptr(Box::new(int(8))),
+        expr: Box::new(PreHirExpr::PtrOffset {
+            base: Box::new(whole()),
+            offset: 1,
+        }),
+    };
+    // A call handed its address may write it as well.
+    let call_with_address = PreHirStmt::Expr(
+        PreHirExpr::Call {
+            origin: None,
+            target: "g".to_string(),
+            args: vec![whole()],
+            ty: int(32),
+        },
+        Default::default(),
+    );
+    for pass in [
+        |stmts: &mut Vec<PreHirStmt>| inline_single_use_temps(stmts, &HashSet::default()),
+        collapse_adjacent_pure_copy_into_if,
+    ] {
+        for write in [
+            store_to(whole()),
+            store_to(part()),
+            call_with_address.clone(),
+        ] {
+            let mut stmts = copy_used_in_an_if_arm(global(), vec![write]);
+            pass(&mut stmts);
+            assert_eq!(
+                argument_of_f(&stmts),
+                PreHirExpr::Var("xVar0".to_string()),
+                "{stmts:?}"
+            );
+        }
+
+        // Controls: a store to another global, or none, and the copy folds.
+        let elsewhere = store_to(PreHirExpr::AddressOfGlobal("b".to_string()));
+        for prefix in [vec![elsewhere], Vec::new()] {
+            let mut stmts = copy_used_in_an_if_arm(global(), prefix);
+            assert!(pass(&mut stmts), "{stmts:?}");
+            assert_eq!(argument_of_f(&stmts), global());
+        }
+    }
+}
+
 #[test]
 fn inline_single_use_temps_inlines_flag_intrinsic_into_predicate() {
     let mut stmts = vec![
@@ -787,4 +850,93 @@ fn collapse_adjacent_pure_copy_into_if_keeps_a_copy_the_if_redefines() {
         "{stmts:#?}"
     );
     assert_eq!(stmts.len(), 2);
+}
+
+/// #1985: `iVar1 = (ushort)x` with `iVar1: int` holds a zero extension.
+/// Inlining it under the signed widening `(int)iVar1` must keep that
+/// extension, because a widening cast in this IR extends by its destination's
+/// signedness: a bare `(int)(ushort)x` is a sign extension.
+#[test]
+fn inlining_keeps_the_extension_a_wider_binding_held() {
+    let signed_int = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let narrow = PreHirExpr::Cast {
+        ty: int(16),
+        expr: Box::new(PreHirExpr::Var("x".to_string())),
+    };
+    let body = |use_cast: NirType| {
+        vec![
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("iVar1".to_string()),
+                rhs: narrow.clone(),
+            },
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sar,
+                    lhs: Box::new(PreHirExpr::Cast {
+                        ty: use_cast,
+                        expr: Box::new(PreHirExpr::Var("iVar1".to_string())),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(8, int(32))),
+                    ty: signed_int.clone(),
+                }),
+                Default::default(),
+            ),
+        ]
+    };
+    let shifted = |stmts: &[PreHirStmt]| -> PreHirExpr {
+        let [
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sar,
+                    lhs,
+                    ..
+                }),
+                _,
+            ),
+        ] = stmts
+        else {
+            panic!("expected one return of a shift, got {stmts:?}");
+        };
+        (**lhs).clone()
+    };
+    let bindings: crate::HashMap<String, NirType> = [("iVar1".to_string(), signed_int.clone())]
+        .into_iter()
+        .collect();
+
+    let mut stmts = body(signed_int.clone());
+    assert!(inline_single_use_temps_with_bindings(
+        &mut stmts,
+        &HashSet::default(),
+        Some(&bindings)
+    ));
+    assert_eq!(
+        shifted(&stmts),
+        PreHirExpr::Cast {
+            ty: signed_int.clone(),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int(32),
+                expr: Box::new(narrow.clone()),
+            }),
+        }
+    );
+
+    // Negative control: an unsigned widening reads the zero extension either
+    // way, so the use is inlined as before.
+    let mut stmts = body(int(32));
+    assert!(inline_single_use_temps_with_bindings(
+        &mut stmts,
+        &HashSet::default(),
+        Some(&bindings)
+    ));
+    assert_eq!(
+        shifted(&stmts),
+        PreHirExpr::Cast {
+            ty: int(32),
+            expr: Box::new(narrow.clone()),
+        }
+    );
 }

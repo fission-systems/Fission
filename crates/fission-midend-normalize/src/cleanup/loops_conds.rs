@@ -668,7 +668,7 @@ fn matches_single_goto(body: &[PreHirStmt], label: &str) -> bool {
 pub fn inline_loop_condition_trailing_temps(func: &mut PreHirFunction) -> bool {
     let mut changed = false;
     for _ in 0..8 {
-        let use_count = DefUseMap::build(&func.body).use_count;
+        let use_count = DefUseMap::build_uses(&func.body);
         let leading_changed = inline_loop_header_break_temps_in_stmts(&mut func.body, &use_count);
         let trailing_changed =
             inline_loop_condition_trailing_temps_in_stmts(&mut func.body, &use_count);

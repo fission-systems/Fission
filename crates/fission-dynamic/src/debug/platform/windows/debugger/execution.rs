@@ -26,9 +26,9 @@ impl WindowsDebugger {
         };
         let current = registers.get(name).unwrap_or(0x202);
         let flags = if enabled {
-            current | 0x100
+            current | TRAP_FLAG
         } else {
-            current & !0x100
+            current & !TRAP_FLAG
         };
         registers.set(name, flags);
         self.set_registers(thread_id, &registers)
@@ -105,7 +105,7 @@ impl WindowsDebugger {
         }
         self.write_memory(address, &[original_byte])?;
         if let Err(error) = self.set_trap_flag(thread_id) {
-            let _ = self.write_memory(address, &[0xCC]);
+            let _ = self.write_memory(address, &[BREAKPOINT_BYTE]);
             return Err(error);
         }
         // While the breakpoint is lifted, any thread that reaches it runs
@@ -119,7 +119,7 @@ impl WindowsDebugger {
             self.step_off = None;
             self.release_threads_held_for_step_off();
             let _ = self.clear_trap_flag(thread_id);
-            let _ = self.write_memory(address, &[0xCC]);
+            let _ = self.write_memory(address, &[BREAKPOINT_BYTE]);
             return Err(error);
         }
         self.state.status = DebugStatus::Running;
@@ -209,7 +209,7 @@ impl WindowsDebugger {
             ));
             for step in std::iter::once(next).chain(std::mem::take(&mut self.queued_step_offs)) {
                 if self.software_breakpoint_set_at(step.address) {
-                    let _ = self.write_memory(step.address, &[0xCC]);
+                    let _ = self.write_memory(step.address, &[BREAKPOINT_BYTE]);
                 }
             }
             self.release_threads_held_for_step_off();
@@ -285,7 +285,7 @@ impl WindowsDebugger {
                     .with("EIP", ctx.Eip as u64)
                     .with("EFLAGS", ctx.EFlags as u64);
                 self.record_ttd_snapshot(tid, &registers);
-                ctx.EFlags |= 0x100; // Set Trap Flag
+                ctx.EFlags |= TRAP_FLAG as u32;
                 Wow64SetThreadContext(h_thread.0, &ctx).map_err(|e| {
                     FissionError::debug(format!("Wow64SetThreadContext failed: {:?}", e))
                 })?;
@@ -317,7 +317,7 @@ impl WindowsDebugger {
                     .with("RFLAGS", ctx.EFlags as u64);
                 self.record_ttd_snapshot(tid, &registers);
 
-                ctx.EFlags |= 0x100; // Set Trap Flag
+                ctx.EFlags |= TRAP_FLAG as u32;
 
                 SetThreadContext(h_thread.0, &ctx).map_err(|e| {
                     FissionError::debug(format!("SetThreadContext failed: {:?}", e))

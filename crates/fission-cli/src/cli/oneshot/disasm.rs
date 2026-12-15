@@ -130,7 +130,9 @@ fn decode_at_address(
     } else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("Address 0x{decode_addr:x} not in any section"),
+            crate::cli::contract::AddressUnmapped(format!(
+                "Address 0x{decode_addr:x} not in any section"
+            )),
         ));
     };
 

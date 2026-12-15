@@ -527,9 +527,97 @@ impl<'a> PreviewBuilder<'a> {
                     .filter(|output| {
                         self.register_namer().is_primary_return_register(output)
                             && !self.is_return_target_copy(op, output)
+                            && !self.is_unproduced_incidental_copy_register(output)
                     })
                     .map(|output| (op_idx, output.clone()))
             })
+    }
+
+    /// True when `vn` names a pspec `<incidentalcopy>` register and nothing in
+    /// the function gives any such register a value of its own.
+    ///
+    /// Ghidra's `<incidentalcopy>` contract: a COPY into one of these registers
+    /// is not evidence that the register carries a function output. x86 lists
+    /// the x87 stack `ST0`..`ST7`, which the physical-stack model rotates on
+    /// every push, pop, `FINCSTP` and `FNINIT`. When every write to the family
+    /// is such a rotation, `ST0` at the return holds some entry value of the
+    /// x87 stack, which this function did not produce and so is not its
+    /// return value. One real producer anywhere (a load, an arithmetic op, a
+    /// call that may leave a result) keeps today's behavior.
+    pub(in crate::midend::builder) fn is_unproduced_incidental_copy_register(
+        &self,
+        vn: &Varnode,
+    ) -> bool {
+        self.names_incidental_copy_register(vn)
+            && *self
+                .incidental_copy_rotation_cache
+                .get_or_init(|| self.incidental_copy_registers_only_rotate())
+    }
+
+    fn names_incidental_copy_register(&self, vn: &Varnode) -> bool {
+        let registers = &self.options.pspec_incidental_copy_registers;
+        if registers.is_empty() || !is_register_varnode(vn) {
+            return false;
+        }
+        // `hw_name_at` lowercases; the pspec keeps the spec's case.
+        self.sla_hw_name(vn.offset, vn.size)
+            .is_some_and(|name| registers.iter().any(|r| r.eq_ignore_ascii_case(&name)))
+    }
+
+    /// Every write to an incidental-copy register is a COPY whose source is
+    /// another one, directly or through a unique temp that is only ever such a
+    /// copy, and no call can leave a value in one.
+    fn incidental_copy_registers_only_rotate(&self) -> bool {
+        let ops = || self.pcode.blocks.iter().flat_map(|block| block.ops.iter());
+        if ops().any(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)) {
+            return false;
+        }
+        // Storage of the family, to catch a partial write that names none of it.
+        let ranges: Vec<(u64, u64)> = ops()
+            .flat_map(|op| op.output.iter().chain(op.inputs.iter()))
+            .filter(|vn| self.names_incidental_copy_register(vn))
+            .map(|vn| (vn.offset, vn.offset + u64::from(vn.size)))
+            .collect();
+        if ranges.is_empty() {
+            return false;
+        }
+        let mut rotation_temps: HashMap<(u64, u32), bool> = HashMap::default();
+        for op in ops() {
+            let Some(output) = op.output.as_ref() else {
+                continue;
+            };
+            if !is_unique_space_id(output.space_id) {
+                continue;
+            }
+            let copies_family = op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && self.names_incidental_copy_register(&op.inputs[0]);
+            *rotation_temps
+                .entry((output.offset, output.size))
+                .or_insert(true) &= copies_family;
+        }
+        ops().all(|op| {
+            let Some(output) = op.output.as_ref() else {
+                return true;
+            };
+            if !is_register_varnode(output) {
+                return true;
+            }
+            if !self.names_incidental_copy_register(output) {
+                let end = output.offset + u64::from(output.size);
+                return !ranges
+                    .iter()
+                    .any(|&(start, stop)| output.offset < stop && start < end);
+            }
+            op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && (self.names_incidental_copy_register(&op.inputs[0])
+                    || (is_unique_space_id(op.inputs[0].space_id)
+                        && rotation_temps
+                            .get(&(op.inputs[0].offset, op.inputs[0].size))
+                            .copied()
+                            .unwrap_or(false)))
+        })
     }
 
     fn arm32_return_pair_def_after_barrier(
@@ -2627,8 +2715,8 @@ impl<'a> PreviewBuilder<'a> {
         {
             // The snapshot statement prints the condition the prelude
             // lowered, before any web was named. A rebuild whose own
-            // lowering of this condition reads a web, or differs from that
-            // text, would emit a stale one.
+            // lowering of this condition reads a web, or is structurally
+            // unequal to that expression, would emit a stale one.
             let stale = !self.join_web.applied_is_empty()
                 && (self.join_web.web_reads != web_reads_before
                     || self.ssa_conditional_edge_condition(idx) != Some(&*cond));
@@ -3109,7 +3197,10 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// The rewrite applies only when the input lowered at the producer is the
     /// same expression as the difference lowered right after it, which is
-    /// exactly the case where the two values share one name.
+    /// exactly the case where the two values share one name. A read through a
+    /// widening view of that name (`(uint64_t)x` for a 64-bit read of a
+    /// 32-bit carrier, see `name_emitted_for_definition`) still names the same
+    /// variable, so the view is looked through for the comparison.
     fn restate_rebound_compare_inputs(
         &mut self,
         operands: &X86CompareOperands,
@@ -3143,7 +3234,7 @@ impl<'a> PreviewBuilder<'a> {
         // lowered `IntAdd`/`IntSub`, so it takes their storage type; the
         // compare's signedness view is applied to it by the caller.
         let ty = pcode_output_type_from_size(PcodeOpcode::IntSub, value.size);
-        if value == operands.lhs && lhs == post {
+        if value == operands.lhs && self.same_rebound_name(&lhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
                 lhs: Box::new(post),
@@ -3152,7 +3243,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             return Ok((restored, rhs));
         }
-        if value == operands.rhs && rhs == post {
+        if value == operands.rhs && self.same_rebound_name(&rhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
                 lhs: Box::new(lhs.clone()),
@@ -3162,6 +3253,32 @@ impl<'a> PreviewBuilder<'a> {
             return Ok((lhs, restored));
         }
         Ok((lhs, rhs))
+    }
+
+    /// Whether a compare input lowered at the producer and the difference
+    /// lowered after it are the same variable: equal expressions, or the
+    /// input is a widening integer cast of exactly that variable.
+    fn same_rebound_name(&self, input: &PreHirExpr, post: &PreHirExpr) -> bool {
+        if input == post {
+            return true;
+        }
+        let PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: view_bits, ..
+            },
+            expr,
+        } = input
+        else {
+            return false;
+        };
+        let PreHirExpr::Var(name) = expr.as_ref() else {
+            return false;
+        };
+        matches!(post, PreHirExpr::Var(post_name) if post_name == name)
+            && matches!(
+                self.lookup_expr_source_type(expr),
+                NirType::Int { bits, .. } if bits > 0 && bits < *view_bits
+            )
     }
 
     fn lower_unsigned_compare_operands(

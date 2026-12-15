@@ -598,6 +598,61 @@ fn scalar_ssa_piece_reassembly_preserves_adjacent_partial_register_definitions()
     );
 }
 
+/// `xorps xmm0,xmm0` lifts to four 4-byte `IntXor lane,lane`; the 16-byte read
+/// that follows has four definitions and none covers it.
+fn xmm_lane_ops(first_seq: u32, clear_lane: impl Fn(u32) -> bool) -> Vec<PcodeOp> {
+    (0..4u32)
+        .map(|lane| {
+            let reg = register(0x1200 + u64::from(lane) * 4, 4);
+            if clear_lane(lane) {
+                op(
+                    first_seq + lane,
+                    PcodeOpcode::IntXor,
+                    Some(reg.clone()),
+                    vec![reg.clone(), reg],
+                )
+            } else {
+                op(
+                    first_seq + lane,
+                    PcodeOpcode::Copy,
+                    Some(reg),
+                    vec![register(0x20 + u64::from(lane) * 4, 4)],
+                )
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn scalar_ssa_piece_reassembly_folds_cleared_xmm_lanes_to_zero() {
+    let mut ops = xmm_lane_ops(0, |_| true);
+    ops.push(op(4, PcodeOpcode::Return, None, vec![register(0x1200, 16)]));
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+
+    let code = render_mlil_preview(&pcode, "xmm_zero_lanes", 0x1000, &test_options())
+        .expect("render a 16-byte read of four cleared lanes");
+
+    assert!(
+        code.lines().any(|line| line.trim() == "return 0;"),
+        "a 16-byte read of four `xor lane,lane` lanes is zero:\n{code}"
+    );
+}
+
+#[test]
+fn scalar_ssa_piece_reassembly_keeps_xmm_read_when_a_lane_is_not_cleared() {
+    let mut ops = xmm_lane_ops(0, |lane| lane != 3);
+    ops.push(op(4, PcodeOpcode::Return, None, vec![register(0x1200, 16)]));
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+
+    let code = render_mlil_preview(&pcode, "xmm_partial_zero_lanes", 0x1000, &test_options())
+        .expect("render a 16-byte read with one live lane");
+
+    assert!(
+        !code.lines().any(|line| line.trim() == "return 0;"),
+        "a lane copied from another register must keep the read from folding to zero:\n{code}"
+    );
+}
+
 #[test]
 fn scalar_ssa_piece_reassembly_zero_extends_signed_narrow_pieces() {
     let low = register(0x1200, 4);
@@ -3826,6 +3881,102 @@ fn int_sext_views_its_source_as_signed_at_the_input_width() {
     );
 }
 
+/// A SUBPIECE of a sign extension has the upper sign bits, but INT_ZEXT
+/// must discard anything outside that SUBPIECE's own width.
+#[test]
+fn int_zext_views_signed_subpiece_as_unsigned_at_its_own_width() {
+    let wide = unique_sized(0x500, 8);
+    let high = unique_sized(0x510, 4);
+    let result = unique_sized(0x520, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntSExt,
+                Some(wide.clone()),
+                vec![register(0x38, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::SubPiece,
+                Some(high.clone()),
+                vec![wide, constant_sized(4, 4)],
+            ),
+            op(2, PcodeOpcode::IntZExt, Some(result.clone()), vec![high]),
+            op(
+                3,
+                PcodeOpcode::Return,
+                None,
+                vec![constant(0), result.clone()],
+            ),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 3,
+    });
+    let lowered = builder
+        .lower_varnode(&result, &mut HashSet::default())
+        .expect("lower the zero-extended subpiece");
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, type_from_size(8, false));
+    assert!(
+        matches!(expr.as_ref(), PreHirExpr::Cast { ty, .. } if *ty == type_from_size(4, false)),
+        "zero-extension needs the unsigned source-width view: {lowered:?}"
+    );
+}
+
+/// `rax = zext(eax)` widens a register into itself: the storage already has
+/// the lane's width, and a source-width cast there would hide the idiom from
+/// the register-width merge (a CMOV's untaken path then reads a signed lane
+/// without its zero extension).
+#[test]
+fn int_zext_of_a_register_into_itself_stays_a_plain_widening() {
+    let rax = register(0x0, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntXor,
+                Some(register(0x0, 4)),
+                vec![register(0x38, 4), constant_sized(0x55, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntZExt,
+                Some(rax.clone()),
+                vec![register(0x0, 4)],
+            ),
+            op(2, PcodeOpcode::Return, None, vec![constant(0), rax.clone()]),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    let lowered = builder
+        .lower_varnode(&rax, &mut HashSet::default())
+        .expect("lower the widened register");
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, type_from_size(8, false));
+    assert!(
+        !matches!(expr.as_ref(), PreHirExpr::Cast { .. }),
+        "a register widened into itself needs no source-width cast: {lowered:?}"
+    );
+}
+
 fn render_x64(ops: Vec<PcodeOp>, name: &str) -> String {
     let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
     render_mlil_preview(&pcode, name, 0x1000, &test_options()).expect("preview")
@@ -4437,6 +4588,65 @@ fn narrow_subtraction_reads_integer_view_of_full_register_carrier() {
     }
 }
 
+/// x86 `xor dl,dl; add eax,edx` on an incoming third argument: the `xor`
+/// clears only DL, so the wide read is the entry value of EDX with its low
+/// byte zeroed. Rebuilding the read from the entry parameter alone drops the
+/// clear; dropping the parameter loses the untouched upper bytes.
+#[test]
+fn partial_register_xor_preserves_unwritten_entry_bytes_in_wide_read() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use crate::midend::support::CallingConvention;
+
+    let (edi, esi, eax, dl, edx) = (
+        register(0x38, 4),
+        register(0x30, 4),
+        register(0x00, 4),
+        register(0x10, 1),
+        register(0x10, 4),
+    );
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![edi]),
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), esi],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntXor,
+                Some(dl.clone()),
+                vec![dl.clone(), dl],
+            ),
+            op(
+                3,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), edx],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![eax]),
+        ],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    apply_preview_cspec(&mut options);
+
+    let code = crate::midend::render_mechanical_preview(&pcode, "partial_dl", 0x1000, &options)
+        .expect("render");
+    assert!(
+        code.contains("param_3")
+            && (code.contains("4294967040")
+                || code.contains("0xffffff00")
+                || code.contains("% 16777216 << 8")),
+        "the low-byte clear must retain the incoming upper bytes of EDX:\n{code}"
+    );
+}
+
 /// x86 `xor edx,edx; cmp dil,sil; setz dl; add rax,rdx` -- the standard
 /// branchless "count matches" idiom. `setz dl` writes only the low byte of a
 /// register the `xor` just zeroed, and the add reads all of RDX. Losing the
@@ -4571,7 +4781,7 @@ fn high_byte_update_is_not_rebuilt_from_a_shared_variable() {
 /// (`*rdi = (uchar)(*rdi / 256) & 223`), which predates lane reassembly;
 /// fixing it needs the load's value at the use, not the reused variable.
 #[test]
-#[ignore = "pre-existing: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
+#[ignore = "#2124: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
 fn high_byte_update_keeps_the_other_bytes_of_the_loaded_word() {
     let (pcode, options) = high_byte_update_pcode();
     let code = render_nir_with_context_output(&pcode, "clear_bit", 0x1000, &options, None, None)
@@ -4662,7 +4872,7 @@ fn lane_reassembly_does_not_reach_across_a_call() {
 /// setcc (`return rax & 4608`); reaching definitions do not treat a call as
 /// clobbering caller-saved registers. Predates lane reassembly.
 #[test]
-#[ignore = "pre-existing: reaching definitions cross a call without clobbering caller-saved registers"]
+#[ignore = "#2124: reaching definitions cross a call without clobbering caller-saved registers"]
 fn setcc_after_a_call_reads_the_post_call_register() {
     let (pcode, options) = setcc_after_call_pcode();
     let code = render_nir_with_context_output(&pcode, "after_call", 0x1000, &options, None, None)

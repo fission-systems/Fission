@@ -137,3 +137,113 @@ fn adrp_offset_global_store_matches_the_machine() {
         );
     }
 }
+
+/// A counter or index carried through a loop and read only at the return (#2072).
+/// `count_char` (`n++` under a condition) and `find_index` (an index returned
+/// after `break`) as gcc 13.3.0 `-Os` and clang 18.1.3 `-O1` build them. The
+/// Return's ABI read of `eax` named the register in another address-space
+/// spelling than the lifted p-code, so the loop's phi was never transported and
+/// the update disappeared: `count_char("ii", 'i')` returned 0, not 2.
+///
+/// `Inconclusive` is expected: the arguments are pointers into the synthetic
+/// memory model, so no run is native-admissible. Every run that executed must
+/// still agree, and nearly all of them executed.
+#[test]
+fn loop_value_read_only_at_the_return_keeps_its_update() {
+    for (fixture, address) in [
+        ("return_register_loop_gcc13_x64_os.elf", 0x401000),
+        ("return_register_loop_gcc13_x64_os.elf", 0x401015),
+        ("return_register_loop_clang18_x64_o1.elf", 0x201220),
+    ] {
+        let (outcome, checked, planned) = ground_truth_at(fixture, address);
+        assert!(
+            !matches!(
+                outcome,
+                VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+            ),
+            "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+        );
+        assert!(
+            checked > 100,
+            "{fixture} {address:#x}: only {checked}/{planned} runs executed"
+        );
+    }
+}
+
+/// `clamp` (`mov eax, edx; cmp; cmovl eax, edi; cmp; cmovl eax, esi`) and
+/// `scale_selected` (`lea ecx, [rdi-1]; cmp edi, 4; mov eax, 2; cmovge eax, ecx;
+/// imul eax, esi`), #1968. The default value of the register was dropped when
+/// the guarded value was consumed and the register redefined later in the block
+/// (a second cmov, an `imul`): the HIR read an unassigned local on the path
+/// where the condition was false. Both functions are `Diverged` on the unfixed
+/// builder.
+#[test]
+fn cmov_default_value_reaches_the_join() {
+    for (name, address) in [("clamp", 0x201220), ("scale_selected", 0x201230)] {
+        let (outcome, checked, planned) = ground_truth_at("cmov_default_fixture.elf", address);
+        assert!(
+            matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
+            "{name}: expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
+        );
+    }
+}
+
+/// The value a register holds when a `cmovCC` is not taken is its reaching
+/// definition, however it was computed: `lea_of_source` derives it from the
+/// register the guarded move copies, and the default was lost (#1968).
+#[test]
+fn cmov_reaching_default_is_kept() {
+    let (outcome, checked, planned) =
+        ground_truth_at("cmov_reaching_default_fixture.elf", 0x201120);
+    assert!(
+        matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
+        "lea_of_source: expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
+    );
+}
+
+/// `widen_mul` / `widen_add` (`mov eax, 3; cmovl eax, edi; imul rax, rdx`): the
+/// machine zero-extends the guarded 32-bit value, and the default is the 32-bit
+/// constant `mov eax, 3`, whose p-code is a 32-bit copy that the register's
+/// 64-bit variable then holds. Sharing one variable between the two
+/// sign-extended the guarded value (86 wrong results). These stay `Diverged` for the older reason (the
+/// default is not yet carried to the join, so the HIR reads an unassigned local),
+/// but no run may compute a value that disagrees with the machine.
+#[test]
+fn cmov_default_join_does_not_change_the_width_of_the_guarded_value() {
+    for (name, address) in [("widen_mul", 0x201250), ("widen_add", 0x201260)] {
+        let (outcome, checked, planned) = ground_truth_at("cmov_default_fixture.elf", address);
+        if let VerifyOutcome::Diverged(divergences) = &outcome {
+            for d in divergences {
+                assert!(
+                    d.hir_result.is_none(),
+                    "{name}: the HIR computed {:?} where the machine gave {:?} for {:?} \
+                     ({checked}/{planned} runs)",
+                    d.hir_result,
+                    d.emulator_result,
+                    d.args
+                );
+            }
+        } else {
+            assert!(
+                matches!(outcome, VerifyOutcome::Equivalent { .. }),
+                "{name}: unexpected {outcome:?}"
+            );
+        }
+    }
+}
+
+/// `movzx eax, word ptr [..]; sar eax, 8`: the zero extension leaves bit 31
+/// clear, so the arithmetic shift brings in zeros. Once the redundant
+/// `& 0xffff` was dropped, inlining the 16-bit value under the signed view of
+/// the shift lost the zero extension its 32-bit variable held, and the IR
+/// read the cast as a sign extension (#1985).
+#[test]
+fn zero_extension_before_an_arithmetic_shift_is_kept() {
+    for (name, address) in [("zext_load_sar", 0x4010b4), ("zext_reg_sar", 0x4010bd)] {
+        let (outcome, checked, planned) = ground_truth_at("zext_then_sar_fixture.elf", address);
+        assert!(
+            matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
+            "{name}: expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
+        );
+    }
+}

@@ -5,6 +5,27 @@ enum LowLaneUse<'a> {
     Terminal,
 }
 
+#[derive(Clone)]
+enum ScalarSsaPieceSource {
+    Entry {
+        shift_bytes: u64,
+    },
+    Operation {
+        site: SsaOpSite,
+        op: PcodeOp,
+        shift_bytes: u64,
+        output_size: u32,
+    },
+}
+
+#[derive(Clone)]
+struct ScalarSsaPiecePlan {
+    value: SsaValueId,
+    byte_offset: u32,
+    size: u32,
+    source: ScalarSsaPieceSource,
+}
+
 impl<'a> PreviewBuilder<'a> {
     /// Resolve an actual whole-storage operand, rather than a hypothetical
     /// read of every value that has occupied the same register. Synthetic
@@ -246,7 +267,10 @@ impl<'a> PreviewBuilder<'a> {
         key: &VarnodeKey,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        if !is_register_space_id(vn.space_id) || vn.size < 2 || vn.size > 8 {
+        // Scalar reassembly shifts and ORs lanes in a 64-bit value, so it stops
+        // at 8 bytes. A 9..=16 byte (XMM) read is only handled when every lane
+        // is a clear of its own storage: the lanes need no arithmetic then.
+        if !is_register_space_id(vn.space_id) || vn.size < 2 || vn.size > 16 {
             return Ok(None);
         }
         let Some(use_site) = self.current_lowering_site else {
@@ -291,7 +315,7 @@ impl<'a> PreviewBuilder<'a> {
         };
 
         let mut expected_byte_offset = 0u32;
-        let mut plan = Vec::with_capacity(pieces.len());
+        let mut plan: Vec<ScalarSsaPiecePlan> = Vec::with_capacity(pieces.len());
         for piece in pieces {
             let Some(value) = self.scalar_ssa.value(piece.value) else {
                 return Ok(None);
@@ -303,92 +327,180 @@ impl<'a> PreviewBuilder<'a> {
             {
                 return Ok(None);
             }
-            let SsaValueDefinition::Operation(def_site) = value.definition else {
-                return Ok(None);
-            };
-            // Lanes are stitched only from definitions in the use's own block
-            // with no call in between. Scalar SSA does not kill a register's
-            // lanes at a call, so a pre-call definition can still reach a
-            // post-call read of a clobbered register (`mov edx,0x1200; call;
-            // setg dl; and eax,edx` would claim EDX kept 0x1200 above DL).
-            if def_site.block != block
-                || def_site.op >= op_idx
-                || self.pcode.blocks[use_site.block_idx].ops
-                    [def_site.op as usize + 1..use_site.op_idx]
-                    .iter()
-                    .any(|between| {
-                        matches!(between.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                    })
-            {
-                return Ok(None);
-            }
-            let Some(def_op) = self
-                .pcode
-                .blocks
-                .get(def_site.block as usize)
-                .and_then(|block| block.ops.get(def_site.op as usize))
-                .cloned()
-            else {
-                return Ok(None);
-            };
-            // A piece is either a whole definition or a lane of a wider one:
-            // after `RDX = zext(EDX); DL = flag`, a read of RDX is DL from the
-            // narrow write plus bytes 1..8 of the wide one. Scalar SSA has
-            // already partitioned the storage that way; refusing the lane
-            // dropped the narrow write and resolved the read to the stale wide
-            // definition alone (x86 `setcc` after a zeroing `xor`).
-            let Some(lane_shift_bytes) = def_op.output.as_ref().and_then(|output| {
-                let storage = &value.storage;
-                let contained = !output.is_constant
-                    && output.space_id == storage.space_id
-                    && storage.offset >= output.offset
-                    && storage.offset + u64::from(storage.size)
-                        <= output.offset + u64::from(output.size);
-                contained.then(|| {
-                    // Bytes below the lane within the definition's value.
-                    let bytes = if self.options.is_big_endian {
-                        (output.offset + u64::from(output.size))
-                            - (storage.offset + u64::from(storage.size))
+            let source = match value.definition {
+                SsaValueDefinition::Input => {
+                    // Entry lanes may still supply the untouched bytes beside
+                    // a same-block partial write. Scalar SSA does not model
+                    // call clobbers, so only use them before any call in the
+                    // entry block.
+                    if use_site.block_idx != 0
+                        || self.pcode.blocks[use_site.block_idx].ops[..use_site.op_idx]
+                            .iter()
+                            .any(|between| {
+                                matches!(between.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                            })
+                    {
+                        return Ok(None);
+                    }
+                    let shift_bytes = if self.options.is_big_endian {
+                        vn.size
+                            .saturating_sub(piece.byte_offset.saturating_add(value.storage.size))
                     } else {
-                        storage.offset - output.offset
+                        piece.byte_offset
                     };
-                    (bytes, output.size)
-                })
-            }) else {
-                return Ok(None);
+                    ScalarSsaPieceSource::Entry {
+                        shift_bytes: u64::from(shift_bytes),
+                    }
+                }
+                SsaValueDefinition::Operation(def_site) => {
+                    // Lanes are stitched only from definitions in the use's
+                    // own block with no call in between. A pre-call
+                    // definition can still reach in scalar SSA after a call
+                    // clobbers the register.
+                    if def_site.block != block
+                        || def_site.op >= op_idx
+                        || self.pcode.blocks[use_site.block_idx].ops
+                            [def_site.op as usize + 1..use_site.op_idx]
+                            .iter()
+                            .any(|between| {
+                                matches!(between.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                            })
+                    {
+                        return Ok(None);
+                    }
+                    let Some(def_op) = self
+                        .pcode
+                        .blocks
+                        .get(def_site.block as usize)
+                        .and_then(|block| block.ops.get(def_site.op as usize))
+                        .cloned()
+                    else {
+                        return Ok(None);
+                    };
+                    // A piece is either a whole definition or a lane of a
+                    // wider one: after `RDX = zext(EDX); DL = flag`, a read
+                    // of RDX is DL from the narrow write plus bytes 1..8 of
+                    // the wider definition.
+                    let Some((shift_bytes, output_size)) =
+                        def_op.output.as_ref().and_then(|output| {
+                            let storage = &value.storage;
+                            let contained = !output.is_constant
+                                && output.space_id == storage.space_id
+                                && storage.offset >= output.offset
+                                && storage.offset + u64::from(storage.size)
+                                    <= output.offset + u64::from(output.size);
+                            contained.then(|| {
+                                let bytes = if self.options.is_big_endian {
+                                    (output.offset + u64::from(output.size))
+                                        - (storage.offset + u64::from(storage.size))
+                                } else {
+                                    storage.offset - output.offset
+                                };
+                                (bytes, output.size)
+                            })
+                        })
+                    else {
+                        return Ok(None);
+                    };
+                    ScalarSsaPieceSource::Operation {
+                        site: def_site,
+                        op: def_op,
+                        shift_bytes,
+                        output_size,
+                    }
+                }
+                SsaValueDefinition::Phi { .. } => return Ok(None),
             };
             expected_byte_offset = expected_byte_offset.saturating_add(value.storage.size);
-            plan.push((
-                piece.byte_offset,
-                value.storage.size,
-                lane_shift_bytes,
-                def_site,
-                def_op,
-            ));
+            plan.push(ScalarSsaPiecePlan {
+                value: piece.value,
+                byte_offset: piece.byte_offset,
+                size: value.storage.size,
+                source,
+            });
         }
         if expected_byte_offset != vn.size {
+            return Ok(None);
+        }
+        if vn.size > 8 {
+            // `xorps xmm0,xmm0` lifts to one `IntXor lane,lane` per 4-byte
+            // lane, so a following 16-byte read has several definitions and
+            // none of them covers it. When every lane is a clear of its own
+            // storage the whole value is zero.
+            let all_lanes_clear = plan.iter().all(|piece| {
+                matches!(
+                    &piece.source,
+                    ScalarSsaPieceSource::Operation { op, shift_bytes: 0, output_size, .. }
+                        if *output_size == piece.size
+                            && op
+                                .output
+                                .as_ref()
+                                .is_some_and(|output| Self::is_register_clear_def(op, output))
+                )
+            });
+            return Ok(
+                all_lanes_clear.then(|| PreHirExpr::Const(0, type_from_size(vn.size, false)))
+            );
+        }
+        if plan
+            .iter()
+            .any(|piece| matches!(piece.source, ScalarSsaPieceSource::Entry { .. }))
+            && plan.iter().any(|piece| {
+                let ScalarSsaPieceSource::Operation { op, .. } = &piece.source else {
+                    return false;
+                };
+                let Some(output) = op.output.as_ref() else {
+                    return false;
+                };
+                let output_key = VarnodeKey::from(output);
+                let requested_key = VarnodeKey::from(vn);
+                self.register_key_zero_extends(&output_key, &requested_key)
+                    || self.register_key_cross_space_zero_extends(&output_key, &requested_key)
+            })
+        {
+            // A narrow x86 GPR write can define the requested wider register
+            // through architectural zero-extension. Do not stitch stale entry
+            // bytes above that write.
             return Ok(None);
         }
         // Adjacent lanes of one definition are one lane. Storage is split at
         // every boundary any access uses, so a read of ECX after `movzx ecx,
         // byte [..]; test cl,cl` arrives as [CL][bytes 1..4] of the same
         // write; reassembling that rebuilds the write from its own pieces.
-        let mut merged: Vec<(u32, u32, (u64, u32), SsaOpSite, PcodeOp)> =
-            Vec::with_capacity(plan.len());
+        let mut merged: Vec<ScalarSsaPiecePlan> = Vec::with_capacity(plan.len());
         for entry in plan {
             if let Some(last) = merged.last_mut()
-                && last.3 == entry.3
-                && last.2.1 == entry.2.1
-                && last.0 + last.1 == entry.0
+                && last.byte_offset + last.size == entry.byte_offset
+                && let (
+                    ScalarSsaPieceSource::Operation {
+                        site: last_site,
+                        shift_bytes: last_shift,
+                        output_size: last_output_size,
+                        ..
+                    },
+                    ScalarSsaPieceSource::Operation {
+                        site: entry_site,
+                        shift_bytes: entry_shift,
+                        output_size: entry_output_size,
+                        ..
+                    },
+                ) = (&mut last.source, &entry.source)
+                && *last_site == *entry_site
+                && *last_output_size == *entry_output_size
                 && (if self.options.is_big_endian {
-                    entry.2.0 + u64::from(entry.1) == last.2.0
+                    *entry_shift + u64::from(entry.size) == *last_shift
                 } else {
-                    last.2.0 + u64::from(last.1) == entry.2.0
+                    *last_shift + u64::from(last.size) == *entry_shift
                 })
             {
-                last.1 += entry.1;
-                if self.options.is_big_endian {
-                    last.2.0 = entry.2.0;
+                last.size += entry.size;
+                if self.options.is_big_endian
+                    && let ScalarSsaPieceSource::Operation { shift_bytes, .. } = &mut last.source
+                {
+                    *shift_bytes = match entry.source {
+                        ScalarSsaPieceSource::Operation { shift_bytes, .. } => shift_bytes,
+                        ScalarSsaPieceSource::Entry { .. } => unreachable!(),
+                    };
                 }
                 continue;
             }
@@ -396,7 +508,11 @@ impl<'a> PreviewBuilder<'a> {
         }
         // One definition covering the whole read is not a reassembly; the
         // ordinary lowering of that definition handles it.
-        if merged.len() < 2 {
+        if merged.len() < 2
+            || !merged
+                .iter()
+                .any(|piece| matches!(piece.source, ScalarSsaPieceSource::Operation { .. }))
+        {
             return Ok(None);
         }
         // Each piece is rebuilt from its definition, often as a reference to
@@ -406,13 +522,12 @@ impl<'a> PreviewBuilder<'a> {
         // reference to it would read the wrong lane contents: `mov eax,[p];
         // and ah,imm` would rebuild EAX with the `and` result in every byte.
         let mut names = HashSet::default();
-        for (_, _, _, _, def_op) in &merged {
-            let Some(output) = def_op.output.as_ref() else {
-                continue;
-            };
-            if let Some(name) = self
-                .materialized_vns
-                .get(&MaterializedVarnodeKey::new(output, def_op))
+        for piece in &merged {
+            if let ScalarSsaPieceSource::Operation { op, .. } = &piece.source
+                && let Some(output) = op.output.as_ref()
+                && let Some(name) = self
+                    .materialized_vns
+                    .get(&MaterializedVarnodeKey::new(output, op))
                 && !names.insert(name.clone())
             {
                 return Ok(None);
@@ -421,50 +536,73 @@ impl<'a> PreviewBuilder<'a> {
         if !visiting.insert(key.clone()) {
             return Ok(None);
         }
-        let plan = merged;
-
         let result_ty = type_from_size(vn.size, false);
         let mut combined = None;
-        for (byte_offset, piece_size, (lane_shift_bytes, def_size), def_site, def_op) in plan {
-            // A lane wholly above a zero-extended value is zero; leaving it out
-            // keeps `movzx eax,byte; shr al,4` from rebuilding the zeroed
-            // bytes as `(x / 256) << 8`.
-            let site = LoweringSite {
-                block_idx: def_site.block as usize,
-                op_idx: def_site.op as usize,
-            };
-            if self
-                .significant_bytes_of_definition(&def_op, site, 4)
-                .is_some_and(|bytes| bytes <= lane_shift_bytes)
-            {
-                continue;
-            }
-            // A definition already materialized is read through its variable,
-            // which holds the value it wrote. Rebuilding it from its inputs
-            // places them at the wide read, where a flag or register the
-            // definition read may have been written since: `sete dl; ..; shr
-            // edi,cl; not edx` rebuilt DL as the ZF of the `shr`.
-            let materialized = def_op.output.as_ref().and_then(|output| {
-                self.materialized_vns
-                    .get(&MaterializedVarnodeKey::new(output, &def_op))
-                    .cloned()
-            });
-            let piece_expr = if let Some(name) = materialized {
-                PreHirExpr::Var(name)
-            } else {
-                match self.lower_def_op_at(
-                    LoweringSite {
-                        block_idx: def_site.block as usize,
-                        op_idx: def_site.op as usize,
-                    },
-                    &def_op,
-                    visiting,
-                ) {
-                    Ok(expr) => expr,
-                    Err(_) => {
+        for piece in merged {
+            let byte_offset = piece.byte_offset;
+            let piece_size = piece.size;
+            let (piece_expr, lane_shift_bytes, def_size) = match piece.source {
+                ScalarSsaPieceSource::Entry { shift_bytes } => {
+                    let name = self
+                        .ssa_emission
+                        .bindings
+                        .get(&piece.value)
+                        .cloned()
+                        .or_else(|| self.register_param(vn));
+                    let Some(name) = name else {
                         visiting.remove(key);
                         return Ok(None);
+                    };
+                    (PreHirExpr::Var(name), shift_bytes, vn.size)
+                }
+                ScalarSsaPieceSource::Operation {
+                    site: def_site,
+                    op: def_op,
+                    shift_bytes: lane_shift_bytes,
+                    output_size: def_size,
+                } => {
+                    // A lane wholly above a zero-extended value is zero; leaving it out
+                    // keeps `movzx eax,byte; shr al,4` from rebuilding the zeroed
+                    // bytes as `(x / 256) << 8`.
+                    let site = LoweringSite {
+                        block_idx: def_site.block as usize,
+                        op_idx: def_site.op as usize,
+                    };
+                    if self
+                        .significant_bytes_of_definition(&def_op, site, 4)
+                        .is_some_and(|bytes| bytes <= lane_shift_bytes)
+                    {
+                        continue;
                     }
+                    // A definition already materialized is read through its variable,
+                    // which holds the value it wrote. Rebuilding it from its inputs
+                    // places them at the wide read, where a flag or register the
+                    // definition read may have been written since: `sete dl; ..; shr
+                    // edi,cl; not edx` rebuilt DL as the ZF of the `shr`.
+                    let materialized = def_op.output.as_ref().and_then(|output| {
+                        self.materialized_vns
+                            .get(&MaterializedVarnodeKey::new(output, &def_op))
+                            .cloned()
+                    });
+                    let piece_expr = if let Some(name) = materialized {
+                        PreHirExpr::Var(name)
+                    } else {
+                        match self.lower_def_op_at(
+                            LoweringSite {
+                                block_idx: def_site.block as usize,
+                                op_idx: def_site.op as usize,
+                            },
+                            &def_op,
+                            visiting,
+                        ) {
+                            Ok(expr) => expr,
+                            Err(_) => {
+                                visiting.remove(key);
+                                return Ok(None);
+                            }
+                        }
+                    };
+                    (piece_expr, lane_shift_bytes, def_size)
                 }
             };
             if matches!(piece_expr, PreHirExpr::Const(0, _)) {

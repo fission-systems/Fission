@@ -603,6 +603,7 @@ pub struct RegisterNamer {
 }
 
 impl RegisterNamer {
+    /// Builds a register namer using the ABI and register maps in `options`.
     pub fn from_options(options: &crate::NirRenderOptions) -> Self {
         let model = super::apply::default_cspec_pair(options)
             .and_then(|(lang, _)| register_model_for_language(&lang));
@@ -643,6 +644,7 @@ impl RegisterNamer {
         }
     }
 
+    /// Returns whether `vn` names the stack pointer recognized for this ABI.
     pub fn is_stack_pointer_varnode(&self, vn: &Varnode) -> bool {
         if is_register_space_id(vn.space_id) && self.stack_pointer_offset == Some(vn.offset) {
             return true;
@@ -667,6 +669,7 @@ impl RegisterNamer {
         }
     }
 
+    /// Returns whether `vn` names the frame pointer recognized for this ABI.
     pub fn is_frame_pointer_varnode(&self, vn: &Varnode) -> bool {
         let Some(name) = self.hw_name_cow(vn) else {
             return false;
@@ -690,10 +693,12 @@ impl RegisterNamer {
         }
     }
 
+    /// Returns the hardware register name for `vn`, if it is recognized.
     pub fn hw_name(&self, vn: &Varnode) -> Option<String> {
         self.hw_name_cow(vn).map(Cow::into_owned)
     }
 
+    /// Returns the hardware register name for `vn` as a borrowed or owned string.
     pub fn hw_name_cow(&self, vn: &Varnode) -> Option<Cow<'_, str>> {
         if vn.space_id == UNIQUE_SPACE_ID {
             if matches!(
@@ -747,10 +752,12 @@ impl RegisterNamer {
             .is_some_and(|register| register.eq_ignore_ascii_case(name))
     }
 
+    /// Returns the hardware register name at the given offset and size, if recognized.
     pub fn hw_name_at(&self, offset: u64, size: u32) -> Option<String> {
         self.hw_name_at_cow(offset, size).map(Cow::into_owned)
     }
 
+    /// Returns the hardware register name at the given offset and size as a borrowed or owned string.
     pub fn hw_name_at_cow(&self, offset: u64, size: u32) -> Option<Cow<'_, str>> {
         if matches!(
             self.abi,
@@ -887,6 +894,7 @@ impl RegisterNamer {
         }
     }
 
+    /// Returns a register name and its integer ABI parameter slot, when identified.
     pub fn register_name_with_param_owned(
         &self,
         offset: u64,
@@ -992,6 +1000,7 @@ impl RegisterNamer {
         }
     }
 
+    /// Returns the integer argument slot size in bytes for this ABI.
     pub fn param_slot_size(&self) -> u32 {
         match self.abi {
             CallingConvention::AArch64
@@ -1140,6 +1149,7 @@ impl RegisterNamer {
         out
     }
 
+    /// Returns whether `vn` identifies the configured floating-point return register.
     pub fn is_float_return_register(&self, vn: &Varnode) -> bool {
         let Some(offset) = self.float_return_offset else {
             return false;
@@ -1156,6 +1166,7 @@ impl RegisterNamer {
         }
     }
 
+    /// Returns whether `vn` belongs to the ABI's primary return carrier.
     pub fn is_primary_return_register(&self, vn: &Varnode) -> bool {
         if vn.space_id == UNIQUE_SPACE_ID {
             return unique_x86_register_name(vn.offset, vn.size)
@@ -1208,6 +1219,7 @@ impl RegisterNamer {
         }
     }
 
+    /// Returns whether `vn` identifies a register used as a function return target.
     pub fn is_return_target_register(&self, vn: &Varnode) -> bool {
         if !is_register_space_id(vn.space_id) {
             return false;
@@ -1331,6 +1343,8 @@ impl RegisterNamer {
         out
     }
 
+    /// Returns the GPR family index for the register slot identified by `offset` and `size`.
+    /// For x86 calling conventions, uses the x86 GPR mapping when the register model has no entry.
     pub fn gpr_family_index_at(&self, offset: u64, size: u32) -> Option<usize> {
         let hw_name = self.hw_name_at(offset, size)?;
         self.model
@@ -1348,6 +1362,8 @@ impl RegisterNamer {
             })
     }
 
+    /// Returns the GPR family index associated with `name`, if it can be resolved.
+    /// For x86 calling conventions, uses the x86 GPR name mapping when the model has no entry.
     pub fn gpr_family_index_for_name(&self, name: &str) -> Option<usize> {
         self.model
             .as_ref()
@@ -1364,6 +1380,7 @@ impl RegisterNamer {
             })
     }
 
+    /// Returns whether the register slot identified by `offset` and `size` has a GPR family index.
     pub fn is_known_gpr(&self, offset: u64, size: u32) -> bool {
         self.gpr_family_index_at(offset, size).is_some()
     }

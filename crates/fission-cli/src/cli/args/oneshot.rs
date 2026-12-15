@@ -17,6 +17,11 @@ pub struct OneShotArgs {
     pub strings: Option<usize>,
     pub disasm: Option<u64>,
     pub disasm_function: Option<u64>,
+    /// `disasm --name`: `function_name` is the disassembly target and is
+    /// resolved to an address (into `disasm` or `disasm_function`) once the
+    /// binary is loaded. `disasm_whole_function` carries `--function`.
+    pub disasm_by_name: bool,
+    pub disasm_whole_function: bool,
     pub raw_pcode: Option<u64>,
     pub raw_pcode_max_bytes: usize,
     pub raw_pcode_instruction_limit: usize,
@@ -53,7 +58,8 @@ pub struct OneShotArgs {
     pub strings_contains: Option<String>,
     pub strings_sections: Vec<String>,
     pub hex_addr: Option<u64>,
-    /// `decomp --name`: resolved to `address` once the binary is loaded.
+    /// `decomp --name` (resolved to `address`) or `disasm --name` (resolved to
+    /// `disasm`/`disasm_function`) once the binary is loaded.
     pub function_name: Option<String>,
     pub search: Option<crate::cli::oneshot::SearchQuery>,
     pub patch: Option<crate::cli::oneshot::PatchRequest>,
@@ -168,6 +174,8 @@ impl Default for OneShotArgs {
             strings: None,
             disasm: None,
             disasm_function: None,
+            disasm_by_name: false,
+            disasm_whole_function: false,
             raw_pcode: None,
             raw_pcode_max_bytes: 4096,
             raw_pcode_instruction_limit: 512,

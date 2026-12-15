@@ -4,7 +4,7 @@
 //! behavior by responsibility so builder/normalize/structuring refactors do not
 //! need to duplicate the public flat field list at call sites.
 
-use super::{NirBuildStats, PassAggregate};
+use super::{FixpointAggregate, NirBuildStats, PassAggregate};
 
 macro_rules! merge_additive_fields {
     ($target:expr, $other:expr, [$($field:ident),+ $(,)?]) => {
@@ -28,6 +28,7 @@ impl NirBuildStats {
         merge_admission_stats(self, other);
         merge_structuring_reason_stats(self, other);
         merge_pass_metrics(&mut self.pass_metrics, &other.pass_metrics);
+        merge_fixpoint_metrics(&mut self.fixpoint_metrics, &other.fixpoint_metrics);
     }
 
     pub fn merge_guarded_tail_discovery_assign(&mut self, other: &Self) {
@@ -499,6 +500,15 @@ fn merge_pass_metrics(
     }
 }
 
+fn merge_fixpoint_metrics(
+    target: &mut std::collections::BTreeMap<String, FixpointAggregate>,
+    other: &std::collections::BTreeMap<String, FixpointAggregate>,
+) {
+    for (name, agg) in other {
+        target.entry(name.clone()).or_default().merge(agg);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -526,6 +536,21 @@ mod tests {
                     "changed_count": 1,
                     "stmts_reduced": -1,
                     "locals_reduced": 2
+                }
+            }),
+        );
+        object.insert(
+            "fixpoint_metrics".to_string(),
+            serde_json::json!({
+                "group:cleanup": {
+                    "runs": 2,
+                    "gate_skipped": 1,
+                    "rounds_total": 5,
+                    "rounds_max": 4,
+                    "converged": 1,
+                    "cycle": 0,
+                    "round_cap_hit": 1,
+                    "budget_stopped": 0
                 }
             }),
         );

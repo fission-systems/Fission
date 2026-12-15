@@ -48,6 +48,56 @@ fn call_returns_what_the_function_computes_from_its_arguments() {
     assert_eq!(call("pick", &["0", "7"])["return_value"], "0xfffffff9");
 }
 
+#[test]
+fn call_can_pass_string_and_binary_buffers_in_argument_order() {
+    let text = json(&[
+        "call",
+        GROUND_TRUTH,
+        "--name",
+        "sum_bytes",
+        "--arg-str",
+        "A",
+        "--arg",
+        "1",
+        "--json",
+    ]);
+    assert_eq!(text["outcome"], "returned", "{text}");
+    assert_eq!(text["return_value"], "0x41", "{text}");
+
+    let binary = json(&[
+        "call",
+        GROUND_TRUTH,
+        "--name",
+        "sum_bytes",
+        "--arg-bytes",
+        "410042",
+        "--arg",
+        "3",
+        "--json",
+    ]);
+    assert_eq!(binary["outcome"], "returned", "{binary}");
+    assert_eq!(binary["return_value"], "0x83", "{binary}");
+
+    // The string is NUL-terminated: buffers are laid out back to back in
+    // argument order, so summing two bytes of "A" reads its terminator, not
+    // the 0x05 of the next buffer (the third argument `sum_bytes` ignores).
+    let terminated = json(&[
+        "call",
+        GROUND_TRUTH,
+        "--name",
+        "sum_bytes",
+        "--arg-str",
+        "A",
+        "--arg",
+        "2",
+        "--arg-bytes",
+        "05",
+        "--json",
+    ]);
+    assert_eq!(terminated["outcome"], "returned", "{terminated}");
+    assert_eq!(terminated["return_value"], "0x41", "{terminated}");
+}
+
 /// `reload_after_call` passes `g_value` (5) to `note` and returns
 /// `5 * 3 + g_value`: the stubbed call is recorded with its argument.
 #[test]

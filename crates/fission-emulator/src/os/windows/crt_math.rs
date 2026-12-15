@@ -205,15 +205,21 @@ pub fn parse_c_double(text: &[u8]) -> (f64, usize) {
         let mut mantissa = 0f64;
         let mut digits = 0;
         let mut exponent = 0i32;
-        while cursor < text.len() && text[cursor].is_ascii_hexdigit() {
-            mantissa = mantissa * 16.0 + (text[cursor] as char).to_digit(16).unwrap() as f64;
+        while cursor < text.len() {
+            let Some(digit) = (text[cursor] as char).to_digit(16) else {
+                break;
+            };
+            mantissa = mantissa * 16.0 + digit as f64;
             cursor += 1;
             digits += 1;
         }
         if cursor < text.len() && text[cursor] == b'.' {
             cursor += 1;
-            while cursor < text.len() && text[cursor].is_ascii_hexdigit() {
-                mantissa = mantissa * 16.0 + (text[cursor] as char).to_digit(16).unwrap() as f64;
+            while cursor < text.len() {
+                let Some(digit) = (text[cursor] as char).to_digit(16) else {
+                    break;
+                };
+                mantissa = mantissa * 16.0 + digit as f64;
                 exponent -= 4;
                 cursor += 1;
                 digits += 1;

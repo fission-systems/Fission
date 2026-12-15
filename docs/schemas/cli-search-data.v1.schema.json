@@ -16,7 +16,7 @@
         "pattern": "^0x[0-9a-f]+$"
       },
       "matched": {
-        "description": "Which of the query's encodings matched (for `--value`: the value and `le4` / `le8` / `be4` / `be8`). Present only when more than one encoding was searched.",
+        "description": "Which of the query's encodings matched (for `--value`: the value and `le4` / `le8` / `be4` / `be8`; for `--crypto`: the constant's name). Present only when more than one encoding was searched.",
         "type": "string"
       },
       "referrers": {
@@ -42,6 +42,23 @@
       },
       "section": {
         "type": "string"
+      },
+      "algorithm": {
+        "description": "Present with `--crypto`: the algorithm or family the constant belongs to, e.g. `AES`.",
+        "type": "string"
+      },
+      "constant": {
+        "description": "Present with `--crypto`: which constant, e.g. `forward S-box`.",
+        "type": "string"
+      },
+      "encoding": {
+        "description": "Present with `--crypto`: how the constant is laid out in memory (`bytes`, `ascii`, `le32`, `be32`).",
+        "enum": ["bytes", "ascii", "le32", "be32"]
+      },
+      "size": {
+        "description": "Present with `--crypto`: how many bytes the constant occupies.",
+        "type": "integer",
+        "minimum": 1
       }
     },
     "additionalProperties": true

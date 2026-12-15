@@ -1,6 +1,6 @@
 [package]
 name = "fission-pcode"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "P-code IR and optimizer for Fission decompiler"
@@ -19,6 +19,7 @@ fission-midend-core = { path = "../fission-midend-core" }
 fission-midend-prehir = { path = "../fission-midend-prehir" }
 fission-midend-normalize = { path = "../fission-midend-normalize" }
 fission-midend-structuring = { path = "../fission-midend-structuring" }
+fission-presentation = { path = "../fission-presentation" }
 fission-signatures = { path = "../fission-signatures" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -30,3 +31,6 @@ indexmap = "2"
 # Tests lift real instructions through the runtime SLEIGH frontend
 # (ssa_emission observable-use reachability tests). Tests only.
 fission-sleigh = { path = "../fission-sleigh" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }

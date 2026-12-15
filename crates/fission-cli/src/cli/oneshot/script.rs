@@ -15,6 +15,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
                 script.display()
             );
             let source = fs::read_to_string(&script)
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("failed to read script `{}`", script.display()))?;
             fission_script::check_script(&source).map_err(|e| anyhow::anyhow!(e.to_string()))?;
             if invocation.verbose {
@@ -30,6 +31,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             script,
             json,
             emulator,
+            record_interval,
             timeout_ms,
         } => {
             anyhow::ensure!(
@@ -52,6 +54,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             }
 
             let binary_data = fs::read(&binary)
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("failed to read binary `{}`", binary.display()))?;
 
             let (binary_data, unpacked_from) =
@@ -65,6 +68,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             let loaded = fission_script::prepare_binary_for_script(loaded_raw);
 
             let source = fs::read_to_string(&script)
+                .map_err(crate::cli::contract::mark_input_read_error)
                 .with_context(|| format!("failed to read script `{}`", script.display()))?;
 
             // A script that drives a machine runs the program, which takes
@@ -83,7 +87,10 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
                 &source,
                 &script.display().to_string(),
                 limits,
-                fission_script::ScriptOptions { machine: emulator },
+                fission_script::ScriptOptions {
+                    machine: emulator,
+                    record_interval,
+                },
             );
 
             if json {

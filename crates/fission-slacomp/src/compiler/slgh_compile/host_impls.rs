@@ -89,14 +89,22 @@ impl ScannerHost for SleighCompile {
     fn calc_context_layout(&mut self) {
         SleighCompile::calc_context_layout(self)
     }
-    fn read_include(&mut self, fname: &[u8]) -> Option<Vec<u8>> {
+    fn read_include(&mut self, fname: &[u8]) -> Result<Vec<u8>, String> {
+        if let Some(path) = self.active_include_cycle(fname) {
+            return Err(format!("Include cycle detected at {path}"));
+        }
         self.parse_from_new_file(fname);
         let path = self.grab_current_file_path();
-        let contents = self.read_source(&String::from_utf8_lossy(&path));
-        if contents.is_none() {
-            self.parse_file_finished();
+        match self.read_source(&String::from_utf8_lossy(&path)) {
+            Some(contents) => Ok(contents),
+            None => {
+                self.parse_file_finished();
+                Err(format!(
+                    "Could not open included file {}",
+                    String::from_utf8_lossy(fname)
+                ))
+            }
         }
-        contents
     }
     fn parse_file_finished(&mut self) {
         SleighCompile::parse_file_finished(self)
@@ -136,5 +144,15 @@ impl ScannerHost for SleighCompile {
             SymbolType::Label => SymbolTokenKind::Label,
             SymbolType::Dummy => return None,
         })
+    }
+
+    fn preproc_error(&mut self, msg: &str) {
+        self.scanner_error.get_or_insert_with(|| {
+            crate::base::error::SlaError::parse(format!("SLEIGH preprocessor error: {msg}"))
+        });
+    }
+
+    fn take_preproc_error(&mut self) -> Option<crate::base::error::SlaError> {
+        self.scanner_error.take()
     }
 }

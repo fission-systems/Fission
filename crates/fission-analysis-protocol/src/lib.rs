@@ -244,6 +244,7 @@ pub struct EvidenceImportedTrace {
     pub added: usize,
     pub duplicate: usize,
     pub unattributed_sites: usize,
+    /// Whether the trace recorded every transfer up to the guest's exit.
     pub complete: bool,
 }
 
