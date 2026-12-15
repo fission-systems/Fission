@@ -1014,6 +1014,9 @@ impl CallingConvention for SpuCc {
 
 /// RISC-V 64-bit LP64 ABI (`riscv64.cspec`)
 /// Integer args: a0–a7; return values in a0/a1; link register in ra.
+/// Integer convention only (soft-float, the `riscv64.cspec` subset): the
+/// LP64D floating-point arguments and returns in fa0–fa7 are not modeled,
+/// and the ft*/fa* registers are not listed as killed by a call.
 pub struct Riscv64Cc;
 impl CallingConvention for Riscv64Cc {
     fn killed_by_call(&self) -> &[&'static str] {
@@ -1038,6 +1041,9 @@ impl CallingConvention for Riscv64Cc {
 
 /// RISC-V 32-bit ILP32 ABI (`riscv32.cspec`)
 /// Integer args: a0–a7; return values in a0/a1; link register in ra.
+/// Integer convention only (soft-float, the `riscv32.cspec` subset): the
+/// ILP32D/ILP32F floating-point arguments and returns in fa0–fa7 are not
+/// modeled, and the ft*/fa* registers are not listed as killed by a call.
 pub struct Riscv32Cc;
 impl CallingConvention for Riscv32Cc {
     fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
