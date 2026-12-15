@@ -1622,6 +1622,174 @@ impl CallingConvention for Intel4004Cc {
     }
 }
 
+/// Uxn stack VM (`uxn.cspec`): values pass on the working/return stacks.
+pub struct UxnCc;
+impl CallingConvention for UxnCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["WP", "RP"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // Stack VM has no register return; the stack pointer is the only
+        // standing result carrier this table can name.
+        "WP"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// Zilog eZ80 24-bit ADL mode (`ez80_adl.cspec`).
+pub struct Ez80AdlCc;
+impl CallingConvention for Ez80AdlCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "BC", "DE", "HL"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64 * 3
+    }
+}
+
+/// Zilog eZ80 16-bit Z80 mode (`ez80_z80.cspec`).
+pub struct Ez80Z80Cc;
+impl CallingConvention for Ez80Z80Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "BCs", "DEs", "HLs"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Zilog Z8 assembly convention (`z8.cspec` / `z8_extstack.cspec`).
+pub struct Z8Cc;
+impl CallingConvention for Z8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["C", "Z", "S", "V", "D", "H"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // The __asm prototype has no register output; SP is the frame carrier.
+        "SP"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// SPC700 bare-metal convention (`spc700.cspec`).
+pub struct Spc700Cc;
+impl CallingConvention for Spc700Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y", "YA"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Seiko Epson S1C88 bare-metal convention (`s1c88.cspec`).
+pub struct S1c88Cc;
+impl CallingConvention for S1c88Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "A", "B", "L", "H", "BA", "HL", "IX", "IY", "Z", "C", "V", "N",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "L", "H", "IX", "IY"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Signetics 2650 bare-metal convention (`2650.cspec`).
+pub struct S2650Cc;
+impl CallingConvention for S2650Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "CC", "C"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Texas Instruments TMS9900 workspace-register convention (`tms9900.cspec`).
+pub struct Tms9900Cc;
+impl CallingConvention for Tms9900Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R11", "R12", "R13", "R14",
+            "R15",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -1726,7 +1894,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 57] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 64] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -1784,6 +1952,13 @@ mod killed_by_call_tests {
             (&Cdp1802Cc, &[]),
             (&Intel8008Cc, &[]),
             (&Intel4004Cc, &[]),
+            (&UxnCc, &[]),
+            (&Ez80AdlCc, &[]),
+            (&Ez80Z80Cc, &[]),
+            (&Spc700Cc, &[]),
+            (&S1c88Cc, &[]),
+            (&S2650Cc, &[]),
+            (&Tms9900Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2012,6 +2187,19 @@ mod cspec_parity_tests {
             ),
             (ArchInfo::intel8008(), "8008:LE:16:default"),
             (ArchInfo::intel4004(), "4004:LE:16:default"),
+            (ArchInfo::uxn(), "Uxn:BE:16:default"),
+            (ArchInfo::ez80_adl(), "eZ80:LE:24:ADL"),
+            (ArchInfo::ez80_z80(), "eZ80:LE:24:Z80"),
+            (ArchInfo::z8("Z8:BE:16:default", false), "Z8:BE:16:default"),
+            (ArchInfo::z8("Z8:BE:16:extstack", true), "Z8:BE:16:extstack"),
+            (
+                ArchInfo::spc700("spc700:LE:16:default"),
+                "spc700:LE:16:default",
+            ),
+            (ArchInfo::spc700("spc700:LE:16:65816"), "spc700:LE:16:65816"),
+            (ArchInfo::s1c88(), "S1C88:LE:16:default"),
+            (ArchInfo::s2650(), "2650:BE:16:default"),
+            (ArchInfo::tms9900(), "TMS9900:BE:16:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

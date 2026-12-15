@@ -18,7 +18,7 @@
         "2650.ldefs",
         "2650.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8588,7 +8588,7 @@
         "s1c88.cspec",
         "s1c88.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8919,7 +8919,7 @@
         "spc700.pspec",
         "spc700.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8940,7 +8940,7 @@
         "spc700.pspec",
         "spc700.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9783,7 +9783,7 @@
         "tms9900.ldefs",
         "tms9900.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10345,7 +10345,7 @@
         "uxn.ldefs",
         "uxn.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10773,7 +10773,7 @@
         "z8_extstack.cspec",
         "z8_gen.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10795,7 +10795,7 @@
         "z8_extstack.cspec",
         "z8_gen.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10952,7 +10952,7 @@
         "ez80_z80.pspec",
         "ez80_z80.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
