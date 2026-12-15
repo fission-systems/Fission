@@ -1619,6 +1619,15 @@ that indexes the array. An agent reading the JSON can compare the row count
 with `--count`; the warning's address is where the next instruction would
 start.
 
+A direct jump, conditional jump or call whose target lands strictly inside
+another instruction of the same window (an overlapping-instruction trick such
+as a jump over a junk byte) is annotated. Text mode appends
+`; target 0x… is inside the instruction at 0x…; decode from 0x… to follow this branch`
+to the jumping row, and the `--json` row gets a `note` string with the same
+text. Rows without such a target have no `note` key. The listing itself is not
+changed: re-run `disasm --addr <target>` to see the code the branch reaches.
+Only the address-window form annotates; `--function` output does not.
+
 ### Full-function output
 
 ```bash
