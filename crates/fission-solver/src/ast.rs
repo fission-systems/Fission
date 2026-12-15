@@ -266,11 +266,24 @@ pub enum FpOperation {
     Mul,
     Div,
     Sqrt,
+    /// SMT-LIB `fp.min`: a NaN operand yields the other operand; `min(+0, -0)`
+    /// is unspecified (one shared choice per width and operand order). The
+    /// rounding-mode operand is ignored.
+    Min,
+    /// SMT-LIB `fp.max`; see [`Self::Min`].
+    Max,
+    /// SMT-LIB `fp.roundToIntegral`: round to an integral value of the same
+    /// format under the explicit rounding mode. Zeros and infinities are
+    /// preserved, a zero result keeps the operand's sign.
+    RoundToIntegral,
     Convert(FpConversion),
 }
 impl FpOperation {
     pub fn binary(self) -> bool {
-        matches!(self, Self::Add | Self::Sub | Self::Mul | Self::Div)
+        matches!(
+            self,
+            Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Min | Self::Max
+        )
     }
     pub fn result_sort(self, source: &Sort) -> Sort {
         match self {

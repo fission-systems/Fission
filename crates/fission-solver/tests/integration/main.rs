@@ -25,6 +25,7 @@ mod drat_checker_contract;
 mod folding_agrees_with_lowering;
 mod fp_const_folding_semantics;
 mod fp_extended_formats;
+mod fp_min_max_round_to_integral;
 mod fp_symbolic_arithmetic;
 mod fp_symbolic_predicates;
 mod issue_regressions;

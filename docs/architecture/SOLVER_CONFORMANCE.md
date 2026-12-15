@@ -266,3 +266,26 @@ each constructor and expects UNSAT.
 - `new_fneg` and `new_fabs` act on the sign bit of the bit pattern. Folding
   a 32-bit constant through `f64` quieted a signalling NaN, so the folded
   payload differed from the circuit's.
+
+## `fp.min`, `fp.max` and `fp.roundToIntegral`
+
+`FpOperation::{Min, Max, RoundToIntegral}` are read from SMT-LIB and lower to
+exact circuits for all five layouts.
+
+- `fp.min`/`fp.max`: a NaN operand yields the other operand, two NaNs a quiet
+  NaN with an unconstrained payload, and two zeros of the same sign the second.
+  `(+0, -0)` and `(-0, +0)` are unspecified in SMT-LIB; here each is one shared
+  signed zero per operation and width, so equal operands never disagree. The
+  only flag is invalid, for a signaling NaN.
+- `fp.roundToIntegral`: all five rounding modes, ties included; zeros and
+  infinities are kept, a zero result keeps the operand's sign, NaN gives a quiet
+  NaN. Flags: inexact when a nonzero fraction was discarded, invalid for a
+  signaling NaN.
+
+Independent checks: every binary16 value under every mode against the host's
+`round_ties_even`/`round`/`ceil`/`floor`/`trunc` (and the inexact flag), a
+binary32 tie/neighbour set, and the ignored z3 process test
+`fp_symbolic_rounding_modes_match_z3` (97,280 cases over binary16/32/64, x87
+extended80 and binary128, edge patterns plus random inputs; the opposite-zero
+cases are only checked to be some signed zero, since z3 leaves them
+unevaluated). Not covered: `fp.fma`, `fp.rem`.

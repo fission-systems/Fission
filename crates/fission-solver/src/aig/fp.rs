@@ -555,6 +555,117 @@ impl AigManager {
         }
     }
 
+    /// SMT-LIB `fp.min` / `fp.max`. A NaN operand yields the other operand,
+    /// two zeros yield the second, except `(+0, -0)` and `(-0, +0)`, which are
+    /// unspecified: a zero whose sign is one shared choice per operand order
+    /// and width (z3 keeps one pair of constants per declaration). That is
+    /// every function SMT-LIB allows, since those are the only inputs it
+    /// leaves open. Two NaNs give a fresh quiet NaN. Only the invalid flag can
+    /// be raised, by a signaling NaN.
+    pub(super) fn fp_minmax(
+        &mut self,
+        l: FloatLayout,
+        a: &[AigLit],
+        b: &[AigLit],
+        max: bool,
+    ) -> Outcome {
+        let (_, a_first) = if max {
+            self.float_compare(b, a)
+        } else {
+            self.float_compare(a, b)
+        };
+        let a_nan = self.add_float_is_nan(a);
+        let b_nan = self.add_float_is_nan(b);
+        let a_bad = self.add_float_invalid(a);
+        let b_bad = self.add_float_invalid(b);
+        let a_nan_like = self.add_or(a_nan, a_bad);
+        let b_nan_like = self.add_or(b_nan, b_bad);
+        let f = l.fraction_bits as usize;
+        let a_sig = self.add_and(a_nan, a[f - 1].not());
+        let b_sig = self.add_and(b_nan, b[f - 1].not());
+        let invalid = self.fp_any(&[a_sig, b_sig, a_bad, b_bad]);
+
+        let (a_pay, b_pay) = (self.float_numeric_payload(a), self.float_numeric_payload(b));
+        let a_zero = self.add_eq(&a_pay[..a_pay.len() - 1], &[]);
+        let b_zero = self.add_eq(&b_pay[..b_pay.len() - 1], &[]);
+        let both_zero = self.add_and(a_zero, b_zero);
+        let (a_sign, b_sign) = (a[a.len() - 1], b[b.len() - 1]);
+        let signs_differ = self.add_xor(a_sign, b_sign);
+        let opposite_zeros = self.add_and(both_zero, signs_differ);
+
+        let choice = match self.fp_minmax_zero_sign.get(&(max, a.len())) {
+            Some(choice) => *choice,
+            None => {
+                let bits = self.fresh_bits(2);
+                let choice = [bits[0], bits[1]];
+                self.fp_minmax_zero_sign.insert((max, a.len()), choice);
+                choice
+            }
+        };
+        // (+0, -0) takes the first choice, (-0, +0) the second.
+        let zero_sign = self.add_ite(a_sign, choice[1], choice[0]);
+
+        let mut value = self.mux_bits(a_first, a, b);
+        value = self.mux_bits(both_zero, b, &value);
+        value = self.mux_bits(opposite_zeros, &Self::fp_zero(l, zero_sign), &value);
+        value = self.mux_bits(b_nan_like, a, &value);
+        value = self.mux_bits(a_nan_like, b, &value);
+        // A NaN comes out only when both operands are NaN; like every other
+        // NaN result it is quiet with an unconstrained payload.
+        let both_nan = self.add_and(a_nan_like, b_nan_like);
+        let nan_value = self.fp_nan(l);
+        value = self.mux_bits(both_nan, &nan_value, &value);
+        Outcome {
+            value,
+            flags: [invalid, F, F, F, F],
+        }
+    }
+
+    /// SMT-LIB `fp.roundToIntegral`: the significand is shifted right by
+    /// `p - 1 - exponent` keeping guard/round/sticky, rounded by the mode,
+    /// and the (exact) integer is repacked. Exponents at or above `p - 1`
+    /// are already integral. A zero result keeps the operand's sign.
+    /// Raises inexact when anything was discarded and invalid on a
+    /// signaling NaN.
+    pub(super) fn fp_round_to_integral(
+        &mut self,
+        l: FloatLayout,
+        bits: &[AigLit],
+        mode: &[AigLit],
+    ) -> Outcome {
+        let a = self.fp_unpack(bits, l);
+        let p = l.fraction_bits as usize + 1;
+        let top = Self::fp_exp_const(l, p as i64 - 1);
+        let below = self.add_slt(&a.exp, &top);
+        let shift = self.add_subtracter(&top, &a.exp).0;
+        let mut wide = vec![F; 3];
+        wide.extend_from_slice(&a.sig);
+        let shifted = self.fp_shift_jam(&wide, &shift);
+        let discarded = self.fp_any(&shifted[..3]);
+        let increment = self.fp_increment(mode, a.sign, &shifted[..3], shifted[3]);
+        let mut integer = shifted[3..].to_vec();
+        integer.push(F);
+        let integer = self.add_ripple_carry_adder(&integer, &[], increment);
+        let zero_result = self.fp_any(&integer).not();
+        let (sig, exp) =
+            self.fp_normalize(integer[..p].to_vec(), Self::fp_exp_const(l, p as i64 - 1));
+        let packed = self.fp_round_pack(l, a.sign, Self::fp_extended_sig(&sig), exp, &[F; 3]);
+        let signed_zero = Self::fp_zero(l, a.sign);
+        let mut value = self.mux_bits(zero_result, &signed_zero, &packed.value);
+        value = self.mux_bits(below, &value, bits);
+        value = self.mux_bits(a.zero, &signed_zero, &value);
+        value = self.mux_bits(a.infinity, &Self::fp_inf(l, a.sign), &value);
+        let nan_value = self.fp_nan(l);
+        value = self.mux_bits(a.nan, &nan_value, &value);
+        let special = self.fp_any(&[a.nan, a.zero, a.infinity]);
+        let inexact = self.add_and(discarded, below);
+        let inexact = self.add_and(inexact, special.not());
+        Outcome {
+            value,
+            flags: [a.invalid, F, F, F, inexact],
+        }
+    }
+
     pub(super) fn fp_sqrt(&mut self, l: FloatLayout, bits: &[AigLit]) -> Vec<AigLit> {
         self.fp_sqrt_mode(l, bits, &[F; 3]).value
     }
@@ -895,6 +1006,125 @@ mod tests {
 }
 
 #[cfg(test)]
+mod round_to_integral_tests {
+    use super::{tests, *};
+    use crate::ast::{FpOperation, SymExpr};
+
+    fn f16_to_f64(raw: u128) -> f64 {
+        let sign = if raw >> 15 & 1 == 1 { -1.0 } else { 1.0 };
+        let exp = (raw >> 10 & 0x1f) as i32;
+        let frac = (raw & 0x3ff) as f64;
+        match exp {
+            0 => sign * frac * 2f64.powi(-24),
+            31 if frac == 0.0 => sign * f64::INFINITY,
+            31 => f64::NAN,
+            _ => sign * (1.0 + frac / 1024.0) * 2f64.powi(exp - 15),
+        }
+    }
+
+    /// Host reference for the five modes: Rust's float rounding functions.
+    fn reference(x: f64, mode: u128) -> f64 {
+        match mode {
+            0 => x.round_ties_even(),
+            1 => x.round(),
+            2 => x.ceil(),
+            3 => x.floor(),
+            _ => x.trunc(),
+        }
+    }
+
+    /// Every binary16 value under every rounding mode against the host's
+    /// own rounding, including the sign of a zero result and ties.
+    #[test]
+    fn round_to_integral_matches_host_rounding_on_every_binary16() {
+        let x = SymExpr::new_float_var("x", 16);
+        let m = SymExpr::new_var("rm", 3);
+        let e = SymExpr::new_fp_eval(
+            FpOperation::RoundToIntegral,
+            m.clone(),
+            x.clone(),
+            None,
+            false,
+        );
+        let mut aig = AigManager::new();
+        let out = aig.lower_expr(&e);
+        assert!(aig.unsupported().is_empty());
+        let flags = SymExpr::new_fp_eval(
+            FpOperation::RoundToIntegral,
+            m.clone(),
+            x.clone(),
+            None,
+            true,
+        );
+        let flag_bits = aig.lower_expr(&flags);
+        for mode in 0..5u128 {
+            for raw in 0..=0xffffu128 {
+                let got = tests::evaluate(&aig, &[(&x, raw), (&m, mode)], &out);
+                let input = f16_to_f64(raw);
+                let want = reference(input, mode);
+                let got_value = f16_to_f64(got);
+                if input.is_nan() {
+                    assert!(got_value.is_nan(), "mode {mode} raw {raw:#x}");
+                    assert_eq!(got >> 9 & 1, 1, "NaN result must be quiet");
+                    continue;
+                }
+                assert_eq!(
+                    got_value.to_bits(),
+                    want.to_bits(),
+                    "mode {mode} raw {raw:#x}: x={input} got={got_value} want={want}"
+                );
+                // inexact exactly when rounding changed the value
+                let flags = tests::evaluate(&aig, &[(&x, raw), (&m, mode)], &flag_bits);
+                let inexact = input.is_finite() && want != input;
+                assert_eq!(flags, u128::from(inexact) << 4, "mode {mode} raw {raw:#x}");
+            }
+        }
+    }
+
+    /// Ties and neighbours for binary32 against the host's f32 rounding.
+    #[test]
+    fn round_to_integral_matches_host_rounding_on_binary32_ties() {
+        let x = SymExpr::new_float_var("x", 32);
+        let m = SymExpr::new_var("rm", 3);
+        let e = SymExpr::new_fp_eval(
+            FpOperation::RoundToIntegral,
+            m.clone(),
+            x.clone(),
+            None,
+            false,
+        );
+        let mut aig = AigManager::new();
+        let out = aig.lower_expr(&e);
+        let mut values: Vec<f32> = (-64..=64).map(|i| i as f32 * 0.25).collect();
+        for base in [8_388_606.0f32, 8_388_607.0, 8_388_608.0, 16_777_216.0] {
+            values.extend([base - 0.5, base, base + 0.5, -base, -(base - 0.5)]);
+        }
+        values.extend([
+            f32::MIN_POSITIVE,
+            1.0e-40,
+            -1.0e-40,
+            0.49999997,
+            0.5000001,
+            1.5,
+            2.5,
+        ]);
+        for v in values {
+            for mode in 0..5u128 {
+                let want = match mode {
+                    0 => v.round_ties_even(),
+                    1 => v.round(),
+                    2 => v.ceil(),
+                    3 => v.floor(),
+                    _ => v.trunc(),
+                };
+                let got = tests::evaluate(&aig, &[(&x, v.to_bits() as u128), (&m, mode)], &out);
+                assert_eq!(got as u32, want.to_bits(), "mode {mode} x={v}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod conversion_tests {
     use super::{tests, *};
     use crate::ast::{FloatClass, SymExpr};
@@ -1053,7 +1283,11 @@ mod conversion_tests {
                 (O::Mul, "mul"),
                 (O::Div, "div"),
                 (O::Sqrt, "sqrt"),
+                (O::Min, "min"),
+                (O::Max, "max"),
+                (O::RoundToIntegral, "roundToIntegral"),
             ] {
+                let takes_mode = !matches!(op, O::Min | O::Max);
                 let x = SymExpr::new_float_var("x", width);
                 let y = SymExpr::new_float_var("y", width);
                 let m = SymExpr::new_var("rm", 3);
@@ -1067,7 +1301,35 @@ mod conversion_tests {
                 let mut aig = AigManager::new();
                 let out = aig.lower_expr(&e);
                 assert!(aig.unsupported().is_empty());
+                // fp.min/fp.max of +0 and -0 is unspecified: z3 leaves the term
+                // unevaluated, so those pairs are checked for "some signed zero".
+                let sign = |raw: u128| raw >> (width - 1) & 1;
+                let is_zero = |raw: u128| {
+                    let canonical_exp =
+                        (raw >> l.exponent_lsb()) & ((1u128 << l.exponent_bits) - 1);
+                    let frac = raw & ((1u128 << l.fraction_bits) - 1);
+                    let j = if l.explicit_integer_bit {
+                        raw >> l.fraction_bits & 1
+                    } else {
+                        0
+                    };
+                    canonical_exp == 0 && frac == 0 && j == 0
+                };
+                let (pairs, open): (Vec<_>, Vec<_>) = pairs.iter().copied().partition(|&(a, b)| {
+                    !(matches!(op, O::Min | O::Max)
+                        && is_zero(a)
+                        && is_zero(b)
+                        && sign(a) != sign(b))
+                });
+                for &(a, b) in &open {
+                    let got = tests::evaluate(&aig, &[(&x, a), (&m, 0), (&y, b)], &out);
+                    assert!(is_zero(got), "{name} of opposite zeros gave {got:#x}");
+                    count += 1;
+                }
                 for (code, rm) in modes.iter().enumerate() {
+                    if !takes_mode && code != 0 {
+                        continue;
+                    }
                     let script = pairs
                         .iter()
                         .map(|&(a, b)| {
@@ -1077,7 +1339,12 @@ mod conversion_tests {
                             } else {
                                 a
                             };
-                            fp_oracle_term(&format!("(fp.{name} {rm} {args})"), l)
+                            let rm = if takes_mode {
+                                format!("{rm} ")
+                            } else {
+                                String::new()
+                            };
+                            fp_oracle_term(&format!("(fp.{name} {rm}{args})"), l)
                         })
                         .collect();
                     let lines = oracle(&z3, script);

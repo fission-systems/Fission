@@ -235,6 +235,10 @@ pub struct AigManager {
     dag_base: usize,
     /// `nodes.len()` when the active lowering call began; see `dag_base`.
     aig_base: usize,
+    /// Unspecified `fp.min`/`fp.max` results for `(+0, -0)` and `(-0, +0)`,
+    /// one pair of sign bits per (is_max, width): a function of the operand
+    /// order alone, as in SMT-LIB (z3 keeps one per declaration).
+    fp_minmax_zero_sign: HashMap<(bool, usize), [AigLit; 2]>,
 }
 
 impl Default for AigManager {
@@ -264,6 +268,7 @@ impl AigManager {
             note_log: Vec::new(),
             dag_base: 0,
             aig_base: 0,
+            fp_minmax_zero_sign: HashMap::new(),
         }
     }
 
@@ -2010,36 +2015,12 @@ impl AigManager {
                     );
                     return self.fresh_bits(1);
                 }
-                let a_nan = self.add_float_is_nan(&a);
-                let b_nan = self.add_float_is_nan(&b);
-                let a_invalid = self.add_float_invalid(&a);
-                let b_invalid = self.add_float_invalid(&b);
-                let nan = self.add_or(a_nan, b_nan);
-                let invalid = self.add_or(a_invalid, b_invalid);
-                let ordered = self.add_or(nan, invalid).not();
-                let a = self.float_numeric_payload(&a);
-                let b = self.float_numeric_payload(&b);
-                let a_zero = self.add_eq(&a[..a.len() - 1], &[]);
-                let b_zero = self.add_eq(&b[..b.len() - 1], &[]);
-                let both_zero = self.add_and(a_zero, b_zero);
-                let raw_equal = self.add_eq(&a, &b);
-                let equal_or_zero = self.add_or(raw_equal, both_zero);
-                let equal = self.add_and(ordered, equal_or_zero);
+                let (equal, less) = self.float_compare(&a, &b);
                 let result = match op {
                     DagOp::FEq(..) => equal,
                     DagOp::FNeq(..) => equal.not(),
-                    _ => {
-                        let a_key = self.float_order_key(&a);
-                        let b_key = self.float_order_key(&b);
-                        let key_lt = self.add_ult(&a_key, &b_key);
-                        let nonzero_lt = self.add_and(key_lt, both_zero.not());
-                        let less = self.add_and(ordered, nonzero_lt);
-                        if matches!(op, DagOp::FLe(..)) {
-                            self.add_or(less, equal)
-                        } else {
-                            less
-                        }
-                    }
+                    DagOp::FLe(..) => self.add_or(less, equal),
+                    _ => less,
                 };
                 vec![result]
             }
@@ -2091,13 +2072,22 @@ impl AigManager {
                                 self.note_unsupported("mismatched FpEval widths".into());
                                 return self.fresh_bits(out_width);
                             }
-                            let binary = match op {
-                                FpOperation::Add => fp::BinaryOp::Add,
-                                FpOperation::Sub => fp::BinaryOp::Sub,
-                                FpOperation::Mul => fp::BinaryOp::Mul,
-                                _ => fp::BinaryOp::Div,
-                            };
-                            self.fp_binary_mode(layout, &aa, &bb, binary, &mode)
+                            match op {
+                                FpOperation::Min | FpOperation::Max => {
+                                    self.fp_minmax(layout, &aa, &bb, matches!(op, FpOperation::Max))
+                                }
+                                _ => {
+                                    let binary = match op {
+                                        FpOperation::Add => fp::BinaryOp::Add,
+                                        FpOperation::Sub => fp::BinaryOp::Sub,
+                                        FpOperation::Mul => fp::BinaryOp::Mul,
+                                        _ => fp::BinaryOp::Div,
+                                    };
+                                    self.fp_binary_mode(layout, &aa, &bb, binary, &mode)
+                                }
+                            }
+                        } else if matches!(op, FpOperation::RoundToIntegral) {
+                            self.fp_round_to_integral(layout, &aa, &mode)
                         } else {
                             self.fp_sqrt_mode(layout, &aa, &mode)
                         }
@@ -2426,6 +2416,33 @@ impl AigManager {
         }
 
         acc.unwrap_or_else(|| vec![AigLit::FALSE; w])
+    }
+
+    /// Numeric `(equal, less)` of two same-layout floats: NaNs and invalid
+    /// x87 encodings are unordered (both false), zeros of either sign are
+    /// equal, everything else follows IEEE order.
+    fn float_compare(&mut self, a: &[AigLit], b: &[AigLit]) -> (AigLit, AigLit) {
+        let a_nan = self.add_float_is_nan(a);
+        let b_nan = self.add_float_is_nan(b);
+        let a_invalid = self.add_float_invalid(a);
+        let b_invalid = self.add_float_invalid(b);
+        let nan = self.add_or(a_nan, b_nan);
+        let invalid = self.add_or(a_invalid, b_invalid);
+        let ordered = self.add_or(nan, invalid).not();
+        let a = self.float_numeric_payload(a);
+        let b = self.float_numeric_payload(b);
+        let a_zero = self.add_eq(&a[..a.len() - 1], &[]);
+        let b_zero = self.add_eq(&b[..b.len() - 1], &[]);
+        let both_zero = self.add_and(a_zero, b_zero);
+        let raw_equal = self.add_eq(&a, &b);
+        let equal_or_zero = self.add_or(raw_equal, both_zero);
+        let equal = self.add_and(ordered, equal_or_zero);
+        let a_key = self.float_order_key(&a);
+        let b_key = self.float_order_key(&b);
+        let key_lt = self.add_ult(&a_key, &b_key);
+        let nonzero_lt = self.add_and(key_lt, both_zero.not());
+        let less = self.add_and(ordered, nonzero_lt);
+        (equal, less)
     }
 
     fn add_float_is_nan(&mut self, bits: &[AigLit]) -> AigLit {

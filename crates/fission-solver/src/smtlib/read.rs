@@ -1091,9 +1091,11 @@ impl Reader {
                 ))
             }
             "fp.add" | "fp.sub" | "fp.mul" | "fp.div" | "fp.sqrt" | "fp.neg" | "fp.abs"
-            | "fp.eq" | "fp.lt" | "fp.leq" | "fp.gt" | "fp.geq" | "fp.isNaN" | "fp.isInfinite"
-            | "fp.isZero" | "fp.isNormal" | "fp.isSubnormal" | "fp.isNegative"
-            | "fp.isPositive" => self.fp_application(op, args, at),
+            | "fp.min" | "fp.max" | "fp.roundToIntegral" | "fp.eq" | "fp.lt" | "fp.leq"
+            | "fp.gt" | "fp.geq" | "fp.isNaN" | "fp.isInfinite" | "fp.isZero" | "fp.isNormal"
+            | "fp.isSubnormal" | "fp.isNegative" | "fp.isPositive" => {
+                self.fp_application(op, args, at)
+            }
             "=" => {
                 if args.len() == 2 {
                     self.equal(args, at)
@@ -1442,6 +1444,35 @@ impl Reader {
                 };
                 Ok(Term::Fp(
                     SymExpr::new_fp_eval(operation, self.rm(rm)?, a, Some(b), false),
+                    w,
+                ))
+            }
+            ("fp.min" | "fp.max", [a, b]) => {
+                let (a, w) = self.fp(a)?;
+                let (b, v) = self.fp(b)?;
+                if w != v {
+                    return error(at, "FP sort mismatch");
+                }
+                let operation = if op == "fp.min" {
+                    FpOperation::Min
+                } else {
+                    FpOperation::Max
+                };
+                Ok(Term::Fp(
+                    SymExpr::new_fp_eval(operation, FpRounding::Rne.expr(), a, Some(b), false),
+                    w,
+                ))
+            }
+            ("fp.roundToIntegral", [rm, a]) => {
+                let (a, w) = self.fp(a)?;
+                Ok(Term::Fp(
+                    SymExpr::new_fp_eval(
+                        FpOperation::RoundToIntegral,
+                        self.rm(rm)?,
+                        a,
+                        None,
+                        false,
+                    ),
                     w,
                 ))
             }
