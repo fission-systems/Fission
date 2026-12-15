@@ -14,6 +14,9 @@
       "type": "string",
       "pattern": "^0x[0-9a-f]+$"
     },
+    "control_flow_facts": {
+      "type": "object"
+    },
     "error": {
       "description": "Present instead of `function`, `memory_block`, `symbols` and `relocations` when the program metadata failed its integrity check.",
       "type": "string"
@@ -312,6 +315,15 @@
         },
         "additionalProperties": true
       }
+    },
+    "is_noreturn": {
+      "type": "boolean"
+    },
+    "provenance": {
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "source": {
       "description": "The source line the debug info gives for the address, or null.",

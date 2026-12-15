@@ -1352,13 +1352,18 @@ impl<'a> Evaluator<'a> {
         let result = if let Some(env) = self.fp_environment {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
+            let (a_in, b_in) = (a, b);
+            let (a, b) = (
+                env.flush_input(op.inputs[0].size, a),
+                env.flush_input(op.inputs[1].size, b),
+            );
             if env.registers == FpRegisters::X87Arithmetic {
                 anyhow::ensure!(
                     is_x87_normal_or_zero(a) && is_x87_normal_or_zero(b),
                     "x87 arithmetic of a non-normal operand not implemented"
                 );
             }
-            let bits = softfloat::binop_with_context(
+            let mut bits = softfloat::binop_with_context(
                 fop,
                 fmt,
                 self.nan_policy,
@@ -1371,9 +1376,13 @@ impl<'a> Evaluator<'a> {
                 let result = bits.ok_or_else(|| anyhow::anyhow!("unsupported x87 arithmetic"))?;
                 self.fp_status = Some(x87_arithmetic_status(env, &ctx, result)?);
             } else {
+                if let Some(res) = bits {
+                    bits = Some(env.flush_result(out.size, res, &mut ctx.flags)?);
+                }
                 self.fp_status = Some(env.finish(
                     ctx.flags,
-                    is_subnormal(out.size, a) || is_subnormal(out.size, b),
+                    env.raises_denormal_operand(out.size, a_in)
+                        || env.raises_denormal_operand(out.size, b_in),
                 )?);
             }
             bits
@@ -1430,6 +1439,13 @@ impl<'a> Evaluator<'a> {
             let fmt = Format::from_size(out.size).expect("validated FP format");
             let mut ctx = env.context();
             let in_size = op.inputs[0].size;
+            let a_in = a;
+            // Integer sources are not FP encodings and are never flushed.
+            let a = if fop == FloatUnOp::Int2Float {
+                a
+            } else {
+                env.flush_input(in_size, a)
+            };
             if env.registers == FpRegisters::X87Arithmetic {
                 anyhow::ensure!(
                     is_x87_normal_or_zero(a),
@@ -1475,9 +1491,15 @@ impl<'a> Evaluator<'a> {
                 Some(result)
             } else {
                 // A signed integer bit pattern is not a floating-point denormal.
+                let bits = match bits {
+                    Some(res) if fop != FloatUnOp::Int2Float => {
+                        Some(env.flush_result(out.size, res, &mut ctx.flags)?)
+                    }
+                    other => other,
+                };
                 self.fp_status = Some(env.finish(
                     ctx.flags,
-                    fop != FloatUnOp::Int2Float && is_subnormal(in_size, a),
+                    fop != FloatUnOp::Int2Float && env.raises_denormal_operand(in_size, a_in),
                 )?);
                 bits
             }

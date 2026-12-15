@@ -81,6 +81,7 @@ mod wide_integer_semantics;
 mod windows_crt;
 mod windows_crt_api;
 mod windows_legacy_apis;
+mod windows_peb_ldr;
 mod windows_threads;
 mod windows_tls;
 

@@ -921,6 +921,7 @@ dependencies = [
  "fission-util",
  "flate2",
  "rkyv",
+ "rustc-hash",
  "serde",
  "serde_json",
  "smallvec",
