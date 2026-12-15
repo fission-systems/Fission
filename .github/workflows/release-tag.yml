@@ -254,6 +254,16 @@ jobs:
           cmp dist/SHA256SUMS attached/SHA256SUMS
           cmp dist/release.json attached/release.json
           gh release edit "$TAG" --draft=false
+      # Only once the release is public: release-downstream.yml reads this
+      # (the attached release.json) to hand the release to the other
+      # repositories. It never gates or reorders the release.
+      - name: Release identity for downstream targets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-identity
+          path: dist/release.json
+          if-no-files-found: error
+          retention-days: 90
 
   # Sentry release + commit tracking, once the GitHub Release is public.
   # The name is what fission_cli's opt-in telemetry reports when
