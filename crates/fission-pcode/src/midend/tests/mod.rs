@@ -35,6 +35,7 @@ mod normalize_defuse;
 mod normalize_flag_recovery;
 mod normalize_slots;
 mod out_param_reload;
+mod register_read_width;
 mod relative_branch_targets;
 mod signum_struct;
 mod snapshot_printer;

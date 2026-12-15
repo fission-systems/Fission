@@ -22,14 +22,21 @@ fn lift_register_space(model_space: u64) -> u64 {
 }
 
 /// Values reaching an operation input through the existing phi-copy graph.
-fn operand_live_values(ssa: &NirScalarSsa) -> BTreeSet<SsaValueId> {
+///
+/// `reads_nothing(block, op)` names operations that lowering folds to a
+/// constant: their inputs are not operand uses (#1986), here or through a phi.
+fn operand_live_values(
+    ssa: &NirScalarSsa,
+    reads_nothing: &dyn Fn(u32, u32) -> bool,
+) -> BTreeSet<SsaValueId> {
     if ssa.phis.values().all(Vec::is_empty) {
         return BTreeSet::new();
     }
     let mut live = ssa
         .operation_inputs
-        .values()
-        .flatten()
+        .iter()
+        .filter(|(site, _)| !reads_nothing(site.block, site.op))
+        .flat_map(|(_, pieces)| pieces)
         .map(|piece| piece.value)
         .collect::<BTreeSet<_>>();
     let mut predecessors = BTreeMap::<SsaValueId, Vec<SsaValueId>>::new();
@@ -268,7 +275,9 @@ impl<'a> PreviewBuilder<'a> {
     /// space id) only if `with_translated_return` is set and the phi's value
     /// reaches a Return.
     fn ssa_admitted_storages(&mut self, with_translated_return: bool) -> BTreeSet<SsaStorageKey> {
-        let operand_live = operand_live_values(&self.scalar_ssa);
+        let operand_live = operand_live_values(&self.scalar_ssa, &|block, op| {
+            binary_op_folds_to_constant_zero(&self.pcode.blocks[block as usize].ops[op as usize])
+        });
         self.ssa_emission.transported_phis = self
             .scalar_ssa
             .phis
@@ -2671,7 +2680,7 @@ mod tests {
                         }
                     }
                 }
-                let live = operand_live_values(&ssa);
+                let live = operand_live_values(&ssa, &|_, _| false);
                 for id in 0..3u32 {
                     assert_eq!(
                         live.contains(&SsaValueId(id)),
@@ -2697,7 +2706,54 @@ mod tests {
                 value: SsaValueId(0),
             }],
         );
-        assert!(operand_live_values(&ssa).is_empty());
+        assert!(operand_live_values(&ssa, &|_, _| false).is_empty());
+    }
+
+    /// #1986: a phi read only by an operation that lowering folds to a constant
+    /// (`xor ecx, ecx` at the top of an outer loop) is not operand-live, and
+    /// neither is the value that flows into that phi. Counted live, the phi was
+    /// transported and its entry-edge input became an observable read, which
+    /// refused the whole register.
+    #[test]
+    fn a_phi_read_only_by_a_folded_operation_is_not_operand_live() {
+        let storage = SsaStorageKey {
+            space_id: 4,
+            offset: 4,
+            size: 4,
+        };
+        let mut ssa = NirScalarSsa::default();
+        // Value 0 (the entry input) flows into value 1 (a phi); only
+        // operation (0, 0) reads value 1.
+        ssa.out_of_ssa_copies.push(SsaOutOfSsaCopy {
+            successor: 1,
+            predecessor: 0,
+            storage,
+            source: SsaValueId(0),
+            destination: SsaValueId(1),
+        });
+        ssa.phis
+            .entry(1)
+            .or_default()
+            .push(fission_midend_core::ir::NirPhiNode {
+                storage,
+                output: SsaValueId(1),
+                operands: Vec::new(),
+            });
+        ssa.operation_inputs.insert(
+            SsaUseSite {
+                block: 0,
+                op: 0,
+                input: 0,
+            },
+            vec![SsaAccessPiece {
+                byte_offset: 0,
+                value: SsaValueId(1),
+            }],
+        );
+        let live = operand_live_values(&ssa, &|_, _| false);
+        assert!(live.contains(&SsaValueId(1)) && live.contains(&SsaValueId(0)));
+        // The same graph with that operation folded: nothing reads anything.
+        assert!(operand_live_values(&ssa, &|block, op| (block, op) == (0, 0)).is_empty());
     }
 
     /// A twelve-byte piece is not a power of two, so it is masked down from the
