@@ -1,9 +1,8 @@
 //! Benchmarks for static analysis hot paths (in-house harness: `support/harness.rs`).
 //!
 //! PE/binary loading benchmarks run only when **`FISSION_BENCH_PE_CORPUS`** is set to an existing
-//! directory that mirrors the layout under `benchmark/corpus/x86-64/window` (`small`/`medium`/`large`
-//! plus optional `commercial_binary`). Without it, those benches are skipped so the crate does not
-//! assume the repo `benchmark/` tree.
+//! directory with `small`/`medium`/`large` subdirectories (plus an optional `commercial_binary`).
+//! Without it, those benches are skipped, so the crate depends on no external corpus.
 
 #[path = "support/harness.rs"]
 mod harness;
