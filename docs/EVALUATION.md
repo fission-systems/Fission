@@ -242,15 +242,18 @@ Sleigh spec -> Fission lift to p-code -> Rust-native NIR/HIR -> structuring/rend
 
 ### Can teams use it as a library?
 
-Yes, at the Rust crate level.
-
-That said, the most mature supported product surface today is still the CLI, not a stable public library API contract.
+Yes, at the Rust crate level, but the workspace crates are internal
+implementation details with no stable Rust library API contract
+([ADR 0001](adr/0001-cli-first-external-surface.md); see
+[Versioning: supported external surfaces](VERSIONING.md#supported-external-surfaces)).
+The supported external product surface today is the CLI and its versioned
+`--contract v1` JSON contract.
 
 ### Is Python binding a primary supported surface today?
 
 No.
 
-Treat Python binding as a future or experimental direction unless it is explicitly documented as supported in a later release.
+Treat Python binding as a future or experimental direction unless it is explicitly documented as supported in a later release (see [Versioning: supported external surfaces](VERSIONING.md#supported-external-surfaces)).
 
 ## Known Limitations
 

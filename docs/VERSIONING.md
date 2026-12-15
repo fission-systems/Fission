@@ -1,6 +1,28 @@
 # Versioning policy
 
-**Last verified:** 2026-12-08
+**Last verified:** 2026-12-16
+
+## Supported external surfaces
+
+Fission's supported external contract is the CLI `fission_cli`, not the
+workspace's Rust crates ([ADR 0001](adr/0001-cli-first-external-surface.md)):
+
+| Surface | Status | Promise |
+|---|---|---|
+| `fission_cli` subcommands, flags, argument syntax, exit codes, error codes, and `--contract v1` JSON output | Stable | Covered by this versioning and deprecation policy; the human-readable output is not covered |
+| Committed JSON schemas in [`docs/schemas/`](schemas/) and `fission_cli schema` | Stable, versioned by schema name (`*.v1.schema.json`) | Additive changes only within a major version; field removals/type changes follow the deprecation policy |
+| MCP server (`fission_cli mcp`) | Documented CLI feature | Its tools call the same `--contract v1` commands; tool names and arguments are listed in [`docs/CLI.md`](CLI.md#mcp-server-mcp), and its protocol/tool surface has its own tests rather than the `--contract v1` envelope schemas |
+| `fission_cli fuzz`, `fission_cli quotient`, and the experimental `fission-causal` / `fission-quotient` crates | Experimental | Semantics and output shapes may still change in minor releases; treat them as evaluation features, not production-stable behavior |
+| Workspace Rust crates (`crates/*`) | Internal implementation details | No stable Rust library API or crate-level semver promise; public items may change without notice unless a crate README or a later ADR says otherwise |
+| [`fission-plugin-api`](https://github.com/fission-systems/fission-plugin-api) | Supported separate integration | Talks to Fission only through the CLI contract (`list`, `hex`, `info`, `strings`, `disasm`, `decomp`, `xrefs`); the fields it reads are pinned by `crates/fission-cli/tests/integration/plugin_api_contract_cli.rs` |
+| [`fission-python`](https://github.com/fission-systems/fission-python) | Not currently a supported surface | Treat as future/experimental unless a later release note explicitly promotes it; use the CLI contract today |
+| Proposed `fission-sdk` 0.x facade over the CLI embed seam | Design only (ADR 0027, open) | Not present on `main`; if accepted it is intended to be experimental 0.x, not a stable 1.x library promise |
+
+Minimal reproducible examples of the contract live in
+[`docs/EVALUATION.md`](EVALUATION.md) (`setup`, `info`, `list`, `disasm`,
+`decomp`, `decomp-json`); `fission_cli schema --list` and the files in
+`docs/schemas/` are the machine-readable definition. Anything not listed in the
+table above is an internal implementation detail.
 
 ## Semantic versioning
 
