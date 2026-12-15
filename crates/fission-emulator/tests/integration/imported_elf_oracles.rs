@@ -13,7 +13,7 @@ use fission_emulator::core::{Emulator, RunOutcome};
 use fission_emulator::os::LinuxEnv;
 use fission_emulator::pcode::page_map::prot;
 use fission_loader::loader::LoadedBinary;
-use fission_sleigh::runtime::RuntimeSleighFrontend;
+use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
 
 const BASE_ADDR: u64 = 0x0040_0000;
 const DATA_ADDR: u64 = 0x0050_0000;
@@ -3931,4 +3931,452 @@ fn the_oracle_coverage_check_needs_a_build_and_a_run() {
     assert!(!builds_and_runs(never_run, id));
     let bare_assertion = "    assert_eq!(language_id.as_str(), \"X:LE:32:default\", 64);\n    emu.run_until_pc(0).unwrap();\n";
     assert!(!builds_and_runs(bare_assertion, id));
+}
+
+#[test]
+fn wave22_jieli_match_oracle() {
+    // JieLi q32s: r0 = 10; r0 += 32; r0 += 110; goto next (+0).
+    let code: [u8; 8] = [0xA0, 0x70, 0x00, 0x82, 0xE0, 0x86, 0x00, 0x18];
+    let mut emu = build_raw_emulator_at(&code, "q32s:LE:32:default", 0x100, 64);
+    let outcome = emu.run_until_pc(0x108).expect("JieLi q32s");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+}
+
+#[test]
+fn wave22_mc68hc16_match_oracle() {
+    // MC68HC16: LDAA #10; ADDA #32; ADDA #110; JMP $000200.
+    let code: [u8; 10] = [0x75, 0x0A, 0x71, 0x20, 0x71, 0x6E, 0x7A, 0x00, 0x02, 0x00];
+    let mut emu = build_raw_emulator_at(&code, "68HC16:BE:24:cpu16", 0x100, 64);
+    let outcome = emu.run_until_pc(0x200).expect("MC68HC16 cpu16");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&code, "68HC16:BE:24:default", 0x100, 64);
+    let outcome = emu.run_until_pc(0x200).expect("MC68HC16 default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&code, "68HC16:BE:24:JTEC", 0x100, 64);
+    let outcome = emu.run_until_pc(0x200).expect("MC68HC16 JTEC");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+}
+
+#[test]
+fn wave22_pic16f153xx_match_oracle() {
+    // PIC16F153xx: MOVLW 10; ADDLW 32; ADDLW 110; BRA +0.
+    let code: [u8; 8] = [0x0A, 0x30, 0x20, 0x3E, 0x6E, 0x3E, 0x00, 0x32];
+    let mut emu = build_raw_emulator_at(&code, "PIC-16:LE:16:PIC-16F153xx", 0x20, 64);
+    let outcome = emu.run_until_pc(0x28).expect("PIC16F153xx");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("W").unwrap(), 152);
+}
+
+#[test]
+fn wave22_radeonf32_match_oracle() {
+    // RadeonF32: mov r2,#10; add r2,r2,#32; add r2,r2,#110; b +0x80 words.
+    let code: [u8; 16] = [
+        0x04, 0x08, 0x00, 0x0A, 0x04, 0x88, 0x00, 0x20, 0x04, 0x88, 0x00, 0x6E, 0x80, 0x00, 0x00,
+        0x80,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "F32:BE:64:default", 0x100, 64);
+    let outcome = emu.run_until_pc(0x200).expect("RadeonF32");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 152);
+}
+
+#[test]
+fn wave22_s1c_match_oracle() {
+    // S1C17: add r0,#10; add r0,#32; add r0,#110; jpa 0x20.
+    let code: [u8; 8] = [0x0A, 0x80, 0x20, 0x80, 0x6E, 0x80, 0x20, 0x03];
+    let mut emu = build_raw_emulator_at(&code, "S1C17:LE:24:default", 0x10, 64);
+    let outcome = emu.run_until_pc(0x20).expect("S1C17");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+}
+
+#[test]
+fn wave22_sh5_match_oracle() {
+    // SH5: movi #42,r2; addi r2,#110,r2; blink tr0,r63 (tr0 = 0x200).
+    let code: [u8; 12] = [
+        0xCC, 0x00, 0xA8, 0x20, 0xD0, 0x21, 0xB8, 0x20, 0x44, 0x01, 0xFF, 0xF0,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "SH5:BE:64:SHmedia", 0x100, 64);
+    emu.write_register_u64("tr0", 0x200).unwrap();
+    let outcome = emu.run_until_pc(0x200).expect("SH5");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 152);
+}
+
+#[test]
+fn wave22_javacard_match_oracle() {
+    // JavaCard: sinc L0,+52; return (returns constant address 0).
+    let code: [u8; 4] = [0x59, 0x00, 0x34, 0x7a];
+    let mut emu = build_raw_emulator_at(&code, "JavaCard:BE:16:3.1", 0x100, 64);
+    emu.write_register_u64("L0", 100).unwrap();
+    let outcome = emu.run_until_pc(0).expect("JavaCard");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("L0").unwrap(), 152);
+}
+
+#[test]
+fn wave22_multos_match_oracle() {
+    // MULTOS: PUSHW 0x0098; BRA +0. Stack pointer starts at 0x200.
+    let code: [u8; 5] = [0x22, 0x00, 0x98, 0x0f, 0x00];
+    let mut emu = build_raw_emulator_at(&code, "MULTOS:BE:16:MEL", 0x100, 64);
+    emu.write_register_u64("DT", 0x200).unwrap();
+    let outcome = emu.run_until_pc(0x105).expect("MULTOS");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("DT").unwrap(), 0x202);
+    let ram = emu.state.ram_space();
+    assert_eq!(emu.state.read_space(ram, 0x200, 2).unwrap(), [0x00, 0x98]);
+}
+
+#[test]
+fn wave22_pxf_match_oracle() {
+    // PXF: single 64-bit packet with an unconditional backward branch to
+    // packet word 0x1F (byte 0xF8).
+    let code: [u8; 8] = [0x00, 0x00, 0x00, 0x00, 0xC0, 0x3F, 0xFC, 0x00];
+    let mut emu = build_raw_emulator_at(&code, "PXF:BE:16:NSE-100", 0x100, 64);
+    let outcome = emu.run_until_pc(0xF8).expect("PXF");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.pc, 0xF8);
+}
+
+#[test]
+fn wave22_r32c_match_oracle() {
+    // R32C: ADD.L:Q #3,R2R0; JMP.B +1 to 0x804.
+    let code: [u8; 4] = [0xf2, 0x60, 0x73, 0x01];
+    let mut emu = build_raw_emulator_at(&code, "R32C:LE:32:default", 0x800, 64);
+    emu.write_register_u64("R2R0", 149).unwrap();
+    let outcome = emu.run_until_pc(0x804).expect("R32C");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R2R0").unwrap(), 152);
+}
+
+#[test]
+fn wave22_esrl_match_oracle() {
+    // ESR-L: MV A,#0x68; ADD A,#0x30; JP 0x0107.
+    let code: [u8; 7] = [0x08, 0x68, 0x40, 0x30, 0x02, 0x07, 0x01];
+    let mut emu = build_raw_emulator_at(&code, "ESR-L:LE:20:default", 0x100, 64);
+    let outcome = emu.run_until_pc(0x107).expect("ESR-L");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+}
+
+#[test]
+fn wave22_c7x_match_oracle() {
+    // C7x: ADDW B0,B1,B2; RET (RP = 0x108).
+    let code: [u8; 8] = [0x8e, 0x03, 0x10, 0x08, 0x1e, 0x0c, 0x00, 0x00];
+    let mut emu = build_raw_emulator_at(&code, "C7x:LE:64:C7100", 0x100, 64);
+    emu.write_register_u64("B0", 10).unwrap();
+    emu.write_register_u64("B1", 32).unwrap();
+    emu.write_register_u64("RP", 0x108).unwrap();
+    let outcome = emu.run_until_pc(0x108).expect("C7x");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("B2").unwrap(), 42);
+}
+
+#[test]
+fn wave22_ns32000_match_oracle() {
+    // NS32016: ADDQD #5,R0; BR +0x1e to 0x120.
+    let code: [u8; 4] = [0x8f, 0x02, 0xea, 0x1e];
+    let mut emu = build_raw_emulator_at(&code, "NS32016:LE:32:default", 0x100, 64);
+    emu.write_register_u64("R0", 10).unwrap();
+    let outcome = emu.run_until_pc(0x120).expect("NS32016");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 15);
+}
+
+#[test]
+fn wave22_teaklite_match_oracle() {
+    // TeakLite oakdsp: mov #5,a0; add #3,a0; brr +12 words to word 0x110.
+    let code: [u8; 8] = [0x18, 0x5e, 0x05, 0x00, 0x03, 0xc6, 0xc0, 0x50];
+    let mut emu = build_raw_emulator_at(&code, "oakdsp:LE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x220).expect("oakdsp default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("a0").unwrap(), 8);
+    let mut emu = build_raw_emulator_at(&code, "oakdsp:LE:16:modulo", 0x200, 64);
+    let outcome = emu.run_until_pc(0x220).expect("oakdsp modulo");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("a0").unwrap(), 8);
+}
+
+#[test]
+fn wave22_we32100_match_oracle() {
+    // WE32100: ADDW2 %r0,%r1; BRB +0x1d to 0x120.
+    let code: [u8; 5] = [0x9c, 0x40, 0x41, 0x7b, 0x1d];
+    let mut emu = build_raw_emulator_at(&code, "WE32100:BE:32:default", 0x100, 64);
+    emu.write_register_u64("r0", 10).unwrap();
+    emu.write_register_u64("r1", 32).unwrap();
+    let outcome = emu.run_until_pc(0x120).expect("WE32100");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 42);
+}
+
+#[test]
+fn wave22_v60_match_oracle() {
+    // V60: add.w #5,R0; br +0x1d to 0x120.
+    let code: [u8; 5] = [0x84, 0x20, 0xe5, 0x6a, 0x1d];
+    let mut emu = build_raw_emulator_at(&code, "V60:LE:32:default", 0x100, 64);
+    emu.write_register_u64("R0", 10).unwrap();
+    let outcome = emu.run_until_pc(0x120).expect("V60");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 15);
+}
+
+#[test]
+fn wave22_si4440_match_oracle() {
+    // Si4440 (8051): MOV A,#10; ADD A,#32; ADD A,#110; SJMP +0.
+    let code: [u8; 8] = [0x74, 0x0A, 0x24, 0x20, 0x24, 0x6E, 0x80, 0x00];
+    let mut emu = build_raw_emulator_at(&code, "8051:BE:24:si4440", 0x200, 64);
+    let outcome = emu.run_until_pc(0x208).expect("Si4440");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 152);
+}
+
+#[test]
+fn wave22_tilepro_match_oracle() {
+    // TILEPro bundles: {movei r0,10; movei r1,32}; {add r2,r0,r1; movei r3,110};
+    // {add r4,r2,r3; j +1}.
+    let code: [u8; 24] = [
+        0xc0, 0xaf, 0x80, 0xc0, 0xe0, 0x07, 0x59, 0x30, 0x02, 0x10, 0x0c, 0x80, 0xe1, 0x77, 0x5b,
+        0x30, 0x84, 0x30, 0x0c, 0x00, 0x00, 0x08, 0x00, 0x50,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "TILEPRO:LE:32:default", 0x1000, 64);
+    let outcome = emu.run_until_pc(0x1018).expect("TILEPro");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 42);
+    assert_eq!(emu.read_register_u64("r3").unwrap(), 110);
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 152);
+}
+
+#[test]
+fn wave22_tms34010_match_oracle() {
+    // TMS34010: MOVI #10,A0; MOVI #32,A1; ADD A0,A1; MOVI #110,A2;
+    // ADD A2,A1; JRUC +1 to 0x214.
+    let code: [u8; 18] = [
+        0xc0, 0x09, 0x0a, 0x00, 0xc1, 0x09, 0x20, 0x00, 0x01, 0x40, 0xc2, 0x09, 0x6e, 0x00, 0x41,
+        0x40, 0x01, 0xc0,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "tms34010:LE:32:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x214).expect("TMS34010");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A1").unwrap(), 152);
+}
+
+#[test]
+fn wave22_tms320c54x_match_oracle() {
+    // TMS320C54x: LD #10,A; LD #142,B; ADD B,0,A; B target word 0x105.
+    let code: [u8; 10] = [0xe8, 0x0a, 0xe9, 0x8e, 0xf6, 0x00, 0xf0, 0x73, 0x01, 0x05];
+    let mut emu = build_raw_emulator_at(&code, "TMS320C54x:BE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x20a).expect("TMS320C54x");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("B").unwrap(), 142);
+}
+
+#[test]
+fn wave22_v8ignition_match_oracle() {
+    // V8Ignition: LdaSmi [42]; Return.
+    let code: [u8; 3] = [0x0d, 0x2a, 0xb3];
+    let mut emu = build_raw_emulator_at(&code, "V8Ignition:LE:32:13.6", 0x100, 64);
+    let outcome = emu.run_until_pc(0).expect("V8Ignition");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 42);
+    assert_eq!(emu.read_register_u64("RV").unwrap(), 42);
+}
+
+#[test]
+fn wave22_unsp_match_oracle() {
+    // unSP: R1 = 10; R1 = R1 + 142; jmp +0 to 0x20A.
+    let code: [u8; 10] = [0x09, 0x93, 0x0a, 0x00, 0x09, 0x03, 0x8e, 0x00, 0x00, 0xee];
+    let mut emu = build_raw_emulator_at(&code, "unsp:LE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x20a).expect("unSP");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 152);
+}
+
+#[test]
+fn wave22_nd100_match_oracle() {
+    // ND100: SAA #10; AAA #32; AAA #110; JMP +1 word to word 0x104.
+    let code: [u8; 8] = [0xf1, 0x0a, 0xf5, 0x20, 0xf5, 0x6e, 0xa8, 0x01];
+    let mut emu = build_raw_emulator_at(&code, "ND100:BE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x208).expect("ND100");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+}
+
+#[test]
+fn wave22_adsp218x_match_oracle() {
+    // ADSP218x: AX0 = 10; AY0 = 32; AR = AX0 + AY0; JUMP 0x104.
+    let code: [u8; 12] = [
+        0x40, 0x00, 0xA0, 0x40, 0x02, 0x04, 0x22, 0x60, 0x0F, 0x18, 0x10, 0x4F,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "ADSP218x:BE:16:default", 0x300, 64);
+    let outcome = emu.run_until_pc(0x30c).expect("ADSP218x");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("AR").unwrap(), 42);
+}
+
+#[test]
+fn wave22_dsp56000_match_oracle() {
+    // DSP56000: move #10,R0; move #32,R1; jmp 0x43.
+    let code: [u8; 12] = [
+        0x00, 0x30, 0x0A, 0x00, 0x00, 0x31, 0x20, 0x00, 0x00, 0x0C, 0x00, 0x43,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "DSP56000:BE:16:default", 0x100, 64);
+    let outcome = emu.run_until_pc(0x10c).expect("DSP56000");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 10);
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 32);
+}
+
+#[test]
+fn wave22_dsp56300_match_oracle() {
+    // DSP56300: add #10,a; add #32,a; jmp 0x103.
+    let code: [u8; 9] = [0x80, 0x4A, 0x01, 0x80, 0x60, 0x01, 0x03, 0x01, 0x0C];
+    let mut emu = build_raw_emulator_at(&code, "DSP56300:LE:24:default", 0x300, 64);
+    let outcome = emu.run_until_pc(0x309).expect("DSP56300");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("a").unwrap(), 0x2A00_0000);
+}
+
+#[test]
+fn wave22_tms320c24x_match_oracle() {
+    // TMS320c24x: LACL #10; ADD #32; ADD #110; B word 0x105.
+    let code: [u8; 10] = [0x0A, 0xB9, 0x20, 0xB8, 0x6E, 0xB8, 0x80, 0x79, 0x05, 0x01];
+    let mut emu = build_raw_emulator_at(&code, "TMS320c24x:LE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x20a).expect("TMS320c24x");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 152);
+}
+
+#[test]
+fn wave22_tms320c2x_match_oracle() {
+    // TMS320C2x: LACK #10; ADDK #32; ADDK #110; B word 0x105.
+    let code: [u8; 10] = [0xCA, 0x0A, 0xCC, 0x20, 0xCC, 0x6E, 0xFF, 0x80, 0x01, 0x05];
+    let mut emu = build_raw_emulator_at(&code, "TMS320C2x:BE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x20a).expect("TMS320C2x");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 152);
+}
+
+#[test]
+fn wave22_tms320c3x_match_oracle() {
+    // TMS320C3x: LDI #10,R0; LDI #32,R1; ADDI R0,R1; BR 0x104.
+    let code: [u8; 16] = [
+        0x0A, 0x00, 0x60, 0x08, 0x20, 0x00, 0x61, 0x08, 0x00, 0x00, 0x01, 0x02, 0x04, 0x01, 0x00,
+        0x60,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "TMS320C3x:LE:32:default", 0x400, 64);
+    let outcome = emu.run_until_pc(0x410).expect("TMS320C3x");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 10);
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 42);
+}
+
+#[test]
+fn wave22_cil_match_oracle() {
+    // CIL: ldc.i4.1; br.s +0 to 0x103. The CIL SLEIGH module decodes every
+    // instruction under loader-painted context; raw bytes have no loader, so
+    // set ok=1 (bit 17) and stack depth sd=0 (bits 0..5).
+    let code: [u8; 3] = [0x17, 0x2b, 0x00];
+    let mut context = PackedContextOverride::default();
+    context.set_bits(17, 1, 1).unwrap();
+    context.set_bits(0, 6, 0).unwrap();
+    let mut emu = build_raw_emulator_at(&code, "CIL:LE:64:default", 0x100, 64);
+    emu.set_decode_context(Some(context));
+    let outcome = emu.run_until_pc(0x103).expect("CIL");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("s0").unwrap(), 1);
+}
+
+#[test]
+fn wave22_kvx_match_oracle() {
+    // KVX kv3-1: addd $r0 = $r1, $r2; ret via ra = 0x108.
+    let code: [u8; 8] = [0x81, 0x00, 0x01, 0x71, 0x00, 0x00, 0xd0, 0x0f];
+    let mut emu = build_raw_emulator_at(&code, "KVX:LE:64:kv3-1", 0x100, 64);
+    emu.write_register_u64("r1", 10).unwrap();
+    emu.write_register_u64("r2", 32).unwrap();
+    emu.write_register_u64("ra", 0x108).unwrap();
+    let outcome = emu.run_until_pc(0x108).expect("KVX");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 42);
+}
+
+#[test]
+fn wave22_frv_match_oracle() {
+    // FRV: setlos 10,gr8; addi gr8,32,gr8; setlos 0x1010,gr9; jmpl @(gr9,gr0).
+    let code: [u8; 16] = [
+        0x90, 0xfc, 0x00, 0x0a, 0x90, 0x40, 0x80, 0x20, 0x92, 0xfc, 0x10, 0x10, 0x80, 0x30, 0x90,
+        0x00,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "FRV:BE:32:default", 0x1000, 64);
+    let outcome = emu.run_until_pc(0x1010).expect("FRV");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("gr8").unwrap(), 42);
+}
+
+#[test]
+fn wave22_meta_match_oracle() {
+    // META: MOV D0Re0,#10; ADD D0Re0,#32; B +1 to 0x100C.
+    let code: [u8; 12] = [
+        0x54, 0x00, 0x00, 0x02, 0x00, 0x01, 0x00, 0x02, 0x20, 0x00, 0x00, 0xa0,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "META:LE:32:default", 0x1000, 64);
+    let outcome = emu.run_until_pc(0x100c).expect("META");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("D0Re0").unwrap(), 42);
+}
+
+#[test]
+fn wave22_nfp_match_oracle() {
+    // NFP: ALU ADD a2,a0,b1,no_cc; BR to instruction 0x202 (byte 0x1010).
+    let code: [u8; 16] = [
+        0x00, 0x04, 0x20, 0x80, 0xa0, 0x01, 0x00, 0x00, 0x38, 0x00, 0x80, 0x80, 0xd8, 0x00, 0x00,
+        0x00,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "NFP:LE:32:ME28", 0x1000, 64);
+    emu.write_register_u64("a0", 10).unwrap();
+    emu.write_register_u64("b1", 32).unwrap();
+    let outcome = emu.run_until_pc(0x1010).expect("NFP");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("a2").unwrap(), 42);
+}
+
+#[test]
+fn wave22_sharc_match_oracle() {
+    // SHARC 214xx: COMP R2 = R0 + R1; JUMP (REL24) +2 short-words.
+    let code: [u8; 12] = [
+        0x01, 0x3e, 0x00, 0x00, 0x12, 0x01, 0x07, 0x3e, 0x00, 0x00, 0x00, 0x02,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "SHARC:BE:32:214xx", 0x1000, 64);
+    emu.write_register_u64("R0", 10).unwrap();
+    emu.write_register_u64("R1", 32).unwrap();
+    let outcome = emu.run_until_pc(0x1012).expect("SHARC");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R2").unwrap(), 42);
+}
+
+#[test]
+fn wave22_starcore_match_oracle() {
+    // StarCore SC140: ADD #21,D0; ADD #21,D0; BRA +1 to 0x1006.
+    let code: [u8; 6] = [0x55, 0x78, 0x55, 0x78, 0x03, 0x88];
+    let mut emu = build_raw_emulator_at(&code, "StarCore:LE:32:SC140", 0x1000, 64);
+    let outcome = emu.run_until_pc(0x1006).expect("StarCore");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("D0").unwrap(), 42);
+}
+
+#[test]
+fn wave22_tilegx_match_oracle() {
+    // TILEGX bundles: {moveli r0,10; moveli r1,32}; {add r2,r0,r1; j +1}.
+    let code: [u8; 16] = [
+        0xc0, 0xaf, 0x00, 0x90, 0xe0, 0x07, 0x01, 0x00, 0x02, 0x10, 0x0c, 0xd0, 0x00, 0x00, 0x00,
+        0x24,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "TILEGX:LE:64:default", 0x1000, 64);
+    let outcome = emu.run_until_pc(0x1010).expect("TILEGX");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 42);
 }

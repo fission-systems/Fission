@@ -543,7 +543,7 @@ mod tests {
         assert!(is_promoted_imported_processor("MMIX"));
         assert!(is_promoted_imported_processor("LM32"));
         assert!(is_promoted_imported_processor("MN103"));
-        assert!(!is_promoted_imported_processor("R32C"));
+        assert!(!is_promoted_imported_processor("nanoMIPS"));
         assert!(!is_promoted_imported_language("ARC:LE:32:ARCv2"));
         // Not imported: the policy does not touch it.
         assert!(is_executable_entry("x86", "x86-64"));

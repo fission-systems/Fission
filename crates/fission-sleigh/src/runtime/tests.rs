@@ -172,8 +172,8 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 334);
-    assert_eq!(compile_only, 60);
+    assert_eq!(executable_candidates, 371);
+    assert_eq!(compile_only, 23);
 
     for language_id in [
         "s390x:BE:64:default",
@@ -367,6 +367,46 @@ fn runtime_registry_covers_all_ghidra_processors() {
         "MN102:BE:24:default",
         "ROMP:BE:32:default",
         "clipper:LE:32:default",
+        "ADSP218x:BE:16:default",
+        "C7x:LE:64:C7100",
+        "CIL:LE:64:default",
+        "DSP56000:BE:16:default",
+        "DSP56300:LE:24:default",
+        "ESR-L:LE:20:default",
+        "FRV:BE:32:default",
+        "JavaCard:BE:16:3.1",
+        "q32s:LE:32:default",
+        "KVX:LE:64:kv3-1",
+        "68HC16:BE:24:cpu16",
+        "68HC16:BE:24:default",
+        "68HC16:BE:24:JTEC",
+        "META:LE:32:default",
+        "MULTOS:BE:16:MEL",
+        "ND100:BE:16:default",
+        "NFP:LE:32:ME28",
+        "NS32016:LE:32:default",
+        "PIC-16:LE:16:PIC-16F153xx",
+        "PXF:BE:16:NSE-100",
+        "R32C:LE:32:default",
+        "F32:BE:64:default",
+        "S1C17:LE:24:default",
+        "SH5:BE:64:SHmedia",
+        "SHARC:BE:32:214xx",
+        "8051:BE:24:si4440",
+        "StarCore:LE:32:SC140",
+        "TILEGX:LE:64:default",
+        "TILEPRO:LE:32:default",
+        "TMS320c24x:LE:16:default",
+        "TMS320C2x:BE:16:default",
+        "TMS320C3x:LE:32:default",
+        "TMS320C54x:BE:16:default",
+        "tms34010:LE:32:default",
+        "oakdsp:LE:16:default",
+        "oakdsp:LE:16:modulo",
+        "V60:LE:32:default",
+        "V8Ignition:LE:32:13.6",
+        "WE32100:BE:32:default",
+        "unsp:LE:16:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -378,7 +418,7 @@ fn runtime_registry_covers_all_ghidra_processors() {
     }
 
     for compile_only_id in [
-        "CIL:LE:64:default",
+        "nanoMIPS:LE:32:default",
         // No provenance in the Unlace snapshot (PROVENANCE.md): stays
         // compile-only whatever the oracle shows.
         "ARC:LE:32:ARCv2",
