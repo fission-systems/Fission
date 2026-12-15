@@ -1080,7 +1080,7 @@ fn run_ground_truth_suite(
     let unextended_param = hir
         .params
         .iter()
-        .any(|p| crate::initial_state::is_extended_narrow(&p.ty));
+        .any(|p| crate::initial_state::is_extended_narrow_for_abi(&p.ty, hir.calling_convention));
 
     for run_idx in 0..=planned_runs {
         if let Some(pending) = unextended_pending.take() {
@@ -1127,7 +1127,12 @@ fn run_ground_truth_suite(
                         Some(i) if unextended => {
                             state.argument_word_unextended(slot, &hir.params[i].ty, slot_bits)
                         }
-                        Some(i) => state.argument_word(slot, &hir.params[i].ty, slot_bits),
+                        Some(i) => state.argument_word_for_abi(
+                            slot,
+                            &hir.params[i].ty,
+                            slot_bits,
+                            hir.calling_convention,
+                        ),
                         None => state.argument_word(slot, &NirType::Unknown, slot_bits),
                     })
                     .collect();
@@ -1339,6 +1344,7 @@ fn run_ground_truth_suite(
                         &prehir_args,
                         &World {
                             address_bits: Some(slot_bits),
+                            big_endian: prehir.is_big_endian,
                             image: image_slice,
                             bound: &bound,
                             backing: Some(&backing),
@@ -1361,6 +1367,7 @@ fn run_ground_truth_suite(
                     &args,
                     &World {
                         address_bits: Some(slot_bits),
+                        big_endian: hir.is_big_endian,
                         image: image_slice,
                         bound: &bound,
                         backing: Some(&backing),
@@ -2252,18 +2259,15 @@ fn run_ground_truth_suite(
                  register pair; whether the machine returned a second word is not known, so the \
                  return width is unresolved"
             ))
-        } else if let (false, Some(pair), Some([_, high])) = (
-            wide_return,
-            machine.return_pair,
-            harness.wide_return_registers(),
-        ) && pair.high != pair.high_at_entry
+        } else if let (false, Some(pair)) = (wide_return, machine.return_pair)
+            && pair.companion != pair.companion_at_entry
         {
             Some(format!(
-                "the tree returns {return_bits} bits but the machine left `{high}`, the high \
-                 half of the return location, at {:#x} (entry {:#x}); a dropped high half and a \
+                "the tree returns {return_bits} bits but the machine left `{}`, the companion \
+                 word of the return location, at {:#x} (entry {:#x}); a dropped half and a \
                  scratch register are indistinguishable from one function, so the return width \
                  is unresolved",
-                pair.high, pair.high_at_entry
+                pair.companion_name, pair.companion, pair.companion_at_entry
             ))
         } else if let Some(raw) = machine_ret.filter(|&raw| {
             !wide_return

@@ -49,6 +49,7 @@ mod observe_indirect;
 mod path_sat_prune;
 mod rdtsc_userop;
 mod reference_conformance;
+mod riscv_oracles;
 mod self_loop_fast_path;
 mod shadow_prop_unit;
 mod signal_delivery_point;
@@ -80,6 +81,7 @@ mod wide_integer_semantics;
 mod windows_crt;
 mod windows_crt_api;
 mod windows_legacy_apis;
+mod windows_peb_ldr;
 mod windows_threads;
 mod windows_tls;
 

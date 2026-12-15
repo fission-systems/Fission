@@ -1,6 +1,6 @@
 # Fission project map
 
-Single-page orientation for directories and crates. **Canonical ownership** for engineering tasks remains [`AGENTS.md`](https://github.com/fission-systems/Fission/blob/main/AGENTS.md) (“Where To Look” table). **System design** remains [`docs/architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md).
+Single-page orientation for directories and crates. **Canonical ownership** for engineering tasks remains [`AGENTS.md`](https://github.com/fission-systems/Fission/blob/main/AGENTS.md) (“Where To Look” table). **System design** remains [`docs/architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md); the decompile path phase by phase is [`docs/architecture/PHASES.md`](architecture/PHASES.md).
 
 ## Workspace crates (`crates/`)
 
@@ -23,6 +23,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | `crates/fission-midend-prehir` | Mutable flat PreHIR AST used by static normalize and structuring; not the DIR product (ADR 0014) |
 | `crates/fission-midend-normalize` | Normalize owner (**owns** normalize pipeline source; ADR 0012) |
 | `crates/fission-midend-structuring` | Structuring free-function owners + pcode PreviewBuilder residual (ADR 0012) |
+| `crates/fission-presentation` | HIR presentation owner: readability-only polish of a tree clone before print, plus its structural firewall (ADR 0011, 0028; depends on `fission-midend-core` only) |
 | `crates/fission-dir` | Internal verification tool: checks the printed output against the p-code with the emulator and solver (`verify`, `call`); not an output surface (ADR 0021). The retired DIR-product code (`product`, `native`) awaits removal |
 | `crates/fission-quotient` | Experimental WBCQ prototype (RFC #1093): minimal observable state machines of P-code slices, learned against the emulator and certified by the solver; reached only through the experimental `fission_cli quotient` |
 | [`crates/fission-signatures`](https://github.com/fission-systems/Fission/tree/main/crates/fission-signatures) | Signature datasets / lookup |
@@ -62,6 +63,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 ## Where to read next
 
 - Contributor rules: [`AGENTS.md`](https://github.com/fission-systems/Fission/blob/main/AGENTS.md), [`CONTRIBUTING.md`](https://github.com/fission-systems/Fission/blob/main/CONTRIBUTING.md)
+- Writing and changing SLEIGH specs: [`docs/SLEIGH_SPECS.md`](SLEIGH_SPECS.md)
 - Third-party provenance: [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md)
 - Release gates (conservative L0–L3): [`docs/CI_RELEASE_GATES.md`](CI_RELEASE_GATES.md)
 - Release expectations: [`docs/RELEASE.md`](RELEASE.md), [`docs/VERSIONING.md`](VERSIONING.md)
