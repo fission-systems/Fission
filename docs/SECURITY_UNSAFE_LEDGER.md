@@ -71,15 +71,16 @@ What this does not measure:
 ### 1.2 Checklist item 2 today
 
 `clippy::undocumented_unsafe_blocks` (production code, same two targets) reports
-**18** `unsafe` blocks without an adjacent `// SAFETY:` comment, all in
-`fission-dynamic` (15 under `platform/windows/`, 3 in `platform/linux/debugger.rs`).
-The figure was 103 on 2026-12-15 before `fission-util`, `fission-cli` and
-`fission-wasm` (8) and `windows/{memory,pe_raw,modules,os_structs}.rs` and
-`windows/debugger/{process,memory,register,events,mod,execution}.rs` (77) were
-documented. Every other crate has none. The lint covers `unsafe {}` blocks only; `unsafe fn` and `unsafe impl` sites
-(for example `ApiTypeDatabase`'s `Send`/`Sync`, and `fission-wasm`'s exports)
-are not checked by it. `fission-emulator`'s test-only `unsafe` blocks were
-documented on 2026-12-15.
+**0** `unsafe` blocks without an adjacent `// SAFETY:` comment as of 2026-12-15.
+The figure was 103 before the comments were written: `fission-util`,
+`fission-cli` and `fission-wasm` (8), and `fission-dynamic` (95: the Windows
+debugger, memory, PE-reading, module, PEB/TEB, anti-debug, SEH, import and
+memory-map code and the Linux ptrace code). The lint covers `unsafe {}` blocks
+only; `unsafe fn` and `unsafe impl` sites (for example `ApiTypeDatabase`'s
+`Send`/`Sync`, and `fission-wasm`'s exports) are not checked by it. macOS-only
+code is not measured. `fission-emulator`'s test-only `unsafe` blocks were
+documented on 2026-12-15. The lint is not yet enabled workspace-wide, so a new
+undocumented block is caught only when it is run by hand as in §1.1.
 
 ## 2. Verification Tooling Scope
 
