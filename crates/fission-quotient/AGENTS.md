@@ -86,7 +86,7 @@ reports is a benchmark or readability claim.
 
 ## Fixtures
 
-`testdata/quotient_fixture.S` (x86-64) and `quotient_fixture_aarch64.S` are
+`fixtures/quotient_fixture.S` (x86-64) and `quotient_fixture_aarch64.S` are
 assembled, not compiled, so the control-flow shape is exactly what the tests
 name. The build command is in each file's header; rebuild and commit the
 `.elf` with any change to the `.S`.
@@ -110,5 +110,5 @@ on the corpus is a regression until the ground truth says otherwise.
 cargo nextest run -p fission-quotient
 cargo clippy -p fission-quotient --all-targets -- -D warnings -A clippy::style -A clippy::complexity
 cargo run --release -p fission-quotient --example quotient -- \
-  crates/fission-quotient/testdata/quotient_fixture.elf 0x201122
+  crates/fission-quotient/fixtures/quotient_fixture.elf 0x201122
 ```

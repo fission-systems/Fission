@@ -172,32 +172,131 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 172);
-    assert_eq!(compile_only, 222);
+    assert_eq!(executable_candidates, 269);
+    assert_eq!(compile_only, 125);
 
     for language_id in [
         "s390x:BE:64:default",
+        "21064:LE:64:nt",
+        "21064:LE:64:unix",
+        "21064:LE:64:vms",
+        "21164:LE:64:nt",
+        "21164:LE:64:unix",
+        "21164:LE:64:vms",
+        "21264:LE:64:nt",
         "21264:LE:64:unix",
+        "21264:LE:64:vms",
+        "21364:LE:64:nt",
+        "21364:LE:64:unix",
+        "21364:LE:64:vms",
+        "21464:LE:64:nt",
+        "21464:LE:64:unix",
+        "21464:LE:64:vms",
+        "65816:LE:16:default",
         "MicroBlaze:BE:32:default",
+        "MicroBlaze:BE:64:default",
+        "MicroBlaze:LE:32:default",
+        "MicroBlaze:LE:64:default",
+        "lm32:BE:32:default",
+        "lm32:LE:32:default",
+        "MMIX:BE:64:default",
+        "EVM:BE:32:Cancun",
+        "HD6301:BE:16:default",
+        "MC6800:BE:16:default",
+        "MC6801:BE:16:default",
+        "MC68HC11:BE:16:default",
+        "nios2:BE:32:R1",
         "nios2:LE:32:R1",
+        "RX:LE:32:RXv1",
+        "RX:LE:32:RXv2",
         "RX:LE:32:RXv3",
+        "sh2e:BE:32:default",
+        "sh3:BE:32:default",
         "sh3:LE:32:default",
+        "sh3e:BE:32:default",
+        "sh3e:LE:32:default",
+        "SH4ALDSP:BE:32:default",
+        "SH4ALDSP:LE:32:default",
         "Allegrex:LE:32:default",
         "r5900:LE:32:default",
         "VAX:LE:32:default",
         "lanai:BE:32:default",
         "Wasm:LE:32:default",
+        "sBPF:LE:64:v1",
         "sBPF:LE:64:v2",
+        "xCORE:LE:32:XS1",
+        "xCORE:LE:32:XS2",
         "xCORE:LE:32:XS3",
+        "EBC:LE:32:default",
         "EBC:LE:64:default",
+        "AMDGPU:LE:64:GFX9",
+        "AMDGPU:LE:64:GFX90A",
+        "AMDGPU:LE:64:GFX942",
         "AMDGPU:LE:64:GFX10",
-        "CSKY:LE:32:v2",
+        "AMDGPU:LE:64:GFX10-W64",
+        "AMDGPU:LE:64:GFX11",
+        "AMDGPU:LE:64:GFX11-W64",
+        "AMDGPU:LE:64:GFX12",
+        "AMDGPU:LE:64:GFX12-W64",
+        "CSKY:LE:32:v1",
         "CSKY:BE:32:v1",
+        "CSKY:LE:32:v2",
+        "CSKY:BE:32:v2",
+        "CSKY:LE:32:ck860",
+        "CSKY:LE:32:ck810v",
         "Blackfin:LE:32:default",
         "RL78:LE:16:default",
+        "RL78:LE:16:S2",
+        "PRU:LE:32:v0",
+        "PRU:LE:32:v1",
+        "PRU:LE:32:v2",
+        "PRU:LE:32:v3",
         "PRU:LE:32:v4",
         "M32R:BE:32:default",
         "SPU:BE:32:default",
+        "mn10300:LE:32:default",
+        "mn10300:LE:32:am33",
+        "mn10300:LE:32:mn10300",
+        "TC32:LE:32:default",
+        "vc4:LE:32:default",
+        "i860:LE:32:XP",
+        "i860:LE:32:XR",
+        "Rabbit2000:LE:16:default",
+        "Rabbit3000:LE:16:default",
+        "Rabbit4000:LE:16:default",
+        "Rabbit6000:LE:16:default",
+        "pdk13:LE:16:default",
+        "pms132:LE:16:default",
+        "pms134:LE:16:default",
+        "pms152:LE:16:default",
+        "pmc884:LE:16:default",
+        "CPython:LE:32:3.12",
+        "Lua:LE:32:5.1",
+        "Lua:LE:32:5.2",
+        "Lua:LE:32:5.3",
+        "Lua:LE:32:5.4",
+        "4004:LE:16:default",
+        "8008:LE:16:default",
+        "CDP1802:BE:16:SCRT",
+        "CDP1802:BE:16:default",
+        "CHIP8:BE:16:SCHIP",
+        "CHIP8:BE:16:VIP",
+        "RSP:BE:32:default",
+        "SM83:LE:16:default",
+        "V30MZ:LE:16:default",
+        "V810:LE:32:default",
+        "2650:BE:16:default",
+        "S1C88:LE:16:default",
+        "TMS9900:BE:16:default",
+        "Uxn:BE:16:default",
+        "Z8:BE:16:default",
+        "Z8:BE:16:extstack",
+        "eZ80:LE:24:ADL",
+        "eZ80:LE:24:Z80",
+        "spc700:LE:16:65816",
+        "spc700:LE:16:default",
+        "moxie:BE:32:default",
+        "moxie:LE:32:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -209,40 +308,14 @@ fn runtime_registry_covers_all_ghidra_processors() {
     }
 
     for compile_only_id in [
-        "TC32:LE:32:default",
         "CIL:LE:64:default",
-        // Imported processors whose engine fixes landed with Wave 2, but
-        // that no committed oracle runs yet.
-        "65816:LE:16:default",
-        "EVM:BE:32:Cancun",
-        "Rabbit2000:LE:16:default",
-        "pdk13:LE:16:default",
-        // Promoted without a committed oracle, then returned.
-        "MMIX:BE:64:default",
+        // Kept compile-only without a committed oracle.
         "STM8:BE:16:default",
         "PDP-11:LE:16:default",
-        "SM83:LE:16:default",
-        // Siblings of a promoted entry that no oracle has run.
-        "21264:LE:64:nt",
-        "21064:LE:64:unix",
-        "MicroBlaze:BE:64:default",
-        "MicroBlaze:LE:32:default",
-        "nios2:BE:32:R1",
-        "RX:LE:32:RXv1",
-        "sh3:BE:32:default",
-        "sh2e:BE:32:default",
-        "sBPF:LE:64:v1",
-        "xCORE:LE:32:XS1",
-        "EBC:LE:32:default",
-        "AMDGPU:LE:64:GFX9",
-        "CSKY:LE:32:v1",
-        "PRU:LE:32:v0",
-        "RL78:LE:16:S2",
         // No provenance in the Unlace snapshot (PROVENANCE.md): stays
         // compile-only whatever the oracle shows.
         "ARC:LE:32:ARCv2",
         "ARC:BE:32:ARCompact",
-        "xCORE:LE:32:XS2",
     ] {
         let entry = registry
             .frontends()
@@ -1183,6 +1256,61 @@ fn cfg_blocks_keeps_instruction_local_relative_conditional_in_one_block() {
     assert_eq!(blocks[0].start_address, 0x100);
     assert_eq!(blocks[0].ops.len(), 5);
     assert_eq!(blocks[0].ops.last().unwrap().opcode, PcodeOpcode::Return);
+    assert!(blocks[0].successors.is_empty());
+}
+
+#[test]
+fn cfg_blocks_preserve_terminal_return_delay_slot_and_internal_cbranch() {
+    // Models MIPS `jr ra; movn v0, v1, at`: host `jr ra` (0x200) sets up the
+    // return target, emits delay-slot `0x204` ops whose relative CBranch
+    // skips to `0x200`'s trailing Return, and ends without falling through to
+    // 0x204 as a separate reachable instruction.
+    let ops = vec![
+        op(
+            0,
+            0x200,
+            PcodeOpcode::Copy,
+            Some(var(0x100, 4)),
+            vec![var(0x7c, 4)],
+        ),
+        op(
+            1,
+            0x204,
+            PcodeOpcode::IntEqual,
+            Some(var(0x200, 1)),
+            vec![var(0x04, 4), Varnode::constant(0, 4)],
+        ),
+        op(
+            2,
+            0x204,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(2, 4), var(0x200, 1)],
+        ),
+        op(
+            3,
+            0x204,
+            PcodeOpcode::Copy,
+            Some(var(0x08, 4)),
+            vec![var(0x0c, 4)],
+        ),
+        op(4, 0x200, PcodeOpcode::Return, None, vec![var(0x100, 4)]),
+    ];
+    let reachable = vec![0x200];
+    let lengths = BTreeMap::from([(0x200, 4u64)]);
+    let blocks = build_cfg_blocks(
+        0x200,
+        &reachable,
+        &lengths,
+        ops,
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &BTreeSet::new(),
+    );
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].ops.len(), 5, "delay-slot ops must be preserved");
+    assert_eq!(blocks[0].ops[3].address, 0x204);
+    assert_eq!(blocks[0].ops[4].opcode, PcodeOpcode::Return);
     assert!(blocks[0].successors.is_empty());
 }
 

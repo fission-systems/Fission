@@ -2,6 +2,11 @@ use super::*;
 use fission_pcode_ir::cfg::{AddressCfgSnapshot, AddressEdge};
 use std::collections::BTreeSet;
 
+/// CFG construction looks up every op and instruction address once per
+/// function lift; the maps are never iterated, so the hasher cannot change
+/// output order. SipHash dominated these lookups in the instruction profile.
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<rustc_hash::FxHasher>>;
+
 fn is_cfg_split_opcode(opcode: PcodeOpcode) -> bool {
     matches!(
         opcode,
@@ -88,8 +93,8 @@ fn relative_pcode_target_seq(op: &PcodeOp, vn: &Varnode) -> Option<u32> {
 
 fn direct_control_target_for_cfg(
     op: &PcodeOp,
-    addr_to_op_idx: &HashMap<u64, usize>,
-    op_seq_to_idx: &HashMap<(u64, u32), usize>,
+    addr_to_op_idx: &FastMap<u64, usize>,
+    op_seq_to_idx: &FastMap<(u64, u32), usize>,
 ) -> Option<DirectControlTarget> {
     if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
         if let Some(target_idx) = op
@@ -227,7 +232,7 @@ pub fn build_cfg_blocks_with_hints(
     let inner_exits =
         inner_conditional_exit_ops(&ops, reachable_instruction_addresses, instruction_lengths);
     let leaders = snapshot.block_starts;
-    let leader_to_index: HashMap<u64, u32> = leaders
+    let leader_to_index: FastMap<u64, u32> = leaders
         .iter()
         .enumerate()
         .map(|(idx, leader)| (*leader, idx as u32))
@@ -244,14 +249,29 @@ pub fn build_cfg_blocks_with_hints(
         })
         .collect();
 
+    let mut last_reachable_addr: Option<u64> = None;
+    let mut last_block_idx: Option<usize> = None;
     for op in ops {
-        let Some(leader) = leader_for_target(op.address, &leaders, &reachable) else {
+        let block_idx = if let Some(leader) = leader_for_target(op.address, &leaders, &reachable) {
+            last_reachable_addr = Some(op.address);
+            let Some(&idx) = leader_to_index.get(&leader) else {
+                continue;
+            };
+            last_block_idx = Some(idx as usize);
+            idx as usize
+        } else if let (Some(base), Some(idx)) = (last_reachable_addr, last_block_idx) {
+            // Delay-slot ops lifted inline inside a terminal branch/return carry
+            // the slot address, which is absent from `reachable`; keep them in the
+            // enclosing instruction's block instead of dropping them.
+            if op_is_in_host_delay_slot(base, op.address, instruction_lengths) {
+                idx
+            } else {
+                continue;
+            }
+        } else {
             continue;
         };
-        let Some(&block_idx) = leader_to_index.get(&leader) else {
-            continue;
-        };
-        blocks[block_idx as usize].ops.push(op);
+        blocks[block_idx].ops.push(op);
     }
 
     for edge in snapshot.edges {
@@ -291,7 +311,7 @@ fn inner_conditional_exit_ops(
     reachable_instruction_addresses: &[u64],
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> BTreeMap<(u64, u32), u64> {
-    let mut ops_by_addr: HashMap<u64, Vec<&PcodeOp>> = HashMap::new();
+    let mut ops_by_addr: FastMap<u64, Vec<&PcodeOp>> = FastMap::default();
     for op in ops {
         ops_by_addr.entry(op.address).or_default().push(op);
     }
@@ -307,7 +327,7 @@ fn inner_conditional_exit_ops(
         for (pos, op) in ops_at.iter().enumerate() {
             if op.opcode != PcodeOpcode::CBranch
                 || pos + 1 >= ops_at.len()
-                || targets_own_instruction_internally(op, ops, &op_seq_to_idx)
+                || targets_own_instruction_internally(op, ops, &op_seq_to_idx, instruction_lengths)
                 || control_op_branch_target_address(op, ops, &op_seq_to_idx) != Some(fallthrough)
             {
                 continue;
@@ -346,7 +366,7 @@ fn split_blocks_at_inner_conditional_exits(
     if inner_exits.is_empty() {
         return blocks;
     }
-    let mut first_by_start: HashMap<u64, u32> = HashMap::new();
+    let mut first_by_start: FastMap<u64, u32> = FastMap::default();
     for block in &blocks {
         first_by_start
             .entry(block.start_address)
@@ -468,8 +488,24 @@ fn instruction_fallthrough(address: u64, instruction_lengths: &BTreeMap<u64, u64
     address.checked_add(len)
 }
 
-fn build_op_index_maps(ops: &[PcodeOp]) -> HashMap<(u64, u32), usize> {
-    let mut op_seq_to_idx = HashMap::new();
+/// Whether an op at `op_address` belongs to the delay slot lifted inline with
+/// the instruction at `host_address`. The host's recorded instruction length
+/// bounds the window; no fixed byte-width heuristic is used.
+fn op_is_in_host_delay_slot(
+    host_address: u64,
+    op_address: u64,
+    instruction_lengths: &BTreeMap<u64, u64>,
+) -> bool {
+    if op_address <= host_address {
+        return false;
+    }
+    instruction_lengths
+        .get(&host_address)
+        .is_some_and(|&len| len > 0 && op_address - host_address <= len)
+}
+
+fn build_op_index_maps(ops: &[PcodeOp]) -> FastMap<(u64, u32), usize> {
+    let mut op_seq_to_idx = FastMap::default();
     for (idx, op) in ops.iter().enumerate() {
         op_seq_to_idx.insert((op.address, op.seq_num), idx);
     }
@@ -479,7 +515,7 @@ fn build_op_index_maps(ops: &[PcodeOp]) -> HashMap<(u64, u32), usize> {
 fn control_op_branch_target_address(
     op: &PcodeOp,
     ops: &[PcodeOp],
-    op_seq_to_idx: &HashMap<(u64, u32), usize>,
+    op_seq_to_idx: &FastMap<(u64, u32), usize>,
 ) -> Option<u64> {
     if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
         return None;
@@ -511,31 +547,47 @@ fn control_op_branch_target_address(
 fn targets_own_instruction_internally(
     op: &PcodeOp,
     ops: &[PcodeOp],
-    op_seq_to_idx: &HashMap<(u64, u32), usize>,
+    op_seq_to_idx: &FastMap<(u64, u32), usize>,
+    instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
-    op.inputs
+    let Some(target_seq) = op
+        .inputs
         .first()
         .and_then(|input| relative_pcode_target_seq(op, input))
-        .and_then(|target_seq| {
-            op_seq_to_idx
-                .get(&(op.address, target_seq))
-                .copied()
-                .or_else(|| ops.iter().position(|o| o.seq_num == target_seq))
-        })
-        .is_some_and(|idx| ops[idx].address == op.address)
+    else {
+        return false;
+    };
+    let Some(idx) = op_seq_to_idx
+        .get(&(op.address, target_seq))
+        .copied()
+        .or_else(|| ops.iter().position(|o| o.seq_num == target_seq))
+    else {
+        return false;
+    };
+    let target_addr = ops[idx].address;
+    if target_addr == op.address {
+        return true;
+    }
+    // A delay-slot instruction wrapped inside its host instruction carries the
+    // slot address (`op.address > target_addr`) and can branch relative-seq to
+    // the enclosing instruction's trailing branch/return.
+    op_is_in_host_delay_slot(target_addr, op.address, instruction_lengths)
+        && ops
+            .iter()
+            .any(|prev| prev.address == target_addr && prev.seq_num < op.seq_num)
 }
 
 fn control_op_splits_instruction_cfg(
     op: &PcodeOp,
     ops: &[PcodeOp],
     ops_at: &[&PcodeOp],
-    op_seq_to_idx: &HashMap<(u64, u32), usize>,
+    op_seq_to_idx: &FastMap<(u64, u32), usize>,
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
     match op.opcode {
         PcodeOpcode::Return | PcodeOpcode::BranchInd => true,
         PcodeOpcode::Branch | PcodeOpcode::CBranch => {
-            if targets_own_instruction_internally(op, ops, op_seq_to_idx) {
+            if targets_own_instruction_internally(op, ops, op_seq_to_idx, instruction_lengths) {
                 return false;
             }
             let Some(fallthrough) = instruction_fallthrough(op.address, instruction_lengths) else {
@@ -564,7 +616,7 @@ fn control_op_splits_instruction_cfg(
 fn instruction_cfg_split_ops<'a>(
     ops_at: &[&'a PcodeOp],
     ops: &[PcodeOp],
-    op_seq_to_idx: &HashMap<(u64, u32), usize>,
+    op_seq_to_idx: &FastMap<(u64, u32), usize>,
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> Vec<&'a PcodeOp> {
     ops_at
@@ -596,7 +648,7 @@ fn cbranch_shares_instruction_with_control_exit(
     cbranch_op: &PcodeOp,
     ops_at: &[&PcodeOp],
     ops: &[PcodeOp],
-    op_seq_to_idx: &HashMap<(u64, u32), usize>,
+    op_seq_to_idx: &FastMap<(u64, u32), usize>,
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
     let Some(cbranch_idx) = ops_at.iter().position(|op| std::ptr::eq(*op, cbranch_op)) else {
@@ -616,7 +668,7 @@ fn cbranch_equal_target_is_cfg_split(
     fallthrough: u64,
     ops_at: &[&PcodeOp],
     ops: &[PcodeOp],
-    op_seq_to_idx: &HashMap<(u64, u32), usize>,
+    op_seq_to_idx: &FastMap<(u64, u32), usize>,
     instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
     fallthrough != cbranch_op.address
@@ -672,7 +724,7 @@ pub fn build_instruction_cfg_snapshot(
         };
     }
 
-    let mut ops_by_addr: HashMap<u64, Vec<&PcodeOp>> = HashMap::new();
+    let mut ops_by_addr: FastMap<u64, Vec<&PcodeOp>> = FastMap::default();
     for op in ops {
         ops_by_addr.entry(op.address).or_default().push(op);
     }

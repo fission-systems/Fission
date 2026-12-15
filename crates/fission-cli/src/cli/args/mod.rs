@@ -21,6 +21,28 @@ use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand,
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+/// Parse a strictly positive `usize`.
+pub(super) fn parse_nonzero_usize(s: &str) -> Result<usize, String> {
+    let n: usize = s
+        .parse()
+        .map_err(|e| format!("invalid positive integer `{s}`: {e}"))?;
+    if n == 0 {
+        return Err("value must be at least 1".to_string());
+    }
+    Ok(n)
+}
+
+/// Parse a strictly positive `u64`.
+fn parse_nonzero_u64(s: &str) -> Result<u64, String> {
+    let n: u64 = s
+        .parse()
+        .map_err(|e| format!("invalid positive integer `{s}`: {e}"))?;
+    if n == 0 {
+        return Err("value must be at least 1".to_string());
+    }
+    Ok(n)
+}
+
 /// `ADDR:SIZE`: a hex address and a decimal byte count.
 pub fn parse_memory_range(s: &str) -> Result<(u64, usize), String> {
     let (address, size) = s
@@ -485,6 +507,9 @@ pub struct LanguagesArgs {
     /// e.g. `arm` or `x86`
     #[arg(long, value_name = "NAME")]
     pub processor: Option<String>,
+    /// Include the SLA register table and return register info for each language
+    #[arg(long)]
+    pub registers: bool,
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,
@@ -554,6 +579,12 @@ pub enum ScriptCmd {
         record_interval: u64,
         /// Wall-clock budget in milliseconds.
         timeout_ms: Option<u64>,
+        /// Operation count budget for Rhai evaluation.
+        max_ops: Option<u64>,
+        /// Maximum captured stdout/output bytes from the script.
+        max_output_bytes: Option<usize>,
+        /// Maximum number of `emit` findings the script may record.
+        max_findings: Option<usize>,
     },
 }
 
@@ -930,6 +961,18 @@ pub enum DbCommand {
     Redo,
     /// Compare current decisions to another project for the same binary
     Diff { other: PathBuf },
+    /// Report what `apply` would attach to the binary (`ProjectApplyReport`)
+    ApplyReport,
+    /// Inspect crash-recovery state (locks, temp files) and clean abandoned temps
+    Recover {
+        /// Also remove a stale lock file (after confirming it is not held by
+        /// this process) before cleaning temporary staging files
+        #[arg(long)]
+        remove_stale_lock: bool,
+        /// Inspect recovery state without removing lock or temporary files
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Args, Debug, Clone, PartialEq, Eq)]
@@ -1160,6 +1203,11 @@ pub struct SandboxArgs {
     #[arg(long)]
     pub taint: bool,
 
+    /// Mark a guest memory range as an untrusted taint source (`ADDR:SIZE`,
+    /// hex address and decimal byte count; repeatable). Implies `--taint`.
+    #[arg(long = "taint-range", value_name = "ADDR:SIZE", value_parser = parse_memory_range, conflicts_with = "sym_explore")]
+    pub taint_ranges: Vec<(u64, usize)>,
+
     /// Also report which code the run reached (blocks, instructions, bytes)
     ///
     /// Costs one callback per translation block. The behaviour log -- syscalls
@@ -1295,6 +1343,10 @@ struct ListArgs {
     #[arg(long)]
     include_nonuser_functions: bool,
 
+    /// Include per-function control-flow facts, noreturn flags, and discovery provenance
+    #[arg(long)]
+    facts: bool,
+
     #[command(flatten)]
     common: CommonBinaryOutputArgs,
 }
@@ -1358,6 +1410,10 @@ struct RawPcodeArgs {
     /// Continue past indirect branches while lifting
     #[arg(long)]
     continue_past_indirect: bool,
+
+    /// Run `PcodeOptimizer` passes before printing the lifted p-code
+    #[arg(long)]
+    optimize: bool,
 
     #[command(flatten)]
     common: CommonBinaryOutputArgs,
@@ -1726,6 +1782,10 @@ struct WhatisArgs {
     #[arg(long, value_parser = parse_hex_address)]
     addr: u64,
 
+    /// Include control-flow facts, noreturn status, and discovery provenance for the containing function
+    #[arg(long)]
+    facts: bool,
+
     #[command(flatten)]
     common: CommonBinaryOutputArgs,
 }
@@ -1736,12 +1796,20 @@ struct WhatisArgs {
     after_help = "Examples:\n  fission_cli api CreateFileW\n  fission_cli api memcpy --json"
 )]
 pub struct ApiArgs {
-    /// The function name, e.g. `CreateFileW`
+    /// The symbol, constant/enum group (or `GROUP:VALUE`), or struct name
     pub name: String,
 
-    /// Use the 32-bit library instead of the 64-bit one
+    /// Use the 32-bit library/layout instead of the 64-bit one
     #[arg(long = "32")]
     pub bits32: bool,
+
+    /// Look up a Windows constant or enum group (`NAME`, or `GROUP:VALUE` to decode a value)
+    #[arg(long = "const", conflicts_with_all = ["structure", "bits32"])]
+    pub constant: bool,
+
+    /// Look up a Windows/macOS struct layout from the bundled typeinfo corpus
+    #[arg(long = "struct", conflicts_with = "constant")]
+    pub structure: bool,
 
     /// Output in JSON format
     #[arg(short, long)]
@@ -1879,6 +1947,19 @@ struct ScriptRunArgs {
     /// longer, so `--emulator` raises it unless this says otherwise.
     #[arg(long, value_name = "MS")]
     timeout_ms: Option<u64>,
+
+    /// Maximum Rhai operations before stopping (`ScriptLimits::max_operations`).
+    /// Overrides the 1,000,000 (or 100,000,000 with `--emulator`) default.
+    #[arg(long = "max-ops", value_name = "N", value_parser = parse_nonzero_u64)]
+    max_ops: Option<u64>,
+
+    /// Maximum captured script output bytes (`ScriptLimits::max_output_bytes`).
+    #[arg(long = "max-output-bytes", value_name = "BYTES", value_parser = parse_nonzero_usize)]
+    max_output_bytes: Option<usize>,
+
+    /// Maximum findings a script may emit (`ScriptLimits::max_findings`).
+    #[arg(long = "max-findings", value_name = "N", value_parser = parse_nonzero_usize)]
+    max_findings: Option<usize>,
 
     #[arg(short, long)]
     json: bool,
@@ -2178,6 +2259,9 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         emulator: r.emulator,
                         record_interval: if r.record { r.record_interval } else { 0 },
                         timeout_ms: r.timeout_ms,
+                        max_ops: r.max_ops,
+                        max_output_bytes: r.max_output_bytes,
+                        max_findings: r.max_findings,
                     },
                 },
             };
@@ -2209,6 +2293,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::List(list) => {
                     let mut args = OneShotArgs::with_binary(list.binary);
                     args.list = true;
+                    args.list_facts = list.facts;
                     args.json = list.common.json;
                     args.verbose = list.common.verbose;
                     args.include_nonuser_functions = list.include_nonuser_functions;
@@ -2238,6 +2323,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.raw_pcode_max_bytes = raw_pcode.max_bytes;
                     args.raw_pcode_instruction_limit = raw_pcode.instruction_limit;
                     args.raw_pcode_continue_past_indirect = raw_pcode.continue_past_indirect;
+                    args.raw_pcode_optimize = raw_pcode.optimize;
                     args.json = raw_pcode.common.json;
                     args.verbose = raw_pcode.common.verbose;
                     args
@@ -2281,6 +2367,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         decomp.all || decomp.project || decomp.addresses_file.is_some();
                     args.addresses_file = decomp.addresses_file;
                     args.decomp_limit = decomp.limit;
+                    args.decomp_jobs = decomp.jobs;
                     args.include_nonuser_functions = decomp.include_nonuser_functions;
                     // clap's value_parser admits only the names `parse` knows.
                     args.output_language =
@@ -2395,6 +2482,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     let mut args = OneShotArgs::with_binary(whatis.binary);
                     args.lookup = Some(crate::cli::oneshot::LookupQuery::Whatis {
                         address: whatis.addr,
+                        facts: whatis.facts,
                     });
                     args.json = whatis.common.json;
                     args.verbose = whatis.common.verbose;

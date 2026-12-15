@@ -69,6 +69,13 @@ inherits = "release"
 strip = false
 debug = true
 
+# Crate microbenchmarks (`cargo bench -p <crate>`): release-speed code with
+# symbols kept for profiling, defined here and only here.
+[profile.bench]
+opt-level = 3
+debug = true
+strip = false
+
 # Fast local dev-loop rebuild: real -O3 runtime perf (so decomp-speed/output
 # checks stay representative) without release's LTO + codegen-units=1,
 # which serialize codegen/linking and dominate rebuild wall time. Not for

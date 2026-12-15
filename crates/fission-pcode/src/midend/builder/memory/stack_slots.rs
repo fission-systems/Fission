@@ -127,6 +127,24 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// Whether the entry value of the upper lane `value` of a parameter
+    /// register is consumed (see `upper_lane_value_is_consumed`).
+    pub(in crate::midend::builder) fn register_upper_lane_is_consumed(
+        &self,
+        value: SsaValueId,
+    ) -> bool {
+        let index = self.register_param_use_index.get_or_init(|| {
+            std::rc::Rc::new(param_width_evidence::SsaUseIndex::build(&self.scalar_ssa))
+        });
+        param_width_evidence::upper_lane_value_is_consumed(
+            self.pcode,
+            &self.scalar_ssa,
+            index,
+            &self.register_param_walk_budget,
+            value,
+        )
+    }
+
     /// Whether the upper 32 bits of the register read `vn`, being lowered at
     /// the current site, are consumed. See `param_width_evidence`.
     ///
@@ -188,7 +206,26 @@ impl<'a> PreviewBuilder<'a> {
         if read_bits > 32 && !self.register_read_upper_half_is_consumed(vn) {
             return;
         }
-        let target_bits = read_bits;
+        self.record_register_param_width_evidence(param_index, read_bits);
+    }
+
+    /// Record that the entry value of parameter `param_index` is observed up
+    /// to `target_bits` wide, without the upper-half walk that
+    /// `refine_register_param_type_from_varnode` needs for a bare wide read.
+    /// The caller owns the proof: an emitted lane of the register above bit 32
+    /// is such a proof, because the lane exists only as an observed value.
+    pub(in crate::midend::builder) fn record_register_param_width_evidence(
+        &mut self,
+        param_index: usize,
+        target_bits: u32,
+    ) {
+        let before = self
+            .register_param_width_evidence
+            .get(&param_index)
+            .copied();
+        if before.is_some_and(|known| target_bits <= known) {
+            return;
+        }
         self.register_param_width_undo.push(RegisterParamWidthUndo {
             param_index,
             evidence_before: before,
@@ -248,7 +285,12 @@ impl<'a> PreviewBuilder<'a> {
         if !self.options.is_64bit
             && !matches!(
                 self.options.calling_convention,
-                CallingConvention::Arm32 | CallingConvention::PowerPc32 | CallingConvention::Mips32
+                CallingConvention::Arm32
+                    | CallingConvention::PowerPc32
+                    | CallingConvention::LoongArch32
+                    | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
         {
             return None;
@@ -1635,6 +1677,16 @@ impl<'a> PreviewBuilder<'a> {
                 CallingConvention::Mips64 => match ptr.offset {
                     0xe8 => Some((StackBase::Rsp, 0)),
                     0xf0 => Some((StackBase::Rbp, 0)),
+                    _ => None,
+                },
+                CallingConvention::RiscV32 => match ptr.offset {
+                    0x2008 => Some((StackBase::Rsp, 0)),
+                    0x2020 => Some((StackBase::Rbp, 0)),
+                    _ => None,
+                },
+                CallingConvention::RiscV64 => match ptr.offset {
+                    0x2010 => Some((StackBase::Rsp, 0)),
+                    0x2040 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::AArch64 => match ptr.offset {

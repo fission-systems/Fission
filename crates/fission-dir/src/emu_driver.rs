@@ -100,10 +100,15 @@ pub struct ReturnPair {
     pub low: u64,
     /// The high word's register, as it stood at return.
     pub high: u64,
-    /// The high word's register as it stood at entry. A function that
-    /// returns a value of one word leaves the high register alone or uses it
-    /// as scratch; a difference here is all the machine says about it.
-    pub high_at_entry: u64,
+    /// The companion word's register (whichever of the pair is not the primary
+    /// single-word `return_reg`), as it stood at return.
+    pub companion: u64,
+    /// The companion register as it stood at entry. A function that returns a
+    /// value of one word leaves the companion register alone or uses it as
+    /// scratch; a difference here is all the machine says about it.
+    pub companion_at_entry: u64,
+    /// ABI name of the companion register.
+    pub companion_name: &'static str,
 }
 
 /// How far above `entry_sp` is inspected when auditing writes into caller
@@ -1861,7 +1866,14 @@ impl EmulatorHarness {
             })
             .collect();
         let wide_regs = self.wide_return_registers();
-        let high_at_entry = wide_regs.and_then(|[_, high]| self.emu.read_register_u64(high).ok());
+        let companion_reg = wide_regs.map(|[low, high]| {
+            if high.eq_ignore_ascii_case(return_reg) {
+                low
+            } else {
+                high
+            }
+        });
+        let companion_at_entry = companion_reg.and_then(|reg| self.emu.read_register_u64(reg).ok());
         let entry_callee_saved: Vec<(&'static str, u64)> = callee_saved_names
             .iter()
             .filter_map(|&name| self.emu.read_register_u64(name).ok().map(|val| (name, val)))
@@ -2144,20 +2156,32 @@ impl EmulatorHarness {
             &write_pages,
         );
 
-        let return_pair = match (&end, wide_regs, high_at_entry) {
-            (StubbedEnd::Returned(_), Some([low, high]), Some(high_at_entry)) => {
-                match (
-                    self.emu.read_register_u64(low),
-                    self.emu.read_register_u64(high),
-                ) {
-                    (Ok(low), Ok(high)) => Some(ReturnPair {
+        let return_pair = match (&end, wide_regs, companion_reg, companion_at_entry) {
+            (
+                StubbedEnd::Returned(_),
+                Some([low_name, high_name]),
+                Some(companion_name),
+                Some(companion_at_entry),
+            ) => match (
+                self.emu.read_register_u64(low_name),
+                self.emu.read_register_u64(high_name),
+            ) {
+                (Ok(low), Ok(high)) => {
+                    let companion = if companion_name.eq_ignore_ascii_case(low_name) {
+                        low
+                    } else {
+                        high
+                    };
+                    Some(ReturnPair {
                         low,
                         high,
-                        high_at_entry,
-                    }),
-                    _ => None,
+                        companion,
+                        companion_at_entry,
+                        companion_name,
+                    })
                 }
-            }
+                _ => None,
+            },
             _ => None,
         };
 

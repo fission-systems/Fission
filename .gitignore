@@ -13,6 +13,8 @@
 *.lib
 *.exe
 *.pdb
+# Real COFF objects the loader's tests read are checked in.
+!/crates/fission-loader/tests/fixtures/**/*.obj
 # UPX loader test inputs and packed PE fixtures are checked in.
 !crates/fission-loader/tests/fixtures/upx/*.exe
 build_log.txt
@@ -54,6 +56,7 @@ scripts/**/*.pyc
 # IDE and editor files
 .idea/
 .vscode/
+.serena/
 *.swp
 *.swo
 *~
@@ -71,8 +74,8 @@ Desktop.ini
 !crates/fission-loader/testdata/x86_msvc_rtti_vtables.pdb
 !crates/fission-loader/testdata/x64_msvc_rtti_vtables.exe
 !crates/fission-loader/testdata/x64_msvc_rtti_vtables.pdb
-# fission-fuzz run-time DLL loading fixture; built by crates/fission-fuzz/testdata/src/build_winsnap.sh
-!crates/fission-fuzz/testdata/winsnap_host.exe
+# fission-fuzz run-time DLL loading fixture; built by crates/fission-fuzz/fixtures/src/build_winsnap.sh
+!crates/fission-fuzz/fixtures/winsnap_host.exe
 # Local sample corpora and scratch projects
 samples/
 # Script run outputs (result dirs, benchmarks, temp comparison runs)
