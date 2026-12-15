@@ -159,7 +159,7 @@ pub(super) fn validate_subroutine_candidate_in_context(
                     let call_target = inst.call_target();
                     if let Some(target) = call_target {
                         let norm_target = normalize_target(binary, target);
-                        if decodes.is_no_return_target(binary, norm_target) {
+                        if decodes.is_no_return_target(binary, frontend, norm_target) {
                             did_terminate = true;
                             break;
                         }

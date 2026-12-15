@@ -1912,6 +1912,11 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         idx: usize,
     ) -> Result<LoweredTerminator, MlilPreviewError> {
+        if self.join_web.aborted.get().is_some() {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web rebuild discarded",
+            ));
+        }
         if let Some(cached) = self.terminator_cache.get(&idx) {
             let cached = cached.clone();
             self.replay_terminator_web_reads(idx);
@@ -2622,8 +2627,8 @@ impl<'a> PreviewBuilder<'a> {
         {
             // The snapshot statement prints the condition the prelude
             // lowered, before any web was named. A rebuild whose own
-            // lowering of this condition reads a web, or differs from that
-            // text, would emit a stale one.
+            // lowering of this condition reads a web, or is structurally
+            // unequal to that expression, would emit a stale one.
             let stale = !self.join_web.applied_is_empty()
                 && (self.join_web.web_reads != web_reads_before
                     || self.ssa_conditional_edge_condition(idx) != Some(&*cond));
@@ -2690,6 +2695,9 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         idx: usize,
     ) -> Option<(u64, PreHirExpr)> {
+        if self.join_web.aborted.get().is_some() {
+            return None;
+        }
         if let Some(cached) = self.terminator_cache.get(&idx) {
             if let LoweredTerminator::Cond {
                 cond, true_target, ..
@@ -2781,34 +2789,53 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        match self.lower_varnode(vn, visiting) {
-            Ok(expr) => Ok(expr),
-            Err(err) => {
-                let Some((_, op)) = self.lookup_def_site(vn) else {
-                    return Err(err);
-                };
-                match op.opcode {
-                    PcodeOpcode::Copy
-                    | PcodeOpcode::Cast
-                    | PcodeOpcode::IntZExt
-                    | PcodeOpcode::IntSExt
-                        if op.inputs.len() == 1 =>
+        const MAX_WRAPPER_PEEL_DEPTH: usize = 32;
+        let mut current = vn.clone();
+        let mut seen_defs: HashSet<(LoweringSite, VarnodeKey)> = HashSet::default();
+        for _ in 0..MAX_WRAPPER_PEEL_DEPTH {
+            match self.lower_varnode(&current, visiting) {
+                Ok(expr) => return Ok(expr),
+                Err(err) => {
+                    // An aborted join-web rebuild or exhausted work budget is fatal:
+                    // peeling wrappers cannot recover it and would spin forever when
+                    // `lookup_def_site(vn)` resolves back onto a wider self-extension
+                    // (e.g. `RAX = IntZExt(EAX)`).
+                    if self.join_web.aborted.get().is_some()
+                        || matches!(err, MlilPreviewError::BudgetExhausted(_))
                     {
-                        self.lower_wrapped_varnode(&op.inputs[0], visiting)
+                        return Err(err);
                     }
-                    PcodeOpcode::IntAdd | PcodeOpcode::IntSub if op.inputs.len() == 2 => {
-                        if const_offset(&op.inputs[0]) == Some(0) {
-                            self.lower_wrapped_varnode(&op.inputs[1], visiting)
-                        } else if const_offset(&op.inputs[1]) == Some(0) {
-                            self.lower_wrapped_varnode(&op.inputs[0], visiting)
-                        } else {
-                            Err(err)
+                    let Some((def_site, op)) = self.lookup_def_site(&current) else {
+                        return Err(err);
+                    };
+                    if !seen_defs.insert((def_site, VarnodeKey::from(&current))) {
+                        return Err(err);
+                    }
+                    let next = match op.opcode {
+                        PcodeOpcode::Copy
+                        | PcodeOpcode::Cast
+                        | PcodeOpcode::IntZExt
+                        | PcodeOpcode::IntSExt
+                            if op.inputs.len() == 1 =>
+                        {
+                            &op.inputs[0]
                         }
-                    }
-                    _ => Err(err),
+                        PcodeOpcode::IntAdd | PcodeOpcode::IntSub if op.inputs.len() == 2 => {
+                            if const_offset(&op.inputs[0]) == Some(0) {
+                                &op.inputs[1]
+                            } else if const_offset(&op.inputs[1]) == Some(0) {
+                                &op.inputs[0]
+                            } else {
+                                return Err(err);
+                            }
+                        }
+                        _ => return Err(err),
+                    };
+                    current = next.clone();
                 }
             }
         }
+        self.lower_varnode(&current, visiting)
     }
 
     fn branch_cond_too_complex(expr: &PreHirExpr) -> bool {
@@ -3082,7 +3109,10 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// The rewrite applies only when the input lowered at the producer is the
     /// same expression as the difference lowered right after it, which is
-    /// exactly the case where the two values share one name.
+    /// exactly the case where the two values share one name. A read through a
+    /// widening view of that name (`(uint64_t)x` for a 64-bit read of a
+    /// 32-bit carrier, see `name_emitted_for_definition`) still names the same
+    /// variable, so the view is looked through for the comparison.
     fn restate_rebound_compare_inputs(
         &mut self,
         operands: &X86CompareOperands,
@@ -3116,7 +3146,7 @@ impl<'a> PreviewBuilder<'a> {
         // lowered `IntAdd`/`IntSub`, so it takes their storage type; the
         // compare's signedness view is applied to it by the caller.
         let ty = pcode_output_type_from_size(PcodeOpcode::IntSub, value.size);
-        if value == operands.lhs && lhs == post {
+        if value == operands.lhs && self.same_rebound_name(&lhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
                 lhs: Box::new(post),
@@ -3125,7 +3155,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             return Ok((restored, rhs));
         }
-        if value == operands.rhs && rhs == post {
+        if value == operands.rhs && self.same_rebound_name(&rhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
                 lhs: Box::new(lhs.clone()),
@@ -3135,6 +3165,32 @@ impl<'a> PreviewBuilder<'a> {
             return Ok((lhs, restored));
         }
         Ok((lhs, rhs))
+    }
+
+    /// Whether a compare input lowered at the producer and the difference
+    /// lowered after it are the same variable: equal expressions, or the
+    /// input is a widening integer cast of exactly that variable.
+    fn same_rebound_name(&self, input: &PreHirExpr, post: &PreHirExpr) -> bool {
+        if input == post {
+            return true;
+        }
+        let PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: view_bits, ..
+            },
+            expr,
+        } = input
+        else {
+            return false;
+        };
+        let PreHirExpr::Var(name) = expr.as_ref() else {
+            return false;
+        };
+        matches!(post, PreHirExpr::Var(post_name) if post_name == name)
+            && matches!(
+                self.lookup_expr_source_type(expr),
+                NirType::Int { bits, .. } if bits > 0 && bits < *view_bits
+            )
     }
 
     fn lower_unsigned_compare_operands(

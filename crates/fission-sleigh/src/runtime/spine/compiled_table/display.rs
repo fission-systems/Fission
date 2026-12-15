@@ -168,6 +168,23 @@ fn branches_to_fall_through(op: &CompiledOpTpl) -> bool {
     )
 }
 
+/// Whether `op` branches to a label of its own constructor (`goto <done>`).
+///
+/// The destination is a p-code op index relative to the branch, not an
+/// address: the branch loops or skips inside the instruction's semantics
+/// (x86 `BSF`'s bit scan, a NEON lane loop) and never reaches another
+/// instruction, so it is not machine control flow.
+fn branches_within_instruction(op: &CompiledOpTpl) -> bool {
+    matches!(
+        op.opcode,
+        CompiledOpTplOpcode::Branch | CompiledOpTplOpcode::CBranch
+    ) && matches!(
+        op.inputs.first(),
+        Some(CompiledVarnodeTpl::Varnode { offset, .. })
+            if matches!(**offset, CompiledConstTpl::Relative { .. })
+    )
+}
+
 fn template_flow_facts(state: &RuntimeConstructState) -> TemplateFlowFacts {
     let mut facts = TemplateFlowFacts {
         flow: TemplateFlow::None,
@@ -176,6 +193,9 @@ fn template_flow_facts(state: &RuntimeConstructState) -> TemplateFlowFacts {
     for op in &state.constructor_template.ops {
         if branches_to_fall_through(op) {
             facts.branches_to_fall_through = true;
+            continue;
+        }
+        if branches_within_instruction(op) {
             continue;
         }
         let candidate = match op.opcode {

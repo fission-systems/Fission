@@ -806,7 +806,7 @@ fn rewrite_exprs_in_stmts(
     changed
 }
 
-fn rewrite_exprs_in_stmt(
+pub(super) fn rewrite_exprs_in_stmt(
     stmt: &mut PreHirStmt,
     rewrite: &mut dyn FnMut(&mut PreHirExpr) -> bool,
 ) -> bool {
@@ -897,7 +897,10 @@ fn rewrite_exprs_in_stmt(
     changed
 }
 
-fn for_each_child_expr_mut(expr: &mut PreHirExpr, visit: &mut dyn FnMut(&mut PreHirExpr)) {
+pub(super) fn for_each_child_expr_mut(
+    expr: &mut PreHirExpr,
+    visit: &mut dyn FnMut(&mut PreHirExpr),
+) {
     match expr {
         PreHirExpr::Cast { expr: inner, .. }
         | PreHirExpr::Unary { expr: inner, .. }
@@ -1295,9 +1298,11 @@ fn try_strip_outer_cast_for_target(
     let preserved = match resolved_expr_type(inner, binding_types) {
         NirType::Bool => true,
         NirType::Int { bits, .. } => bits == target_bits,
-        NirType::Unknown | NirType::Float { .. } | NirType::Ptr(_) | NirType::Aggregate { .. } => {
-            false
-        }
+        NirType::Unknown
+        | NirType::Float { .. }
+        | NirType::Vector(_)
+        | NirType::Ptr(_)
+        | NirType::Aggregate { .. } => false,
     };
     preserved.then(|| (**inner).clone())
 }

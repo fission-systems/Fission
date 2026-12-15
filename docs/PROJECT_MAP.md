@@ -23,6 +23,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | `crates/fission-midend-prehir` | Mutable flat PreHIR AST used by static normalize and structuring; not the DIR product (ADR 0014) |
 | `crates/fission-midend-normalize` | Normalize owner (**owns** normalize pipeline source; ADR 0012) |
 | `crates/fission-midend-structuring` | Structuring free-function owners + pcode PreviewBuilder residual (ADR 0012) |
+| `crates/fission-presentation` | HIR presentation owner: readability-only polish of a tree clone before print, plus its structural firewall (ADR 0011, 0028; depends on `fission-midend-core` only) |
 | `crates/fission-dir` | Internal verification tool: checks the printed output against the p-code with the emulator and solver (`verify`, `call`); not an output surface (ADR 0021). The retired DIR-product code (`product`, `native`) awaits removal |
 | `crates/fission-quotient` | Experimental WBCQ prototype (RFC #1093): minimal observable state machines of P-code slices, learned against the emulator and certified by the solver; reached only through the experimental `fission_cli quotient` |
 | [`crates/fission-signatures`](https://github.com/fission-systems/Fission/tree/main/crates/fission-signatures) | Signature datasets / lookup |
@@ -32,8 +33,8 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`crates/fission-solver`](https://github.com/fission-systems/Fission/tree/main/crates/fission-solver) | Native SMT/SAT stack (AST, AIG, CNF, SAT, theory) used by symbolic and concolic paths |
 | [`crates/fission-ttd`](https://github.com/fission-systems/Fission/tree/main/crates/fission-ttd) | Time-travel / trace-adjacent support |
 | `crates/fission-fuzz` | Coverage-guided fuzzing of guest code inside the emulator (`docs/proposals/2026-12-04-fission-fuzz.md`); dynamic side only, reached through `fission_cli fuzz` behind the `fuzz` cargo feature |
+| `crates/fission-crypto` | Known cryptographic constants (AES S-boxes, CRC tables, SHA/MD5 constants, ChaCha sigma, ...) computed from their definitions, and a byte scanner that finds them (leaf; no workspace dependencies); reached through `fission_cli search --crypto` |
 | `crates/fission-causal` | Experimental CSIC (RFC #1101 Track B): one-variable counterfactual interventions on emulator replays; no production dependents |
-| [`crates/fission-plugin`](https://github.com/fission-systems/Fission/tree/main/crates/fission-plugin) | Plugin contracts (`contracts`), manager/loader/hooks (`interactive_runtime`) |
 | [`crates/fission-cli`](https://github.com/fission-systems/Fission/tree/main/crates/fission-cli) | CLI product (`fission_cli`) |
 | `crates/fission-mcp` | MCP server core for `fission_cli mcp`: JSON-RPC on stdio, protocol negotiation, call queue, child-process supervisor; a library linked into `fission_cli`, not a binary, and no Fission crate dependency (the tool table and flags stay in `fission-cli`) |
 | `crates/fission-wasm` | The CLI's JSON contract (`info`, `list`, `disasm`, `decomp --addr`) and an emulator debug session as a `wasm32-wasip1` module: bytes in, JSON out, resources embedded, no filesystem, no processes; a library and contract, no UI (see its README) |

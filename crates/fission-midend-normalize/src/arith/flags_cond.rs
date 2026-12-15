@@ -614,10 +614,19 @@ pub fn canonicalize_sub_xor_zero_compare(expr: &PreHirExpr) -> Option<PreHirExpr
     else {
         return None;
     };
-    if matches!(inner_ty, NirType::Float { .. })
-        || matches!(expr_type(inner_lhs), NirType::Float { .. })
-        || matches!(expr_type(inner_rhs), NirType::Float { .. })
-        || matches!(expr_type(rhs.as_ref()), NirType::Float { .. })
+    if matches!(inner_ty, NirType::Float { .. } | NirType::Vector(_))
+        || matches!(
+            expr_type(inner_lhs),
+            NirType::Float { .. } | NirType::Vector(_)
+        )
+        || matches!(
+            expr_type(inner_rhs),
+            NirType::Float { .. } | NirType::Vector(_)
+        )
+        || matches!(
+            expr_type(rhs.as_ref()),
+            NirType::Float { .. } | NirType::Vector(_)
+        )
     {
         return None;
     }

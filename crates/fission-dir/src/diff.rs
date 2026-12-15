@@ -240,35 +240,70 @@ pub fn diff_prehir_hir_declared(
     samples: &[Vec<i64>],
     debug_info_declares_void: bool,
 ) -> ConcreteDiffReport {
+    diff_prehir_hir_with_return_policy(prehir, hir, samples, debug_info_declares_void, false)
+}
+
+/// [`diff_prehir_hir_declared`] with an explicit flag for comparing same-width
+/// integer returns by raw `bits`-wide bit-pattern when debug info supplied an
+/// integer signedness overlay on `hir` (`PreHirHirPair::debug_info_overrides_return_signedness`).
+pub fn diff_prehir_hir_with_return_policy(
+    prehir: &PreHirFunction,
+    hir: &HirFunction,
+    samples: &[Vec<i64>],
+    debug_info_declares_void: bool,
+    compare_return_bits: bool,
+) -> ConcreteDiffReport {
     let mut divergences = Vec::new();
     let mut counts = ConcreteSampleCounts {
         requested: samples.len(),
         ..ConcreteSampleCounts::default()
     };
 
+    let (pre_cmp_type, hir_cmp_type) =
+        match (compare_return_bits, &prehir.return_type, &hir.return_type) {
+            (true, NirType::Int { bits: pb, .. }, NirType::Int { bits: hb, .. }) if pb == hb => {
+                let bit_pattern = NirType::Int {
+                    bits: *pb,
+                    signed: false,
+                };
+                (bit_pattern.clone(), bit_pattern)
+            }
+            _ => (prehir.return_type.clone(), hir.return_type.clone()),
+        };
+
     for args in samples {
         // A function the binary's debug info declares `void` has no result
         // to compare: the machine's return register is whatever the last
         // instruction left in it, and PreHIR, built before that declaration
         // applied, still returns it.
-        let (prehir_r, hir_r) = if declared_void(hir, debug_info_declares_void) {
-            (
-                interpret_prehir_discarding_return(
-                    &prehir.body,
-                    &prehir.params,
-                    &prehir.locals,
-                    args,
-                ),
-                interpret_hir_discarding_return(&hir.body, &hir.params, &hir.locals, args),
-            )
-        } else {
-            (
-                interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
-                    .map(|v| normalize_return_value(v, &prehir.return_type)),
-                interpret_hir(&hir.body, &hir.params, &hir.locals, args)
-                    .map(|v| normalize_return_value(v, &hir.return_type)),
-            )
-        };
+        let (prehir_r, hir_r) =
+            if prehir.return_type.contains_vector() || hir.return_type.contains_vector() {
+                (
+                    Err(anyhow::anyhow!(
+                        "unsupported vector return in scalar differential tier"
+                    )),
+                    Err(anyhow::anyhow!(
+                        "unsupported vector return in scalar differential tier"
+                    )),
+                )
+            } else if declared_void(hir, debug_info_declares_void) {
+                (
+                    interpret_prehir_discarding_return(
+                        &prehir.body,
+                        &prehir.params,
+                        &prehir.locals,
+                        args,
+                    ),
+                    interpret_hir_discarding_return(&hir.body, &hir.params, &hir.locals, args),
+                )
+            } else {
+                (
+                    interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
+                        .map(|v| normalize_return_value(v, &pre_cmp_type)),
+                    interpret_hir(&hir.body, &hir.params, &hir.locals, args)
+                        .map(|v| normalize_return_value(v, &hir_cmp_type)),
+                )
+            };
 
         match (prehir_r, hir_r) {
             (Ok(prehir_result), Ok(hir_result)) => {
@@ -1078,7 +1113,7 @@ mod tests {
         );
 
         // Negative control: genuine return-type signedness mismatch between PreHIR and HIR
-        // still reports Diverged.
+        // still reports Diverged when debug-info bit-pattern comparison is off.
         let mut pre_unsigned_ret = pre;
         pre_unsigned_ret.return_type = u32_ty;
         let mismatched = diff_prehir_hir_detailed(&pre_unsigned_ret, &hir, &[vec![]]);
@@ -1089,5 +1124,33 @@ mod tests {
                     && d[0].prehir_result == Some(0x9e37_7985)
                     && d[0].hir_result == Some(-1640531579)
         ));
+
+        // Same-width bit-pattern comparison accepts matching 32-bit bits when
+        // debug info explicitly overlaid the surface signedness, and still
+        // catches genuine value differences.
+        let bit_agreed =
+            diff_prehir_hir_with_return_policy(&pre_unsigned_ret, &hir, &[vec![]], false, true);
+        assert!(
+            matches!(bit_agreed.outcome, VerifyOutcome::Equivalent { .. }),
+            "expected equivalent under same-width bit-pattern policy, got {:?}",
+            bit_agreed.outcome
+        );
+
+        let hir_different = HirFunction {
+            return_type: i32_ty(),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0x1234, i32_ty())),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let bit_diverged = diff_prehir_hir_with_return_policy(
+            &pre_unsigned_ret,
+            &hir_different,
+            &[vec![]],
+            false,
+            true,
+        );
+        assert!(matches!(bit_diverged.outcome, VerifyOutcome::Diverged(_)));
     }
 }

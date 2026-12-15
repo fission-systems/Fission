@@ -1031,8 +1031,12 @@ fn remove_orphaned_slot_epilogue_restores(func: &mut PreHirFunction) -> bool {
         // address is taken (`&local_68` passed to a callee) is still defined
         // through that address, so its declaration has to stay.
         let address_taken = crate::analysis::defuse::collect_address_taken_locals(&func.body);
-        func.locals
-            .retain(|b| !orphaned_slots.contains(&b.name) || address_taken.contains(&b.name));
+        let init_reads = crate::analysis::defuse::names_read_by_initializers(func);
+        func.locals.retain(|b| {
+            !orphaned_slots.contains(&b.name)
+                || address_taken.contains(&b.name)
+                || init_reads.contains(&b.name)
+        });
     }
 
     changed
@@ -1079,7 +1083,9 @@ pub fn remove_dead_callee_saved_param_loads(func: &mut PreHirFunction) -> bool {
     // Also remove any corresponding PreHirBinding from locals (may have been
     // declared but later recognized as write-only by a prior pass).
     let before_locals = func.locals.len();
-    func.locals.retain(|b| !candidates.contains(&b.name));
+    let init_reads = crate::analysis::defuse::names_read_by_initializers(func);
+    func.locals
+        .retain(|b| !candidates.contains(&b.name) || init_reads.contains(&b.name));
     if func.locals.len() != before_locals {
         changed = true;
     }
@@ -1251,8 +1257,11 @@ pub fn remove_entry_register_spills(func: &mut PreHirFunction) -> bool {
 
     if changed {
         // Drop register bindings that no longer appear anywhere.
+        let init_reads = crate::analysis::defuse::names_read_by_initializers(func);
         func.locals.retain(|b| {
-            !undefined_regs.contains(&b.name) || count_ptr_var_rvalue_uses(&func.body, &b.name) > 0
+            !undefined_regs.contains(&b.name)
+                || count_ptr_var_rvalue_uses(&func.body, &b.name) > 0
+                || init_reads.contains(&b.name)
         });
     }
     changed

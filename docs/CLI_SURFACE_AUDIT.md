@@ -117,7 +117,7 @@ machine code (emulator) and proves or refutes PreHIR/HIR equivalence
 | `db` crash recovery (`inspect_recovery`, `remove_stale_lock`, `recover_abandoned_temps`) | `fission-project` | internal (tests) | wire later as `db recover` if a stale lock is ever reported |
 | Which `fission.toml` was loaded, cache directory | `fission-core` | config path printed once on stderr; cache dir not shown | wire later into `resources status --json` |
 | `config_store` (`SettingsState`, `TomlUiConfig`, `load`/`save`) | `fission-core` | dead (GUI leftover; `write_file_atomically` in the same module is live) | **delete** candidate |
-| `fission-plugin` | whole crate | dead from the CLI (only `PluginAPI` impls are in tests; linked through `fission-dynamic`'s unused `app`) | keep pending issues #557/#451 |
+| `fission-plugin` | whole crate | dead from the CLI (only `PluginAPI` impls are in tests; linked through `fission-dynamic`'s unused `app`) | **deleted** 2026-12-08 after `v1.0.0`; the event bus moved to `fission_dynamic::app::events`, plugins go through [fission-plugin-api](https://github.com/fission-systems/fission-plugin-api) over the CLI contract |
 
 ## Environment variables
 

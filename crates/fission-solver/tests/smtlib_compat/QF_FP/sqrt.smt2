@@ -1,0 +1,5 @@
+(set-logic QF_FP)
+(set-info :status unsat)
+(set-info :source "Fission synthetic compatibility regression")
+(assert (not (fp.eq (fp.sqrt RNE (_ +zero 5 11)) (_ +zero 5 11))))
+(check-sat)

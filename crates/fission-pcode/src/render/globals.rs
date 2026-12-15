@@ -201,7 +201,7 @@ pub(crate) fn address_names(
     let width_of = |ty: &NirType| -> Option<u64> {
         match ty {
             NirType::Ptr(_) => Some(pointer_size),
-            NirType::Bool | NirType::Int { .. } | NirType::Float { .. } => {
+            NirType::Bool | NirType::Int { .. } | NirType::Float { .. } | NirType::Vector(_) => {
                 super::printer::type_byte_size(ty).map(u64::from)
             }
             NirType::Aggregate { .. } | NirType::Unknown => None,
@@ -1185,7 +1185,11 @@ mod tests {
         assert!(hir == original, "{:#?}", hir.body);
         let printed =
             crate::render::render_pseudocode_with_provenance(&hir, &options, &Default::default()).0;
-        let globals = super::super::layered::printed_globals(&hir, &options);
+        let globals = super::super::layered::printed_globals(
+            &hir,
+            &options,
+            &super::super::printer::AggregateVariantScope::enter(Default::default()),
+        );
         assert_eq!(
             globals
                 .iter()

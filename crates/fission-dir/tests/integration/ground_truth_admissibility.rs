@@ -1,6 +1,7 @@
 //! Audits initial-state admissibility, observable-frame exclusions,
 //! termination/fault mismatches, and report denominators in `fission-dir`.
 
+use fission_dir::product::UnresolvedEffectKind;
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
     AdmissibleCase, BUDGET_STOP_RUNS, ConstraintKind, EmulatorHarness, EscapedFramePointer,
@@ -37,11 +38,19 @@ impl Drop for TempElf {
 
 /// Build a minimal valid x86-64 static ELF executable mapping `.text` at `0x401000`.
 fn build_x86_64_elf(tag: &str, code: &[u8]) -> TempElf {
-    let shstrtab: &[u8] = b"\0.text\0.shstrtab\0";
+    build_x86_64_elf_with_bss(tag, code, None)
+}
+
+/// [`build_x86_64_elf`] plus, when `bss` is `(address, size)`, a writable
+/// zero-initialized `.bss` of that extent: a `PT_LOAD` with no file bytes and
+/// a `SHT_NOBITS` section.
+fn build_x86_64_elf_with_bss(tag: &str, code: &[u8], bss: Option<(u64, u64)>) -> TempElf {
+    let shstrtab: &[u8] = b"\0.text\0.shstrtab\0.bss\0";
+    let section_count: u16 = if bss.is_some() { 4 } else { 3 };
     let code_off = 0x1000u64;
     let shstr_off = code_off + code.len() as u64;
     let shoff = (shstr_off + shstrtab.len() as u64 + 7) & !7;
-    let total_len = shoff as usize + 3 * 64;
+    let total_len = shoff as usize + usize::from(section_count) * 64;
     let mut buf = vec![0u8; total_len];
 
     // ELF64 header
@@ -57,9 +66,9 @@ fn build_x86_64_elf(tag: &str, code: &[u8]) -> TempElf {
     buf[40..48].copy_from_slice(&shoff.to_le_bytes()); // e_shoff
     buf[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
     buf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
-    buf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+    buf[56..58].copy_from_slice(&(1 + u16::from(bss.is_some())).to_le_bytes()); // e_phnum
     buf[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
-    buf[60..62].copy_from_slice(&3u16.to_le_bytes()); // e_shnum
+    buf[60..62].copy_from_slice(&section_count.to_le_bytes()); // e_shnum
     buf[62..64].copy_from_slice(&2u16.to_le_bytes()); // e_shstrndx
 
     // Single PT_LOAD RX segment covering [0x400000 .. 0x401000 + code.len())
@@ -73,6 +82,26 @@ fn build_x86_64_elf(tag: &str, code: &[u8]) -> TempElf {
     buf[p_off + 32..p_off + 40].copy_from_slice(&filesz.to_le_bytes());
     buf[p_off + 40..p_off + 48].copy_from_slice(&filesz.to_le_bytes());
     buf[p_off + 48..p_off + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+
+    if let Some((addr, size)) = bss {
+        let p = p_off + 56;
+        buf[p..p + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        buf[p + 4..p + 8].copy_from_slice(&6u32.to_le_bytes()); // PF_R | PF_W
+        buf[p + 16..p + 24].copy_from_slice(&addr.to_le_bytes());
+        buf[p + 24..p + 32].copy_from_slice(&addr.to_le_bytes());
+        // p_filesz stays 0: nothing in the file backs it.
+        buf[p + 40..p + 48].copy_from_slice(&size.to_le_bytes());
+        buf[p + 48..p + 56].copy_from_slice(&0x1000u64.to_le_bytes());
+
+        let s3 = shoff as usize + 192;
+        buf[s3..s3 + 4].copy_from_slice(&17u32.to_le_bytes()); // sh_name -> ".bss"
+        buf[s3 + 4..s3 + 8].copy_from_slice(&8u32.to_le_bytes()); // SHT_NOBITS
+        buf[s3 + 8..s3 + 16].copy_from_slice(&3u64.to_le_bytes()); // SHF_WRITE | SHF_ALLOC
+        buf[s3 + 16..s3 + 24].copy_from_slice(&addr.to_le_bytes());
+        buf[s3 + 24..s3 + 32].copy_from_slice(&code_off.to_le_bytes());
+        buf[s3 + 32..s3 + 40].copy_from_slice(&size.to_le_bytes());
+        buf[s3 + 48..s3 + 56].copy_from_slice(&16u64.to_le_bytes());
+    }
 
     buf[code_off as usize..code_off as usize + code.len()].copy_from_slice(code);
     buf[shstr_off as usize..shstr_off as usize + shstrtab.len()].copy_from_slice(shstrtab);
@@ -210,6 +239,9 @@ fn to_prehir_expr(expr: &HirExpr) -> PreHirExpr {
         },
         HirExpr::Binary { op, lhs, rhs, ty } => PreHirExpr::Binary {
             op: match op {
+                HirBinaryOp::Add => PreHirBinaryOp::Add,
+                HirBinaryOp::Sub => PreHirBinaryOp::Sub,
+                HirBinaryOp::Mul => PreHirBinaryOp::Mul,
                 HirBinaryOp::Div => PreHirBinaryOp::Div,
                 other => panic!("unsupported binary op in test helper: {other:?}"),
             },
@@ -2061,6 +2093,57 @@ fn callee_saved_clobber_is_never_counted_as_agreement() {
     assert_denominators_consistent(&report);
 }
 
+/// The ordinary ground-truth path must check ABI-preserved MXCSR control
+/// bits, but not reject a callee for changing volatile FP exception status.
+#[test]
+fn mxcsr_control_clobber_is_not_agreement_but_status_is_volatile() {
+    for (tag, mxcsr, control_changed) in [
+        ("mxcsr_control", 0x3f80u32, true),
+        ("mxcsr_status", 0x1f81u32, false),
+    ] {
+        // sub rsp,8; mov dword ptr [rsp],imm32; ldmxcsr [rsp];
+        // add rsp,8; mov eax,edi; ret
+        let mut code = vec![0x48, 0x83, 0xec, 0x08, 0xc7, 0x04, 0x24];
+        code.extend(mxcsr.to_le_bytes());
+        code.extend([
+            0x0f, 0xae, 0x14, 0x24, 0x48, 0x83, 0xc4, 0x08, 0x89, 0xf8, 0xc3,
+        ]);
+        let elf = build_x86_64_elf(tag, &code);
+        let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+        let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+        let hir = make_hir(
+            tag,
+            vec![binding("param_1", int_ty(32, true))],
+            Vec::new(),
+            int_ty(32, true),
+            vec![HirStmt::Return(
+                Some(HirExpr::Var("param_1".to_string())),
+                Default::default(),
+            )],
+        );
+        let report = check_admissible_case(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &to_prehir(&hir),
+            &hir,
+            &AdmissibleCase {
+                args: &[0x55],
+                initial_memory: &[],
+            },
+            &grounding,
+        );
+        if control_changed {
+            assert!(matches!(report.outcome, VerifyOutcome::Inconclusive { .. }));
+            assert_eq!(report.denominators.abi_violation_runs, 1);
+            assert_eq!(report.denominators.agreed_runs, 0);
+        } else {
+            assert_eq!(report.outcome, VerifyOutcome::Equivalent { checked: 1 });
+            assert_eq!(report.denominators.abi_violation_runs, 0);
+        }
+        assert_denominators_consistent(&report);
+    }
+}
+
 /// The tree reads a frame byte nothing wrote while the machine does not: a
 /// divergence, and it must be counted as one.
 /// `mov eax, edi; ret`
@@ -2159,5 +2242,868 @@ fn inferred_extent_too_small_with_callee_escape_is_never_equivalent() {
         ),
     }
     assert_eq!(report.denominators.agreed_runs, 0);
+    assert!(report.denominators.unknown_runs > 0);
+    assert_eq!(report.denominators.unjustified_frame_runs, 0);
+    assert!(report.unresolved_effects.iter().any(|effect| {
+        effect.kind == UnresolvedEffectKind::MemoryAlias
+            && effect
+                .description
+                .contains("escaped-frame memory is unknown")
+    }));
     assert_denominators_consistent(&report);
+}
+
+/// A callee receives a pointer into an inferred stack object, but the run
+/// cannot tell whether a machine-only byte is a missing decompiler store or
+/// machine-private state. Keep the run unknown without mislabeling the
+/// bounded escape as an unjustified frame exclusion.
+#[test]
+fn machine_only_byte_in_inferred_escaped_object_is_unknown_memory() {
+    // Freestanding -O0 shape: one-byte local store, then a helper call that
+    // receives another pointer into the same local object, then a one-byte
+    // read back. The helper body is ret because ground-truth stubs calls.
+    let code = [
+        0x55, // push rbp
+        0x48, 0x89, 0xe5, // mov rbp, rsp
+        0x48, 0x83, 0xec, 0x30, // sub rsp, 0x30
+        0xc6, 0x45, 0xe0, 0x00, // mov byte [rbp-0x20], 0
+        0x48, 0x8d, 0x75, 0xd8, // lea rsi, [rbp-0x28]
+        0x48, 0x83, 0xc6, 0x10, // add rsi, 0x10
+        0x31, 0xff, // xor edi, edi
+        0xba, 0x08, 0x00, 0x00, 0x00, // mov edx, 8
+        0xe8, 0x10, 0x00, 0x00, 0x00, // call helper at +0x30
+        0x0f, 0xbe, 0x45, 0xe0, // movsx eax, byte [rbp-0x20]
+        0x48, 0x83, 0xc4, 0x30, // add rsp, 0x30
+        0x5d, 0xc3, // pop rbp; ret
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, // pad to helper
+        0xc3, // helper: ret
+    ];
+    let elf = build_x86_64_elf("inferred_escape_unknown_byte", &code);
+    let call_site = TEST_CODE_VADDR + 0x1b;
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let frame_offsets: BTreeMap<String, i64> = [("buf".to_string(), -0x38)].into_iter().collect();
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, frame_offsets);
+    let byte_ptr = |offset| HirExpr::PtrOffset {
+        base: Box::new(local("buf")),
+        offset,
+    };
+    let hir = make_hir(
+        "inferred_escape_unknown_byte",
+        Vec::new(),
+        vec![binding("buf", aggregate_ty(40))],
+        int_ty(32, true),
+        vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(byte_ptr(8)),
+                    ty: int_ty(8, false),
+                },
+                rhs: HirExpr::Const(0, int_ty(8, false)),
+            },
+            call_stmt(
+                call_site,
+                vec![
+                    HirExpr::Const(0, int_ty(32, true)),
+                    byte_ptr(16),
+                    HirExpr::Const(8, int_ty(32, false)),
+                ],
+            ),
+            HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: int_ty(32, true),
+                    expr: Box::new(HirExpr::Load {
+                        ptr: Box::new(byte_ptr(8)),
+                        ty: int_ty(8, true),
+                    }),
+                }),
+                Default::default(),
+            ),
+        ],
+    );
+    let report = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &RunPlan {
+            runs: 4,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+
+    assert!(
+        matches!(report.outcome, VerifyOutcome::Inconclusive { .. }),
+        "unobserved escaped-object memory must never yield agreement: {report:?}"
+    );
+    assert!(report.denominators.unknown_runs > 0);
+    assert_eq!(report.denominators.unjustified_frame_runs, 0);
+    assert!(report.unresolved_effects.iter().any(|effect| {
+        effect.kind == UnresolvedEffectKind::MemoryAlias
+            && effect
+                .description
+                .contains("escaped-frame memory is unknown")
+    }));
+    assert_denominators_consistent(&report);
+}
+
+/// A store wider than the machine's into zero-initialized memory writes zeros
+/// over zeros, which no byte comparison can see; the image's `.bss` is
+/// therefore seeded in some synthetic runs. The faithful store stays
+/// equivalent (the negative control); the over-wide one must diverge.
+#[test]
+fn an_over_wide_store_into_bss_is_not_hidden_by_its_zeros() {
+    const BSS: u64 = 0x60_0000;
+    // 89 3c 25 00 00 60 00    mov dword ptr [0x600000], edi
+    // 89 f8                   mov eax, edi
+    // c3                      ret
+    let code = [0x89, 0x3c, 0x25, 0x00, 0x00, 0x60, 0x00, 0x89, 0xf8, 0xc3];
+    let elf = build_x86_64_elf_with_bss("bss_store", &code, Some((BSS, 0x100)));
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let hir_storing = |name: &str, store_ty: NirType, rhs: HirExpr| {
+        make_hir(
+            name,
+            vec![binding("param_1", int_ty(32, false))],
+            Vec::new(),
+            int_ty(32, false),
+            vec![
+                HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Deref {
+                        ptr: Box::new(HirExpr::Const(BSS as i64, ptr_ty())),
+                        ty: store_ty,
+                    },
+                    rhs,
+                },
+                HirStmt::Return(
+                    Some(HirExpr::Var("param_1".to_string())),
+                    Default::default(),
+                ),
+            ],
+        )
+    };
+    let plan = RunPlan {
+        runs: 64,
+        ..RunPlan::default()
+    };
+
+    let faithful = hir_storing(
+        "bss_faithful",
+        int_ty(32, false),
+        HirExpr::Var("param_1".to_string()),
+    );
+    let ok = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&faithful),
+        &faithful,
+        &plan,
+        &grounding,
+    );
+    assert_eq!(ok.outcome, VerifyOutcome::Equivalent { checked: 64 });
+    assert!(
+        ok.synthetic_agreements() > 0 && ok.native_admissible_agreements() > 0,
+        "seeded runs are synthetic, the zero-start runs stay native-admissible: {:?}",
+        ok.denominators
+    );
+
+    let wide = hir_storing(
+        "bss_overwide",
+        int_ty(64, false),
+        HirExpr::Cast {
+            ty: int_ty(64, false),
+            expr: Box::new(HirExpr::Var("param_1".to_string())),
+        },
+    );
+    let bad = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&wide),
+        &wide,
+        &plan,
+        &grounding,
+    );
+    assert!(
+        matches!(bad.outcome, VerifyOutcome::Diverged(_)),
+        "a 64-bit store over a 32-bit one must diverge once .bss is not all zeros: {bad:?}"
+    );
+}
+
+/// Run `code` (over a `.bss` at 0x600000) against a tree whose body is
+/// `return <ret>;`, 64 synthetic runs.
+fn bss_probe(tag: &str, code: &[u8], ret: HirExpr) -> fission_dir::GroundTruthReport {
+    let elf = build_x86_64_elf_with_bss(tag, code, Some((0x60_0000, 0x100)));
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let hir = make_hir(
+        tag,
+        vec![binding("param_1", int_ty(32, false))],
+        Vec::new(),
+        int_ty(32, false),
+        vec![HirStmt::Return(Some(ret), Default::default())],
+    );
+    check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &RunPlan {
+            runs: 64,
+            ..RunPlan::default()
+        },
+        &grounding,
+    )
+}
+
+fn assert_seeded_divergence_is_synthetic(report: &fission_dir::GroundTruthReport) {
+    assert!(
+        matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "{:?}",
+        report.outcome
+    );
+    assert!(
+        report.native_admissible_divergences().is_empty(),
+        "a divergence that exists only under seeded .bss is labelled native-admissible: {:?}",
+        report.denominators
+    );
+    assert!(!report.synthetic_divergences().is_empty());
+}
+
+/// A vector read names its RAM operand directly, wider than eight bytes; the
+/// emulator's memory observer used to drop it.
+#[test]
+fn a_wide_machine_read_of_seeded_bss_is_synthetic() {
+    let zero = || HirExpr::Const(0, int_ty(32, false));
+    // movdqu xmm0,[0x600000]; movq rax,xmm0; ret
+    let sse_abs = [
+        0xf3, 0x0f, 0x6f, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+    ];
+    assert_seeded_divergence_is_synthetic(&bss_probe("wide_sse_abs", &sse_abs, zero()));
+    // movdqu xmm0,[rip+0x1feff8] (= 0x600000); movq rax,xmm0; ret
+    let sse_rip = [
+        0xf3, 0x0f, 0x6f, 0x05, 0xf8, 0xef, 0x1f, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+    ];
+    assert_seeded_divergence_is_synthetic(&bss_probe("wide_sse_rip", &sse_rip, zero()));
+    // vmovdqu ymm0,[0x600000]; movq rax,xmm0; ret
+    let avx = [
+        0xc5, 0xfe, 0x6f, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+    ];
+    assert_seeded_divergence_is_synthetic(&bss_probe("wide_avx_abs", &avx, zero()));
+}
+
+/// The same observer filter hid a machine write wider than eight bytes: the
+/// machine zeroes 16 bytes of `.bss` and the tree writes nothing, which only
+/// differs where the bytes were seeded.
+#[test]
+fn a_wide_machine_write_to_seeded_bss_is_seen() {
+    // pxor xmm0,xmm0; movdqu [0x600000],xmm0; xor eax,eax; ret
+    let code = [
+        0x66, 0x0f, 0xef, 0xc0, 0xf3, 0x0f, 0x7f, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x31, 0xc0,
+        0xc3,
+    ];
+    let report = bss_probe("wide_write", &code, HirExpr::Const(0, int_ty(32, false)));
+    assert_seeded_divergence_is_synthetic(&report);
+}
+
+/// Only the tree reads seeded `.bss` (the machine returns 0): the divergence
+/// is again an artifact of the seeding.
+#[test]
+fn a_tree_only_read_of_seeded_bss_is_synthetic() {
+    // xor eax,eax; ret
+    let code = [0x31, 0xc0, 0xc3];
+    let load = HirExpr::Load {
+        ptr: Box::new(HirExpr::Const(0x60_0000, ptr_ty())),
+        ty: int_ty(32, false),
+    };
+    assert_seeded_divergence_is_synthetic(&bss_probe("tree_only_read", &code, load));
+}
+
+/// The machine alone reads seeded `.bss` (the tree returns a constant): the
+/// divergence exists only because the bytes were seeded, so it must be a
+/// synthetic-model divergence, never a native-admissible one.
+#[test]
+fn a_machine_only_read_of_seeded_bss_is_synthetic() {
+    const BSS: u64 = 0x60_0000;
+    // 8b 04 25 00 00 60 00    mov eax, dword ptr [0x600000]
+    // c3                      ret
+    let code = [0x8b, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xc3];
+    let elf = build_x86_64_elf_with_bss("bss_read", &code, Some((BSS, 0x100)));
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let hir = make_hir(
+        "bss_read_elided",
+        vec![binding("param_1", int_ty(32, false))],
+        Vec::new(),
+        int_ty(32, false),
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, false))),
+            Default::default(),
+        )],
+    );
+    let report = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &RunPlan {
+            runs: 64,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    assert!(matches!(report.outcome, VerifyOutcome::Diverged(_)));
+    assert!(
+        report.native_admissible_divergences().is_empty(),
+        "a divergence that exists only under seeded .bss is labelled native-admissible: {report:?}"
+    );
+    assert!(!report.synthetic_divergences().is_empty());
+}
+
+#[test]
+fn erased_vector_signature_cannot_validate_as_a_bare_return() {
+    // pxor xmm0, xmm1; ret. Neither tree declares the vector ABI.
+    let elf = build_x86_64_elf("erased_vector", &[0x66, 0x0f, 0xef, 0xc1, 0xc3]);
+    let binary = LoadedBinary::from_file(&elf.path).expect("load vector fixture");
+    let flow = call_sites(&binary, TEST_CODE_VADDR).expect("decode vector fixture");
+    assert_eq!(flow.fp_boundary_site, Some(TEST_CODE_VADDR));
+    let hir = make_hir(
+        "erased_vector",
+        Vec::new(),
+        Vec::new(),
+        NirType::Unknown,
+        vec![HirStmt::Return(None, Default::default())],
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let report = check_admissible_case(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &AdmissibleCase {
+            args: &[],
+            initial_memory: &[],
+        },
+        &Grounding {
+            flow: Some(flow),
+            ..Grounding::default()
+        },
+    );
+    assert!(matches!(report.outcome, VerifyOutcome::Unsupported(_)));
+    assert_eq!(report.denominators.checked_runs, 0);
+    assert!(report.unresolved_effects.iter().any(|effect| {
+        effect
+            .description
+            .contains("floating-point/vector state across the function boundary")
+    }));
+    assert_denominators_consistent(&report);
+
+    let scalar = build_x86_64_elf("scalar_ret", &[0xc3]);
+    let binary = LoadedBinary::from_file(&scalar.path).expect("load scalar fixture");
+    let flow = call_sites(&binary, TEST_CODE_VADDR).expect("decode scalar fixture");
+    assert_eq!(flow.fp_boundary_site, None);
+}
+
+#[test]
+fn typed_machine_call_observes_scalar_fp_and_full_simd_return() {
+    use fission_dir::TypedCallOutcome;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+
+    // addsd xmm0,xmm1; ret
+    let fp = build_x86_64_elf("typed_addsd", &[0xf2, 0x0f, 0x58, 0xc1, 0xc3]);
+    let mut harness = EmulatorHarness::build(&fp.path, Some(128)).expect("harness");
+    let value = |ty, bits| AbiValue::new(ty, bits).unwrap();
+    let args = [
+        value(AbiType::F64, 2.0f64.to_bits().into()),
+        value(AbiType::F64, 3.5f64.to_bits().into()),
+    ];
+    assert!(matches!(
+        harness.call_typed(TEST_CODE_VADDR, &args, Some(AbiType::F64)).unwrap(),
+        TypedCallOutcome::Returned(Some(v)) if v == value(AbiType::F64, 5.5f64.to_bits().into())
+    ));
+
+    // pxor xmm0,xmm1; ret. Both high and low halves must be observed.
+    let simd = build_x86_64_elf("typed_pxor", &[0x66, 0x0f, 0xef, 0xc1, 0xc3]);
+    let mut harness = EmulatorHarness::build(&simd.path, Some(128)).expect("harness");
+    let lhs = 0x1234_5678_90ab_cdef_0123_4567_89ab_cdef;
+    let rhs = 0xaaaa_bbbb_cccc_dddd_ffff_eeee_dddd_cccc;
+    for rhs in [rhs, !rhs] {
+        let args = [
+            value(AbiType::Vector128, lhs),
+            value(AbiType::Vector128, rhs),
+        ];
+        let expected = lhs ^ rhs;
+        assert!(matches!(
+            harness.call_typed(TEST_CODE_VADDR, &args, Some(AbiType::Vector128)).unwrap(),
+            TypedCallOutcome::Returned(Some(v)) if v == value(AbiType::Vector128, expected)
+        ));
+    }
+}
+
+#[test]
+fn typed_machine_call_places_the_ninth_float_on_the_stack() {
+    use fission_dir::TypedCallOutcome;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+
+    // movsd xmm0,[rsp+8]; ret. The ninth double crosses the register/stack boundary.
+    let elf = build_x86_64_elf(
+        "typed_fp_spill",
+        &[0xf2, 0x0f, 0x10, 0x44, 0x24, 0x08, 0xc3],
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let args: Vec<_> = (0..9)
+        .map(|n| AbiValue::new(AbiType::F64, (n as f64).to_bits().into()).unwrap())
+        .collect();
+    assert!(matches!(
+        harness.call_typed(TEST_CODE_VADDR, &args, Some(AbiType::F64)).unwrap(),
+        TypedCallOutcome::Returned(Some(v)) if v == args[8]
+    ));
+}
+
+#[test]
+fn trusted_scalar_fp_prototype_compares_real_return_and_rejects_wrong_tree() {
+    use fission_dir::typed_scalar::observe_typed_scalar_return;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+
+    // addsd xmm0,xmm1; ret
+    let elf = build_x86_64_elf("typed_fp_observation", &[0xf2, 0x0f, 0x58, 0xc1, 0xc3]);
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let ty = NirType::Float { bits: 64 };
+    let mut hir = make_hir(
+        "fp_add",
+        vec![binding("a", ty.clone()), binding("b", ty.clone())],
+        Vec::new(),
+        ty.clone(),
+        vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Add,
+                lhs: Box::new(HirExpr::Var("a".into())),
+                rhs: Box::new(HirExpr::Var("b".into())),
+                ty: ty.clone(),
+            }),
+            Default::default(),
+        )],
+    );
+    let args = [
+        AbiValue::new(AbiType::F64, 2.0f64.to_bits().into()).unwrap(),
+        AbiValue::new(AbiType::F64, 3.5f64.to_bits().into()).unwrap(),
+    ];
+    let prehir = to_prehir(&hir);
+    let observe = |harness: &mut EmulatorHarness, hir: &HirFunction| {
+        observe_typed_scalar_return(harness, TEST_CODE_VADDR, &prehir, hir, &args, AbiType::F64)
+    };
+    assert!(observe(&mut harness, &hir).unwrap().return_agrees());
+    let HirStmt::Return(Some(HirExpr::Binary { op, .. }), _) = &mut hir.body[0] else {
+        unreachable!()
+    };
+    *op = HirBinaryOp::Sub;
+    assert!(!observe(&mut harness, &hir).unwrap().return_agrees());
+    // A missing FP argument must not be reconstructed from this wrong tree.
+    hir.params.pop();
+    assert!(observe(&mut harness, &hir).is_err());
+}
+
+#[test]
+fn typed_call_rejects_unanswered_guest_operations_without_poisoning_later_calls() {
+    use fission_dir::emu_driver::TypedCallOutcome;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+
+    // mov dx,0x60; in al,dx; ret; ret (a separate clean function).
+    let elf = build_x86_64_elf("typed_unanswered", &[0x66, 0xba, 0x60, 0, 0xec, 0xc3, 0xc3]);
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let arg = AbiValue::new(AbiType::F64, 1.25f64.to_bits().into()).unwrap();
+    let error = harness
+        .call_typed(TEST_CODE_VADDR, &[arg], Some(AbiType::F64))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("unanswered guest operations"),
+        "{error}"
+    );
+    assert!(matches!(
+        harness.call_typed(TEST_CODE_VADDR + 6, &[arg], Some(AbiType::F64)).unwrap(),
+        TypedCallOutcome::Returned(Some(value)) if value == arg
+    ));
+}
+
+#[test]
+fn sysv_wide_vector_call_observes_every_return_byte() {
+    use fission_dir::TypedByteCallOutcome;
+    use fission_emulator::arch::typed_abi::{AbiBytes, AbiType};
+
+    // The emulator models VEX vmovdqa but no EVEX move yet, so the ZMM
+    // callee returns its first argument untouched (a bare `ret`): zmm0 must
+    // come back with all 64 distinct bytes, none dropped or zero-filled.
+    for (name, ty, code, returns_second) in [
+        (
+            "ymm_abi",
+            AbiType::Vector256,
+            // vmovdqa ymm0,ymm1; ret
+            &[0xc5, 0xfd, 0x6f, 0xc1, 0xc3][..],
+            true,
+        ),
+        ("zmm_abi", AbiType::Vector512, &[0xc3][..], false),
+    ] {
+        let elf = build_x86_64_elf(name, code);
+        let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+        let a = AbiBytes::new(
+            ty,
+            (0..ty.bytes())
+                .map(|i| (i as u8).wrapping_mul(7) | 1)
+                .collect(),
+        )
+        .unwrap();
+        let b = AbiBytes::new(ty, (0..ty.bytes()).map(|i| (i as u8) ^ 0x9f).collect()).unwrap();
+        let expected = if returns_second { b.clone() } else { a.clone() };
+        assert!(matches!(
+            harness.call_typed_bytes(TEST_CODE_VADDR, &[a, b], Some(ty)).unwrap(),
+            TypedByteCallOutcome::Returned(Some(value)) if value == expected
+        ));
+    }
+}
+
+#[test]
+fn typed_scalar_effects_detect_wrong_or_missing_fp_store_even_with_equal_return() {
+    use fission_dir::typed_scalar::observe_typed_scalar_effects;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+    let scratch = 0x50_0000;
+    // movsd [rdi],xmm0; ret (xmm0 is also the return value).
+    let elf = build_x86_64_elf_with_bss(
+        "fp_memory_observation",
+        &[0xf2, 0x0f, 0x11, 0x07, 0xc3],
+        Some((scratch, 4096)),
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let fp = NirType::Float { bits: 64 };
+    let hir = make_hir(
+        "store_fp",
+        vec![
+            binding("p", NirType::Ptr(Box::new(fp.clone()))),
+            binding("x", fp.clone()),
+        ],
+        vec![],
+        fp.clone(),
+        vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Var("p".into())),
+                    ty: fp.clone(),
+                },
+                rhs: HirExpr::Var("x".into()),
+            },
+            HirStmt::Return(Some(HirExpr::Var("x".into())), Default::default()),
+        ],
+    );
+    let prehir = to_prehir(&hir);
+    let mut omitted = hir.clone();
+    omitted.body.remove(0);
+    for bits in [0, 0x3ff8_0000_0000_0000u128] {
+        let args = [
+            AbiValue::new(AbiType::I64, scratch.into()).unwrap(),
+            AbiValue::new(AbiType::F64, bits).unwrap(),
+        ];
+        let range = scratch..scratch + 8;
+        let ranges = std::slice::from_ref(&range);
+        assert!(
+            observe_typed_scalar_effects(
+                &mut harness,
+                TEST_CODE_VADDR,
+                &prehir,
+                &hir,
+                &args,
+                AbiType::F64,
+                ranges
+            )
+            .unwrap()
+            .observed_effects_agree()
+        );
+        assert!(
+            !observe_typed_scalar_effects(
+                &mut harness,
+                TEST_CODE_VADDR,
+                &prehir,
+                &omitted,
+                &args,
+                AbiType::F64,
+                ranges
+            )
+            .unwrap()
+            .observed_effects_agree()
+        );
+        assert!(
+            observe_typed_scalar_effects(
+                &mut harness,
+                TEST_CODE_VADDR,
+                &to_prehir(&omitted),
+                &omitted,
+                &args,
+                AbiType::F64,
+                std::slice::from_ref(&(scratch + 8..scratch + 16))
+            )
+            .is_err()
+        );
+    }
+}
+
+#[test]
+fn typed_scalar_effects_detect_missing_read_with_same_return_and_memory() {
+    use fission_dir::typed_scalar::observe_typed_scalar_effects;
+    use fission_emulator::arch::typed_abi::{AbiType, AbiValue};
+    let scratch = 0x50_0000;
+    // movsd xmm0,[rdi]; ret; zero-filled memory agrees with x=0.
+    let elf = build_x86_64_elf_with_bss(
+        "fp_read_observation",
+        &[0xf2, 0x0f, 0x10, 0x07, 0xc3],
+        Some((scratch, 4096)),
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let fp = NirType::Float { bits: 64 };
+    let hir = make_hir(
+        "load_fp",
+        vec![
+            binding("p", NirType::Ptr(Box::new(fp.clone()))),
+            binding("x", fp.clone()),
+        ],
+        vec![],
+        fp.clone(),
+        vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("p".into())),
+                ty: fp,
+            }),
+            Default::default(),
+        )],
+    );
+    let prehir = to_prehir(&hir);
+    let mut omitted = hir.clone();
+    omitted.body = vec![HirStmt::Return(
+        Some(HirExpr::Var("x".into())),
+        Default::default(),
+    )];
+    let args = [
+        AbiValue::new(AbiType::I64, scratch.into()).unwrap(),
+        AbiValue::new(AbiType::F64, 0).unwrap(),
+    ];
+    let range = scratch..scratch + 8;
+    let ranges = std::slice::from_ref(&range);
+    assert!(
+        observe_typed_scalar_effects(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &prehir,
+            &hir,
+            &args,
+            AbiType::F64,
+            ranges
+        )
+        .unwrap()
+        .observed_effects_agree()
+    );
+    assert!(
+        !observe_typed_scalar_effects(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &to_prehir(&omitted),
+            &omitted,
+            &args,
+            AbiType::F64,
+            ranges
+        )
+        .unwrap()
+        .observed_effects_agree()
+    );
+    assert!(
+        observe_typed_scalar_effects(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &to_prehir(&omitted),
+            &omitted,
+            &args,
+            AbiType::F64,
+            std::slice::from_ref(&(scratch + 8..scratch + 16))
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn typed_vector_tree_observes_full_machine_return_and_detects_wrong_lanes() {
+    use fission_dir::vector_tree::observe_integer_vector_return;
+    use fission_dir::vector_value::VectorValue;
+    use fission_midend_core::vector::{LaneType, VectorType};
+    use fission_midend_prehir::ir::hir_stmts_to_prehir_stmts;
+
+    // vpxor ymm0, ymm0, ymm1; ret
+    let elf = build_x86_64_elf("typed_vector_tree", &[0xc5, 0xfd, 0xef, 0xc1, 0xc3]);
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let shape = VectorType::new(LaneType::I8, 32).unwrap();
+    let ty = NirType::Vector(shape);
+    let mut hir = make_hir(
+        "xor_vector",
+        vec![binding("a", ty.clone()), binding("b", ty.clone())],
+        vec![],
+        ty.clone(),
+        vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Xor,
+                lhs: Box::new(HirExpr::Var("a".into())),
+                rhs: Box::new(HirExpr::Var("b".into())),
+                ty: ty.clone(),
+            }),
+            Default::default(),
+        )],
+    );
+    hir.is_64bit = true;
+    let pre = PreHirFunction {
+        params: hir.params.iter().map(to_prehir_binding).collect(),
+        body: hir_stmts_to_prehir_stmts(hir.body.clone()),
+        return_type: ty,
+        is_64bit: true,
+        ..Default::default()
+    };
+    let args = [
+        VectorValue::new(shape, (0..32u8).collect()).unwrap(),
+        VectorValue::new(shape, (0..32u8).map(|i| i.wrapping_mul(7) | 0x80).collect()).unwrap(),
+    ];
+    let matched =
+        observe_integer_vector_return(&mut harness, TEST_CODE_VADDR, &pre, &hir, &args, shape)
+            .unwrap();
+    assert!(matched.return_agrees(), "{matched:?}");
+
+    if let HirStmt::Return(Some(HirExpr::Binary { op, .. }), _) = &mut hir.body[0] {
+        *op = HirBinaryOp::Or;
+    } else {
+        unreachable!();
+    }
+    let wrong =
+        observe_integer_vector_return(&mut harness, TEST_CODE_VADDR, &pre, &hir, &args, shape)
+            .unwrap();
+    assert!(!wrong.return_agrees(), "{wrong:?}");
+
+    let wrong_shape = VectorType::new(LaneType::I16, 16).unwrap();
+    assert!(
+        observe_integer_vector_return(
+            &mut harness,
+            TEST_CODE_VADDR,
+            &pre,
+            &hir,
+            &args,
+            wrong_shape
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn vector_memory_observation_checks_full_bytes_and_same_value_accesses() {
+    use fission_dir::vector_tree::{VectorTreeInput, observe_integer_vector_effects};
+    use fission_dir::vector_value::VectorValue;
+    use fission_midend_core::vector::{LaneType, VectorType};
+    use fission_midend_prehir::ir::hir_stmts_to_prehir_stmts;
+
+    let scratch = 0x50_0000;
+    // vmovdqu [rdi], ymm0; vmovdqu ymm0,[rdi]; ret
+    let elf = build_x86_64_elf_with_bss(
+        "vector_memory_observation",
+        &[0xc5, 0xfe, 0x7f, 0x07, 0xc5, 0xfe, 0x6f, 0x07, 0xc3],
+        Some((scratch, 4096)),
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let shape = VectorType::new(LaneType::I8, 32).unwrap();
+    let ty = NirType::Vector(shape);
+    let mut hir = make_hir(
+        "store_then_load_vector",
+        vec![
+            binding("p", NirType::Ptr(Box::new(ty.clone()))),
+            binding("v", ty.clone()),
+        ],
+        vec![],
+        ty.clone(),
+        vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Var("p".into())),
+                    ty: ty.clone(),
+                },
+                rhs: HirExpr::Var("v".into()),
+            },
+            HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("p".into())),
+                    ty: ty.clone(),
+                }),
+                Default::default(),
+            ),
+        ],
+    );
+    hir.is_64bit = true;
+    let pre = |hir: &HirFunction| PreHirFunction {
+        params: hir.params.iter().map(to_prehir_binding).collect(),
+        return_type: ty.clone(),
+        body: hir_stmts_to_prehir_stmts(hir.body.clone()),
+        is_64bit: true,
+        ..Default::default()
+    };
+    let range = scratch..scratch + 32;
+    let ranges = std::slice::from_ref(&range);
+    let args = |bytes: Vec<u8>| {
+        [
+            VectorTreeInput::Pointer {
+                address: scratch,
+                pointee: shape,
+            },
+            VectorTreeInput::Vector(VectorValue::new(shape, bytes).unwrap()),
+        ]
+    };
+    let observe = |harness: &mut EmulatorHarness,
+                   hir: &HirFunction,
+                   args: &[VectorTreeInput],
+                   ranges: &[std::ops::Range<u64>]| {
+        observe_integer_vector_effects(
+            harness,
+            TEST_CODE_VADDR,
+            &pre(hir),
+            hir,
+            args,
+            shape,
+            ranges,
+        )
+    };
+    let pattern = args((0..32u8).map(|i| i ^ 0xa5).collect());
+    let full = observe(&mut harness, &hir, &pattern, ranges).unwrap();
+    assert!(full.observed_effects_agree(), "{full:?}");
+    let zero = args(vec![0; 32]);
+    assert!(
+        observe(&mut harness, &hir, &zero, ranges)
+            .unwrap()
+            .observed_effects_agree()
+    );
+
+    // Omitting a store of an already-zero value preserves return and memory,
+    // but must be detected independently by the write footprint.
+    let mut missing_write = hir.clone();
+    missing_write.body.remove(0);
+    assert!(
+        !observe(&mut harness, &missing_write, &zero, ranges)
+            .unwrap()
+            .observed_effects_agree()
+    );
+    let mut missing_read = hir.clone();
+    missing_read.body[1] = HirStmt::Return(Some(HirExpr::Var("v".into())), Default::default());
+    assert!(
+        !observe(&mut harness, &missing_read, &zero, ranges)
+            .unwrap()
+            .observed_effects_agree()
+    );
+    assert!(
+        observe(
+            &mut harness,
+            &hir,
+            &pattern,
+            std::slice::from_ref(&(scratch..scratch + 31))
+        )
+        .is_err()
+    );
 }

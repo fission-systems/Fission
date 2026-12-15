@@ -67,6 +67,43 @@ pub enum SignatureRule {
     RichHeader { present: bool },
 }
 
+impl SignatureRule {
+    /// Whether a match of this primitive says something about how the file
+    /// itself is laid out: bytes at its entry point or at a fixed file or
+    /// overlay offset, or a section the file declares.
+    ///
+    /// The rest are true of a file for reasons that have nothing to do with
+    /// its layout. A literal matched anywhere in the bytes (the extractor
+    /// drops the offset and size a DIE `findString` call is scoped to), an
+    /// imported name (the extractor drops the descriptor index, slot and
+    /// thunk count a script checks it against), the section count, a
+    /// section-size comparison or the presence of a Rich header: each holds
+    /// for a file that merely *mentions* a packer, or calls `LoadLibraryA`
+    /// like nearly every PE does.
+    ///
+    /// Section entropy and overlay entropy describe the layout too, but only
+    /// a lower bound says what a packer leaves behind (compressed bytes); an
+    /// upper bound holds for ordinary code and data.
+    #[must_use]
+    pub fn is_layout_anchored(&self) -> bool {
+        match self {
+            Self::EpPattern { .. }
+            | Self::FilePattern { .. }
+            | Self::OverlayPattern { .. }
+            | Self::SectionName { .. } => true,
+            Self::SectionEntropy { op, .. } | Self::OverlayEntropy { op, .. } => {
+                matches!(op, CompareOp::Gt | CompareOp::Ge)
+            }
+            Self::StringMatch { .. }
+            | Self::Import { .. }
+            | Self::OverlayPresent { .. }
+            | Self::SectionCount { .. }
+            | Self::SectionNumeric { .. }
+            | Self::RichHeader { .. } => false,
+        }
+    }
+}
+
 /// A complete DIE signature after static primitive extraction.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Signature {

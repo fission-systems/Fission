@@ -88,7 +88,8 @@ pub(super) fn c_parameter_type(ty: &NirType) -> Option<String> {
             ..
         }
         | NirType::Aggregate { .. }
-        | NirType::Float { bits: 32 | 64 | 80 } => return Some(print_type(ty)),
+        | NirType::Float { bits: 32 | 64 | 80 }
+        | NirType::Vector(_) => return Some(print_type(ty)),
         NirType::Ptr(inner) if **inner == NirType::Unknown => "void *",
         NirType::Ptr(inner) => return c_parameter_type(inner).map(|name| format!("{name} *")),
         NirType::Int { .. } | NirType::Float { .. } => return None,

@@ -450,6 +450,77 @@ fn a_part_of_a_named_global_is_accessed_through_its_address() {
     assert!(!code.contains("(&pair) + 4"), "{code}");
 }
 
+/// Regression test for #1980: pointer-based `PcodeOpcode::Store` of 4 bytes at
+/// offset 0 of a 16-byte named global must stay a 4-byte dereference
+/// (`*(uint *)(&g_data) = ...`) rather than assigning the whole 16-byte global
+/// and overwriting trailing bytes 4..15.
+#[test]
+fn sub_object_pointer_store_at_global_base_preserves_store_width() {
+    let page = register(0x4000, 8);
+    let ptr = varnode(0x9000);
+    let val = register(0x0, 4);
+    let render = |global_size: Option<u64>| {
+        let mut options = test_options();
+        options.calling_convention = CallingConvention::AArch64;
+        options.format = "ELF64".to_string();
+        options.pe_x64_only = false;
+        options.global_names.insert(0x2201d4, "g_data".to_string());
+        if let Some(size) = global_size {
+            options.global_sizes.insert(0x2201d4, size);
+        }
+        let pcode = pcode_function(vec![block_at(
+            0x210178,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(page.clone()),
+                    vec![constant(0x220000)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::IntAdd,
+                    Some(ptr.clone()),
+                    vec![page.clone(), constant(0x1d4)],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![constant_sized(3, 8), ptr.clone(), val.clone()],
+                ),
+                op(3, PcodeOpcode::Return, None, vec![constant(0)]),
+            ],
+        )]);
+        render_nir_with_context_output(&pcode, "store_data", 0x210178, &options, None, None)
+            .expect("render sub-object global store")
+            .code
+    };
+
+    let narrow_into_16b = render(Some(16));
+    assert!(
+        narrow_into_16b.contains("*(uint *)(&g_data) = "),
+        "4-byte store into 16-byte global must keep 4-byte pointer cast:\n{narrow_into_16b}"
+    );
+    assert!(
+        !narrow_into_16b.contains("g_data = "),
+        "4-byte store must not assign whole 16-byte global:\n{narrow_into_16b}"
+    );
+
+    // Controls: exact-size (4-byte) and unsized globals still assign directly.
+    let exact_4b = render(Some(4));
+    assert!(
+        exact_4b.contains("g_data = "),
+        "matching 4-byte global should assign directly:\n{exact_4b}"
+    );
+    let unknown_size = render(None);
+    assert!(
+        unknown_size.contains("g_data = "),
+        "unsized global should assign directly:\n{unknown_size}"
+    );
+}
+
 #[test]
 fn opaque_wide_store_does_not_create_integer_lane_projection() {
     let source = Varnode {
@@ -3755,6 +3826,102 @@ fn int_sext_views_its_source_as_signed_at_the_input_width() {
     );
 }
 
+/// A SUBPIECE of a sign extension has the upper sign bits, but INT_ZEXT
+/// must discard anything outside that SUBPIECE's own width.
+#[test]
+fn int_zext_views_signed_subpiece_as_unsigned_at_its_own_width() {
+    let wide = unique_sized(0x500, 8);
+    let high = unique_sized(0x510, 4);
+    let result = unique_sized(0x520, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntSExt,
+                Some(wide.clone()),
+                vec![register(0x38, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::SubPiece,
+                Some(high.clone()),
+                vec![wide, constant_sized(4, 4)],
+            ),
+            op(2, PcodeOpcode::IntZExt, Some(result.clone()), vec![high]),
+            op(
+                3,
+                PcodeOpcode::Return,
+                None,
+                vec![constant(0), result.clone()],
+            ),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 3,
+    });
+    let lowered = builder
+        .lower_varnode(&result, &mut HashSet::default())
+        .expect("lower the zero-extended subpiece");
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, type_from_size(8, false));
+    assert!(
+        matches!(expr.as_ref(), PreHirExpr::Cast { ty, .. } if *ty == type_from_size(4, false)),
+        "zero-extension needs the unsigned source-width view: {lowered:?}"
+    );
+}
+
+/// `rax = zext(eax)` widens a register into itself: the storage already has
+/// the lane's width, and a source-width cast there would hide the idiom from
+/// the register-width merge (a CMOV's untaken path then reads a signed lane
+/// without its zero extension).
+#[test]
+fn int_zext_of_a_register_into_itself_stays_a_plain_widening() {
+    let rax = register(0x0, 8);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntXor,
+                Some(register(0x0, 4)),
+                vec![register(0x38, 4), constant_sized(0x55, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::IntZExt,
+                Some(rax.clone()),
+                vec![register(0x0, 4)],
+            ),
+            op(2, PcodeOpcode::Return, None, vec![constant(0), rax.clone()]),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    let lowered = builder
+        .lower_varnode(&rax, &mut HashSet::default())
+        .expect("lower the widened register");
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, type_from_size(8, false));
+    assert!(
+        !matches!(expr.as_ref(), PreHirExpr::Cast { .. }),
+        "a register widened into itself needs no source-width cast: {lowered:?}"
+    );
+}
+
 fn render_x64(ops: Vec<PcodeOp>, name: &str) -> String {
     let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
     render_mlil_preview(&pcode, name, 0x1000, &test_options()).expect("preview")
@@ -4366,6 +4533,65 @@ fn narrow_subtraction_reads_integer_view_of_full_register_carrier() {
     }
 }
 
+/// x86 `xor dl,dl; add eax,edx` on an incoming third argument: the `xor`
+/// clears only DL, so the wide read is the entry value of EDX with its low
+/// byte zeroed. Rebuilding the read from the entry parameter alone drops the
+/// clear; dropping the parameter loses the untouched upper bytes.
+#[test]
+fn partial_register_xor_preserves_unwritten_entry_bytes_in_wide_read() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use crate::midend::support::CallingConvention;
+
+    let (edi, esi, eax, dl, edx) = (
+        register(0x38, 4),
+        register(0x30, 4),
+        register(0x00, 4),
+        register(0x10, 1),
+        register(0x10, 4),
+    );
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![edi]),
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), esi],
+            ),
+            op(
+                2,
+                PcodeOpcode::IntXor,
+                Some(dl.clone()),
+                vec![dl.clone(), dl],
+            ),
+            op(
+                3,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), edx],
+            ),
+            op(4, PcodeOpcode::Return, None, vec![eax]),
+        ],
+    )]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+    apply_preview_cspec(&mut options);
+
+    let code = crate::midend::render_mechanical_preview(&pcode, "partial_dl", 0x1000, &options)
+        .expect("render");
+    assert!(
+        code.contains("param_3")
+            && (code.contains("4294967040")
+                || code.contains("0xffffff00")
+                || code.contains("% 16777216 << 8")),
+        "the low-byte clear must retain the incoming upper bytes of EDX:\n{code}"
+    );
+}
+
 /// x86 `xor edx,edx; cmp dil,sil; setz dl; add rax,rdx` -- the standard
 /// branchless "count matches" idiom. `setz dl` writes only the low byte of a
 /// register the `xor` just zeroed, and the add reads all of RDX. Losing the
@@ -4500,7 +4726,7 @@ fn high_byte_update_is_not_rebuilt_from_a_shared_variable() {
 /// (`*rdi = (uchar)(*rdi / 256) & 223`), which predates lane reassembly;
 /// fixing it needs the load's value at the use, not the reused variable.
 #[test]
-#[ignore = "pre-existing: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
+#[ignore = "#2124: an AH read-modify-write stores only the high byte (needs the load's value, not the shared variable)"]
 fn high_byte_update_keeps_the_other_bytes_of_the_loaded_word() {
     let (pcode, options) = high_byte_update_pcode();
     let code = render_nir_with_context_output(&pcode, "clear_bit", 0x1000, &options, None, None)
@@ -4591,7 +4817,7 @@ fn lane_reassembly_does_not_reach_across_a_call() {
 /// setcc (`return rax & 4608`); reaching definitions do not treat a call as
 /// clobbering caller-saved registers. Predates lane reassembly.
 #[test]
-#[ignore = "pre-existing: reaching definitions cross a call without clobbering caller-saved registers"]
+#[ignore = "#2124: reaching definitions cross a call without clobbering caller-saved registers"]
 fn setcc_after_a_call_reads_the_post_call_register() {
     let (pcode, options) = setcc_after_call_pcode();
     let code = render_nir_with_context_output(&pcode, "after_call", 0x1000, &options, None, None)

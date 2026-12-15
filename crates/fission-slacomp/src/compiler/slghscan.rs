@@ -212,6 +212,11 @@ impl Token {
     }
 }
 
+/// Deepest include/macro buffer stack a spec may build. Real specs nest a
+/// handful of includes and macros; the bound turns a self-expanding macro
+/// into a preprocessor error instead of unbounded memory growth.
+const MAX_BUFFER_DEPTH: usize = 256;
+
 /// State of a single open source file in the include stack
 /// (`FileStreamState` / `filebuffers`, slghscan.l:35-44).
 ///
@@ -265,10 +270,9 @@ pub trait ScannerHost {
     /// Finalize the context layout (`slgh->calcContextLayout()`), triggered by
     /// `attach`/`with`.
     fn calc_context_layout(&mut self);
-    /// Resolve an `@include` path, make it current and return its bytes.
-    /// The compiler restores the previous location if reading fails and
-    /// returns `None`; the scanner reports the preprocessor error.
-    fn read_include(&mut self, fname: &[u8]) -> Option<Vec<u8>>;
+    /// Resolve an `@include` path and return its bytes, or a diagnostic for a
+    /// missing file or include cycle.
+    fn read_include(&mut self, fname: &[u8]) -> Result<Vec<u8>, String>;
     /// Pop the current file/macro (`slgh->parseFileFinished`).
     fn parse_file_finished(&mut self);
     /// Mark start of an expanded preprocessor macro (`slgh->parsePreprocMacro`).
@@ -282,11 +286,10 @@ pub trait ScannerHost {
     /// Resolve an identifier to an existing symbol's kind, for `find_symbol`
     /// (slghscan.l:389).  Returns `None` if the identifier is unknown (-> `STRING`).
     fn find_symbol_kind(&self, name: &[u8]) -> Option<SymbolTokenKind>;
-    /// Report a fatal preprocessor error (`preproc_error`, slghscan.l:48).
-    /// The default implementation panics.
-    fn preproc_error(&mut self, msg: &str) -> ! {
-        panic!("SLEIGH preprocessor error: {msg}");
-    }
+    /// Record a fatal preprocessor error (`preproc_error`, slghscan.l:48).
+    fn preproc_error(&mut self, msg: &str);
+    /// Take a scanner error after the current scanner action has finished.
+    fn take_preproc_error(&mut self) -> Option<crate::base::error::SlaError>;
 }
 
 /// The symbol-kind a resolved identifier maps to (the `find_symbol` switch,
@@ -399,6 +402,9 @@ impl SleighScanner {
     /// the outermost file.  `host` receives the embedded `slgh->...` side effects.
     pub fn next_token(&mut self, host: &mut dyn ScannerHost) -> SlaResult<Token> {
         loop {
+            if let Some(error) = host.take_preproc_error() {
+                return Err(error);
+            }
             // End-of-buffer: flex's <<EOF>> rule -- pop an include/macro buffer
             // or terminate at the outermost file.
             if self.at_eof() {
@@ -416,7 +422,11 @@ impl SleighScanner {
             // Try the rule set for the current start-condition; an action that
             // returns Some(token) yields it, None means "matched but no token"
             // (whitespace / comment / preprocessor / macro expansion) -> loop.
-            if let Some(tok) = self.scan_one(host) {
+            let token = self.scan_one(host);
+            if let Some(error) = host.take_preproc_error() {
+                return Err(error);
+            }
+            if let Some(tok) = token {
                 return Ok(tok);
             }
         }
@@ -499,8 +509,20 @@ impl SleighScanner {
                     "Unknown preprocessing macro {}",
                     String::from_utf8_lossy(&name)
                 ));
+                return true;
             }
         };
+        // A macro whose value expands itself (`@define A "$(A)"`) would push
+        // a new buffer forever; includes are cycle-checked by the host, but
+        // macro values are not. Bound the include/macro stack instead.
+        if self.filebuffers.len() >= MAX_BUFFER_DEPTH {
+            host.preproc_error(&format!(
+                "Preprocessing macro {} nests more than {MAX_BUFFER_DEPTH} buffers deep \
+                 (recursive macro?)",
+                String::from_utf8_lossy(&name)
+            ));
+            return true;
+        }
         self.push_buffer(value, false);
         host.parse_preproc_macro();
         true
@@ -1204,11 +1226,8 @@ impl SleighScanner {
                     let fname_raw = preprocess_string(host, &mut s);
                     let fname = expand_preprocmacros(host, &fname_raw);
                     match host.read_include(&fname) {
-                        Some(contents) => self.push_buffer(contents, true),
-                        None => host.preproc_error(&format!(
-                            "Could not open included file {}",
-                            String::from_utf8_lossy(&fname)
-                        )),
+                        Ok(contents) => self.push_buffer(contents, true),
+                        Err(message) => host.preproc_error(&message),
                     }
                     check_to_endofline(host, &mut s);
                 }
@@ -1224,6 +1243,7 @@ impl SleighScanner {
                     };
                     if varname.is_empty() {
                         host.preproc_error("Error in preprocessor definition");
+                        return self.last_preproc;
                     }
                     host.set_preproc_value(&varname, &value);
                     check_to_endofline(host, &mut s);
@@ -1234,6 +1254,7 @@ impl SleighScanner {
                     let varname = s.read_identifier();
                     if varname.is_empty() {
                         host.preproc_error("Error in preprocessor undef");
+                        return self.last_preproc;
                     }
                     host.undefine_preproc_value(&varname);
                     check_to_endofline(host, &mut s);
@@ -1243,6 +1264,7 @@ impl SleighScanner {
                 let varname = s.read_identifier();
                 if varname.is_empty() {
                     host.preproc_error("Error in preprocessor ifdef");
+                    return self.last_preproc;
                 }
                 let truth = i32::from(host.get_preproc_value(&varname).is_some());
                 self.ifstack.push(truth);
@@ -1252,6 +1274,7 @@ impl SleighScanner {
                 let varname = s.read_identifier();
                 if varname.is_empty() {
                     host.preproc_error("Error in preprocessor ifndef");
+                    return self.last_preproc;
                 }
                 let truth = i32::from(host.get_preproc_value(&varname).is_none());
                 self.ifstack.push(truth);
@@ -1261,16 +1284,19 @@ impl SleighScanner {
                 let truth = preprocess_if(host, &mut s);
                 if !s.eof() {
                     host.preproc_error("Unbalanced parentheses");
+                    return self.last_preproc;
                 }
                 self.ifstack.push(truth);
             }
             b"elif" => {
                 if self.ifstack.is_empty() {
                     host.preproc_error("elif without preceding if");
+                    return self.last_preproc;
                 }
                 let top = *self.ifstack.last().unwrap();
                 if (top & 2) != 0 {
                     host.preproc_error("elif follows else");
+                    return self.last_preproc;
                 }
                 // slghscan.l:323-326 has two separate arms both setting `= 4`
                 // ((top&4): already a true elif; (top&1): last clause was a true
@@ -1281,6 +1307,7 @@ impl SleighScanner {
                     let truth = preprocess_if(host, &mut s);
                     if !s.eof() {
                         host.preproc_error("Unbalanced parentheses");
+                        return self.last_preproc;
                     }
                     *self.ifstack.last_mut().unwrap() = if truth == 0 { 0 } else { 5 };
                 }
@@ -1288,6 +1315,7 @@ impl SleighScanner {
             b"endif" => {
                 if self.ifstack.is_empty() {
                     host.preproc_error("preprocessing endif without matching if");
+                    return self.last_preproc;
                 }
                 self.ifstack.pop();
                 check_to_endofline(host, &mut s);
@@ -1295,10 +1323,12 @@ impl SleighScanner {
             b"else" => {
                 if self.ifstack.is_empty() {
                     host.preproc_error("preprocessing else without matching if");
+                    return self.last_preproc;
                 }
                 let top = *self.ifstack.last().unwrap();
                 if (top & 2) != 0 {
                     host.preproc_error("second else for one if");
+                    return self.last_preproc;
                 }
                 if (top & 4) != 0 {
                     *self.ifstack.last_mut().unwrap() = 6;
@@ -1314,6 +1344,7 @@ impl SleighScanner {
                     "Unknown preprocessing directive: {}",
                     String::from_utf8_lossy(other)
                 ));
+                return self.last_preproc;
             }
         }
 
@@ -1698,13 +1729,17 @@ fn preprocess_string(host: &mut dyn ScannerHost, s: &mut ByteStream) -> Vec<u8> 
     s.skip_ws();
     if s.get() != Some(b'"') {
         host.preproc_error("Expecting double quoted string");
+        return Vec::new();
     }
     let mut res = Vec::new();
     loop {
         match s.get() {
             Some(b'"') => return res,
             Some(c) => res.push(c),
-            None => host.preproc_error("Missing terminating double quote"),
+            None => {
+                host.preproc_error("Missing terminating double quote");
+                return res;
+            }
         }
     }
 }
@@ -1715,12 +1750,14 @@ fn read_defined_operator(host: &mut dyn ScannerHost, s: &mut ByteStream) -> i32 
     s.skip_ws();
     if s.get() != Some(b'(') {
         host.preproc_error("Badly formed \"defined\" operator");
+        return 0;
     }
     let macroname = s.read_identifier();
     let res = i32::from(host.get_preproc_value(&macroname).is_some());
     s.skip_ws();
     if s.get() != Some(b')') {
         host.preproc_error("Badly formed \"defined\" operator");
+        return 0;
     }
     res
 }
@@ -1748,10 +1785,13 @@ fn read_boolean_clause(host: &mut dyn ScannerHost, s: &mut ByteStream) -> i32 {
         }
         match host.get_preproc_value(&id) {
             Some(v) => v,
-            None => host.preproc_error(&format!(
-                "Could not find preprocessor macro {}",
-                String::from_utf8_lossy(&id)
-            )),
+            None => {
+                host.preproc_error(&format!(
+                    "Could not find preprocessor macro {}",
+                    String::from_utf8_lossy(&id)
+                ));
+                return 0;
+            }
         }
     };
     // comparison operator: two chars via `s >> tok` (whitespace-skipping).
@@ -1764,16 +1804,22 @@ fn read_boolean_clause(host: &mut dyn ScannerHost, s: &mut ByteStream) -> i32 {
         let id = s.read_identifier();
         match host.get_preproc_value(&id) {
             Some(v) => v,
-            None => host.preproc_error(&format!(
-                "Could not find preprocessor macro {}",
-                String::from_utf8_lossy(&id)
-            )),
+            None => {
+                host.preproc_error(&format!(
+                    "Could not find preprocessor macro {}",
+                    String::from_utf8_lossy(&id)
+                ));
+                return 0;
+            }
         }
     };
     match &comp {
         b"==" => i32::from(lhs == rhs),
         b"!=" => i32::from(lhs != rhs),
-        _ => host.preproc_error("Syntax error in condition"),
+        _ => {
+            host.preproc_error("Syntax error in condition");
+            0
+        }
     }
 }
 
@@ -1789,7 +1835,10 @@ fn preprocess_if(host: &mut dyn ScannerHost, s: &mut ByteStream) -> i32 {
             b"&&" => res &= res2,
             b"||" => res |= res2,
             b"^^" => res ^= res2,
-            _ => host.preproc_error("Syntax error in expression"),
+            _ => {
+                host.preproc_error("Syntax error in expression");
+                return res;
+            }
         }
         s.skip_ws();
     }
@@ -1824,15 +1873,21 @@ fn expand_preprocmacros(host: &mut dyn ScannerHost, str_: &[u8]) -> Vec<u8> {
                 let after = pos + 2;
                 let endpos = match find_subslice(&str_[after..], b")") {
                     Some(e) => after + e,
-                    None => host.preproc_error("Unterminated macro in string"),
+                    None => {
+                        host.preproc_error("Unterminated macro in string");
+                        return res;
+                    }
                 };
                 let macro_name = &str_[after..endpos];
                 match host.get_preproc_value(macro_name) {
                     Some(v) => res.extend_from_slice(&v),
-                    None => host.preproc_error(&format!(
-                        "Unknown preprocessing macro {}",
-                        String::from_utf8_lossy(macro_name)
-                    )),
+                    None => {
+                        host.preproc_error(&format!(
+                            "Unknown preprocessing macro {}",
+                            String::from_utf8_lossy(macro_name)
+                        ));
+                        return res;
+                    }
                 }
                 lastpos = endpos + 1;
                 search_from = lastpos;

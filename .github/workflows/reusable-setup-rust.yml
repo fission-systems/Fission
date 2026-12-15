@@ -19,7 +19,6 @@ on:
         description: "Rust components to install (comma-separated)"
 
 env:
-  RUST_VERSION: "1.85"
   RUST_BACKTRACE: "1"
   CARGO_INCREMENTAL: "0"
   CARGO_NET_RETRY: "10"
