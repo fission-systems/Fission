@@ -55,6 +55,8 @@ EVM/evm                      # wave5_lm32_evm_65816_and_m6800_match_oracles
 EmotionEngine/r5900          # sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles (MIPS-I subset only)
 F2MC16/F2MC                 # wave13_f2mc16_m7700_m7900_and_st9_match_oracles
 F8/F8                       # wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles
+H8500/h8500_max             # wave16_h8500_xa_superfx_and_s12z_match_oracles
+H8500/h8500_min             # wave16_h8500_xa_superfx_and_s12z_match_oracles
 HuC6280/huc6280             # wave11_huc6280_st7_melps740_stm8_match_oracles
 KonamiCPU/konami            # wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles
 LM32/lm32_be                 # wave5_lm32_evm_65816_and_m6800_match_oracles
@@ -109,6 +111,7 @@ Rabbit/rabbit2000            # wave6_rabbit_and_pdk_match_oracles
 Rabbit/rabbit3000            # wave6_rabbit_and_pdk_match_oracles
 Rabbit/rabbit4000            # wave6_rabbit_and_pdk_match_oracles
 Rabbit/rabbit6000            # wave6_rabbit_and_pdk_match_oracles
+S12Z/s12z                  # wave16_h8500_xa_superfx_and_s12z_match_oracles
 S1C6200/s1c6200             # wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles
 S1C88/s1c88                  # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 SAM8/sam8                  # wave9_sam8_and_scmp_match_oracles
@@ -130,6 +133,7 @@ ST9/st9                     # wave13_f2mc16_m7700_m7900_and_st9_match_oracles
 ST9/st9p                    # wave13_f2mc16_m7700_m7900_and_st9_match_oracles
 STM8/STM8_large             # wave11_huc6280_st7_melps740_stm8_match_oracles
 STM8/STM8_medium            # wave11_huc6280_st7_melps740_stm8_match_oracles
+SuperFX/superfx               # wave16_h8500_xa_superfx_and_s12z_match_oracles
 TC32/tc32                    # wave6_mn103_tc32_vc4_and_i860_match_oracles
 TLCS870/tlcs870               # wave15_tms320c1x_tlcs870_and_propeller_match_oracles
 TLCS870/tlcs870c              # wave15_tms320c1x_tlcs870_and_propeller_match_oracles
@@ -146,6 +150,8 @@ VMU/vmu_dyn               # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
 VideoCore4/vc4               # wave6_mn103_tc32_vc4_and_i860_match_oracles
 Wasm/Wasm                    # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles
 WonderSwan/v30mz             # wave7_v30mz_and_n64rsp_match_unicorn_oracles
+XA/xa                    # wave16_h8500_xa_superfx_and_s12z_match_oracles
+XA/xa_page0              # wave16_h8500_xa_superfx_and_s12z_match_oracles
 XaviX/XaviX                 # wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles
 Z380/z380                   # wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles
 Z8/z8                        # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles

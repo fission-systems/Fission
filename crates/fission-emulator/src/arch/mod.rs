@@ -1719,6 +1719,135 @@ impl ArchInfo {
         }
     }
 
+    /// Hitachi H8/500 (minimum or maximum mode).
+    pub fn h8500(name: &'static str, pointer_size: u8) -> Self {
+        Self {
+            name,
+            pointer_size,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "R7",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R0H", "R0L", "R1H", "R1L", "R2H",
+                "R2L", "R3H", "R3L", "R4H", "R4L", "R5H", "R5L", "R6H", "R6L", "R7H", "R7L", "RR0",
+                "RR2", "RR4", "RR6", "PC", "SR", "CCR", "CP", "DP", "EP", "TP", "BR", "fN", "fZ",
+                "fV", "fC", "fT",
+            ],
+            cc: Box::new(H8500Cc),
+        }
+    }
+
+    /// Philips/NXP XA (51XA) 16-bit microcontroller core.
+    pub fn xa(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "R7",
+            gp_regs: &[
+                "R0",
+                "R1",
+                "R2",
+                "R3",
+                "R4",
+                "R5",
+                "R6",
+                "R7",
+                "R0L",
+                "R0H",
+                "R1L",
+                "R1H",
+                "R2L",
+                "R2H",
+                "R3L",
+                "R3H",
+                "R4L",
+                "R4H",
+                "R5L",
+                "R5H",
+                "R6L",
+                "R6H",
+                "R7L",
+                "R7H",
+                "R1R0",
+                "R3R2",
+                "R5R4",
+                "R7R6",
+                "C",
+                "AC",
+                "V",
+                "N",
+                "Z",
+                "PSWL",
+                "PSWH",
+                "PSW51",
+                "SSEL",
+                "PSW",
+                "PSW51_SSEL",
+                "SCR",
+                "DS",
+                "ES",
+                "CS",
+                "SCR_DS",
+                "ES_CS",
+                "USP",
+                "PC",
+            ],
+            cc: Box::new(XaCc),
+        }
+    }
+
+    /// Nintendo SuperFX (GSU-1 / GSU-2) co-processor.
+    pub fn superfx() -> Self {
+        Self {
+            name: "SuperFX:LE:24:default",
+            pointer_size: 3,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "R15",
+            sp_reg: "R10",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "SFR", "PBR", "ROMBR", "RAMBR", "CBR", "SCBR", "SCMR", "COLR",
+                "POR", "BRAMR", "CFGR", "flagZ", "flagCY", "flagS", "flagOV", "flagG", "flagR",
+                "flagALT1", "flagALT2", "flagIL", "flagIH", "flagB", "flagIRQ", "RAMADDR",
+            ],
+            cc: Box::new(SuperFxCc),
+        }
+    }
+
+    /// NXP S12Z 16/32-bit microcontroller core.
+    pub fn s12z() -> Self {
+        Self {
+            name: "S12Z:BE:24:default",
+            pointer_size: 3,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "D2", "D3", "D4", "D5", "D0", "D1", "D6", "D7", "X", "Y", "SP", "PC", "CCW", "CCH",
+                "CCL", "CCR", "fC", "fV", "fZ", "fN", "fI", "fH", "fX", "fU", "fS",
+            ],
+            cc: Box::new(S12zCc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2435,6 +2564,12 @@ impl ArchInfo {
             s if s.starts_with("TLCS870C:LE:16") => ArchInfo::tlcs870("TLCS870C:LE:16:default"),
             s if s.starts_with("TLCS870:LE:16") => ArchInfo::tlcs870("TLCS870:LE:16:default"),
             s if s.starts_with("propeller:LE:16") => ArchInfo::propeller(),
+            s if s.starts_with("H8500:BE:24") => ArchInfo::h8500("H8500:BE:24:maximum", 4),
+            s if s.starts_with("H8500:BE:16") => ArchInfo::h8500("H8500:BE:16:minimum", 2),
+            s if s.starts_with("XA:LE:24:page0") => ArchInfo::xa("XA:LE:24:page0"),
+            s if s.starts_with("XA:LE:24") => ArchInfo::xa("XA:LE:24:default"),
+            s if s.starts_with("SuperFX:LE:24") => ArchInfo::superfx(),
+            s if s.starts_with("S12Z:BE:24") => ArchInfo::s12z(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

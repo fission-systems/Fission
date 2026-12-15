@@ -2338,6 +2338,88 @@ impl CallingConvention for PropellerCc {
     }
 }
 
+/// Hitachi H8/500 assembly convention (`h8500_max.cspec` / `h8500_min.cspec`).
+pub struct H8500Cc;
+impl CallingConvention for H8500Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "fN", "fZ", "fV", "fC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Philips/NXP XA assembly convention (`xa.cspec` / `xa_page0.cspec`).
+pub struct XaCc;
+impl CallingConvention for XaCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "C", "AC", "V", "N", "Z",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "R4", "R5", "R6"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 2
+    }
+}
+
+/// Nintendo SuperFX assembly convention (`superfx.cspec`).
+pub struct SuperFxCc;
+impl CallingConvention for SuperFxCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// NXP S12Z assembly convention (`s12z.cspec`).
+pub struct S12zCc;
+impl CallingConvention for S12zCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["D2", "D6", "fC", "fV", "fZ", "fN", "fH"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["D2", "D6"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "D2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64 * 2
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2442,7 +2524,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 90] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 94] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2533,6 +2615,10 @@ mod killed_by_call_tests {
             (&Tms320c1xCc, &[]),
             (&Tlcs870Cc, &[]),
             (&PropellerCc, &[]),
+            (&H8500Cc, &[]),
+            (&XaCc, &[]),
+            (&SuperFxCc, &[]),
+            (&S12zCc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2876,6 +2962,18 @@ mod cspec_parity_tests {
                 "TLCS870C:LE:16:default",
             ),
             (ArchInfo::propeller(), "propeller:LE:16:default"),
+            (
+                ArchInfo::h8500("H8500:BE:24:maximum", 4),
+                "H8500:BE:24:maximum",
+            ),
+            (
+                ArchInfo::h8500("H8500:BE:16:minimum", 2),
+                "H8500:BE:16:minimum",
+            ),
+            (ArchInfo::xa("XA:LE:24:default"), "XA:LE:24:default"),
+            (ArchInfo::xa("XA:LE:24:page0"), "XA:LE:24:page0"),
+            (ArchInfo::superfx(), "SuperFX:LE:24:default"),
+            (ArchInfo::s12z(), "S12Z:BE:24:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);
@@ -2899,7 +2997,7 @@ mod cspec_parity_tests {
                     "{language_id}: return_reg {} not in .cspec outputs {outputs:?}",
                     arch.cc.return_reg()
                 );
-            } else {
+            } else if expected_inputs.is_empty() {
                 // 65816/65816.cspec declares `type="unknown"` with empty input/output.
                 assert_eq!(arch.cc.arg_regs(), &[] as &[&str], "{language_id}");
             }

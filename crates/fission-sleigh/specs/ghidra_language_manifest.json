@@ -3888,7 +3888,7 @@
         "h8500_min.cspec",
         "h8500_short.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3911,7 +3911,7 @@
         "h8500_min.cspec",
         "h8500_short.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8508,7 +8508,7 @@
         "s12z.ldefs",
         "s12z.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9193,7 +9193,7 @@
         "superfx.ldefs",
         "superfx.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10637,7 +10637,7 @@
         "xa_gen.sinc",
         "xa_page0.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10659,7 +10659,7 @@
         "xa_gen.sinc",
         "xa_page0.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

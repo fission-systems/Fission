@@ -13,7 +13,6 @@ Epiphany
 FR
 FRV
 FT32
-H8500
 IQ2000
 JavaCard
 JieLi
@@ -35,14 +34,12 @@ PXF
 R32C
 ROMP
 RadeonF32
-S12Z
 S1C
 SH5
 SHARC
 ST20
 Si4440
 StarCore
-SuperFX
 TILEGX
 TILEPRO
 TMS320C24x
@@ -56,7 +53,6 @@ V60
 V8Ignition
 Visium
 WE32100
-XA
 nanoMIPS
 uPD7725
 unSP

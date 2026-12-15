@@ -392,7 +392,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## H8500
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `h8500_max`, `h8500_min` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/H8500`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -895,7 +896,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## S12Z
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `s12z` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/S12Z`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1114,7 +1116,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## SuperFX
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `superfx` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/SuperFX`
 - Licence texts: `LICENSE`, `SuperFX/LICENSE`
 - NOTICE section: yes
@@ -1442,7 +1445,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## XA
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `xa`, `xa_page0` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/XA`
 - Licence texts: `LICENSE`, `XA/LICENSE`, `XA/LICENSE.module`
 - NOTICE section: yes

@@ -3389,6 +3389,92 @@ fn wave15_tms320c1x_tlcs870_and_propeller_match_oracles() {
     );
 }
 
+#[test]
+fn wave16_h8500_xa_superfx_and_s12z_match_oracles() {
+    // 1. Hitachi H8/500 (minimum and maximum mode): MOV.B #10,R0L;
+    //    ADD.B #32,R0L; SUB.B #5,R0L; XOR.B #3,R0L; ADD.B #0x72,R0L;
+    //    JMP @0x0200. The immediate ALU form is EA byte 0x04, imm8, then
+    //    the g5/gRB operation byte (op << 3 | R0L).
+    let h8500_code: [u8; 17] = [
+        0x50, 0x0A, // MOV.B #10,R0L
+        0x04, 0x20, 0x20, // ADD.B #32,R0L
+        0x04, 0x05, 0x30, // SUB.B #5,R0L
+        0x04, 0x03, 0x60, // XOR.B #3,R0L
+        0x04, 0x72, 0x20, // ADD.B #0x72,R0L
+        0x10, 0x02, 0x00, // JMP @0x0200
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&h8500_code, "H8500:BE:16:minimum", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("H8500 minimum");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0L").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&h8500_code, "H8500:BE:24:maximum", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("H8500 maximum");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0L").unwrap(), 152);
+
+    // 2. Philips XA (native and page0): MOV.b R0L,#10; ADD.b R0L,#32;
+    //    SUB.b R0L,#5; XOR.b R0L,#3; ADD.b R0L,#0x72; JMP rel16.
+    //    The accumulator-immediate form is opcode 0x91, (rdb<<4)|subop,
+    //    then xa8; JMP rel16 at 0x10F has inst_next 0x112, so r16=0x77
+    //    reaches 0x112 + 0x77*2 = 0x0200.
+    let xa_code: [u8; 18] = [
+        0x91, 0x08, 0x0A, // MOV.b R0L,#10
+        0x91, 0x00, 0x20, // ADD.b R0L,#32
+        0x91, 0x02, 0x05, // SUB.b R0L,#5
+        0x91, 0x07, 0x03, // XOR.b R0L,#3
+        0x91, 0x00, 0x72, // ADD.b R0L,#0x72
+        0xD5, 0x00, 0x77, // JMP rel16 -> 0x0200
+    ];
+    let mut emu = build_raw_emulator_at(&xa_code, "XA:LE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("XA default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0L").unwrap(), 152);
+    // In page0 mode the jump displacement is unchanged for a 0x0200 target.
+    let mut emu = build_raw_emulator_at(&xa_code, "XA:LE:24:page0", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("XA page0");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0L").unwrap(), 152);
+
+    // 3. Nintendo SuperFX: IBT R0..#R5; ADD/SUB register forms with the
+    //    default R0 source/destination selectors; BRA to 0x0120 with a NOP
+    //    delay slot (BRA at 0x0111 has inst_next 0x0113, +0x0D = 0x0120).
+    let superfx_code: [u8; 20] = [
+        0xA0, 0x0A, // IBT R0,#10
+        0xA1, 0x20, // IBT R1,#32
+        0xA2, 0x6E, // IBT R2,#110
+        0x51, // ADD R1
+        0x52, // ADD R2
+        0xA3, 0x05, // IBT R3,#5
+        0x63, // SUB R3
+        0xA4, 0x03, // IBT R4,#3
+        0x64, // SUB R4
+        0xA5, 0x08, // IBT R5,#8
+        0x55, // ADD R5
+        0x05, 0x0D, // BRA +0x0D -> 0x0120
+        0x01, // delay-slot NOP
+    ];
+    let mut emu = build_raw_emulator_at(&superfx_code, "SuperFX:LE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0120).expect("SuperFX");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 152);
+
+    // 4. NXP S12Z: LD D2,#10; ADD D2,#32; SUB D2,#5; OR D2,#3;
+    //    ADD D2,#0x71; JMP 0x000200.
+    let s12z_code: [u8; 19] = [
+        0x90, 0x00, 0x0A, // LD D2,#10
+        0x50, 0x00, 0x20, // ADD D2,#32
+        0x70, 0x00, 0x05, // SUB D2,#5
+        0x78, 0x00, 0x03, // OR D2,#3
+        0x50, 0x00, 0x71, // ADD D2,#0x71
+        0xBA, 0x00, 0x02, 0x00, // JMP 0x000200
+    ];
+    let mut emu = build_raw_emulator_at(&s12z_code, "S12Z:BE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("S12Z");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("D2").unwrap(), 152);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS
