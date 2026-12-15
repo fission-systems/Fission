@@ -14,6 +14,7 @@
 
 mod archive_members;
 mod coff_malformed_headers;
+mod coff_relocations;
 mod detector_gcc_version;
 mod detector_wrapper_evidence;
 mod identity_coverage_and_truncation;
