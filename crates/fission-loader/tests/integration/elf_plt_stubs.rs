@@ -41,6 +41,13 @@ const IMAGES: &[Expected] = &[
         helper: (0x104a8, 16, 0x30590),
         definition: 0x1042c,
     },
+    // i386 PIC: `jmp *disp(%ebx)`, `%ebx` = .got.plt (0x3350): + 0xc / + 0x10.
+    Expected {
+        file: "plt_i386.so",
+        callee: (0x12e0, 16, 0x335c),
+        helper: (0x12f0, 16, 0x3360),
+        definition: 0x1280,
+    },
     // pc (entry + 8) + 0x20000 + 0x74: 0x10268 + 0x20000 + 0x74 = 0x302dc.
     Expected {
         file: "plt_armv7.so",

@@ -1,7 +1,7 @@
-# Non-x86 PLT fixtures
+# PLT fixtures (non-x86, and i386 PIC)
 
 `self_plt.c` (the same source as `testdata/self_plt.c`) built by clang/lld for
-three targets, no libc:
+four targets, no libc:
 
 ```bash
 F="-O1 -fPIC -fsemantic-interposition -shared -nostdlib -fuse-ld=lld -Wl,--hash-style=gnu -Wl,--build-id=none"
@@ -9,6 +9,7 @@ clang --target=aarch64-linux-gnu    $F self_plt.c -o plt_aarch64.so
 clang --target=aarch64-linux-gnu    $F -mbranch-protection=bti -Wl,-z,force-bti self_plt.c -o plt_aarch64_bti.so
 clang --target=armv7-linux-gnueabihf $F self_plt.c -o plt_armv7.so
 clang --target=riscv64-linux-gnu    $F self_plt.c -o plt_riscv64.so
+clang --target=i686-linux-gnu       $F self_plt.c -o plt_i386.so   # PIC: jmp *disp(%ebx)
 ```
 
 Each has two `.plt` entries: `self_plt_callee` (defined by the object itself)

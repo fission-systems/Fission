@@ -1536,6 +1536,10 @@ fn resolve_elf_plt_stub_imports(
     iat_symbols: &HashMap<u64, String>,
 ) -> Vec<FunctionInfo> {
     let mut out = Vec::new();
+    let got_plt = sections
+        .iter()
+        .find(|section| section.name == ".got.plt")
+        .map(|section| section.virtual_address);
     for section in sections {
         if !section.is_executable || !matches!(section.name.as_str(), ".plt" | ".plt.sec") {
             continue;
@@ -1545,7 +1549,7 @@ fn resolve_elf_plt_stub_imports(
         let Some(section_bytes) = full_data.get(start..end) else {
             continue;
         };
-        for entry in plt::decode_entries(machine, section.virtual_address, section_bytes) {
+        for entry in plt::decode_entries(machine, section.virtual_address, section_bytes, got_plt) {
             let Some(name) = iat_symbols.get(&entry.got_slot) else {
                 continue;
             };

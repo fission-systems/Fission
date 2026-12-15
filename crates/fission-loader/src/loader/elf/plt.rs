@@ -4,7 +4,9 @@
 //! symbol) is shared and lives with the caller; only the instruction
 //! encodings differ per machine, and each is decoded from its own manual:
 //!
-//! - x86 / x86-64: `jmp *slot` (`ff 25`), 16-byte entries.
+//! - x86 / x86-64: `jmp *slot` (`ff 25`), 16-byte entries. A position-independent
+//!   i386 entry is `jmp *disp32(%ebx)` (`ff a3`), `%ebx` holding the start of
+//!   `.got.plt`.
 //! - AArch64: `adrp x16, page; ldr x17, [x16, #off]; add x16, x16, #off;
 //!   br x17`, optionally led by `bti c`.
 //! - ARM: `add ip, pc, #a; add ip, ip, #b [; add ip, ip, #c];
@@ -27,11 +29,18 @@ pub(super) struct PltEntry {
 }
 
 /// The entries of the `.plt` section whose bytes are `bytes`, loaded at
-/// `base`, for an image of `machine`. Empty for a machine with no decoder.
-pub(super) fn decode_entries(machine: u16, base: u64, bytes: &[u8]) -> Vec<PltEntry> {
+/// `base`, for an image of `machine`. `got_plt` is the address of the image's
+/// `.got.plt` (the i386 PIC base register's value). Empty for a machine with
+/// no decoder.
+pub(super) fn decode_entries(
+    machine: u16,
+    base: u64,
+    bytes: &[u8],
+    got_plt: Option<u64>,
+) -> Vec<PltEntry> {
     match machine {
-        EM_X86_64 => decode_x86(base, bytes, true),
-        EM_386 => decode_x86(base, bytes, false),
+        EM_X86_64 => decode_x86(base, bytes, true, None),
+        EM_386 => decode_x86(base, bytes, false, got_plt),
         EM_AARCH64 => decode_aarch64(base, bytes),
         EM_ARM => decode_arm(base, bytes),
         EM_RISCV => decode_riscv(base, bytes),
@@ -44,7 +53,15 @@ fn word(bytes: &[u8], index: usize) -> Option<u32> {
     Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
-fn decode_x86(base: u64, bytes: &[u8], rip_relative: bool) -> Vec<PltEntry> {
+/// `jmp *disp32(%ebx)` anywhere in an entry: `ff a3` and a signed 32-bit
+/// displacement from the GOT base held in `%ebx`.
+fn decode_pic_slot(entry: &[u8], got_plt: u64) -> Option<u64> {
+    let at = entry.windows(2).position(|w| w == [0xff, 0xa3])?;
+    let disp = i32::from_le_bytes(entry.get(at + 2..at + 6)?.try_into().ok()?);
+    Some(got_plt.wrapping_add_signed(i64::from(disp)))
+}
+
+fn decode_x86(base: u64, bytes: &[u8], rip_relative: bool, got_plt: Option<u64>) -> Vec<PltEntry> {
     const ENTRY_SIZE: usize = 16;
     bytes
         .chunks_exact(ENTRY_SIZE)
@@ -53,7 +70,8 @@ fn decode_x86(base: u64, bytes: &[u8], rip_relative: bool) -> Vec<PltEntry> {
             let address = base.wrapping_add((index * ENTRY_SIZE) as u64);
             Some(PltEntry {
                 address,
-                got_slot: decode_plt_stub_got_slot(address, entry, rip_relative)?,
+                got_slot: decode_plt_stub_got_slot(address, entry, rip_relative)
+                    .or_else(|| decode_pic_slot(entry, got_plt?))?,
                 size: ENTRY_SIZE as u64,
             })
         })
@@ -217,7 +235,7 @@ mod tests {
             0xd61f_0220,
         ]);
         // adrp x16 with immlo=1: 0x9000_0010 | (1 << 29) = 0xb000_0010.
-        let entries = decode_entries(EM_AARCH64, 0x1000, &code);
+        let entries = decode_entries(EM_AARCH64, 0x1000, &code, None);
         assert_eq!(
             entries,
             vec![PltEntry {
@@ -234,7 +252,7 @@ mod tests {
     #[test]
     fn an_aarch64_adrp_ldr_pair_without_a_branch_is_not_an_entry() {
         let code = words(&[0x9000_0010, 0xf940_0611, 0x9100_2210, 0xd503_201f]);
-        assert!(decode_entries(EM_AARCH64, 0x1000, &code).is_empty());
+        assert!(decode_entries(EM_AARCH64, 0x1000, &code, None).is_empty());
     }
 
     /// `ldr pc, [ip, #-imm]!` (U clear) subtracts, and a second `add` adds a
@@ -247,7 +265,7 @@ mod tests {
             0xe28c_ca02, // add ip, ip, #0x2000   (imm8=2 ror 20)
             0xe53c_f010, // ldr pc, [ip, #-0x10]!
         ]);
-        let entries = decode_entries(EM_ARM, 0x4000, &code);
+        let entries = decode_entries(EM_ARM, 0x4000, &code, None);
         assert_eq!(
             entries,
             vec![PltEntry {
@@ -261,6 +279,30 @@ mod tests {
 
     #[test]
     fn a_machine_without_a_decoder_has_no_entries() {
-        assert!(decode_entries(EM_PPC64, 0x1000, &[0u8; 64]).is_empty());
+        assert!(decode_entries(EM_PPC64, 0x1000, &[0u8; 64], None).is_empty());
+    }
+
+    /// i386 PIC entry `jmp *0xc(%ebx); push $0; jmp plt0` and the resolver
+    /// stub `push 4(%ebx); jmp *8(%ebx)`: only the first names a slot a
+    /// relocation can fill, but both decode against the `.got.plt` base.
+    #[test]
+    fn an_i386_pic_entry_jumps_through_the_got_base_register() {
+        let mut code = vec![
+            0xff, 0xa3, 0x0c, 0, 0, 0, 0x68, 0, 0, 0, 0, 0xe9, 0xe0, 0xff, 0xff, 0xff,
+        ];
+        code.extend_from_slice(&[
+            0xff, 0xa3, 0xfc, 0xff, 0xff, 0xff, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+            0x90, 0x90,
+        ]);
+        let entries = decode_entries(EM_386, 0x1cb0, &code, Some(0x5ec0));
+        assert_eq!(
+            entries
+                .iter()
+                .map(|e| (e.address, e.got_slot))
+                .collect::<Vec<_>>(),
+            vec![(0x1cb0, 0x5ecc), (0x1cc0, 0x5ebc)]
+        );
+        // Without a known GOT base a PIC entry is not guessed at.
+        assert!(decode_entries(EM_386, 0x1cb0, &code, None).is_empty());
     }
 }
