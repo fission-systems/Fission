@@ -1352,3 +1352,106 @@ fn scalar_neon_fpmuladd_and_fpmulsub_lower_to_float_arithmetic() {
         "expected vector NEON_fpmuladd call, got:\n{vec_code}"
     );
 }
+
+/// The fused AArch64 FMADD lift (`NEON_fpmuladd`) writes its result with a
+/// `CallOther` into a local the same instruction already initialised
+/// (`local fr = 0;`), inside the instruction's own NaN branches. The
+/// `CallOther` definition must reach the final `d0 = fr`: before the fix the
+/// builder kept only the initial `0` and every path returned it.
+#[test]
+fn callother_redefining_an_initialised_instruction_local_reaches_its_reader() {
+    let rs_reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rs_uniq = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mk = |seq_num: u32, opcode, output: Option<Varnode>, inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address: 0x1000,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let fa = rs_uniq(0x3d3b00, 4);
+    let fb = rs_uniq(0x3d3c00, 4);
+    let fc = rs_uniq(0x3d3d00, 4);
+    let fr = rs_uniq(0x3d3f00, 4);
+    let s0 = rs_reg(0x5000, 4);
+    let s1 = rs_reg(0x5020, 4);
+    let s2 = rs_reg(0x5040, 4);
+    let lr = rs_reg(0x40f0, 8);
+    let nan_any = rs_uniq(0x3d4200, 1);
+
+    let mut options = preview_options_for(CallingConvention::AArch64);
+    options.userops.insert(0xaf, "NEON_fpmuladd".to_string());
+    let mut ops = vec![
+        mk(0, PcodeOpcode::Copy, Some(fa.clone()), vec![s0.clone()]),
+        mk(1, PcodeOpcode::Copy, Some(fb.clone()), vec![s1]),
+        mk(2, PcodeOpcode::Copy, Some(fc.clone()), vec![s2]),
+        // local fr:4 = 0;
+        mk(3, PcodeOpcode::Copy, Some(fr.clone()), vec![cst(0, 4)]),
+        mk(
+            4,
+            PcodeOpcode::FloatNan,
+            Some(rs_uniq(0x3d4000, 1)),
+            vec![fa.clone()],
+        ),
+        mk(
+            5,
+            PcodeOpcode::FloatNan,
+            Some(rs_uniq(0x3d4100, 1)),
+            vec![fb.clone()],
+        ),
+        mk(
+            6,
+            PcodeOpcode::BoolOr,
+            Some(nan_any.clone()),
+            vec![rs_uniq(0x3d4000, 1), rs_uniq(0x3d4100, 1)],
+        ),
+        // if (nan(fa) || nan(fb)) goto <fp_nan>;   (seq 7 + 3 = seq 10)
+        mk(7, PcodeOpcode::CBranch, None, vec![cst(0x3, 4), nan_any]),
+        // fr = NEON_fpmuladd(fa, fb, fc); goto <fp_done>;   (seq 9 + 2 = seq 11)
+        mk(
+            8,
+            PcodeOpcode::CallOther,
+            Some(fr.clone()),
+            vec![cst(0xaf, 4), fa.clone(), fb, fc],
+        ),
+        mk(9, PcodeOpcode::Branch, None, vec![cst(0x2, 4)]),
+        // <fp_nan>: fr = fa;
+        mk(10, PcodeOpcode::Copy, Some(fr.clone()), vec![fa]),
+        // <fp_done>: s0 = fr; ret
+        mk(11, PcodeOpcode::Copy, Some(s0.clone()), vec![fr]),
+        mk(12, PcodeOpcode::Return, None, vec![lr]),
+    ];
+    // The `ret` is the next instruction.
+    ops[12].address = 0x1004;
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops,
+        }],
+    };
+    let code = render_mlil_preview(&func, "fused_fmadd", 0x1000, &options)
+        .expect("fused fmadd should render");
+    assert!(
+        code.contains('*') && code.contains('+'),
+        "the fused product-sum was dropped:\n{code}"
+    );
+    assert!(
+        !code.contains("return 0;") && !code.contains("= 0;"),
+        "the initial `fr = 0` reached the return instead of the CallOther result:\n{code}"
+    );
+}
