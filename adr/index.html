@@ -1849,6 +1849,10 @@
 <td><a href="0028-presentation-crate-extraction/">0028</a></td>
 <td>HIR presentation is its own crate <code>fission-presentation</code> over <code>fission-midend-core</code> only; a pure move, byte-identical output; new readability passes go there, no second post-print layer (amends 0011; Accepted 2026-12-15)</td>
 </tr>
+<tr>
+<td><a href="0029-standard-crate-layout/">0029</a></td>
+<td>Every workspace crate follows one standard layout: tests grouped by purpose (heavy crates: one binary with purpose modules), benches by measurement, <code>fixtures/</code> replaces <code>testdata/</code>; migration is move-only, one crate per PR, tracked by <code>scripts/check/crate_layout.py</code> (Accepted 2026-12-16)</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>
