@@ -763,3 +763,26 @@ fn a_module_that_only_unverifiable_references_could_name_is_not_accepted() {
         None
     );
 }
+
+#[test]
+fn x86_data_operand_reads_an_address_or_a_rip_relative_displacement() {
+    // 32-bit `mov eax, [0x00403010]`: the operand is the address.
+    let mov32 = [0x8b, 0x05, 0x10, 0x30, 0x40, 0x00, 0xc3];
+    assert_eq!(x86_data_operand(&mov32, 0x1000, 2, false), Some(0x403010));
+    // 64-bit `mov rax, [rip+0x20]` (48 8b 05 20 00 00 00) at 0x1000: next ip 0x1007.
+    let mov64 = [0x48, 0x8b, 0x05, 0x20, 0x00, 0x00, 0x00, 0xc3];
+    assert_eq!(
+        x86_data_operand(&mov64, 0x1000, 3, true),
+        Some(0x1007 + 0x20)
+    );
+    // `lea rcx, [rip-0x10]`: ModRM 0d.
+    let lea = [0x48, 0x8d, 0x0d, 0xf0, 0xff, 0xff, 0xff];
+    assert_eq!(x86_data_operand(&lea, 0x2000, 3, true), Some(0x2007 - 0x10));
+    // 64-bit code with another ModRM (`mov rax, [rax+0x20]` has mod 10) is not read.
+    let based = [0x48, 0x8b, 0x80, 0x20, 0x00, 0x00, 0x00];
+    assert_eq!(x86_data_operand(&based, 0x1000, 3, true), None);
+    // The operand must lie inside the code, and the byte before it exist.
+    assert_eq!(x86_data_operand(&mov64, 0, 6, true), None);
+    assert_eq!(x86_data_operand(&mov64, 0, 0, true), None);
+    assert_eq!(x86_data_operand(&mov32, 0, u32::MAX, false), None);
+}

@@ -692,6 +692,36 @@ pub fn x86_indirect_slot(code: &[u8], start: u64, offset: u32, is_64bit: bool) -
     }
 }
 
+/// The address of the variable an x86 instruction reads or writes through the
+/// 4-byte operand that starts `offset` bytes into `code`, for a function whose
+/// first byte is at `start`.
+///
+/// In 32-bit code the operand is the address itself (`mov eax, [addr]`, `push
+/// addr`). In 64-bit code it is a `[rip+disp32]` displacement, and only that
+/// form is read: the byte before the operand must be a ModRM byte with mod 00
+/// and r/m 101, and the displacement must end the instruction (an instruction
+/// with an immediate after it is not read, as its end is not known here).
+/// `None` for anything else, or when the operand is outside `code`.
+pub fn x86_data_operand(code: &[u8], start: u64, offset: u32, is_64bit: bool) -> Option<u64> {
+    let operand_at = offset as usize;
+    let operand: [u8; 4] = code
+        .get(operand_at..operand_at.checked_add(4)?)?
+        .try_into()
+        .ok()?;
+    if !is_64bit {
+        return Some(u64::from(u32::from_le_bytes(operand)));
+    }
+    let modrm = *code.get(operand_at.checked_sub(1)?)?;
+    if modrm & 0xc7 != 0x05 {
+        return None;
+    }
+    Some(
+        start
+            .wrapping_add(u64::from(offset) + 4)
+            .wrapping_add(i32::from_le_bytes(operand) as i64 as u64),
+    )
+}
+
 /// Whether the name a module gives a referenced import (`GetLastError` in
 /// 32-bit signatures, `__imp_GetLastError` in 64-bit ones) is the import
 /// `symbol` names. `symbol` is a loader name, `KERNEL32.dll!GetLastError`; an

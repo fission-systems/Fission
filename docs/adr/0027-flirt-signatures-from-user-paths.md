@@ -77,9 +77,22 @@ sets, whose licences differ.
   that only a global-reference module could name are 8 of 261, 13 of 317 and 8
   of 256, and a single name is left for 0, 3 and 0 of them (all three 16 bytes
   or less), so there is little to gain and the shape is the least reliable.
-  A PE's load-config anchors (`___security_cookie`) would confirm one of them.
-- Follow-ups, each its own decision: confirming global-variable references
-  against anchors the loader could supply; non-x86 processors (the processor
+  The one variable a PE does give away is the security cookie: its
+  load configuration holds the address (`SecurityCookie`, at offset 0x3c in
+  PE32 and 0x58 in PE32+, when the structure is long enough and the address is
+  inside a section). FLIRT reads it for itself and does not add it to the
+  loader's data symbols, so decompiler output is unchanged. A module that says
+  `___security_cookie` (32-bit signatures) or `__security_cookie` (64-bit ones)
+  holds when the instruction's operand is that address (the address itself in
+  32-bit code, a `[rip+disp32]` ending the instruction in 64-bit code); a
+  module that names the cookie while the instruction reads another address, or
+  names another variable while it reads the cookie, fails. It adds little: only
+  7 of the 710k modules in the three FLARE files reference the cookie, and on
+  `t32.exe` it names one function (`@__security_check_cookie@4`, which is
+  `cmp ecx,[0x412284]` and the PE declares the cookie at `0x412284`); `t64.exe`
+  and `w64.exe` are unchanged.
+- Follow-ups, each its own decision: other anchors a PE declares (the guard
+  function pointers in the same structure, the TLS index); non-x86 processors (the processor
   field's numbering has to be established first); a `flirt build` writer that
   makes a `.sig` from the user's own libraries, as `fid build` does for FID.
 

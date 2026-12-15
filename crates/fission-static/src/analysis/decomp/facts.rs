@@ -990,6 +990,8 @@ impl FactStore {
 
         use rayon::prelude::*;
         let entries = crate::analysis::distinct_code_entries(binary);
+        let cookie = super::flirt_anchors::pe_security_cookie(binary);
+        let is_security_cookie_name = super::flirt_anchors::is_security_cookie_name;
         // A module told apart from its siblings only by what it calls can be
         // confirmed once those callees are named, so naming runs in rounds: each
         // round sees the names the previous ones gave. It stops when a round
@@ -1024,8 +1026,8 @@ impl FactStore {
                     // says. One that reads a global variable cannot be checked.
                     let check = |reference: &fission_signatures::flirt::FlirtReference| {
                         use fission_signatures::flirt::{
-                            ReferenceCheck, flirt_import_name_matches, x86_indirect_slot,
-                            x86_rel32_target,
+                            ReferenceCheck, flirt_import_name_matches, x86_data_operand,
+                            x86_indirect_slot, x86_rel32_target,
                         };
                         if reference.negative_offset {
                             return ReferenceCheck::Unverifiable;
@@ -1039,8 +1041,30 @@ impl FactStore {
                         );
                         if callee.is_none() && slot.is_none() {
                             // Neither a call nor a jump: the operand is a global
-                            // variable's address and no name is known for it.
-                            return ReferenceCheck::Unverifiable;
+                            // variable's address. No name is known for a variable
+                            // but the security cookie's, and only a PE says where
+                            // that is.
+                            let operand = x86_data_operand(
+                                code,
+                                func.address,
+                                reference.offset,
+                                binary.is_64bit,
+                            );
+                            return match (cookie, operand) {
+                                (Some(cookie), Some(address)) => {
+                                    match (
+                                        address == cookie,
+                                        is_security_cookie_name(&reference.name),
+                                    ) {
+                                        (true, true) => ReferenceCheck::Holds,
+                                        // The module says one variable and the
+                                        // code reads the other.
+                                        (true, false) | (false, true) => ReferenceCheck::Fails,
+                                        (false, false) => ReferenceCheck::Unverifiable,
+                                    }
+                                }
+                                _ => ReferenceCheck::Unverifiable,
+                            };
                         }
                         // A call or jump to a function already named exactly so ...
                         let function = callee
@@ -1942,6 +1966,149 @@ mod tests {
         assert_eq!(name_with(&[rival.clone()]).as_deref(), Some("sub_401100"));
         // ... and it keeps its sibling from claiming the function.
         assert_eq!(name_with(&[plain, rival]).as_deref(), Some("sub_401100"));
+    }
+
+    /// A PE whose load configuration puts the security cookie at 0x401800
+    /// (unless `with_cookie` is false) and whose function at 0x401300 reads the
+    /// variable at `reads`: `mov eax, [reads]; ret` in 32-bit code,
+    /// `mov rax, [rip+disp]; ret` in 64-bit code.
+    fn flirt_cookie_binary(is_64bit: bool, reads: u64, with_cookie: bool) -> LoadedBinary {
+        let mut bytes = vec![0xCCu8; 0x1000];
+        bytes[..0x200].fill(0);
+        bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        let optional = 0x80 + 24;
+        bytes[optional..optional + 2]
+            .copy_from_slice(&(if is_64bit { 0x20bu16 } else { 0x10b }).to_le_bytes());
+        let directories = optional + if is_64bit { 112 } else { 96 };
+        bytes[directories - 4..directories].copy_from_slice(&16u32.to_le_bytes());
+        let entry = directories + 10 * 8;
+        bytes[entry..entry + 4].copy_from_slice(&0x1200u32.to_le_bytes());
+        bytes[0x200..0x204].copy_from_slice(&0x60u32.to_le_bytes());
+        if with_cookie {
+            if is_64bit {
+                bytes[0x258..0x260].copy_from_slice(&0x401800u64.to_le_bytes());
+            } else {
+                bytes[0x23c..0x240].copy_from_slice(&0x401800u32.to_le_bytes());
+            }
+        }
+        let function: Vec<u8> = if is_64bit {
+            let disp = (reads as i64 - (0x401300 + 7)) as i32;
+            [&[0x48, 0x8b, 0x05][..], &disp.to_le_bytes(), &[0xc3]].concat()
+        } else {
+            [&[0x8b, 0x05][..], &(reads as u32).to_le_bytes(), &[0xc3]].concat()
+        };
+        bytes[0x300..0x300 + function.len()].copy_from_slice(&function);
+        let mut binary =
+            LoadedBinaryBuilder::new("flirt_cookie.exe".to_string(), DataBuffer::Heap(bytes))
+                .format("PE")
+                .image_base(0x400000)
+                .entry_point(0x401300)
+                .arch_spec(if is_64bit {
+                    "x86:LE:64:default"
+                } else {
+                    "x86:LE:32:default"
+                })
+                .is_64bit(is_64bit)
+                .add_section(SectionInfo {
+                    name: ".text".to_string(),
+                    virtual_address: 0x401000,
+                    virtual_size: 0x1000,
+                    file_offset: 0,
+                    file_size: 0x1000,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .build()
+                .expect("synthetic PE");
+        binary.functions = vec![FunctionInfo {
+            address: 0x401300,
+            name: "sub_401300".to_string(),
+            size: function.len() as u64,
+            ..Default::default()
+        }];
+        binary.rebuild_function_indices();
+        binary
+    }
+
+    /// What FLIRT names the function of [`flirt_cookie_binary`] when a module
+    /// `_check` needs `variable` as the global it reads, and, with `sibling`,
+    /// a module `_plain` with the same bytes needs nothing.
+    fn flirt_cookie_name(binary: &LoadedBinary, variable: &str, sibling: bool) -> Option<String> {
+        let (prefix, operand_at, length): (&[u8], u8, u8) = if binary.is_64bit {
+            (&[0x48, 0x8b, 0x05], 3, 8)
+        } else {
+            (&[0x8b, 0x05], 2, 7)
+        };
+        let mut sigs = vec![flirt_sig(
+            prefix,
+            "_check",
+            length,
+            &[(operand_at, variable)],
+        )];
+        if sibling {
+            sigs.push(flirt_sig(prefix, "_plain", length, &[]));
+        }
+        let files: Vec<_> = sigs.iter().map(|sig| flirt_sig_file(sig)).collect();
+        let paths: Vec<_> = files.iter().map(|(_, path)| path.clone()).collect();
+        let mut store = FactStore::from_binary_without_signature_matches(binary);
+        store.ingest_flirt_matches_from(binary, &paths);
+        let name = store.resolved_name(0x401300).map(str::to_string);
+        for (dir, _) in files {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        name.filter(|name| name != "sub_401300")
+    }
+
+    #[test]
+    fn flirt_confirms_the_security_cookie_by_the_address_the_pe_declares() {
+        for (is_64bit, spelling) in [(false, "___security_cookie"), (true, "__security_cookie")] {
+            let binary = flirt_cookie_binary(is_64bit, 0x401800, true);
+            assert_eq!(
+                flirt_cookie_name(&binary, spelling, false).as_deref(),
+                Some("_check"),
+                "{spelling}"
+            );
+        }
+    }
+
+    #[test]
+    fn flirt_refuses_a_cookie_reference_the_address_contradicts() {
+        for is_64bit in [false, true] {
+            let spelling = if is_64bit {
+                "__security_cookie"
+            } else {
+                "___security_cookie"
+            };
+            let cookie = flirt_cookie_binary(is_64bit, 0x401800, true);
+            let elsewhere = flirt_cookie_binary(is_64bit, 0x401900, true);
+            // The module says the cookie, the code reads another variable; or the
+            // module says another variable, the code reads the cookie. Either way
+            // the module is out, and a sibling without references may name the
+            // function (an unverifiable module would have vetoed it).
+            for (binary, variable) in [(&elsewhere, spelling), (&cookie, "_some_other_global")] {
+                assert_eq!(flirt_cookie_name(binary, variable, false), None);
+                assert_eq!(
+                    flirt_cookie_name(binary, variable, true).as_deref(),
+                    Some("_plain")
+                );
+            }
+            // A variable nothing names, read at another address: it cannot be
+            // checked, so it is no match but still a rival.
+            assert_eq!(
+                flirt_cookie_name(&elsewhere, "_some_other_global", false),
+                None
+            );
+            assert_eq!(
+                flirt_cookie_name(&elsewhere, "_some_other_global", true),
+                None
+            );
+            // A PE that declares no cookie leaves even the right name unconfirmed.
+            let none = flirt_cookie_binary(is_64bit, 0x401800, false);
+            assert_eq!(flirt_cookie_name(&none, spelling, false), None);
+            assert_eq!(flirt_cookie_name(&none, spelling, true), None);
+        }
     }
 
     #[test]

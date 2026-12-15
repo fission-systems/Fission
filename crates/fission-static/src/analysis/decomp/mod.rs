@@ -6,6 +6,7 @@
 
 pub mod cache;
 pub mod facts;
+mod flirt_anchors;
 
 pub use facts::{
     FactProvenance, FactStore, FlirtIdentification, FlirtScan, FunctionFacts, NameFact,
