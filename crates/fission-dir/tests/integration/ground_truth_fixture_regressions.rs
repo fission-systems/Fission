@@ -190,7 +190,7 @@ fn adrp_offset_global_store_matches_the_machine() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("fission-causal")
-            .join("testdata")
+            .join("fixtures")
             .join(fixture);
         let (outcome, checked, planned) = ground_truth_at_path(&path, address);
         assert!(
