@@ -21,6 +21,7 @@ mod detector_gcc_version;
 mod detector_wrapper_evidence;
 mod elf_plt_stubs;
 mod identity_coverage_and_truncation;
+mod java_class;
 mod macho_indirect_symbols;
 mod macho_kext_filetype;
 mod pe_ordinal_imports;

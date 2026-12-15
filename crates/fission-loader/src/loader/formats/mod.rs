@@ -1,5 +1,6 @@
 pub mod aout;
 pub mod hex;
+pub mod java_class;
 pub mod mz_ne;
 pub mod raw;
 pub(crate) mod sparse;

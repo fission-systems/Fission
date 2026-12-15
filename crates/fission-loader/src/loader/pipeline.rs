@@ -1,6 +1,6 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, hex, mz_ne, te, uf2, wasm},
+    formats::{aout, hex, java_class, mz_ne, te, uf2, wasm},
     macho, pe,
 };
 use crate::prelude::*;
@@ -24,6 +24,7 @@ pub enum DetectedFormat {
     Te,
     Uf2,
     Wasm,
+    JavaClass,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +171,7 @@ impl LoaderPipeline {
             DetectedFormat::Te => te::TeLoader::parse(data, path),
             DetectedFormat::Uf2 => uf2::Uf2Loader::parse_with_language(data, path, language),
             DetectedFormat::Wasm => wasm::WasmLoader::parse(data, path),
+            DetectedFormat::JavaClass => java_class::JavaClassLoader::parse(data, path),
         }
     }
 
@@ -206,9 +208,7 @@ impl LoaderPipeline {
         // Before Mach-O: a class file begins with the universal magic too, and
         // was refused as `Not a Mach-O binary (magic: cafebabe)`.
         if looks_like_java_class(bytes) {
-            return Ok(LoaderRoute::KnownUnsupported(
-                KnownUnsupportedLoaderFamily::JavaLoader,
-            ));
+            return Ok(LoaderRoute::Executable(DetectedFormat::JavaClass));
         }
         if looks_like_macho(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::MachO));
@@ -358,10 +358,9 @@ mod tests {
     fn class_dex_and_wasm_files_are_named_not_misread() {
         // Java 17 class file: minor 0, major 61.
         let class = [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 61, 0, 0x1d, 0x0a];
-        let err = LoaderPipeline::detect(&class).expect_err("class files do not load");
-        assert!(
-            format!("{err}").contains("UnsupportedLoaderFamily(JavaLoader)"),
-            "{err}"
+        assert_eq!(
+            LoaderPipeline::detect(&class).expect("class files route to JavaClassLoader"),
+            DetectedFormat::JavaClass
         );
 
         let wasm = *b"\0asm\x01\0\0\0\x01\x04";
