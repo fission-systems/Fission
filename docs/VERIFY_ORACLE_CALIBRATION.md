@@ -14,6 +14,7 @@ boundary with injected faults (#1254).
 | `ground_truth_emulator` | Shared (`cspec`/SLEIGH) | Emulator (p-code interpreter) vs PreHIR/HIR | `fission-emulator` vs `eval.rs` | `check_ground_truth_with` over `InitialState` runs | No | Shared SLEIGH defects; host/hardware differences outside HLE |
 | `symbolic_prehir_hir` | Shared (`cspec`/SLEIGH) | Shared (`PreHIR/HIR -> lower_sym`) | `fission-solver` + differential `z3` | `check_symbolic_equivalence` over modeled acyclic domain | No | Shared wrong PreHIR/HIR semantics; loops/memory writes/conditional calls (reads, and calls as opaque events both sides make alike, are modelled) |
 | `native_replay_fixture` | Independent host compiler/ABI | Compiled machine binary vs emulator/HIR/Python | Host CPU vs emulator vs `run_hir` vs `python3` | `scripts/test/replay_fixture.py` `classify_observation` | Yes | Limited to fixed fixture functions and sampled inputs; a replayed witness must match fixture/source/flags/ABI; revision/SLEIGH differences are reported as provenance |
+| `native_differential` verify-gate source | Independent (host CPU) | One instruction at a time: SLEIGH lift + interpreter vs the CPU | `fission-emulator` interpreter vs host CPU | `crates/fission-emulator/tests/native_differential/` (`gate.rs`): every distinct encoding in `.github/verify-gate/manifest.txt` fixtures of x86-64/AArch64, random states, per-instruction masks | Yes, for the instructions it compares | Branches, calls, returns, absolute/PC-relative accesses not compared; random states, not `verify`'s; RISC-V/i386 rows have no runner. Design for the rest: [proposal](proposals/2026-12-08-independent-lift-oracle-for-verify.md) |
 
 ## Calibration Controls
 
@@ -37,6 +38,13 @@ boundary with injected faults (#1254).
   pre-#1254 lane-equality `agrees()` (kept as `legacy_agrees`, calibration only) and must be
   above 0: it is the evidence that the matrix can fail a weaker comparator. `--calibrate` exits
   non-zero if either condition breaks.
+
+- **Native differential (instruction level, x86-64 and AArch64 hosts):**
+  `a_corrupted_lift_is_caught`, `a_mask_hides_only_undefined_flags` (masks
+  hide exactly the manual's undefined flags) and
+  `the_gate_source_catches_an_injected_lift_bug` (every state on which a
+  corrupted lift of a gate encoding is observable is caught) in
+  `crates/fission-emulator/tests/native_differential/main.rs`.
 
 - **Rust comparator & CLI serialization matrix:**
   - `crates/fission-dir/tests/integration/oracle_calibration.rs`

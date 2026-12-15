@@ -134,24 +134,82 @@ static BINARY_SCOPED_RULES: LazyLock<
     ))
 });
 
+#[inline]
+fn mix_u64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn fast_hash_bytes(mut seed: u64, bytes: &[u8]) -> u64 {
+    seed = mix_u64(seed ^ (bytes.len() as u64));
+    for chunk in bytes.chunks(8) {
+        let mut word = 0u64;
+        for (i, &b) in chunk.iter().enumerate() {
+            word |= u64::from(b) << (i * 8);
+        }
+        seed = mix_u64(seed ^ word);
+    }
+    seed
+}
+
 fn target_refs_fingerprint(all_target_refs: &HashMap<u64, CallTargetRef>) -> u128 {
-    use std::hash::{Hash, Hasher};
     let mut lo = 0u64;
     let mut hi = 0u64;
     for (&address, target_ref) in all_target_refs {
-        let mut h1 = std::collections::hash_map::DefaultHasher::new();
-        address.hash(&mut h1);
-        target_ref.symbol.hash(&mut h1);
-        let v1 = h1.finish();
-        let mut h2 = std::collections::hash_map::DefaultHasher::new();
-        0x9e37_79b9_7f4a_7c15u64.hash(&mut h2);
-        target_ref.symbol.hash(&mut h2);
-        address.hash(&mut h2);
-        let v2 = h2.finish();
+        let v1 = fast_hash_bytes(mix_u64(address), target_ref.symbol.as_bytes());
+        let v2 = mix_u64(
+            fast_hash_bytes(0x9e37_79b9_7f4a_7c15u64, target_ref.symbol.as_bytes()) ^ address,
+        );
         lo = lo.wrapping_add(v1 ^ v1.rotate_left(17));
         hi = hi.wrapping_add(v2 ^ v2.rotate_left(29));
     }
     (u128::from(hi) << 64) | u128::from(lo)
+}
+
+const BASE_TYPE_CONTEXT_CACHE_CAPACITY: usize = 64;
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct BaseTypeContextKey {
+    binary_hash: String,
+    is_64bit: bool,
+    fact_store_revision: u64,
+    binary_shape_fingerprint: u64,
+}
+
+static BASE_TYPE_CONTEXTS: LazyLock<
+    Mutex<fission_util::lru::LruCache<BaseTypeContextKey, Arc<NirTypeContext>>>,
+> = LazyLock::new(|| {
+    Mutex::new(fission_util::lru::LruCache::new(
+        std::num::NonZeroUsize::new(BASE_TYPE_CONTEXT_CACHE_CAPACITY).expect("non-zero capacity"),
+    ))
+});
+
+fn binary_shape_fingerprint(binary: &LoadedBinary) -> u64 {
+    let mut h = mix_u64(binary.functions.len() as u64);
+    h = mix_u64(h ^ (binary.iat_symbols.len() as u64));
+    h = mix_u64(h ^ (binary.user_signatures.len() as u64));
+    h = mix_u64(h ^ (binary.inferred_types.len() as u64));
+    h = mix_u64(h ^ (binary.dwarf_functions.len() as u64));
+    h = mix_u64(h ^ (binary.pdb_functions.len() as u64));
+    h = mix_u64(h ^ (binary.dwarf_function_types.len() as u64));
+    h = mix_u64(h ^ (binary.dwarf_pointer_types.len() as u64));
+    let mut sig_mix = 0u64;
+    for (&addr, sig) in &binary.user_signatures {
+        let mut s = mix_u64(addr ^ (sig.param_types.len() as u64));
+        if let Some(ret) = sig.return_type.as_deref() {
+            s = fast_hash_bytes(s, ret.as_bytes());
+        }
+        sig_mix ^= s;
+    }
+    h = mix_u64(h ^ sig_mix);
+    h = fast_hash_bytes(h, binary.format.as_bytes());
+    h = fast_hash_bytes(h, binary.arch_spec.as_bytes());
+    if let Some(go_ver) = binary.go_version.as_deref() {
+        h = fast_hash_bytes(h ^ 1, go_ver.as_bytes());
+    }
+    h
 }
 
 fn call_param_rules_for_binary(
@@ -194,6 +252,60 @@ pub(crate) fn build_nir_type_context(
     binary: &LoadedBinary,
     fact_store: &FactStore,
     address: u64,
+) -> NirTypeContext {
+    let base = cached_base_nir_type_context(binary, fact_store);
+    let mut function_hints = build_nir_function_hints(binary, fact_store, address);
+    if function_hints.is_none() {
+        let target_ref = base
+            .iat_target_refs
+            .get(&address)
+            .or_else(|| base.call_target_refs.get(&address));
+        let name = target_ref.map(|tr| tr.symbol.as_str()).unwrap_or("");
+        if let Some(well_known) = target_ref
+            .filter(|tr| function_is_library_function(tr, fact_store, address))
+            .and_then(|tr| get_well_known_function_hints(&tr.symbol))
+        {
+            function_hints = Some(well_known);
+        } else if let Some(go_hints) = get_go_function_hints(name, binary) {
+            function_hints = Some(go_hints);
+        }
+    }
+    let mut ctx = (*base).clone();
+    ctx.function_hints = function_hints;
+    ctx
+}
+
+fn cached_base_nir_type_context(
+    binary: &LoadedBinary,
+    fact_store: &FactStore,
+) -> Arc<NirTypeContext> {
+    if binary.hash.is_empty() {
+        return Arc::new(build_base_nir_type_context_uncached(binary, fact_store));
+    }
+    let key = BaseTypeContextKey {
+        binary_hash: binary.hash.clone(),
+        is_64bit: binary.is_64bit,
+        fact_store_revision: fact_store.cache_revision(),
+        binary_shape_fingerprint: binary_shape_fingerprint(binary),
+    };
+    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock()
+        && let Some(hit) = cache.get(&key)
+    {
+        return Arc::clone(hit);
+    }
+    let built = Arc::new(build_base_nir_type_context_uncached(binary, fact_store));
+    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock() {
+        if let Some(hit) = cache.get(&key) {
+            return Arc::clone(hit);
+        }
+        cache.put(key, Arc::clone(&built));
+    }
+    built
+}
+
+fn build_base_nir_type_context_uncached(
+    binary: &LoadedBinary,
+    fact_store: &FactStore,
 ) -> NirTypeContext {
     let mut index = CallTargetIndex::default();
     let mut iat_index = CallTargetIndex::default();
@@ -314,20 +426,6 @@ pub(crate) fn build_nir_type_context(
         .filter(|name| !library_names.contains(name))
         .collect::<HashSet<_>>();
 
-    let mut function_hints = build_nir_function_hints(binary, fact_store, address);
-    if function_hints.is_none() {
-        let target_ref = all_target_refs.get(&address);
-        let name = target_ref.map(|tr| tr.symbol.as_str()).unwrap_or("");
-        if let Some(well_known) = target_ref
-            .filter(|tr| function_is_library_function(tr, fact_store, address))
-            .and_then(|tr| get_well_known_function_hints(&tr.symbol))
-        {
-            function_hints = Some(well_known);
-        } else if let Some(go_hints) = get_go_function_hints(name, binary) {
-            function_hints = Some(go_hints);
-        }
-    }
-
     let mut call_prototype_summaries = build_nir_call_prototype_summaries(&all_target_refs, binary);
     merge_fact_store_call_prototype_hints(
         &mut call_prototype_summaries,
@@ -337,8 +435,8 @@ pub(crate) fn build_nir_type_context(
     );
     NirTypeContext {
         call_targets,
-        call_target_refs: call_target_refs.clone(),
-        iat_target_refs: iat_target_refs.clone(),
+        call_target_refs,
+        iat_target_refs,
         ambiguous_call_targets: resolved_index.ambiguous_call_targets,
         call_effect_summaries: build_nir_call_effect_summaries(&all_target_refs, binary),
         callee_argument_register_writes: HashMap::new(),
@@ -350,7 +448,7 @@ pub(crate) fn build_nir_type_context(
             .filter(|rule| !defined_names.contains(rule.callee_name.as_str()))
             .cloned()
             .collect(),
-        function_hints,
+        function_hints: None,
         struct_types: build_nir_struct_type_hints(binary),
         function_type_aliases: binary
             .dwarf_function_types
@@ -1459,28 +1557,30 @@ fn callee_stack_frame(
     if !complete_decode {
         return NirCalleeStackFrame::default();
     }
-    let options = cached_preview_render_options(binary);
-    let register_namer = RegisterNamer::from_options(&options);
+    let (options, register_namer) = cached_preview_render_options_and_namer(binary);
     crate::summarize_callee_stack_frame(pcode, &register_namer, options.cspec_extrapop)
 }
 
 type PreviewRenderOptionsEntry = (
     std::sync::Weak<fission_loader::loader::types::LoadedBinaryInner>,
     Arc<crate::NirRenderOptions>,
+    Arc<RegisterNamer>,
 );
 
 static PREVIEW_RENDER_OPTIONS: LazyLock<Mutex<Vec<PreviewRenderOptionsEntry>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
-fn cached_preview_render_options(binary: &LoadedBinary) -> Arc<crate::NirRenderOptions> {
+fn cached_preview_render_options_and_namer(
+    binary: &LoadedBinary,
+) -> (Arc<crate::NirRenderOptions>, Arc<RegisterNamer>) {
     let selection_axis = fission_midend_core::ir::SelectionAxis::from_env();
     if let Ok(cache) = PREVIEW_RENDER_OPTIONS.lock()
         && let Some(hit) = cache
             .iter()
-            .find(|(snapshot, opts)| {
+            .find(|(snapshot, opts, _)| {
                 binary.is_inner_snapshot(snapshot) && opts.selection_axis == selection_axis
             })
-            .map(|(_, opts)| Arc::clone(opts))
+            .map(|(_, opts, namer)| (Arc::clone(opts), Arc::clone(namer)))
     {
         return hit;
     }
@@ -1488,15 +1588,20 @@ fn cached_preview_render_options(binary: &LoadedBinary) -> Arc<crate::NirRenderO
     apply_spec_overrides(binary, &mut options);
     options.force_linear_structuring = true;
     options.selection_axis = selection_axis;
-    let arc = Arc::new(options);
+    let arc_opts = Arc::new(options);
+    let arc_namer = Arc::new(RegisterNamer::from_options(&arc_opts));
     if let Ok(mut cache) = PREVIEW_RENDER_OPTIONS.lock() {
-        cache.retain(|(snapshot, _)| snapshot.strong_count() > 0);
+        cache.retain(|(snapshot, _, _)| snapshot.strong_count() > 0);
         if cache.len() >= 4 {
             cache.remove(0);
         }
-        cache.push((binary.inner_snapshot(), Arc::clone(&arc)));
+        cache.push((
+            binary.inner_snapshot(),
+            Arc::clone(&arc_opts),
+            Arc::clone(&arc_namer),
+        ));
     }
-    arc
+    (arc_opts, arc_namer)
 }
 
 /// Callee summaries already computed, keyed by what they can actually depend
@@ -2084,11 +2189,46 @@ impl ReceiverFacts for BinaryReceiverFacts<'_> {
     }
 }
 
+struct ScopedCalleeTypeContext<'a> {
+    ctx: &'a mut NirTypeContext,
+    target_name: String,
+    saved_proto: Option<NirCallPrototypeSummary>,
+    saved_hints: Option<NirFunctionHints>,
+}
+
+impl<'a> ScopedCalleeTypeContext<'a> {
+    fn enter(ctx: &'a mut NirTypeContext, target_name: &str, new_hints: NirFunctionHints) -> Self {
+        let saved_proto = ctx.call_prototype_summaries.remove(target_name);
+        let saved_hints = ctx.function_hints.replace(new_hints);
+        Self {
+            ctx,
+            target_name: target_name.to_string(),
+            saved_proto,
+            saved_hints,
+        }
+    }
+
+    fn context(&self) -> &NirTypeContext {
+        self.ctx
+    }
+}
+
+impl Drop for ScopedCalleeTypeContext<'_> {
+    fn drop(&mut self) {
+        self.ctx.function_hints = self.saved_hints.take();
+        if let Some(proto) = self.saved_proto.take() {
+            self.ctx
+                .call_prototype_summaries
+                .insert(std::mem::take(&mut self.target_name), proto);
+        }
+    }
+}
+
 fn build_preview_callee_summaries(
     binary: &LoadedBinary,
     target_addr: u64,
     target_name: &str,
-    type_context: &NirTypeContext,
+    type_context: &mut NirTypeContext,
 ) -> Option<PreviewCalleeFacts> {
     let function = binary.function_at_exact(target_addr)?;
     if function.is_import {
@@ -2120,7 +2260,7 @@ fn build_preview_callee_summaries(
     let limits = fission_core::work_budget::current_work_meter()
         .map(|meter| meter.limits())
         .unwrap_or(fission_core::work_budget::StageWorkLimits::UNLIMITED);
-    let build = || {
+    let mut build = || {
         let meter = fission_core::work_budget::WorkMeter::new(limits);
         let summary = fission_core::work_budget::with_work_scope(meter.clone(), || {
             build_preview_callee_summaries_uncached(
@@ -2169,7 +2309,7 @@ fn build_preview_callee_summaries_uncached(
     binary: &LoadedBinary,
     target_addr: u64,
     target_name: &str,
-    type_context: &NirTypeContext,
+    type_context: &mut NirTypeContext,
     function: &fission_loader::loader::types::FunctionInfo,
     max_bytes: usize,
     instruction_limit: usize,
@@ -2178,8 +2318,7 @@ fn build_preview_callee_summaries_uncached(
     complete_decode: bool,
     single_pass_instructions: Option<usize>,
 ) -> Option<(NirCallEffectSummary, Option<NirCallPrototypeSummary>)> {
-    let options = cached_preview_render_options(binary);
-    let register_namer = RegisterNamer::from_options(&options);
+    let (options, register_namer) = cached_preview_render_options_and_namer(binary);
     // Callee decodes leave the language's userop names out; the supervisor
     // calls among them are looked up once per binary.
     let userops = crate::pipeline::rust_sleigh::language_userops(binary);
@@ -2204,7 +2343,6 @@ fn build_preview_callee_summaries_uncached(
     // source for an interactive caller decompilation.
     const MAX_TYPED_PREVIEW_PCODE_OPS: usize = 2_000;
     const MAX_TYPED_PREVIEW_EXPR_NODES: usize = 20_000;
-    let mut reusable_callee_context: Option<NirTypeContext> = None;
     let mut infer_prototype = |candidate_pcode: &PcodeFunction,
                                evidence: DirectCalleePrototypeEvidence|
      -> Option<NirCallPrototypeSummary> {
@@ -2227,20 +2365,22 @@ fn build_preview_callee_summaries_uncached(
             &|op| callother_reads_argument_registers(op, &userops),
             options.cspec_stack_arg_base,
         );
-        let receivers = BinaryReceiverFacts {
-            binary,
-            call_target_refs: &type_context.call_target_refs,
-            register_namer: &register_namer,
-            incoming_stack_argument_base: options.cspec_stack_arg_base,
-            userops: Arc::clone(&userops),
-        };
-        let mut resolver = ForwardedArityResolver {
-            receivers: &receivers,
-            stack: vec![target_addr],
-        };
-        let (arity, proven_exact) = match resolver.body_arity(&body_use).arity {
-            ConsumedArgumentArity::Exact(arity) => (arity, true),
-            ConsumedArgumentArity::AtLeast { min } => (min, false),
+        let (arity, proven_exact) = {
+            let receivers = BinaryReceiverFacts {
+                binary,
+                call_target_refs: &type_context.call_target_refs,
+                register_namer: &register_namer,
+                incoming_stack_argument_base: options.cspec_stack_arg_base,
+                userops: Arc::clone(&userops),
+            };
+            let mut resolver = ForwardedArityResolver {
+                receivers: &receivers,
+                stack: vec![target_addr],
+            };
+            match resolver.body_arity(&body_use).arity {
+                ConsumedArgumentArity::Exact(arity) => (arity, true),
+                ConsumedArgumentArity::AtLeast { min } => (min, false),
+            }
         };
         (arity > 0)
             .then_some(arity)
@@ -2252,18 +2392,15 @@ fn build_preview_callee_summaries_uncached(
                     .filter(|_| !binary.user_signatures.contains_key(&target_addr))
                     .map(|debug| debug.params.len());
                 let typed_arity = variadic_fixed_arity.unwrap_or(arity);
-                let callee_context = reusable_callee_context.get_or_insert_with(|| {
-                    let mut ctx = type_context.clone();
-                    ctx.call_prototype_summaries.remove(target_name);
-                    ctx
-                });
-                callee_context.function_hints = Some(NirFunctionHints {
+                let callee_hints = NirFunctionHints {
                     param_names: (1..=typed_arity)
                         .map(|index| format!("param_{index}"))
                         .collect(),
                     variadic_fixed_arity,
                     ..Default::default()
-                });
+                };
+                let scoped_context =
+                    ScopedCalleeTypeContext::enter(type_context, target_name, callee_hints);
 
                 let typed_params = fission_pcode::build_raw_hir(
                     candidate_pcode,
@@ -2271,7 +2408,7 @@ fn build_preview_callee_summaries_uncached(
                     target_addr,
                     &options,
                     Some(binary),
-                    Some(callee_context),
+                    Some(scoped_context.context()),
                 )
                 .ok()
                 .and_then(|mut callee| {
@@ -2292,6 +2429,7 @@ fn build_preview_callee_summaries_uncached(
                     Some(callee.params)
                 })
                 .unwrap_or_default();
+                drop(scoped_context);
 
             let mut param_pointer_pointees = vec![None; typed_arity];
             let mut param_surface_type_names = vec![None; typed_arity];
@@ -4609,6 +4747,32 @@ mod tests {
             }),
             "expected 32-bit binary with matching hash to receive pointer_size=4 rules"
         );
+
+        let uncached_64 = super::build_base_nir_type_context_uncached(&bin64, &facts);
+        let cached_64 = super::build_nir_type_context(&bin64, &facts, 0x1000);
+        assert_eq!(cached_64.call_targets, uncached_64.call_targets);
+        assert_eq!(
+            cached_64.call_effect_summaries,
+            uncached_64.call_effect_summaries
+        );
+        assert_eq!(
+            cached_64.call_prototype_summaries,
+            uncached_64.call_prototype_summaries
+        );
+        assert_eq!(cached_64.call_param_rules, uncached_64.call_param_rules);
+
+        let mut facts_mutated = facts.clone();
+        facts_mutated.ingest_name_fact(
+            0x3000,
+            "extra_helper".to_string(),
+            fission_static::analysis::decomp::facts::FactProvenance::StrongFid,
+        );
+        let ctx_after_mut = super::build_nir_type_context(&bin64, &facts_mutated, 0x1000);
+        assert_eq!(
+            ctx_after_mut.call_targets.get(&0x3000).map(String::as_str),
+            Some("extra_helper"),
+            "mutating FactStore must invalidate cached BaseNirTypeContext"
+        );
     }
 
     #[test]
@@ -5291,5 +5455,69 @@ mod tests {
             .returns_void = true;
         let k3 = super::callee_context_key(&pcode_ab, &ctx);
         assert_ne!(k1, k3);
+    }
+
+    #[test]
+    fn scoped_callee_type_context_restores_hints_and_summary_on_normal_drop_and_unwind() {
+        let mut ctx = NirTypeContext::default();
+        let original_summary = NirCallPrototypeSummary {
+            min_arity: 2,
+            max_arity: 2,
+            locked_exact_arity: Some(2),
+            ..Default::default()
+        };
+        let original_hints = NirFunctionHints {
+            param_names: vec!["orig".to_string()],
+            ..Default::default()
+        };
+        ctx.call_prototype_summaries
+            .insert("target_fn".to_string(), original_summary.clone());
+        ctx.function_hints = Some(original_hints.clone());
+
+        {
+            let scoped = super::ScopedCalleeTypeContext::enter(
+                &mut ctx,
+                "target_fn",
+                NirFunctionHints {
+                    param_names: vec!["param_1".to_string()],
+                    ..Default::default()
+                },
+            );
+            assert!(
+                !scoped
+                    .context()
+                    .call_prototype_summaries
+                    .contains_key("target_fn")
+            );
+            assert_eq!(
+                scoped
+                    .context()
+                    .function_hints
+                    .as_ref()
+                    .unwrap()
+                    .param_names,
+                vec!["param_1"]
+            );
+        }
+        assert_eq!(
+            ctx.call_prototype_summaries.get("target_fn"),
+            Some(&original_summary)
+        );
+        assert_eq!(ctx.function_hints, Some(original_hints.clone()));
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _scoped = super::ScopedCalleeTypeContext::enter(
+                &mut ctx,
+                "target_fn",
+                NirFunctionHints::default(),
+            );
+            panic!("simulated unwind inside callee preview");
+        }));
+        assert!(res.is_err());
+        assert_eq!(
+            ctx.call_prototype_summaries.get("target_fn"),
+            Some(&original_summary)
+        );
+        assert_eq!(ctx.function_hints, Some(original_hints));
     }
 }

@@ -127,7 +127,11 @@ impl SimulationManager {
     /// Step all states in the `active` stash.
     pub fn step(&mut self) -> Result<()> {
         self.steps_taken = self.steps_taken.saturating_add(1);
-        let active_states = std::mem::take(self.stashes.get_mut("active").unwrap());
+        let active_states = self
+            .stashes
+            .get_mut("active")
+            .map(std::mem::take)
+            .unwrap_or_default();
         let mut next_active = Vec::new();
         let mut next_deadended = Vec::new();
         let mut next_unsat = Vec::new();
@@ -155,14 +159,12 @@ impl SimulationManager {
             }
 
             let branches = std::mem::take(&mut self.emu.sym_events);
-            if branches.is_empty() {
+            let Some(branch) = branches.into_iter().next() else {
                 next_deadended.push(
                     SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
                 );
                 continue;
-            }
-
-            let branch = branches.into_iter().next().unwrap();
+            };
             let Some(cond_node) = branch.condition_node else {
                 next_deadended.push(
                     SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
@@ -211,12 +213,18 @@ impl SimulationManager {
             }
         }
 
-        self.stashes.get_mut("active").unwrap().extend(next_active);
         self.stashes
-            .get_mut("deadended")
-            .unwrap()
+            .entry("active".to_string())
+            .or_default()
+            .extend(next_active);
+        self.stashes
+            .entry("deadended".to_string())
+            .or_default()
             .extend(next_deadended);
-        self.stashes.get_mut("unsat").unwrap().extend(next_unsat);
+        self.stashes
+            .entry("unsat".to_string())
+            .or_default()
+            .extend(next_unsat);
         self.stashes
             .entry("undecided".to_string())
             .or_default()
@@ -235,7 +243,7 @@ impl SimulationManager {
     /// or `max_steps` is hit.
     pub fn step_all(&mut self) -> Result<()> {
         while self.steps_taken < self.max_steps {
-            if self.stashes.get("active").unwrap().is_empty() {
+            if self.stashes.get("active").is_none_or(Vec::is_empty) {
                 break;
             }
             if self.techniques.iter().any(|t| t.is_complete(&self.stashes)) {

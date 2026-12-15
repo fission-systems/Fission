@@ -735,6 +735,8 @@ mod worker_abi_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod thumb_it_tests;
     use fission_core::architecture::{
         BinaryLoadSpec, CompilerSpecId, GhidraLanguageId, LanguageCompilerSpecPair,
     };

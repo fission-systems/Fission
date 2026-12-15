@@ -205,6 +205,19 @@ pub enum NirType {
     Float {
         bits: u32,
     },
+    /// Explicit SIMD shape; not inferred solely from the carrier width.
+    Vector(crate::vector::VectorType),
+}
+
+impl NirType {
+    pub fn contains_vector(&self) -> bool {
+        match self {
+            Self::Vector(_) => true,
+            Self::Ptr(inner) => inner.contains_vector(),
+            Self::Aggregate { fields, .. } => fields.iter().any(|f| f.ty.contains_vector()),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

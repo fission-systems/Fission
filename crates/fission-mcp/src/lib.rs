@@ -101,6 +101,13 @@ pub trait ToolRunner: Sync {
     fn dropped_item_fields(&self, _tool: &str) -> &'static [&'static str] {
         &[]
     }
+
+    /// Environment variables the server process may hold that no tool child
+    /// may inherit (each is removed from the child's environment). None by
+    /// default.
+    fn removed_env_vars(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
 /// What to do with one incoming message.
@@ -168,18 +175,42 @@ impl Protocol {
                 "expected one JSON-RPC request object (batches are not supported)",
             ));
         };
+        let has_method = object.get("method").is_some_and(Value::is_string);
+        let is_response = !has_method
+            && object.contains_key("id")
+            && (object.contains_key("result") || object.contains_key("error"));
+        if is_response {
+            // This server never sends requests, so there is no response to
+            // correlate or answer.
+            return Action::Silent;
+        }
+
+        if object.get("jsonrpc") != Some(&Value::String("2.0".into())) {
+            return Action::Reply(failure(
+                Value::Null,
+                -32600,
+                "invalid request: jsonrpc must be \"2.0\"",
+            ));
+        }
+
         let id = object.get("id").cloned();
+        if id
+            .as_ref()
+            .is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
+        {
+            return Action::Reply(failure(
+                Value::Null,
+                -32600,
+                "invalid request: id must be a string or integer",
+            ));
+        }
+
         let Some(method) = object.get("method").and_then(Value::as_str) else {
-            // A response to a request this server never sends, or not JSON-RPC.
-            let is_response = object.contains_key("result") || object.contains_key("error");
-            return match id {
-                Some(_) if is_response => Action::Silent,
-                id => Action::Reply(failure(
-                    id.unwrap_or(Value::Null),
-                    -32600,
-                    "invalid request: no method",
-                )),
-            };
+            return Action::Reply(failure(
+                id.unwrap_or(Value::Null),
+                -32600,
+                "invalid request: no method",
+            ));
         };
         let params = object.get("params").cloned().unwrap_or(Value::Null);
         // Notifications carry no id and get no reply. A cancellation names
@@ -499,6 +530,18 @@ impl<W: Write> Session<W> {
 }
 
 impl<R: ToolRunner> Server<R> {
+    /// The child process for one call: its arguments, and an environment
+    /// without the variables the runner removes.
+    fn child_command(&self, argv: &[String]) -> Command {
+        let child = &self.child;
+        let mut command = Command::new(&child.program);
+        command.args(&child.leading_args).args(argv);
+        for name in self.runner.removed_env_vars() {
+            command.env_remove(name);
+        }
+        command
+    }
+
     /// Answer one `tools/call`.
     pub fn call(&self, call: ToolCall) -> Value {
         self.call_until(call, &|| false)
@@ -519,8 +562,7 @@ impl<R: ToolRunner> Server<R> {
             Err(ArgvError::InvalidArguments(message)) => return success(id, tool_error(message)),
         };
         let child = &self.child;
-        let mut command = Command::new(&child.program);
-        command.args(&child.leading_args).args(&argv);
+        let mut command = self.child_command(&argv);
         let result = match output_until(&mut command, child.timeout, cancelled) {
             Ok(Some(output)) => tool_result(
                 &child.display_name,
@@ -930,6 +972,46 @@ mod tests {
     }
 
     #[test]
+    fn requests_require_jsonrpc_20() {
+        for line in [
+            r#"{"id":1,"method":"ping"}"#,
+            r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
+            r#"{"jsonrpc":null,"id":1,"method":"ping"}"#,
+            r#"{"method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"1.0","method":"notifications/initialized"}"#,
+        ] {
+            let response = reply(line);
+            assert_eq!(response["error"]["code"], -32600, "request: {line}");
+            assert_eq!(response["id"], Value::Null, "request: {line}");
+        }
+    }
+
+    #[test]
+    fn request_ids_must_be_strings_or_integers() {
+        for id in [
+            json!({"a": 1}),
+            json!([1, 2]),
+            json!(true),
+            Value::Null,
+            json!(1.5),
+            json!(1e2),
+        ] {
+            let request = json!({"jsonrpc": "2.0", "id": id, "method": "ping"});
+            let response = reply(&request.to_string());
+            assert_eq!(response["error"]["code"], -32600, "request: {request}");
+            assert_eq!(response["id"], Value::Null, "request: {request}");
+        }
+        assert_eq!(
+            reply(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)["id"],
+            1
+        );
+        assert_eq!(
+            reply(r#"{"jsonrpc":"2.0","id":"request-1","method":"ping"}"#)["id"],
+            "request-1"
+        );
+    }
+
+    #[test]
     fn initialize_echoes_a_supported_version_and_offers_the_newest_otherwise() {
         for version in PROTOCOL_VERSIONS {
             let line = format!(
@@ -968,6 +1050,14 @@ mod tests {
             protocol.dispatch(r#"{"jsonrpc":"2.0","id":9,"result":{}}"#),
             Action::Silent
         );
+        // Preserve the previous behavior for responses to requests this
+        // server never sends: the id marks them as responses even if their
+        // envelope omits jsonrpc. An object without an id is still invalid.
+        assert_eq!(protocol.dispatch(r#"{"id":9,"result":{}}"#), Action::Silent);
+        assert!(matches!(
+            protocol.dispatch(r#"{"result":{}}"#),
+            Action::Reply(reply) if reply["error"]["code"] == -32600
+        ));
     }
 
     #[test]
@@ -1109,6 +1199,66 @@ mod tests {
         let text = none["content"][0]["text"].as_str().unwrap();
         assert!(text.contains("panicked"), "{text}");
         assert!(text.starts_with("prog did not print"), "{text}");
+    }
+
+    /// `Echo` that also removes a variable every cargo-run test process has.
+    struct EchoNoManifestDir;
+
+    impl ToolRunner for EchoNoManifestDir {
+        fn tools(&self) -> Vec<Value> {
+            Echo.tools()
+        }
+
+        fn argv(
+            &self,
+            tool: &str,
+            arguments: &Map<String, Value>,
+        ) -> Result<Vec<String>, ArgvError> {
+            Echo.argv(tool, arguments)
+        }
+
+        fn removed_env_vars(&self) -> &'static [&'static str] {
+            &["CARGO_MANIFEST_DIR"]
+        }
+    }
+
+    fn child_sees_manifest_dir<R: ToolRunner>(runner: R) -> bool {
+        let server = Server {
+            info: INFO,
+            runner,
+            child: ChildCommand {
+                program: PathBuf::from("sh"),
+                display_name: "sh".to_string(),
+                leading_args: vec![OsString::from("-c")],
+                timeout: Duration::from_secs(30),
+            },
+        };
+        let reply = server.call(ToolCall {
+            id: json!(1),
+            tool: "echo".to_string(),
+            arguments: arguments(json!({
+                "text": r#"if [ -n "${CARGO_MANIFEST_DIR+x}" ]; then echo '{"seen":true}'; else echo '{"seen":false}'; fi"#
+            })),
+        });
+        let text: Value =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        text["seen"].as_bool().unwrap()
+    }
+
+    /// A variable the runner removes never reaches the child, while without
+    /// the hook the same child does inherit it (so the check is not vacuous).
+    #[cfg(unix)]
+    #[test]
+    fn removed_env_vars_do_not_reach_the_child() {
+        assert!(
+            std::env::var_os("CARGO_MANIFEST_DIR").is_some(),
+            "the control needs the variable in the test process"
+        );
+        assert!(child_sees_manifest_dir(Echo), "control: inherited");
+        assert!(
+            !child_sees_manifest_dir(EchoNoManifestDir),
+            "the removed variable reached the child"
+        );
     }
 
     /// The whole loop: replies to immediate requests, a call run as a child

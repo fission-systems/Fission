@@ -82,6 +82,7 @@ pub(crate) fn require_runtime_resources() -> Result<()> {
 pub(crate) fn load_analysed(path: &Path) -> Result<LoadedBinary> {
     require_runtime_resources()?;
     let bytes = std::fs::read(path)
+        .map_err(crate::cli::contract::mark_input_read_error)
         .with_context(|| format!("failed to read binary at {}", path.display()))?;
     let (bytes, unpacked_from) = unpack_for_analysis(bytes, path);
     let mut binary = LoadedBinary::from_bytes(bytes, path.to_string_lossy().to_string())

@@ -2,33 +2,71 @@
 
 use crate::ir::{PreHirExpr, PreHirLValue, PreHirStmt};
 
+enum RenameLookup<'a> {
+    Slice(&'a [(String, String)]),
+    Map(rustc_hash::FxHashMap<&'a str, &'a str>),
+}
+
+impl<'a> RenameLookup<'a> {
+    fn new(renames: &'a [(String, String)]) -> Self {
+        if renames.len() < 4 {
+            Self::Slice(renames)
+        } else {
+            let mut map =
+                rustc_hash::FxHashMap::with_capacity_and_hasher(renames.len(), Default::default());
+            for (from, to) in renames {
+                map.entry(from.as_str()).or_insert(to.as_str());
+            }
+            Self::Map(map)
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        match self {
+            Self::Slice(renames) => renames
+                .iter()
+                .find(|(from, _)| from == name)
+                .map(|(_, to)| to.as_str()),
+            Self::Map(map) => map.get(name).copied(),
+        }
+    }
+}
+
 pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)]) {
+    if renames.is_empty() || body.is_empty() {
+        return;
+    }
+    let lookup = RenameLookup::new(renames);
+    rename_vars_in_stmts_with(body, &lookup);
+}
+
+fn rename_vars_in_stmts_with(body: &mut [PreHirStmt], renames: &RenameLookup<'_>) {
     for stmt in body {
         match stmt {
             PreHirStmt::Assign { lhs, rhs, .. } => {
                 rename_var_in_lvalue(lhs, renames);
-                rename_var_in_expr(rhs, renames);
+                rename_var_in_expr_with(rhs, renames);
             }
             PreHirStmt::VaStart {
                 va_list,
                 last_named_param,
             } => {
-                rename_var_in_expr(va_list, renames);
+                rename_var_in_expr_with(va_list, renames);
                 rename_var_name(last_named_param, renames);
             }
             PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
-                rename_var_in_expr(expr, renames)
+                rename_var_in_expr_with(expr, renames)
             }
             PreHirStmt::Block(stmts) => {
-                rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts), renames)
+                rename_vars_in_stmts_with(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts), renames)
             }
             PreHirStmt::While { cond, body, .. } => {
-                rename_var_in_expr(cond, renames);
-                rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), renames);
+                rename_var_in_expr_with(cond, renames);
+                rename_vars_in_stmts_with(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), renames);
             }
             PreHirStmt::DoWhile { body, cond, .. } => {
-                rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), renames);
-                rename_var_in_expr(cond, renames);
+                rename_vars_in_stmts_with(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), renames);
+                rename_var_in_expr_with(cond, renames);
             }
             PreHirStmt::For {
                 init,
@@ -38,15 +76,15 @@ pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)
                 ..
             } => {
                 if let Some(init_stmt) = init {
-                    rename_vars_in_stmts(std::slice::from_mut(init_stmt.as_mut()), renames);
+                    rename_vars_in_stmts_with(std::slice::from_mut(init_stmt.as_mut()), renames);
                 }
                 if let Some(cond_expr) = cond {
-                    rename_var_in_expr(cond_expr, renames);
+                    rename_var_in_expr_with(cond_expr, renames);
                 }
                 if let Some(update_stmt) = update {
-                    rename_vars_in_stmts(std::slice::from_mut(update_stmt.as_mut()), renames);
+                    rename_vars_in_stmts_with(std::slice::from_mut(update_stmt.as_mut()), renames);
                 }
-                rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), renames);
+                rename_vars_in_stmts_with(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), renames);
             }
             PreHirStmt::Switch {
                 expr,
@@ -54,14 +92,17 @@ pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)
                 default,
                 ..
             } => {
-                rename_var_in_expr(expr, renames);
+                rename_var_in_expr_with(expr, renames);
                 for case in cases {
-                    rename_vars_in_stmts(
+                    rename_vars_in_stmts_with(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                         renames,
                     );
                 }
-                rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default), renames);
+                rename_vars_in_stmts_with(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                    renames,
+                );
             }
             PreHirStmt::If {
                 cond,
@@ -69,9 +110,15 @@ pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)
                 else_body,
                 ..
             } => {
-                rename_var_in_expr(cond, renames);
-                rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body), renames);
-                rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body), renames);
+                rename_var_in_expr_with(cond, renames);
+                rename_vars_in_stmts_with(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                    renames,
+                );
+                rename_vars_in_stmts_with(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                    renames,
+                );
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
@@ -82,19 +129,27 @@ pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)
     }
 }
 
-fn rename_var_in_lvalue(lvalue: &mut PreHirLValue, renames: &[(String, String)]) {
+fn rename_var_in_lvalue(lvalue: &mut PreHirLValue, renames: &RenameLookup<'_>) {
     match lvalue {
         PreHirLValue::Var(name) => rename_var_name(name, renames),
-        PreHirLValue::Deref { ptr, .. } => rename_var_in_expr(ptr, renames),
+        PreHirLValue::Deref { ptr, .. } => rename_var_in_expr_with(ptr, renames),
         PreHirLValue::Index { base, index, .. } => {
-            rename_var_in_expr(base, renames);
-            rename_var_in_expr(index, renames);
+            rename_var_in_expr_with(base, renames);
+            rename_var_in_expr_with(index, renames);
         }
-        PreHirLValue::FieldAccess { base, .. } => rename_var_in_expr(base, renames),
+        PreHirLValue::FieldAccess { base, .. } => rename_var_in_expr_with(base, renames),
     }
 }
 
 fn rename_var_in_expr(expr: &mut PreHirExpr, renames: &[(String, String)]) {
+    if renames.is_empty() {
+        return;
+    }
+    let lookup = RenameLookup::new(renames);
+    rename_var_in_expr_with(expr, &lookup);
+}
+
+fn rename_var_in_expr_with(expr: &mut PreHirExpr, renames: &RenameLookup<'_>) {
     match expr {
         PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
             rename_var_name(name, renames);
@@ -103,10 +158,10 @@ fn rename_var_in_expr(expr: &mut PreHirExpr, renames: &[(String, String)]) {
         PreHirExpr::Cast { expr, .. }
         | PreHirExpr::Unary { expr, .. }
         | PreHirExpr::Load { ptr: expr, .. }
-        | PreHirExpr::AggregateCopy { src: expr, .. } => rename_var_in_expr(expr, renames),
+        | PreHirExpr::AggregateCopy { src: expr, .. } => rename_var_in_expr_with(expr, renames),
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            rename_var_in_expr(lhs, renames);
-            rename_var_in_expr(rhs, renames);
+            rename_var_in_expr_with(lhs, renames);
+            rename_var_in_expr_with(rhs, renames);
         }
         PreHirExpr::Select {
             cond,
@@ -114,21 +169,21 @@ fn rename_var_in_expr(expr: &mut PreHirExpr, renames: &[(String, String)]) {
             else_expr,
             ..
         } => {
-            rename_var_in_expr(cond, renames);
-            rename_var_in_expr(then_expr, renames);
-            rename_var_in_expr(else_expr, renames);
+            rename_var_in_expr_with(cond, renames);
+            rename_var_in_expr_with(then_expr, renames);
+            rename_var_in_expr_with(else_expr, renames);
         }
         PreHirExpr::Call { args, .. } => {
             for arg in args {
-                rename_var_in_expr(arg, renames);
+                rename_var_in_expr_with(arg, renames);
             }
         }
-        PreHirExpr::PtrOffset { base, .. } => rename_var_in_expr(base, renames),
+        PreHirExpr::PtrOffset { base, .. } => rename_var_in_expr_with(base, renames),
         PreHirExpr::Index { base, index, .. } => {
-            rename_var_in_expr(base, renames);
-            rename_var_in_expr(index, renames);
+            rename_var_in_expr_with(base, renames);
+            rename_var_in_expr_with(index, renames);
         }
-        PreHirExpr::FieldAccess { base, .. } => rename_var_in_expr(base, renames),
+        PreHirExpr::FieldAccess { base, .. } => rename_var_in_expr_with(base, renames),
         PreHirExpr::Const(_, _) => {}
     }
 }
@@ -150,17 +205,20 @@ pub fn rename_vars_in_function_refs(
     if renames.is_empty() {
         return;
     }
-    rename_vars_in_stmts(&mut func.body, renames);
+    let lookup = RenameLookup::new(renames);
+    if !func.body.is_empty() {
+        rename_vars_in_stmts_with(&mut func.body, &lookup);
+    }
     for binding in func.params.iter_mut().chain(func.locals.iter_mut()) {
         if let Some(initializer) = binding.initializer.as_mut() {
-            rename_var_in_expr(initializer, renames);
+            rename_var_in_expr_with(initializer, &lookup);
         }
     }
 }
 
-fn rename_var_name(name: &mut String, renames: &[(String, String)]) {
-    if let Some((_, replacement)) = renames.iter().find(|(from, _)| from == name) {
-        *name = replacement.clone();
+fn rename_var_name(name: &mut String, renames: &RenameLookup<'_>) {
+    if let Some(replacement) = renames.get(name.as_str()) {
+        *name = replacement.to_string();
     }
 }
 
@@ -477,6 +535,49 @@ mod tests {
                 base: Box::new(PreHirExpr::Var("p_renamed".to_string())),
                 offset: 1,
             })
+        );
+    }
+
+    #[test]
+    fn rename_vars_map_threshold_preserves_first_match_order() {
+        let mk_stmts = || {
+            vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("a".to_string()),
+                    rhs: PreHirExpr::Binary {
+                        op: crate::ir::PreHirBinaryOp::Add,
+                        lhs: Box::new(PreHirExpr::Var("b".to_string())),
+                        rhs: Box::new(PreHirExpr::Var("dup".to_string())),
+                        ty: crate::ir::NirType::Unknown,
+                    },
+                    origin: Default::default(),
+                },
+                PreHirStmt::Return(Some(PreHirExpr::Var("d".to_string())), Default::default()),
+            ]
+        };
+        let renames = vec![
+            ("dup".to_string(), "first_dup".to_string()),
+            ("a".to_string(), "a_new".to_string()),
+            ("b".to_string(), "b_new".to_string()),
+            ("c".to_string(), "c_new".to_string()),
+            ("d".to_string(), "d_new".to_string()),
+            ("dup".to_string(), "second_dup".to_string()),
+        ];
+
+        let mut via_map = mk_stmts();
+        rename_vars_in_stmts(&mut via_map, &renames);
+
+        let mut via_slice = mk_stmts();
+        let small = RenameLookup::Slice(&renames);
+        rename_vars_in_stmts_with(&mut via_slice, &small);
+
+        assert_eq!(via_map, via_slice);
+        assert_eq!(
+            via_map[1],
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("d_new".to_string())),
+                Default::default()
+            )
         );
     }
 }

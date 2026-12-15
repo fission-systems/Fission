@@ -27,6 +27,15 @@ crates/fission-dir/testdata/ground_truth_fixture_o0.elf x86_64
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf x86_64
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf x86_64
 
+# Return-width and HLE-guard shapes (sources: fission-dir/testdata/return_width_fixture.c,
+# fission-emulator/testdata/src/linux_hle_guard.S). Both are small and both mix
+# equivalents with one live divergence, so the gate protects six functions that
+# verify today and pins the two it does not: return_width_x64_o2 has 5
+# equivalent / 1 diverged / 2 inconclusive of 8 functions in 3 s, and
+# linux_hle_guard has 1 equivalent / 1 diverged / 2 unsupported of 4 in 1 s.
+crates/fission-dir/testdata/return_width_x64_o2.elf x86_64 tier=ground-truth
+crates/fission-emulator/testdata/linux_hle_guard.elf x86_64 tier=ground-truth
+
 # Lift and structuring regressions (sources in crates/fission-sleigh/testdata/)
 crates/fission-sleigh/testdata/x64_stale_arg_register.elf x86_64
 crates/fission-sleigh/testdata/a64_csel_select.so aarch64
@@ -37,6 +46,15 @@ crates/fission-sleigh/testdata/riscv64_llvm_local_labels.elf riscv64
 # Indirect dispatch (sources in crates/fission-emulator/testdata/src/)
 crates/fission-emulator/testdata/indirect_dispatch_x64.elf x86_64
 crates/fission-emulator/testdata/indirect_dispatch_aarch64.elf aarch64
+
+# libc-shaped runtime fixture (source: testdata/src/printf_malloc.c, rebuild
+# command at the top of that file; zig cc, musl, static). String, malloc and
+# printf paths: the shapes where the ground-truth tier's call, frame and
+# synthetic-memory models are exercised hardest. Added because the fixture was
+# not gated while carrying live divergences -- 30 diverged, 7 equivalent, 14
+# inconclusive, 11 unsupported and 6 suspect of its 68 functions on a macOS
+# x86-64 host at the default run count, and nothing watched them.
+crates/fission-emulator/testdata/x64_static_printf_malloc.elf x86_64 tier=ground-truth
 
 # Static musl -O2 fixtures (sources in crates/fission-causal/testdata/)
 crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64
