@@ -727,6 +727,8 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
     }
 
@@ -885,6 +887,19 @@ impl<'a> PreviewBuilder<'a> {
                 return None;
             }
             if !self.register_namer().is_primary_return_register(input) {
+                // Only treat `input` as a predecessor live-in if `return_block`
+                // does not write (or alias-clobber) `input` before this copy/ext;
+                // otherwise the edge-bypass return skips `return_block`'s computation.
+                let redefined_before_cursor = block.ops[..cursor_idx].iter().any(|prior| {
+                    prior.output.as_ref().is_some_and(|prior_out| {
+                        self.varnode_aliases_value(prior_out, input)
+                            || self.varnode_aliases_value(input, prior_out)
+                            || predicate_matching::varnodes_overlap(prior_out, input)
+                    })
+                });
+                if redefined_before_cursor {
+                    return None;
+                }
                 return Some(input.clone());
             }
 

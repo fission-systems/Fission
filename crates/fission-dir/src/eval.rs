@@ -161,6 +161,8 @@ pub struct World<'a> {
     /// Guest address width, when grounded in a machine. None preserves the
     /// 64-bit default for standalone concrete interpretation.
     pub address_bits: Option<u32>,
+    /// Guest byte order for multi-byte loads and stores (`false` = little-endian).
+    pub big_endian: bool,
     /// Bytes placed in memory before the body runs (scratch buffers).
     pub image: &'a [(u64, u8)],
     /// Values for names the body reads and nothing declares (registers).

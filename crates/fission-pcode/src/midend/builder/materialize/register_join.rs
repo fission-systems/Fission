@@ -554,6 +554,8 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
+        let inside_same_block_cmov_arm =
+            self.op_is_inside_same_block_forward_cmov_body(block, op_idx);
         let block_idx = self.lowering_block_index(block);
         let output_key = VarnodeKey::from(output);
         for prior_idx in (0..op_idx).rev() {
@@ -568,6 +570,20 @@ impl<'a> PreviewBuilder<'a> {
             {
                 continue;
             }
+            // An intra-block forward CBranch over a cmov arm is not split in
+            // the CFG, so linear scalar-SSA covers extend `prior_out`'s live
+            // range past `op_idx` along the skip path even though `prior_out`
+            // is never read before `op_idx` and executes strictly disjointly
+            // from the taken `cmov` body. Allow joining those two arms unless
+            // `prior_out` has an intermediate reader before `op_idx`.
+            let bypass_linear_cmov_cover = inside_same_block_cmov_arm
+                && !self.op_is_inside_same_block_forward_cmov_body(block, prior_idx)
+                && Self::is_overwritten_only_inside_instruction_local_skip(
+                    block, prior_idx, prior_out,
+                )
+                && Self::collect_output_use_sites_in_block(block, prior_idx, prior_out)
+                    .iter()
+                    .all(|(use_idx, _)| *use_idx >= op_idx);
             // This heuristic exists for cmov-style same-block register
             // redefinition chains (a default value, then a conditional
             // override -- both representing one logical value). Without a
@@ -580,9 +596,11 @@ impl<'a> PreviewBuilder<'a> {
             // Cover positively proves the two definitions' live ranges
             // interfere, and keep searching further back for one that
             // doesn't.
-            if self.cover_proves_distinct_and_interfering(
-                block_idx, op_idx, output, prior_idx, prior_out,
-            ) {
+            if !bypass_linear_cmov_cover
+                && self.cover_proves_distinct_and_interfering(
+                    block_idx, op_idx, output, prior_idx, prior_out,
+                )
+            {
                 continue;
             }
             let name = self

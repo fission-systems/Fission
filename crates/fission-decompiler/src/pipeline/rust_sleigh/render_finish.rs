@@ -129,6 +129,29 @@ mod tests {
     }
 
     #[test]
+    fn apply_spec_overrides_keeps_an_existing_sla_register_map() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/testdata/win_x64_exit.exe");
+        let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
+        let mut options = crate::seed_nir_render_options(&binary);
+        let mut map = options.sla_register_map.take().unwrap_or_default();
+        map.insert((u64::MAX, 1), "sentinel".to_string());
+        options.sla_register_map = Some(map);
+
+        apply_spec_overrides(&binary, &mut options);
+
+        assert_eq!(
+            options
+                .sla_register_map
+                .as_ref()
+                .and_then(|map| map.get(&(u64::MAX, 1)))
+                .map(String::as_str),
+            Some("sentinel"),
+            "apply_spec_overrides must not overwrite a caller-supplied SLA register map"
+        );
+    }
+
+    #[test]
     fn finish_rust_sleigh_render_falls_back_to_pcode_dump_on_nir_architecture_unsupported() {
         let load_spec = BinaryLoadSpec {
             format: "ELF".to_string(),

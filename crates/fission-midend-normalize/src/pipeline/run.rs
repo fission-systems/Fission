@@ -676,6 +676,8 @@ fn prehir_function_fingerprint(func: &PreHirFunction) -> (u64, u64) {
         CallingConvention::Mips64 => 9,
         CallingConvention::X86_32 => 10,
         CallingConvention::Generic => 11,
+        CallingConvention::RiscV32 => 12,
+        CallingConvention::RiscV64 => 13,
     });
     h.write_usize(func.int_param_offsets.len());
     for &off in &func.int_param_offsets {

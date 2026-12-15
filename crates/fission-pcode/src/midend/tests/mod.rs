@@ -159,6 +159,18 @@ fn configure_options_for_abi(options: &mut MlilPreviewOptions, abi: CallingConve
             options.format = "ELF64".to_string();
             options.pe_x64_only = false;
         }
+        CallingConvention::RiscV32 => {
+            options.is_64bit = false;
+            options.pointer_size = 4;
+            options.format = "ELF".to_string();
+            options.pe_x64_only = false;
+        }
+        CallingConvention::RiscV64 => {
+            options.is_64bit = true;
+            options.pointer_size = 8;
+            options.format = "ELF64".to_string();
+            options.pe_x64_only = false;
+        }
         CallingConvention::X86_32 => {
             options.is_64bit = false;
             options.pointer_size = 4;

@@ -244,14 +244,29 @@ pub fn build_cfg_blocks_with_hints(
         })
         .collect();
 
+    let mut last_reachable_addr: Option<u64> = None;
+    let mut last_block_idx: Option<usize> = None;
     for op in ops {
-        let Some(leader) = leader_for_target(op.address, &leaders, &reachable) else {
+        let block_idx = if let Some(leader) = leader_for_target(op.address, &leaders, &reachable) {
+            last_reachable_addr = Some(op.address);
+            let Some(&idx) = leader_to_index.get(&leader) else {
+                continue;
+            };
+            last_block_idx = Some(idx as usize);
+            idx as usize
+        } else if let (Some(base), Some(idx)) = (last_reachable_addr, last_block_idx) {
+            // Delay-slot ops lifted inline inside a terminal branch/return carry
+            // the slot address, which is absent from `reachable`; keep them in the
+            // enclosing instruction's block instead of dropping them.
+            if op_is_in_host_delay_slot(base, op.address, instruction_lengths) {
+                idx
+            } else {
+                continue;
+            }
+        } else {
             continue;
         };
-        let Some(&block_idx) = leader_to_index.get(&leader) else {
-            continue;
-        };
-        blocks[block_idx as usize].ops.push(op);
+        blocks[block_idx].ops.push(op);
     }
 
     for edge in snapshot.edges {
@@ -307,7 +322,7 @@ fn inner_conditional_exit_ops(
         for (pos, op) in ops_at.iter().enumerate() {
             if op.opcode != PcodeOpcode::CBranch
                 || pos + 1 >= ops_at.len()
-                || targets_own_instruction_internally(op, ops, &op_seq_to_idx)
+                || targets_own_instruction_internally(op, ops, &op_seq_to_idx, instruction_lengths)
                 || control_op_branch_target_address(op, ops, &op_seq_to_idx) != Some(fallthrough)
             {
                 continue;
@@ -468,6 +483,22 @@ fn instruction_fallthrough(address: u64, instruction_lengths: &BTreeMap<u64, u64
     address.checked_add(len)
 }
 
+/// Whether an op at `op_address` belongs to the delay slot lifted inline with
+/// the instruction at `host_address`. The host's recorded instruction length
+/// bounds the window; no fixed byte-width heuristic is used.
+fn op_is_in_host_delay_slot(
+    host_address: u64,
+    op_address: u64,
+    instruction_lengths: &BTreeMap<u64, u64>,
+) -> bool {
+    if op_address <= host_address {
+        return false;
+    }
+    instruction_lengths
+        .get(&host_address)
+        .is_some_and(|&len| len > 0 && op_address - host_address <= len)
+}
+
 fn build_op_index_maps(ops: &[PcodeOp]) -> HashMap<(u64, u32), usize> {
     let mut op_seq_to_idx = HashMap::new();
     for (idx, op) in ops.iter().enumerate() {
@@ -512,17 +543,33 @@ fn targets_own_instruction_internally(
     op: &PcodeOp,
     ops: &[PcodeOp],
     op_seq_to_idx: &HashMap<(u64, u32), usize>,
+    instruction_lengths: &BTreeMap<u64, u64>,
 ) -> bool {
-    op.inputs
+    let Some(target_seq) = op
+        .inputs
         .first()
         .and_then(|input| relative_pcode_target_seq(op, input))
-        .and_then(|target_seq| {
-            op_seq_to_idx
-                .get(&(op.address, target_seq))
-                .copied()
-                .or_else(|| ops.iter().position(|o| o.seq_num == target_seq))
-        })
-        .is_some_and(|idx| ops[idx].address == op.address)
+    else {
+        return false;
+    };
+    let Some(idx) = op_seq_to_idx
+        .get(&(op.address, target_seq))
+        .copied()
+        .or_else(|| ops.iter().position(|o| o.seq_num == target_seq))
+    else {
+        return false;
+    };
+    let target_addr = ops[idx].address;
+    if target_addr == op.address {
+        return true;
+    }
+    // A delay-slot instruction wrapped inside its host instruction carries the
+    // slot address (`op.address > target_addr`) and can branch relative-seq to
+    // the enclosing instruction's trailing branch/return.
+    op_is_in_host_delay_slot(target_addr, op.address, instruction_lengths)
+        && ops
+            .iter()
+            .any(|prev| prev.address == target_addr && prev.seq_num < op.seq_num)
 }
 
 fn control_op_splits_instruction_cfg(
@@ -535,7 +582,7 @@ fn control_op_splits_instruction_cfg(
     match op.opcode {
         PcodeOpcode::Return | PcodeOpcode::BranchInd => true,
         PcodeOpcode::Branch | PcodeOpcode::CBranch => {
-            if targets_own_instruction_internally(op, ops, op_seq_to_idx) {
+            if targets_own_instruction_internally(op, ops, op_seq_to_idx, instruction_lengths) {
                 return false;
             }
             let Some(fallthrough) = instruction_fallthrough(op.address, instruction_lengths) else {

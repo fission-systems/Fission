@@ -4676,6 +4676,54 @@ fn mips32_primary_return_is_v0() {
 }
 
 #[test]
+fn riscv64_a0_to_a7_are_params_and_a0_is_return() {
+    for slot in 0..8usize {
+        let offset = 0x2050 + (slot as u64 * 8);
+        let (name, idx) = reg_param(offset, 8, CallingConvention::RiscV64).unwrap();
+        assert_eq!(name, format!("param_{}", slot + 1));
+        assert_eq!(idx, Some(slot));
+    }
+    let (name, idx) = reg_param(0x2010, 8, CallingConvention::RiscV64).unwrap();
+    assert_eq!(name, "sp");
+    assert_eq!(idx, None);
+
+    let (name, idx) = reg_param(0x2008, 8, CallingConvention::RiscV64).unwrap();
+    assert_eq!(name, "ra");
+    assert_eq!(idx, None);
+
+    let ret = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x2050,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    assert!(is_primary_return_for_abi(&ret, CallingConvention::RiscV64));
+}
+
+#[test]
+fn riscv32_a0_to_a7_are_params_and_a0_is_return() {
+    for slot in 0..8usize {
+        let offset = 0x2028 + (slot as u64 * 4);
+        let (name, idx) = reg_param(offset, 4, CallingConvention::RiscV32).unwrap();
+        assert_eq!(name, format!("param_{}", slot + 1));
+        assert_eq!(idx, Some(slot));
+    }
+    let (name, idx) = reg_param(0x2008, 4, CallingConvention::RiscV32).unwrap();
+    assert_eq!(name, "sp");
+    assert_eq!(idx, None);
+
+    let ret = Varnode {
+        space_id: RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+        offset: 0x2028,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    assert!(is_primary_return_for_abi(&ret, CallingConvention::RiscV32));
+}
+
+#[test]
 fn mips32_guarded_trap_callother_does_not_surface_as_pcodeop() {
     let mut options = preview_options_for(CallingConvention::Mips32);
     options.format = "ELF32".to_string();
@@ -6563,4 +6611,32 @@ fn x86_64_two_call_results_through_rax_print_as_two_variables() {
             && code.contains(&format!("sub_2600({second})")),
         "each read names its own value:\n{code}"
     );
+}
+
+#[test]
+fn abi_state_maps_big_endian_subregister_to_cspec_param_slot() {
+    let model = crate::midend::cspec::register_model_for_language("s390x:BE:64:default")
+        .expect("s390x register model should exist");
+    let abi = crate::midend::abi::AbiState::new_with_cspec(
+        CallingConvention::Generic,
+        true,
+        8,
+        0,
+        Some(vec![0x10, 0x18, 0x20, 0x28, 0x30]),
+        Some(160),
+        Some(0),
+    )
+    .with_register_model(Some(model));
+
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    assert_eq!(abi.param_slot_for_varnode(&reg(0x10, 8)), Some(0)); // r2
+    assert_eq!(abi.param_slot_for_varnode(&reg(0x14, 4)), Some(0)); // r2l
+    assert_eq!(abi.param_slot_for_varnode(&reg(0x1c, 4)), Some(1)); // r3l
+    assert_eq!(abi.param_slot_for_varnode(&reg(0x00, 8)), None); // r0
 }

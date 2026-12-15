@@ -54,6 +54,7 @@ scripts/**/*.pyc
 # IDE and editor files
 .idea/
 .vscode/
+.serena/
 *.swp
 *.swo
 *~
