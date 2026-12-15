@@ -2138,6 +2138,66 @@ impl CallingConvention for Tlcs90Cc {
     }
 }
 
+/// Fujitsu F2MC-16 C near convention (`F2MC.cspec`).
+pub struct F2mc16Cc;
+impl CallingConvention for F2mc16Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "AL", "RL0", "C", "V", "Z", "N", "T"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "AL"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Mitsubishi / Renesas 7700 and 7900 NC77/NC79 convention.
+pub struct Mitsubishi7700Cc;
+impl CallingConvention for Mitsubishi7700Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "X", "Y", "fN", "fV", "fZ", "fC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64
+    }
+}
+
+/// STMicroelectronics ST9 / ST9+ `__stdcall` convention.
+pub struct St9Cc;
+impl CallingConvention for St9Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["RRE0", "RRE2", "RRE4", "RRE6"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RRE0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2242,7 +2302,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 80] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 83] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2323,6 +2383,9 @@ mod killed_by_call_tests {
             (&S1c6200Cc, &[]),
             (&XavixCc, &[]),
             (&Tlcs90Cc, &[]),
+            (&F2mc16Cc, &[]),
+            (&Mitsubishi7700Cc, &[]),
+            (&St9Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2629,6 +2692,18 @@ mod cspec_parity_tests {
             (ArchInfo::s1c6200(), "S1C6200:BE:16:default"),
             (ArchInfo::xavix(), "XaviX:LE:24:default"),
             (ArchInfo::tlcs90(), "TLCS90:LE:16:default"),
+            (ArchInfo::f2mc16(), "F2MC:LE:24:default"),
+            (
+                ArchInfo::m7700("M7700:LE:24:default"),
+                "M7700:LE:24:default",
+            ),
+            (
+                ArchInfo::m7900("M7900:LE:24:default"),
+                "M7900:LE:24:default",
+            ),
+            (ArchInfo::m7900("M7900:LE:24:DPR4"), "M7900:LE:24:DPR4"),
+            (ArchInfo::st9("ST9:BE:16:default"), "ST9:BE:16:default"),
+            (ArchInfo::st9("ST9:BE:24:ST9+"), "ST9:BE:24:ST9+"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

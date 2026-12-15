@@ -3103,6 +3103,91 @@ fn wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles() {
     assert_eq!(emu.read_register_u64("A").unwrap(), 152);
 }
 
+#[test]
+fn wave13_f2mc16_m7700_m7900_and_st9_match_oracles() {
+    // 1. Fujitsu F2MC-16LX: MOV A,#10; ADD A,#32; SUB A,#5; XOR A,#3;
+    //    ADD A,#0x72 (=152); BRA next.
+    let f2mc_code: [u8; 12] = [
+        0x42, 0x0A, // MOV A, #10
+        0x30, 0x20, // ADD A, #32
+        0x31, 0x05, // SUB A, #5
+        0x36, 0x03, // XOR A, #3
+        0x30, 0x72, // ADD A, #0x72
+        0x60, 0x00, // BRA next
+    ];
+    let entry = 0x100u64;
+    let stop = entry + f2mc_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&f2mc_code, "F2MC:LE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("F2MC");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("AL").unwrap(), 152);
+
+    // 2. Mitsubishi 7700: LDA #10; CLC; ADC #32; SEC; SBC #5; EOR #3;
+    //    ASL A x2 (=152); BRA next. Data length defaults to 16 bits, so each
+    //    immediate is little-endian and two bytes wide.
+    let m7700_code: [u8; 18] = [
+        0xA9, 0x0A, 0x00, // LDA #10
+        0x18, // CLC
+        0x69, 0x20, 0x00, // ADC #32
+        0x38, // SEC
+        0xE9, 0x05, 0x00, // SBC #5
+        0x49, 0x03, 0x00, // EOR #3
+        0x0A, // ASL A
+        0x0A, // ASL A
+        0x80, 0x00, // BRA next
+    ];
+    let stop = entry + m7700_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&m7700_code, "M7700:LE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("M7700");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 3. Mitsubishi 7900 (default DPR0 and DPR4 variants): LDA #10;
+    //    ADD #32; SUB #5; EOR #3; ASL A x2 (=152); BRA next.
+    let m7900_code: [u8; 16] = [
+        0x16, 0x0A, 0x00, // LDA A, #10
+        0x26, 0x20, 0x00, // ADD A, #32
+        0x36, 0x05, 0x00, // SUB A, #5
+        0x76, 0x03, 0x00, // EOR A, #3
+        0x03, // ASL A
+        0x03, // ASL A
+        0x20, 0x00, // BRA next
+    ];
+    let stop = entry + m7900_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&m7900_code, "M7900:LE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("M7900 default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&m7900_code, "M7900:LE:24:DPR4", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("M7900 DPR4");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 4. STMicroelectronics ST9 / ST9+: LD r0,#10; ADD r0,#32; SUB r0,#5;
+    //    XOR r0,#3; ADD r0,#0x72 (=152); JR next. The working register r0
+    //    resolves through the default zero register pointer to the register
+    //    file at rf:0.
+    let st9_code: [u8; 17] = [
+        0xF5, 0xD0, 0x0A, // LD r0, #10
+        0x45, 0xD0, 0x20, // ADD r0, #32
+        0x55, 0xD0, 0x05, // SUB r0, #5
+        0x65, 0xD0, 0x03, // XOR r0, #3
+        0x45, 0xD0, 0x72, // ADD r0, #0x72
+        0x8B, 0x00, // JR next
+    ];
+    let stop = entry + st9_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&st9_code, "ST9:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("ST9");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0, 1).unwrap(), [152]);
+    let mut emu = build_raw_emulator_at(&st9_code, "ST9:BE:24:ST9+", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("ST9+");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0, 1).unwrap(), [152]);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

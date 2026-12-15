@@ -3781,7 +3781,7 @@
         "F2MC_far.cspec",
         "F2MC_rlist.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4797,7 +4797,7 @@
         "m7700.cspec",
         "m7700.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4818,7 +4818,7 @@
         "m7900.pspec",
         "m7900_dpr4.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9024,7 +9024,7 @@
         "st9p.pspec",
         "st9p_gen.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9047,7 +9047,7 @@
         "st9p.pspec",
         "st9p_gen.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

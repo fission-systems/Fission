@@ -1493,6 +1493,91 @@ impl ArchInfo {
         }
     }
 
+    /// Fujitsu F2MC-16LX (MB90 series).
+    pub fn f2mc16() -> Self {
+        Self {
+            name: "F2MC:LE:24:default",
+            pointer_size: 3,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "AL", "AH", "ALb", "ALh", "AHb", "AHh", "SP", "USP", "SSP", "UPC", "PC",
+                "PCB", "DTB", "ADB", "USB", "SSB", "SPB", "DPR", "C", "V", "Z", "N", "T", "S", "I",
+                "ILM", "RP", "RL0", "RL1", "RL2", "RL3", "RW0", "RW1", "RW2", "RW3", "RW4", "RW5",
+                "RW6", "RW7", "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "nC", "nV", "nZ",
+                "nN", "nT",
+            ],
+            cc: Box::new(F2mc16Cc),
+        }
+    }
+
+    /// Mitsubishi / Renesas 7700 Family CPU.
+    pub fn m7700(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "S",
+            gp_regs: &[
+                "A", "B", "X", "Y", "S", "DPR", "PC", "PS", "PG", "DT", "AL", "AH", "BL", "BH",
+                "XL", "XH", "YL", "YH", "fN", "fV", "fm", "fx", "fD", "fI", "fZ", "fC", "IPL",
+            ],
+            cc: Box::new(Mitsubishi7700Cc),
+        }
+    }
+
+    /// Mitsubishi / Renesas 7900 Series CPU.
+    pub fn m7900(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "S",
+            gp_regs: &[
+                "A", "B", "X", "Y", "E", "S", "DPR0", "DPR1", "DPR2", "DPR3", "PC", "PS", "PG",
+                "DT", "AL", "AH", "BL", "BH", "XL", "XH", "YL", "YH", "fN", "fV", "fm", "fx", "fD",
+                "fI", "fZ", "fC", "IPL",
+            ],
+            cc: Box::new(Mitsubishi7700Cc),
+        }
+    }
+
+    /// STMicroelectronics ST9 / ST9+ 8/16-bit MCU family.
+    pub fn st9(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SSPR",
+            gp_regs: &[
+                "RRE0", "RRE2", "RRE4", "RRE6", "RPR", "RREA", "USPR", "SSPR", "PC", "CSR", "CF",
+                "ZF", "SF", "VF", "DF", "HF", "RP0R", "RP1R", "PPR", "MODER", "FLAGR", "P0DR",
+                "P1DR", "P2DR", "P3DR", "P4DR", "P5DR", "CICR", "USPHR", "USPLR", "SSPHR", "SSPLR",
+            ],
+            cc: Box::new(St9Cc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2186,6 +2271,12 @@ impl ArchInfo {
             s if s.starts_with("S1C6200:BE:16") => ArchInfo::s1c6200(),
             s if s.starts_with("XaviX:LE:24") => ArchInfo::xavix(),
             s if s.starts_with("TLCS90:LE:16") => ArchInfo::tlcs90(),
+            s if s.starts_with("F2MC:LE:24") => ArchInfo::f2mc16(),
+            s if s.starts_with("M7700:LE:24") => ArchInfo::m7700("M7700:LE:24:default"),
+            s if s.starts_with("M7900:LE:24:DPR4") => ArchInfo::m7900("M7900:LE:24:DPR4"),
+            s if s.starts_with("M7900:LE:24") => ArchInfo::m7900("M7900:LE:24:default"),
+            s if s.starts_with("ST9:BE:24") => ArchInfo::st9("ST9:BE:24:ST9+"),
+            s if s.starts_with("ST9:BE:16") => ArchInfo::st9("ST9:BE:16:default"),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

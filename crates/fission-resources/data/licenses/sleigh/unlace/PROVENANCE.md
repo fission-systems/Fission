@@ -336,7 +336,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## F2MC16
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `F2MC` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/F2MC16`
 - Licence texts: `LICENSE`, `F2MC16/LICENSE`
 - NOTICE section: yes
@@ -558,7 +559,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## M7700
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `m7700` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/M7700`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -567,7 +569,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## M7900
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `m7900` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/M7900`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1080,7 +1083,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ST9
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `st9`, `st9p` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ST9`
 - Licence texts: `LICENSE`, `ST9/LICENSE`, `ST9/LICENSE.module`
 - NOTICE section: yes
