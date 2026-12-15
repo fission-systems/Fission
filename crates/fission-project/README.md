@@ -39,8 +39,8 @@ cargo nextest run -p fission-project
 ```
 
 Unit tests sit beside the code in `src/lib.rs`, `src/history.rs` and
-`src/storage.rs`. `tests/boundary.rs` holds the boundary tests, one module per
-concern:
+`src/storage.rs`. `tests/boundary/` (`main.rs` plus one module per concern) holds the boundary
+tests:
 
 - `deserialization_hardening`: oversized files, deeply nested or duplicate-key
   JSON, invalid schema fields and an invalid project refused without touching
@@ -55,7 +55,7 @@ concern:
 | Level | Applies as |
 |---|---|
 | L0 | `cargo fmt --check`, `cargo clippy -p fission-project`, `cargo check` |
-| L1 | unit tests in `src/`; `tests/boundary.rs` |
+| L1 | unit tests in `src/`; `tests/boundary/` |
 | L2 | none yet |
 | L3 | the reader parses untrusted JSON under `ProjectLimits`; no fuzz target yet, no `unsafe` |
 | L4 | `fission_cli db` and project application through the CLI |
