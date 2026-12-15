@@ -8719,8 +8719,31 @@ fn call_cmov_zext_preserves_call_result_and_unsigned_widening() {
         }),
         "call result must be assigned to a carrier instead of discarded:\n{code}"
     );
+    // The 64-bit cmov override reads the zero-extended 32-bit value: either
+    // an explicit `(unsigned long long)(uint)` widening, or a carrier
+    // declared `unsigned long long` (a binding as wide as the IntZExt that
+    // defines it). A signed 32-bit source would sign-extend.
+    let carrier = code
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .split_once(" = sub_2000(")
+                .map(|(lhs, _)| lhs.trim())
+        })
+        .expect("call result carrier");
+    let override_rhs = code
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(&format!("{carrier} = ")))
+        .map(|rhs| rhs.trim_end_matches(';').trim())
+        .find(|rhs| !rhs.starts_with("sub_2000("))
+        .unwrap_or_else(|| panic!("cmov override of `{carrier}`:\n{code}"));
+    let zero_extends = override_rhs.contains("(unsigned long long)(uint)")
+        || code
+            .lines()
+            .any(|line| line.trim() == format!("unsigned long long {override_rhs};"));
     assert!(
-        code.contains("(unsigned long long)(uint)"),
-        "64-bit cmov override of a signed-retyped 32-bit IntZExt source must zero-extend via (unsigned long long)(uint):\n{code}"
+        zero_extends,
+        "64-bit cmov override `{carrier} = {override_rhs}` must read the 32-bit IntZExt source \
+         zero-extended, not a signed 32-bit carrier:\n{code}"
     );
 }
