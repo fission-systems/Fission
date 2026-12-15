@@ -1,6 +1,6 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, dex, hex, java_class, mz_ne, te, uf2, wasm},
+    formats::{aout, dex, hex, java_class, mz_ne, omf, te, uf2, wasm},
     macho, pe,
 };
 use crate::prelude::*;
@@ -26,6 +26,7 @@ pub enum DetectedFormat {
     Wasm,
     JavaClass,
     Dex,
+    Omf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,6 +175,7 @@ impl LoaderPipeline {
             DetectedFormat::Wasm => wasm::WasmLoader::parse(data, path),
             DetectedFormat::JavaClass => java_class::JavaClassLoader::parse(data, path),
             DetectedFormat::Dex => dex::DexLoader::parse(data, path),
+            DetectedFormat::Omf => omf::OmfLoader::parse(data, path),
         }
     }
 
@@ -223,6 +225,9 @@ impl LoaderPipeline {
         }
         if wasm::WasmLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Wasm));
+        }
+        if omf::OmfLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Omf));
         }
         if hex::IntelHexLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::IntelHex));

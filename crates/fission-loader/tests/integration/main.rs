@@ -25,6 +25,7 @@ mod identity_coverage_and_truncation;
 mod java_class;
 mod macho_indirect_symbols;
 mod macho_kext_filetype;
+mod omf_object;
 mod pe_ordinal_imports;
 mod pe_ready_to_run_machine;
 mod relocation_symbol_address;
