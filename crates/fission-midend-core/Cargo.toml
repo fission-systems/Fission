@@ -22,5 +22,5 @@ thiserror = "2.0"
 serde_json = "1.0"
 
 [[bench]]
-name = "midend_core_bench"
+name = "throughput"
 harness = false

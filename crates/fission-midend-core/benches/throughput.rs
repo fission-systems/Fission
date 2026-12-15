@@ -2,7 +2,7 @@
 //! queries, logical folds, label cleanup and variable renaming on synthetic
 //! HIR (zero external deps).
 //!
-//! Run with: `cargo bench -p fission-midend-core --bench midend_core_bench`
+//! Run with: `cargo bench -p fission-midend-core --bench throughput`
 
 use fission_midend_core::ir::{
     HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp, NirBinding,

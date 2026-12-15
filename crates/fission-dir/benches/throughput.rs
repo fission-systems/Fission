@@ -2,7 +2,7 @@
 //! symbolic lowering and equivalence, typed vector lane/tree evaluation, and
 //! formal bit-vector obligation helpers over tiny synthetic IR/data.
 //!
-//! Run with: `cargo bench -p fission-dir --bench dir_bench`
+//! Run with: `cargo bench -p fission-dir --bench throughput`
 
 use fission_dir::diff::{default_samples, diff_prehir_hir_detailed};
 use fission_dir::eval::{interpret_hir, interpret_prehir};

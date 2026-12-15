@@ -17,5 +17,5 @@ name = "fission_crypto"
 workspace = true
 
 [[bench]]
-name = "crypto_bench"
+name = "throughput"
 harness = false

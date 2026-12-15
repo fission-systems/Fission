@@ -24,5 +24,5 @@ tracing = "0.1"
 [dev-dependencies]
 
 [[bench]]
-name = "signatures_bench"
+name = "throughput"
 harness = false

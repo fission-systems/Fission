@@ -32,5 +32,5 @@ crc32fast = "1.5"
 fission-util = { path = "../fission-util" }
 
 [[bench]]
-name = "loader_bench"
+name = "throughput"
 harness = false

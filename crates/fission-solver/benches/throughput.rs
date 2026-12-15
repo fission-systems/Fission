@@ -2,7 +2,7 @@
 //! lowering, CDCL and SMT-LIB printing/parsing on small synthetic queries
 //! (zero external deps).
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-solver --bench solver_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-solver --bench throughput`
 
 use fission_solver::aig::AigManager;
 use fission_solver::cnf::Lit;

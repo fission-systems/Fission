@@ -2,7 +2,7 @@
 //! synthetic trace, candidate/input helpers, control-flow classification,
 //! symbolic expression helpers, and JSON contract (de)serialization.
 //!
-//! Run with: `cargo bench -p fission-causal --bench causal_bench`
+//! Run with: `cargo bench -p fission-causal --bench throughput`
 
 use fission_causal::cfg::{Flow, flow_of};
 use fission_causal::contract::{SinkObservation, SinkSpec};

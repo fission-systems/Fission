@@ -37,5 +37,5 @@ fission-pcode-ir = { path = "../fission-pcode-ir" }
 fission-loader = { path = "../fission-loader" }
 
 [[bench]]
-name = "benchmark"
+name = "throughput"
 harness = false

@@ -73,5 +73,5 @@ libc = { version = "0.2", optional = true }
 nix = { version = "0.28", features = ["ptrace", "process"], optional = true }
 
 [[bench]]
-name = "dynamic_bench"
+name = "throughput"
 harness = false

@@ -1,7 +1,7 @@
 //! Microbenchmarks for `fission-analysis-db` publication, queries, deltas and
 //! invalidation tokens on a small synthetic program snapshot (zero external deps).
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-analysis-db --bench analysis_db_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-analysis-db --bench throughput`
 
 use fission_analysis_db::{
     FunctionId, InvalidationPolicy, ProgramSnapshotBuilder, ProgramSnapshotDelta,

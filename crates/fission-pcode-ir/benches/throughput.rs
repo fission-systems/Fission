@@ -1,7 +1,7 @@
 //! Microbenchmarks for `fission-pcode-ir`: block CFG facts and the p-code
 //! optimizer on a synthetic 64-block function (zero external deps).
 //!
-//! Run with: `cargo bench -p fission-pcode-ir --bench pcode_ir_bench`
+//! Run with: `cargo bench -p fission-pcode-ir --bench throughput`
 
 use fission_pcode_ir::block_cfg::{
     build_address_to_index_map, build_layout_fallthrough_map, build_predecessor_index_map,

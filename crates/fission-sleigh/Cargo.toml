@@ -31,5 +31,5 @@ fission-loader = { path = "../fission-loader" }
 fission-static = { path = "../fission-static" }
 
 [[bench]]
-name = "sleigh_bench"
+name = "throughput"
 harness = false

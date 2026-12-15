@@ -20,5 +20,5 @@ zstd = "0.14"
 fission-util = { path = "../../fission-util" }
 
 [[bench]]
-name = "sleigh_specs_bench"
+name = "throughput"
 harness = false

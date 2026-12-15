@@ -1,6 +1,6 @@
 //! Microbenchmarks for `fission-crypto` pattern construction and byte scanning.
 //!
-//! Run with: `cargo bench -p fission-crypto --bench crypto_bench`
+//! Run with: `cargo bench -p fission-crypto --bench throughput`
 
 use fission_crypto::{all_patterns, patterns, scan};
 use std::alloc::{GlobalAlloc, Layout, System};

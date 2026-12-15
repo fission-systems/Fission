@@ -29,5 +29,5 @@ serde_json = "1.0"
 libc = "0.2"
 
 [[bench]]
-name = "causal_bench"
+name = "throughput"
 harness = false

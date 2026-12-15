@@ -1,7 +1,7 @@
 //! Microbenchmarks for `fission-analysis-protocol` serde JSON round-trips of
 //! shared CLI response shapes.
 //!
-//! Run with: `cargo bench -p fission-analysis-protocol --bench analysis_protocol_bench`
+//! Run with: `cargo bench -p fission-analysis-protocol --bench throughput`
 
 use fission_analysis_protocol::{
     CallGraphEdge, CallGraphNode, CallGraphResponse, DisasmResponse, DisasmRow, EvidenceImport,

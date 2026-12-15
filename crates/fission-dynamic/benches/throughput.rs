@@ -1,7 +1,7 @@
 //! Microbenchmarks for `fission-dynamic`: runtime status serialization,
 //! instruction decoding through Sleigh, and debug session JSON formatting.
 //!
-//! Run with: `cargo bench -p fission-dynamic --bench dynamic_bench`
+//! Run with: `cargo bench -p fission-dynamic --bench throughput`
 
 use fission_dynamic::debug::session_json::{event_json, registers_json};
 use fission_dynamic::debug::types::{DebugEvent, RegisterState};

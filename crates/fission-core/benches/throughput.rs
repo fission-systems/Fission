@@ -1,7 +1,7 @@
 //! Microbenchmarks for `fission-core` config, resource paths, work budget and
 //! cooperative cancellation.
 //!
-//! Run with: `cargo bench -p fission-core --bench core_bench`
+//! Run with: `cargo bench -p fission-core --bench throughput`
 
 use fission_core::cancellation::{
     CancellationToken, is_current_cancelled_hot, with_cancellation_scope,

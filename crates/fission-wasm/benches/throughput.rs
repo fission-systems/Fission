@@ -2,7 +2,7 @@
 //! envelope, cheap validation/error paths that do not need a binary, and the
 //! embedded processor list.
 //!
-//! Run with: `cargo bench -p fission-wasm --bench wasm_bench`
+//! Run with: `cargo bench -p fission-wasm --bench throughput`
 
 use fission_wasm::{PROCESSORS, handle, init};
 use std::alloc::{GlobalAlloc, Layout, System};

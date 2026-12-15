@@ -2,7 +2,7 @@
 //! learning and symbolic summary/factor on tiny synthetic inputs (zero external
 //! files or dependencies).
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-quotient --bench quotient_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-quotient --bench throughput`
 
 use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use fission_quotient::boundary::{RegisterSlot, ReturnAddress};

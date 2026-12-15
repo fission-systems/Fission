@@ -4,7 +4,7 @@
 //!
 //! All fixtures are built in-code; no lifters or `.sla` resources are used.
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-pcode --bench pcode_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-pcode --bench throughput`
 
 use fission_pcode::cfg::AddressCfgSnapshot;
 use fission_pcode::graph::PcodeGraph;

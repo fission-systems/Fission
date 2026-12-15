@@ -4,7 +4,7 @@
 //!
 //! Synthetic inputs only; no lifters, binaries, or `.sla` resources are used.
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-decompiler --bench decompiler_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-decompiler --bench throughput`
 
 use fission_decompiler::context::DecompContext;
 use fission_decompiler::facts::{

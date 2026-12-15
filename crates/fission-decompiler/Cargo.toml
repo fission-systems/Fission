@@ -54,5 +54,5 @@ windows-sys = { version = "0.61", features = [
 fission-loader = { path = "../fission-loader" }
 
 [[bench]]
-name = "decompiler_bench"
+name = "throughput"
 harness = false

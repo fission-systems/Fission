@@ -2,7 +2,7 @@
 //! normalization and a public normalize pass on synthetic PreHIR (zero
 //! external deps).
 //!
-//! Run with: `cargo bench -p fission-midend-normalize --bench midend_normalize_bench`
+//! Run with: `cargo bench -p fission-midend-normalize --bench throughput`
 
 use fission_midend_core::ir::NirBindingOrigin;
 use fission_midend_normalize::pipeline::normalize_expr;

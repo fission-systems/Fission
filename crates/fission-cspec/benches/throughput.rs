@@ -4,7 +4,7 @@
 //!
 //! No external fixtures or compiled `.sla` resources are required.
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-cspec --bench cspec_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-cspec --bench throughput`
 
 use fission_cspec::dwarf_regs::DwarfRegisterMappings;
 use fission_cspec::pspec::PspecDocument;

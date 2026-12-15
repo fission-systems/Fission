@@ -1,7 +1,7 @@
 //! Microbenchmarks for `fission-evidence` digests, identity, ledger and trace
 //! serialization.
 //!
-//! Run with: `cargo bench -p fission-evidence --bench evidence_bench`
+//! Run with: `cargo bench -p fission-evidence --bench throughput`
 
 use fission_evidence::{
     CodeLocation, CodeVersion, Completeness, ContentDigest, DecodeContext, Entity, Evidence,

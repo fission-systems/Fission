@@ -33,8 +33,7 @@ indexmap = "2"
 fission-sleigh = { path = "../fission-sleigh" }
 
 [[bench]]
-name = "pcode_bench"
+name = "throughput"
 harness = false
-
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }

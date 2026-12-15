@@ -28,5 +28,5 @@ fission-dynamic = { path = "../fission-dynamic", default-features = false }
 serde_json = "1.0"
 
 [[bench]]
-name = "wasm_bench"
+name = "throughput"
 harness = false

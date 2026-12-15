@@ -19,5 +19,5 @@ anyhow = "1.0"
 rustc-hash = "2.1"
 
 [[bench]]
-name = "cspec_bench"
+name = "throughput"
 harness = false

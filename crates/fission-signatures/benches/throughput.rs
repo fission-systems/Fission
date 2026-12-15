@@ -3,7 +3,7 @@
 //!
 //! All data is synthetic and constructed in-code.
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-signatures --bench signatures_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-signatures --bench throughput`
 
 use fission_signatures::fidbf::{FidRelationContext, FidbfRelationType, relation_smash};
 use fission_signatures::ghidra_patterns::{parse_data_string, parse_ghidra_pattern_xml};

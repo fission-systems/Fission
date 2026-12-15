@@ -3,7 +3,7 @@
 //!
 //! Uses only synthetic in-code byte buffers; no external fixtures are read.
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-loader --bench loader_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-loader --bench throughput`
 
 use fission_loader::detector::{DetectionType, detect};
 use fission_loader::loader::demangle::demangle;

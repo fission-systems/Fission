@@ -20,5 +20,5 @@ thiserror = "2.0"
 fission-util = { path = "../fission-util" }
 
 [[bench]]
-name = "project_bench"
+name = "throughput"
 harness = false

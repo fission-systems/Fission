@@ -20,5 +20,5 @@ tracing = "0.1"
 [dev-dependencies]
 
 [[bench]]
-name = "midend_prehir_bench"
+name = "throughput"
 harness = false

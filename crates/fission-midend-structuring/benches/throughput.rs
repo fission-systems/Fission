@@ -1,7 +1,7 @@
 //! Microbenchmarks for `fission-midend-structuring` CFG analysis and boolean
 //! queries on small synthetic graphs and formulas (zero external deps).
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-midend-structuring --bench midend_structuring_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-midend-structuring --bench throughput`
 
 use fission_midend_core::ir::NirType;
 use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirUnaryOp};

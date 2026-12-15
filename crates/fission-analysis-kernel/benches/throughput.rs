@@ -2,7 +2,7 @@
 //! evidence ledger serialization on a synthetic in-memory binary/trace
 //! (zero external files or dependencies).
 //!
-//! Run with: `cargo bench --profile quick-release -p fission-analysis-kernel --bench analysis_kernel_bench`
+//! Run with: `cargo bench --profile quick-release -p fission-analysis-kernel --bench throughput`
 
 use fission_analysis_kernel::{ImageView, import_trace};
 use fission_evidence::{
