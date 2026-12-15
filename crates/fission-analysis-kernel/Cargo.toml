@@ -33,3 +33,6 @@ fission-util = { path = "../fission-util" }
 [[bench]]
 name = "analysis_kernel_bench"
 harness = false
+
+[lints]
+workspace = true

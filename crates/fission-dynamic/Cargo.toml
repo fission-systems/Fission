@@ -75,3 +75,6 @@ nix = { version = "0.28", features = ["ptrace", "process"], optional = true }
 [[bench]]
 name = "dynamic_bench"
 harness = false
+
+[lints]
+workspace = true

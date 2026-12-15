@@ -33,3 +33,6 @@ fission-static = { path = "../fission-static" }
 [[bench]]
 name = "sleigh_bench"
 harness = false
+
+[lints]
+workspace = true

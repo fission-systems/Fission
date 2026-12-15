@@ -47,6 +47,12 @@ members = [
 # docs/BUILD_PERFORMANCE.md has the measurements behind each setting.
 
 # Opt-in policy: crates inherit this with [lints] workspace = true.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+# Edition 2024 warns by default; the 2021 crates (slacomp, sleigh, solver) do not.
+# Measured 0 hits on x86_64-linux and x86_64-pc-windows-gnu when added.
+unsafe_op_in_unsafe_fn = "warn"
+
 [workspace.lints.clippy]
 correctness = "deny"
 suspicious = "warn"

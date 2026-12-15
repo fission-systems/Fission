@@ -124,3 +124,6 @@ pkg-fmt = "zip"
 [[bench]]
 name = "cli_bench"
 harness = false
+
+[lints]
+workspace = true

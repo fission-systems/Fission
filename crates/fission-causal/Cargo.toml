@@ -31,3 +31,6 @@ libc = "0.2"
 [[bench]]
 name = "causal_bench"
 harness = false
+
+[lints]
+workspace = true

@@ -22,3 +22,6 @@ serde_json = "1.0"
 [[bench]]
 name = "fuzz_bench"
 harness = false
+
+[lints]
+workspace = true

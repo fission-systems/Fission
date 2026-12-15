@@ -20,3 +20,6 @@ fission-util = { path = "../fission-util" }
 [[bench]]
 name = "slacomp_bench"
 harness = false
+
+[lints]
+workspace = true

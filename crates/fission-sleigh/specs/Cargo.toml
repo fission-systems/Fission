@@ -22,3 +22,6 @@ fission-util = { path = "../../fission-util" }
 [[bench]]
 name = "sleigh_specs_bench"
 harness = false
+
+[lints]
+workspace = true

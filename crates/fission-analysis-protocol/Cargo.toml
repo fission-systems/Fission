@@ -16,3 +16,6 @@ serde_json = "1"
 [[bench]]
 name = "analysis_protocol_bench"
 harness = false
+
+[lints]
+workspace = true

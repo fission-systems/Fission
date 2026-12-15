@@ -19,3 +19,6 @@ windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shel
 [[bench]]
 name = "util_bench"
 harness = false
+
+[lints]
+workspace = true

@@ -21,3 +21,6 @@ rustc-hash = "2.1"
 [[bench]]
 name = "cspec_bench"
 harness = false
+
+[lints]
+workspace = true

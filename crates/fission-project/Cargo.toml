@@ -22,3 +22,6 @@ fission-util = { path = "../fission-util" }
 [[bench]]
 name = "project_bench"
 harness = false
+
+[lints]
+workspace = true

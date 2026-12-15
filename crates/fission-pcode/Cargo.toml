@@ -36,5 +36,5 @@ fission-sleigh = { path = "../fission-sleigh" }
 name = "pcode_bench"
 harness = false
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+[lints]
+workspace = true

@@ -26,3 +26,6 @@ tracing = "0.1"
 [[bench]]
 name = "signatures_bench"
 harness = false
+
+[lints]
+workspace = true

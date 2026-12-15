@@ -22,3 +22,6 @@ tracing = "0.1"
 [[bench]]
 name = "midend_normalize_bench"
 harness = false
+
+[lints]
+workspace = true
