@@ -3791,6 +3791,90 @@ fn wave20_visium_pdp11_and_upd7725_match_oracles() {
     assert_eq!(emu.read_register_u64("A").unwrap(), 152);
 }
 
+#[test]
+fn wave21_clipper_romp_mn102_and_kr1878_match_oracles() {
+    let entry = 0x100u64;
+
+    // 1. Fairchild/Intergraph CLIPPER: ADDW R1,R0; SUBW R3,R0; XORW R4,R0;
+    //    ADDW R5,R0; B (R2) to 0x0120. Initial registers: 10, 32, 5, 3, 114
+    //    and R2 = 0x0120 as the indirect branch target.
+    let clipper_code: [u8; 10] = [
+        0x10, 0x80, // addw r1,r0
+        0x30, 0xA0, // subw r3,r0
+        0x40, 0xA8, // xorw r4,r0
+        0x50, 0x80, // addw r5,r0
+        0x20, 0x48, // b (r2)
+    ];
+    let mut emu = build_raw_emulator_at(&clipper_code, "clipper:LE:32:default", entry, 128);
+    emu.write_register_u64("r0", 10).unwrap();
+    emu.write_register_u64("r1", 32).unwrap();
+    emu.write_register_u64("r2", 0x0120).unwrap();
+    emu.write_register_u64("r3", 5).unwrap();
+    emu.write_register_u64("r4", 3).unwrap();
+    emu.write_register_u64("r5", 114).unwrap();
+    let outcome = emu.run_until_pc(0x0120).expect("CLIPPER");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+
+    // 2. IBM ROMP: CAS R2,R2,R3; SIS R2,#5; CAS R2,R2,R4; J to 0x0120.
+    //    Initial registers: R2=10, R3=32, R4=115 -> 42 -> 37 -> 152.
+    let romp_code: [u8; 8] = [
+        0x62, 0x23, // cas r2,r2,r3
+        0x92, 0x25, // sis r2,#5
+        0x62, 0x24, // cas r2,r2,r4
+        0x00, 0x0D, // j +13 halfwords -> 0x0120
+    ];
+    let mut emu = build_raw_emulator_at(&romp_code, "ROMP:BE:32:default", entry, 128);
+    emu.write_register_u64("r2", 10).unwrap();
+    emu.write_register_u64("r3", 32).unwrap();
+    emu.write_register_u64("r4", 115).unwrap();
+    let outcome = emu.run_until_pc(0x0120).expect("ROMP");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 152);
+
+    // 3. Matsushita MN102: MOV #10,D0; ADD #32,D0; MOV #5,D1; SUB D1,D0;
+    //    MOV #3,D1; XOR D1,D0; MOV #114,D1; ADD D1,D0; BRA to 0x0120.
+    let mn102_code: [u8; 16] = [
+        0x80, 0x0A, // mov #10,d0
+        0xD4, 0x20, // add #32,d0
+        0x85, 0x05, // mov #5,d1
+        0xA4, // sub d1,d0
+        0x85, 0x03, // mov #3,d1
+        0xF3, 0x24, // xor d1,d0
+        0x85, 0x72, // mov #114,d1
+        0x94, // add d1,d0
+        0xEA, 0x10, // bra +0x10 -> 0x0120
+    ];
+    let mut emu = build_raw_emulator_at(&mn102_code, "MN102:BE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0120).expect("MN102");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("D0").unwrap(), 152);
+
+    // 4. Angstrem KR1878 (word-addressed code, little-endian words):
+    //    LDR SR0,#0x40; MOVL %a0,#10; ADDL %a0,#31 x4 (=134);
+    //    ADDL %a0,#18 (=152); JMP word 0x0120 (byte 0x0240).
+    let kr1878_words: [u16; 8] = [
+        0x2200, // ldr SR0,#0x40
+        0x4140, // movl %a0,#10
+        0x33E0, // addl %a0,#31
+        0x33E0, // addl %a0,#31
+        0x33E0, // addl %a0,#31
+        0x33E0, // addl %a0,#31
+        0x3240, // addl %a0,#18
+        0x8120, // jmp word 0x0120
+    ];
+    let mut code = Vec::new();
+    for w in kr1878_words {
+        code.extend_from_slice(&w.to_le_bytes());
+    }
+    let entry = 0x200u64;
+    let mut emu = build_raw_emulator_at(&code, "KR1878:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0240).expect("KR1878");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let ram = emu.state.spaces_layout.by_name["ram"];
+    assert_eq!(emu.state.read_space(ram, 0x40, 1).unwrap(), vec![152]);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

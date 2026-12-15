@@ -2175,6 +2175,92 @@ impl ArchInfo {
         }
     }
 
+    /// Fairchild/Intergraph CLIPPER C100/C300 32-bit RISC core.
+    pub fn clipper() -> Self {
+        Self {
+            name: "clipper:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "r15",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "r0r1", "r2r3", "r4r5", "r6r7", "r8r9", "r10r11", "r12r13",
+                "r14r15", "f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11",
+                "f12", "f13", "f14", "f15", "fs0", "fs1", "fs2", "fs3", "fs4", "fs5", "fs6", "fs7",
+                "fs8", "fs9", "fs10", "fs11", "fs12", "fs13", "fs14", "fs15", "PC", "PSW", "SSW",
+                "N", "Z", "V", "C",
+            ],
+            cc: Box::new(ClipperCc),
+        }
+    }
+
+    /// IBM ROMP (RT PC) 32-bit RISC processor.
+    pub fn romp() -> Self {
+        Self {
+            name: "ROMP:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "r1",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "scr0", "scr1", "scr2", "scr3", "scr4", "scr5", "cous", "cou",
+                "ts", "ecr", "mq", "mpcs", "irb", "iar", "ics", "cs", "PC", "LT", "EQ", "GT", "CY",
+                "OV", "TB", "CS2",
+            ],
+            cc: Box::new(RompCc),
+        }
+    }
+
+    /// Matsushita MN102 24-bit microcontroller core.
+    pub fn mn102() -> Self {
+        Self {
+            name: "MN102:BE:24:default",
+            pointer_size: 3,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "A3",
+            gp_regs: &[
+                "D0", "D1", "D2", "D3", "A0", "A1", "A2", "A3", "PC", "MDR", "PSW", "ZF", "NF",
+                "CF", "VF", "ZX", "NX", "CX", "VX",
+            ],
+            cc: Box::new(Mn102Cc),
+        }
+    }
+
+    /// Angstrem KR1878VE1 (TESEY core) 8-bit microcontroller.
+    pub fn kr1878() -> Self {
+        Self {
+            name: "KR1878:LE:16:default",
+            pointer_size: 1,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "ISP",
+            gp_regs: &[
+                "SR0", "SR1", "SR2", "SR3", "SR4", "SR5", "SR6", "SR7", "C", "Z", "S", "IE", "OF",
+                "DC", "PC", "ISP", "DSP",
+            ],
+            cc: Box::new(Kr1878Cc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2914,6 +3000,10 @@ impl ArchInfo {
             s if s.starts_with("PDP-11:LE:16") => ArchInfo::pdp11(),
             s if s.starts_with("uPD7725:LE:16") => ArchInfo::upd7725("uPD7725:LE:16:default"),
             s if s.starts_with("uPD96050:LE:16") => ArchInfo::upd7725("uPD96050:LE:16:default"),
+            s if s.starts_with("clipper:LE:32") => ArchInfo::clipper(),
+            s if s.starts_with("ROMP:BE:32") => ArchInfo::romp(),
+            s if s.starts_with("MN102:BE:24") => ArchInfo::mn102(),
+            s if s.starts_with("KR1878:LE:16") => ArchInfo::kr1878(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

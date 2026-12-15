@@ -2970,7 +2970,7 @@
         "clipper.ldefs",
         "clipper.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4229,7 +4229,7 @@
         "kr1878.ldefs",
         "kr1878.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -5334,7 +5334,7 @@
         "MN102.pspec",
         "MN102_main.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8286,7 +8286,7 @@
         "romp.ldefs",
         "romp.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

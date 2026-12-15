@@ -206,7 +206,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Clipper
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `clipper` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Clipper`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -476,7 +477,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## KR1878
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `kr1878` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/KR1878`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -657,7 +659,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## MN102
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `MN102` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/MN102`
 - Licence texts: `LICENSE`, `MN102/LICENSE`, `MN102/LICENSE.txt`
 - NOTICE section: yes
@@ -886,7 +889,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ROMP
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `romp` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ROMP`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot

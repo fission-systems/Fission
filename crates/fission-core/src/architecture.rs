@@ -1786,6 +1786,7 @@ mod tests {
                 "CPython",
                 "CSKY",
                 "CellSPU",
+                "Clipper",
                 "Cortus",
                 "EBC",
                 "EVM",
@@ -1798,6 +1799,7 @@ mod tests {
                 "H8500",
                 "HuC6280",
                 "IQ2000",
+                "KR1878",
                 "KonamiCPU",
                 "LM32",
                 "Lanai",
@@ -1809,6 +1811,7 @@ mod tests {
                 "M7900",
                 "M88000",
                 "MMIX",
+                "MN102",
                 "MN103",
                 "MeP",
                 "MicroBlaze",
@@ -1822,6 +1825,7 @@ mod tests {
                 "PicoBlaze",
                 "Propeller",
                 "RL78",
+                "ROMP",
                 "RX",
                 "Rabbit",
                 "S12Z",
@@ -1939,6 +1943,7 @@ mod tests {
                 "KCPSM3:BE:24:default",
                 "KCPSM6:BE:24:default",
                 "KONAMI:BE:16:default",
+                "KR1878:LE:16:default",
                 "LC8670:LE:8:VMU",
                 "LC8670:LE:8:VMU-dynamic",
                 "Lua:LE:32:5.1",
@@ -1956,6 +1961,7 @@ mod tests {
                 "MELPS740:LE:16:muldiv",
                 "MELPS740:LE:16:wit",
                 "MMIX:BE:64:default",
+                "MN102:BE:24:default",
                 "MeP:BE:32:default",
                 "MeP:LE:32:default",
                 "MicroBlaze:BE:32:default",
@@ -1971,6 +1977,7 @@ mod tests {
                 "PRU:LE:32:v4",
                 "RL78:LE:16:S2",
                 "RL78:LE:16:default",
+                "ROMP:BE:32:default",
                 "RSP:BE:32:default",
                 "RX:LE:32:RXv1",
                 "RX:LE:32:RXv2",
@@ -2020,6 +2027,7 @@ mod tests {
                 "Z8:BE:16:extstack",
                 "a29k:BE:32:default",
                 "a29k:LE:32:default",
+                "clipper:LE:32:default",
                 "eZ80:LE:24:ADL",
                 "eZ80:LE:24:Z80",
                 "epiphany:LE:32:default",
@@ -2071,7 +2079,7 @@ mod tests {
         assert!(!is_promoted_imported_language("ARC:LE:32:ARCv2"));
         assert!(is_promoted_imported_language("Rabbit2000:LE:16:default"));
         assert!(is_promoted_imported_language("pdk13:LE:16:default"));
-        assert!(!is_promoted_imported_language("clipper:LE:32:default"));
+        assert!(!is_promoted_imported_language("R32C:LE:32:default"));
         assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
     }
 

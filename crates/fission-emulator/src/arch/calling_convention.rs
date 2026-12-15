@@ -2725,6 +2725,88 @@ impl CallingConvention for Upd7725Cc {
     }
 }
 
+/// Fairchild/Intergraph CLIPPER convention (`clipper.cspec`).
+pub struct ClipperCc;
+impl CallingConvention for ClipperCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "f0", "f1", "f2", "f3"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// IBM ROMP (RT PC) convention (`romp.cspec`).
+pub struct RompCc;
+impl CallingConvention for RompCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r2", "r3", "r4", "r5", "r15"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r15")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        16 + n as u64 * 4
+    }
+}
+
+/// Matsushita MN102 convention (`MN102.cspec`).
+pub struct Mn102Cc;
+impl CallingConvention for Mn102Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "D0", "D1", "A0", "MDR", "ZF", "NF", "CF", "VF", "ZX", "NX", "CX", "VX",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["D0", "D1"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "D0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 2
+    }
+}
+
+/// Angstrem KR1878VE1 convention (`kr1878.cspec`).
+pub struct Kr1878Cc;
+impl CallingConvention for Kr1878Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["SR0"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "SR0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2829,7 +2911,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 108] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 112] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2938,6 +3020,10 @@ mod killed_by_call_tests {
             (&VisiumCc, &[]),
             (&Pdp11Cc, &[]),
             (&Upd7725Cc, &[]),
+            (&ClipperCc, &[]),
+            (&RompCc, &[]),
+            (&Mn102Cc, &[]),
+            (&Kr1878Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -3316,6 +3402,10 @@ mod cspec_parity_tests {
                 ArchInfo::upd7725("uPD96050:LE:16:default"),
                 "uPD96050:LE:16:default",
             ),
+            (ArchInfo::clipper(), "clipper:LE:32:default"),
+            (ArchInfo::romp(), "ROMP:BE:32:default"),
+            (ArchInfo::mn102(), "MN102:BE:24:default"),
+            (ArchInfo::kr1878(), "KR1878:LE:16:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);
