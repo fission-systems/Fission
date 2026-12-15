@@ -1149,6 +1149,17 @@
   <a href="#_5" class="md-nav__link">
     <span class="md-ellipsis">
       
+        새 배포 채널 추가
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_6" class="md-nav__link">
+    <span class="md-ellipsis">
+      
         운영
       
     </span>
@@ -1158,7 +1169,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#_6" class="md-nav__link">
+  <a href="#_7" class="md-nav__link">
     <span class="md-ellipsis">
       
         자동 실행
@@ -1180,7 +1191,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_7" class="md-nav__link">
+  <a href="#_8" class="md-nav__link">
     <span class="md-ellipsis">
       
         실패 구분
@@ -1196,7 +1207,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_8" class="md-nav__link">
+  <a href="#_9" class="md-nav__link">
     <span class="md-ellipsis">
       
         장애 복구와 롤백
@@ -1207,7 +1218,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_9" class="md-nav__link">
+  <a href="#_10" class="md-nav__link">
     <span class="md-ellipsis">
       
         복구 경로로 남겨 둔 예약 실행
@@ -1218,7 +1229,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_10" class="md-nav__link">
+  <a href="#_11" class="md-nav__link">
     <span class="md-ellipsis">
       
         검증 기록
@@ -1984,6 +1995,17 @@
   <a href="#_5" class="md-nav__link">
     <span class="md-ellipsis">
       
+        새 배포 채널 추가
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#_6" class="md-nav__link">
+    <span class="md-ellipsis">
+      
         운영
       
     </span>
@@ -1993,7 +2015,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#_6" class="md-nav__link">
+  <a href="#_7" class="md-nav__link">
     <span class="md-ellipsis">
       
         자동 실행
@@ -2015,7 +2037,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#_7" class="md-nav__link">
+  <a href="#_8" class="md-nav__link">
     <span class="md-ellipsis">
       
         실패 구분
@@ -2031,7 +2053,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_8" class="md-nav__link">
+  <a href="#_9" class="md-nav__link">
     <span class="md-ellipsis">
       
         장애 복구와 롤백
@@ -2042,7 +2064,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_9" class="md-nav__link">
+  <a href="#_10" class="md-nav__link">
     <span class="md-ellipsis">
       
         복구 경로로 남겨 둔 예약 실행
@@ -2053,7 +2075,7 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#_10" class="md-nav__link">
+  <a href="#_11" class="md-nav__link">
     <span class="md-ellipsis">
       
         검증 기록
@@ -2156,6 +2178,12 @@
 <code>latest</code>(이 태그가 최신 정식 릴리스인지). 실행 이름은
 <code>release &lt;tag&gt;[ (dry-run)] [&lt;request_id&gt;]</code>이며, 오케스트레이터는 이 이름으로 자기가
 시작한 실행을 찾습니다.</p>
+<p>릴리스 확인은 대상마다 따로 쓰지 않고 재사용 워크플로
+<a href="https://github.com/fission-systems/Fission/blob/main/.github/workflows/release-identity.yml"><code>release-identity.yml</code></a>
+하나로 합니다. 태그 해석(비어 있으면 최신), draft 거부, 첨부된 <code>release.json</code>과 태그
+커밋 일치, <code>sha</code> 일치를 확인하고, 최신을 따르는 대상(<code>follow_latest</code>)에는 프리릴리스와
+더 이상 최신이 아닌 태그를 <code>proceed=false</code>로 돌려줍니다(<code>allow_rollback</code>이면 허용).
+출력: <code>proceed</code>, <code>tag</code>, <code>sha</code>, <code>date</code>, <code>latest</code>, <code>prerelease</code>.</p>
 <h2 id="_4">판단 규칙<a class="headerlink" href="#_4" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2235,23 +2263,66 @@
 <code>VSCE_PAT</code>(Azure DevOps PAT, Marketplace <em>Manage</em> 범위, publisher <code>fission-systems</code>)와
 필요하면 <code>OVSX_PAT</code>(Open VSX)를 시크릿으로 두고, 확장 버전을 올리는 PR과 함께 발행
 워크플로를 추가합니다. 자세한 내용은 그 저장소의 README에 있습니다.</p>
-<h2 id="_5">운영<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h2>
-<h3 id="_6">자동 실행<a class="headerlink" href="#_6" title="Permanent link">&para;</a></h3>
+<h2 id="_5">새 배포 채널 추가<a class="headerlink" href="#_5" title="Permanent link">&para;</a></h2>
+<p>App은 조직 전체에 설치돼 있으므로 권한이나 시크릿은 건드리지 않습니다.</p>
+<ol>
+<li>대상 저장소에 워크플로를 추가합니다. 아래 뼈대에서 <code>work</code> 작업만 채웁니다.</li>
+</ol>
+<div class="language-yaml highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;채널 이름&gt;</span>
+</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="nt">run-name</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">&gt;-</span>
+</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span><span class="no">${{ github.event_name == 'workflow_dispatch'</span>
+</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">      </span><span class="no">&amp;&amp; format('release {0}{1} [{2}]', inputs.tag || 'latest', inputs.dry_run &amp;&amp; ' (dry-run)' || '', inputs.request_id)</span>
+</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">      </span><span class="no">|| github.event_name }}</span>
+</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="nt">on</span><span class="p">:</span>
+</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">  </span><span class="nt">workflow_dispatch</span><span class="p">:</span>
+</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">    </span><span class="nt">inputs</span><span class="p">:</span>
+</span><span id="__span-3-9"><a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="w">      </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="p p-Indicator">,</span><span class="nt"> default</span><span class="p">:</span><span class="w"> </span><span class="s">""</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</span><span id="__span-3-10"><a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="w">      </span><span class="nt">sha</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="p p-Indicator">,</span><span class="nt"> default</span><span class="p">:</span><span class="w"> </span><span class="s">""</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</span><span id="__span-3-11"><a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a><span class="w">      </span><span class="nt">dry_run</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">boolean</span><span class="p p-Indicator">,</span><span class="nt"> default</span><span class="p">:</span><span class="w"> </span><span class="nv">false</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</span><span id="__span-3-12"><a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a><span class="w">      </span><span class="nt">request_id</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="p p-Indicator">,</span><span class="nt"> default</span><span class="p">:</span><span class="w"> </span><span class="s">""</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</span><span id="__span-3-13"><a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a><span class="w">      </span><span class="nt">latest</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">boolean</span><span class="p p-Indicator">,</span><span class="nt"> default</span><span class="p">:</span><span class="w"> </span><span class="nv">false</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</span><span id="__span-3-14"><a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a><span class="nt">permissions</span><span class="p">:</span>
+</span><span id="__span-3-15"><a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a><span class="w">  </span><span class="nt">contents</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">read</span>
+</span><span id="__span-3-16"><a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a><span class="nt">jobs</span><span class="p">:</span>
+</span><span id="__span-3-17"><a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a><span class="w">  </span><span class="nt">release</span><span class="p">:</span>
+</span><span id="__span-3-18"><a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a><span class="w">    </span><span class="nt">uses</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">fission-systems/Fission/.github/workflows/release-identity.yml@main</span>
+</span><span id="__span-3-19"><a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a><span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+</span><span id="__span-3-20"><a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a><span class="w">      </span><span class="nt">tag</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ inputs.tag }}</span>
+</span><span id="__span-3-21"><a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a><span class="w">      </span><span class="nt">sha</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">${{ inputs.sha }}</span>
+</span><span id="__span-3-22"><a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a><span class="w">      </span><span class="nt">follow_latest</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">        </span><span class="c1"># 검증만 하는 대상은 false</span>
+</span><span id="__span-3-23"><a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a><span class="w">  </span><span class="nt">work</span><span class="p">:</span>
+</span><span id="__span-3-24"><a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a><span class="w">    </span><span class="nt">needs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">release</span>
+</span><span id="__span-3-25"><a id="__codelineno-3-25" name="__codelineno-3-25" href="#__codelineno-3-25"></a><span class="w">    </span><span class="nt">if</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">needs.release.outputs.proceed == 'true'</span>
+</span><span id="__span-3-26"><a id="__codelineno-3-26" name="__codelineno-3-26" href="#__codelineno-3-26"></a><span class="w">    </span><span class="nt">runs-on</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ubuntu-latest</span>
+</span><span id="__span-3-27"><a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a><span class="w">    </span><span class="nt">steps</span><span class="p">:</span>
+</span><span id="__span-3-28"><a id="__codelineno-3-28" name="__codelineno-3-28" href="#__codelineno-3-28"></a><span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">run</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">echo "${{ needs.release.outputs.tag }} ${{ needs.release.outputs.sha }}"</span>
+</span><span id="__span-3-29"><a id="__codelineno-3-29" name="__codelineno-3-29" href="#__codelineno-3-29"></a><span class="w">      </span><span class="c1"># dry_run이면 쓰기·배포 단계를 건너뜁니다: if: ${{ !inputs.dry_run }}</span>
+</span></code></pre></div>
+<p>다섯 입력은 모두 선언해야 합니다(오케스트레이터가 항상 보냅니다). 실행 이름 형식도
+   그대로 둡니다.
+2. Fission <code>scripts/release/downstream.py</code>의 <code>TARGETS</code>에 한 줄을 추가합니다: 이름,
+   저장소, 워크플로 파일, 최신을 따르는지, 제한 시간(분). 이미 반영됐는지 읽어서 알 수
+   있는 대상이면 <code>already_done()</code>에 분기를 넣고, 없으면 같은 태그의 성공한 실행을
+   기준으로 건너뜁니다. 워크플로 상단 주석의 대상 표와 이 문서의 표도 맞춥니다.
+3. <code>gh workflow run "Release downstream" -R fission-systems/Fission -f tag=&lt;최신 태그&gt; -f targets=&lt;이름&gt; -f dry_run=true</code>로
+   확인합니다.</p>
+<h2 id="_6">운영<a class="headerlink" href="#_6" title="Permanent link">&para;</a></h2>
+<h3 id="_7">자동 실행<a class="headerlink" href="#_7" title="Permanent link">&para;</a></h3>
 <p><code>Release Tag (CI green)</code>이 성공하면 자동으로 시작합니다. Actions → <em>Release downstream</em>에서
 <code>Release downstream after run &lt;id&gt;</code> 실행의 Summary를 봅니다.</p>
 <h3 id="dry-run">수동 실행, dry-run, 재시도<a class="headerlink" href="#dry-run" title="Permanent link">&para;</a></h3>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="c1"># 시험: 빌드·검증만, 배포·커밋 없음</span>
-</span><span id="__span-3-2"><a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release downstream"</span><span class="w"> </span>-R<span class="w"> </span>fission-systems/Fission<span class="w"> </span>-f<span class="w"> </span><span class="nv">tag</span><span class="o">=</span>v1.2.0<span class="w"> </span>-f<span class="w"> </span><span class="nv">dry_run</span><span class="o">=</span><span class="nb">true</span>
-</span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
-</span><span id="__span-3-4"><a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="c1"># 실패한 대상만 재시도 (Summary 하단에 정확한 targets 값이 나옵니다)</span>
-</span><span id="__span-3-5"><a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release downstream"</span><span class="w"> </span>-R<span class="w"> </span>fission-systems/Fission<span class="w"> </span>-f<span class="w"> </span><span class="nv">tag</span><span class="o">=</span>v1.2.0<span class="w"> </span>-f<span class="w"> </span><span class="nv">targets</span><span class="o">=</span>homebrew,studio
-</span><span id="__span-3-6"><a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>
-</span><span id="__span-3-7"><a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="c1"># 이미 반영된 대상도 다시</span>
-</span><span id="__span-3-8"><a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release downstream"</span><span class="w"> </span>-R<span class="w"> </span>fission-systems/Fission<span class="w"> </span>-f<span class="w"> </span><span class="nv">tag</span><span class="o">=</span>v1.2.0<span class="w"> </span>-f<span class="w"> </span><span class="nv">targets</span><span class="o">=</span>vscode<span class="w"> </span>-f<span class="w"> </span><span class="nv">force</span><span class="o">=</span><span class="nb">true</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># 시험: 빌드·검증만, 배포·커밋 없음</span>
+</span><span id="__span-4-2"><a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release downstream"</span><span class="w"> </span>-R<span class="w"> </span>fission-systems/Fission<span class="w"> </span>-f<span class="w"> </span><span class="nv">tag</span><span class="o">=</span>v1.2.0<span class="w"> </span>-f<span class="w"> </span><span class="nv">dry_run</span><span class="o">=</span><span class="nb">true</span>
+</span><span id="__span-4-3"><a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a>
+</span><span id="__span-4-4"><a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a><span class="c1"># 실패한 대상만 재시도 (Summary 하단에 정확한 targets 값이 나옵니다)</span>
+</span><span id="__span-4-5"><a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release downstream"</span><span class="w"> </span>-R<span class="w"> </span>fission-systems/Fission<span class="w"> </span>-f<span class="w"> </span><span class="nv">tag</span><span class="o">=</span>v1.2.0<span class="w"> </span>-f<span class="w"> </span><span class="nv">targets</span><span class="o">=</span>homebrew,studio
+</span><span id="__span-4-6"><a id="__codelineno-4-6" name="__codelineno-4-6" href="#__codelineno-4-6"></a>
+</span><span id="__span-4-7"><a id="__codelineno-4-7" name="__codelineno-4-7" href="#__codelineno-4-7"></a><span class="c1"># 이미 반영된 대상도 다시</span>
+</span><span id="__span-4-8"><a id="__codelineno-4-8" name="__codelineno-4-8" href="#__codelineno-4-8"></a>gh<span class="w"> </span>workflow<span class="w"> </span>run<span class="w"> </span><span class="s2">"Release downstream"</span><span class="w"> </span>-R<span class="w"> </span>fission-systems/Fission<span class="w"> </span>-f<span class="w"> </span><span class="nv">tag</span><span class="o">=</span>v1.2.0<span class="w"> </span>-f<span class="w"> </span><span class="nv">targets</span><span class="o">=</span>vscode<span class="w"> </span>-f<span class="w"> </span><span class="nv">force</span><span class="o">=</span><span class="nb">true</span>
 </span></code></pre></div>
 <p><code>Release Tag</code> 실행이 이 기능 도입 전이라 <code>release-identity</code> 아티팩트가 없다면 위처럼
 태그로 수동 실행합니다.</p>
-<h3 id="_7">실패 구분<a class="headerlink" href="#_7" title="Permanent link">&para;</a></h3>
+<h3 id="_8">실패 구분<a class="headerlink" href="#_8" title="Permanent link">&para;</a></h3>
 <ul>
 <li><code>plan</code> 실패: 릴리스 신원이 맞지 않습니다(태그가 다른 커밋을 가리킴, 첨부된
   <code>release.json</code> 불일치, draft 상태 등). 어느 대상에도 손대지 않았습니다. 릴리스 쪽을
@@ -2260,7 +2331,7 @@
   실행을 열어 원인을 보고, 고친 뒤 그 대상만 재시도합니다.</li>
 <li><code>error: no run ... appeared</code>: 대상 워크플로가 <code>main</code>에 없거나 입력이 맞지 않습니다.</li>
 </ul>
-<h2 id="_8">장애 복구와 롤백<a class="headerlink" href="#_8" title="Permanent link">&para;</a></h2>
+<h2 id="_9">장애 복구와 롤백<a class="headerlink" href="#_9" title="Permanent link">&para;</a></h2>
 <p>모든 대상은 실패 시 이전 정상 상태를 그대로 둡니다: 설치 테스트·빌드·링크 확인이
 끝나기 전에는 커밋하거나 배포하지 않습니다.</p>
 <table>
@@ -2291,7 +2362,7 @@
 </table>
 <p>릴리스 자체를 철회해야 하는 경우(예: 잘못된 바이너리)는 이 가이드의 범위가 아니며,
 <a href="../RELEASE/">Release checklist</a>의 절차를 따른 뒤 새 릴리스로 이 워크플로를 다시 돌립니다.</p>
-<h2 id="_9">복구 경로로 남겨 둔 예약 실행<a class="headerlink" href="#_9" title="Permanent link">&para;</a></h2>
+<h2 id="_10">복구 경로로 남겨 둔 예약 실행<a class="headerlink" href="#_10" title="Permanent link">&para;</a></h2>
 <ul>
 <li><code>homebrew-tap</code>의 시간별 <code>update-formula.yml</code>: 최신 릴리스를 확인해 뒤처져 있으면 같은
   검증·설치 테스트를 거쳐 올립니다. GitHub은 활동이 없는 저장소의 예약 실행을 늦추거나
@@ -2301,7 +2372,7 @@
 <li><code>.github</code>의 주간 실행: 프로필 링크를 확인하고 생성 영역을 최신 릴리스에 맞춥니다.</li>
 <li><code>setup-fission</code>의 주간 실행: 기존 그대로입니다.</li>
 </ul>
-<h2 id="_10">검증 기록<a class="headerlink" href="#_10" title="Permanent link">&para;</a></h2>
+<h2 id="_11">검증 기록<a class="headerlink" href="#_11" title="Permanent link">&para;</a></h2>
 <ul>
 <li><code>python3 -m unittest discover -s scripts/release -p 'test_*.py'</code>: 대상 선택, 프리릴리스·
   이전 릴리스 분류, 신원 불일치 각 경우, 완료 감지, 보고서의 재시도 안내.</li>

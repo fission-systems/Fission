@@ -1824,7 +1824,7 @@ browser UI over the wasm module is in scope.</p>
 <li>The no-GUI line in <code>AGENTS.md</code> now says "native", and the wasm and Studio
   READMEs describe Studio as a browser workbench.</li>
 <li>New module ops (<code>patch</code>, <code>patches</code>, <code>unpatch</code>, <code>reset</code>, <code>export</code>, <code>db.*</code>)
-  are tested natively (<code>crates/fission-wasm/tests/contract.rs</code>,
+  are tested natively (<code>crates/fission-wasm/tests/integration.rs</code>,
   <code>embed::tests</code>) and under node against the wasm build
   (<code>tests/node/smoke.mjs</code>).</li>
 <li>Studio does what the CLI does, on one file at a time, single-threaded, with

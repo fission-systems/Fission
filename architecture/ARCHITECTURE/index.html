@@ -659,10 +659,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#dual-reconstruction-products" class="md-nav__link">
+  <a href="#one-output-surface-and-a-verifier-beside-it" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Dual reconstruction products
+        One output surface and a verifier beside it
       
     </span>
   </a>
@@ -1945,10 +1945,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#dual-reconstruction-products" class="md-nav__link">
+  <a href="#one-output-surface-and-a-verifier-beside-it" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Dual reconstruction products
+        One output surface and a verifier beside it
       
     </span>
   </a>
@@ -2091,14 +2091,15 @@
 
 
 <h1 id="fission-architecture">Fission Architecture<a class="headerlink" href="#fission-architecture" title="Permanent link">&para;</a></h1>
-<p>Updated: 2026-07-26</p>
+<p>Updated: 2026-12-16</p>
 <h2 id="ownership">Ownership<a class="headerlink" href="#ownership" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Executable semantic foundation: <code>fission-pcode</code> P-code</li>
+<li>Executable semantic foundation: P-code IR in <code>fission-pcode-ir</code> (re-exported by <code>fission-pcode</code>)</li>
 <li>Pre-structure AST substrate: <code>fission-midend-prehir</code></li>
 <li>Static normalization: <code>fission-midend-normalize</code></li>
 <li>Structuring owner: <code>fission-midend-structuring</code> plus the
   <code>fission-pcode::midend::structuring</code> host</li>
+<li>HIR presentation owner: <code>fission-presentation</code> (ADR 0011, ADR 0028)</li>
 <li>Verification tool (checks the printed output against the p-code; not an output surface, ADR 0021): <code>fission-dir</code></li>
 <li>Orchestration owner: <code>fission-decompiler</code></li>
 <li>Facts and native preparation owner: <code>fission-static</code></li>
@@ -2112,51 +2113,56 @@ checked invariants, iterative loops, timing coverage) is mapped in
 it must not be used as a semantic repair layer or as justification for
 approximate P-code success.</p>
 <h2 id="decompiler-layers">Decompiler Layers<a class="headerlink" href="#decompiler-layers" title="Permanent link">&para;</a></h2>
-<h3 id="dual-reconstruction-products">Dual reconstruction products<a class="headerlink" href="#dual-reconstruction-products" title="Permanent link">&para;</a></h3>
-<p>Fission has one executable semantic foundation and two sibling product paths:</p>
+<h3 id="one-output-surface-and-a-verifier-beside-it">One output surface and a verifier beside it<a class="headerlink" href="#one-output-surface-and-a-verifier-beside-it" title="Permanent link">&para;</a></h3>
+<p>Fission has one executable semantic foundation and one output surface, HIR
+(ADR 0015):</p>
 <div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>Machine code → validated P-code foundation
-</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>                   ├── static builder → PreHIR → normalize/structure → HIR
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>                   └── DIR reconstructor → concrete/symbolic validation
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>                                         → candidate + assurance report
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>                   ├── static builder → PreHIR → normalize → structure → HIR
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>                   └── fission-dir: checks PreHIR/HIR against the p-code foundation
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>                                     (emulator traces, solver proofs)
 </span></code></pre></div>
-<p>HIR remains the default scalable decompile product. DIR is experimental and
-selective; it is not a layer above HIR. A DIR candidate may be seeded from HIR
-or PreHIR, but equivalence is stated against the identified P-code foundation.
-The first native backend admits pure, contiguous single-block integer regions,
-executes foundation observations with the emulator, and uses the solver for a
-universal proof or replayable counterexample. Until the foundation carries
-SLEIGH address-space classes, the caller must explicitly admit non-memory value
-spaces and the report remains conditionally proven on that classification.
-When concrete emulator traces agree but symbolic proof returns <code>Unknown</code> or
-errors, the verifier reports <code>ValidationVerdict::Equivalent</code> at
+<p>HIR is the sole output surface the CLI prints; presentation polish runs on a
+clone before printing (ADR 0011, ADR 0028). <code>fission-dir</code> is an internal
+verification tool (<code>verify</code>, <code>call</code>), not a second product or output surface
+(ADR 0021). Its retired DIR-product native reconstructor and <code>DirPipeline</code>
+were removed (#2380); <code>fission-dir::product</code> now carries the verification
+contract (<code>PcodeFoundation</code>, <code>ValidationVerdict</code>, <code>AssuranceReport</code>).</p>
+<p>A verification report states the identified P-code foundation it checked
+against. When concrete emulator traces agree but symbolic proof returns
+<code>Unknown</code> or errors, the verifier reports <code>ValidationVerdict::Equivalent</code> at
 <code>EvidenceStrength::Traces</code> (<code>AssuranceBand::TraceValidated</code> /
 <code>AssuranceClassification::TraceSampledOnly</code>) with preserved assumptions and
 unresolved effects; consumers must query <code>AssuranceReport::is_proven()</code> or
-<code>AssuranceReport::classification()</code> rather than treating <code>ValidationVerdict::Equivalent</code>
-alone as universal proof.
-Memory, calls, control flow, and overlapping varnodes remain explicit
-unsupported boundaries.
-See ADR 0014.</p>
+<code>AssuranceReport::classification()</code> rather than treating
+<code>ValidationVerdict::Equivalent</code> alone as universal proof. Memory, calls,
+control flow, and overlapping varnodes remain explicit unsupported boundaries
+(ADR 0014, ADR 0021).</p>
 <h3 id="fission-pcode"><code>fission-pcode</code><a class="headerlink" href="#fission-pcode" title="Permanent link">&para;</a></h3>
-<p><code>fission-pcode</code> owns the canonical decompiler semantics:</p>
+<p>The canonical decompiler semantics live across <code>fission-pcode</code> and the crates
+extracted from it (ADR 0012, ADR 0028):</p>
 <ul>
-<li>P-code to NIR/HIR lowering</li>
-<li>normalization and recovery</li>
-<li>structuring legality</li>
-<li><code>StructureGraph</code>, <code>RegionProof</code>, and related telemetry</li>
-<li><code>NirBuildStats</code> and <code>NirHintStats</code></li>
+<li><code>fission-pcode</code>: P-code to NIR/HIR lowering, the <code>PreviewBuilder</code> host,
+  structuring driver and legality (<code>StructureGraph</code>, <code>RegionProof</code>), render
+  and printer; re-exports extracted IR and telemetry types</li>
+<li><code>fission-midend-core</code>: shared IR, action pipeline, telemetry contracts
+  (<code>NirBuildStats</code>, <code>NirHintStats</code>) and labels</li>
+<li><code>fission-midend-prehir</code>: PreHIR substrate and PreHIR action pipeline</li>
+<li><code>fission-midend-normalize</code>: normalize pipeline, type and variable recovery,
+  cleanup</li>
+<li><code>fission-midend-structuring</code>: free-function structuring owners and CFG
+  analysis</li>
+<li><code>fission-presentation</code>: readability-only HIR polish on a clone before print</li>
 </ul>
-<p>Structuring decisions must be made here. Downstream crates must not reconstruct semantic policy or region legality.</p>
-<p>Internally, <code>fission-pcode</code> is not a single semantic dumping ground. Treat it as
-a substrate plus owner-layer stack:</p>
+<p>Structuring decisions must be made in this owner set. Downstream crates must
+not reconstruct semantic policy or region legality.</p>
+<p>Internally, this is not a single semantic dumping ground. Treat it as a
+substrate plus owner-layer stack:</p>
 <ul>
 <li><strong>Substrate:</strong> IR/HIR types, p-code/NIR contracts, telemetry, action-pipeline
   framework, shared CFG facts, def-use facts, type constraints,
   calling-convention facts, and alias facts.</li>
 <li><strong>Owner layers:</strong> builder/materialize, normalize, type/data recovery,
-  structuring, and render/printer.</li>
-<li><strong>Extraction candidates:</strong> <code>fission-nir-analysis</code>,
-  <code>fission-nir-normalize</code>, and <code>fission-structuring</code>.</li>
+  structuring, presentation, and render/printer.</li>
 </ul>
 <p>New quality fixes should first ask whether the invariant belongs in shared
 analysis. Repeated special cases must be absorbed into dataflow, def-use,
@@ -2176,7 +2182,10 @@ the invariant.</p>
 </ul>
 <p>It <strong>re-exports</strong> the <code>fission_pcode</code> IR surface for convenience and consumes canonical semantic policy from <code>fission-pcode</code>. It does not redefine legality or quality counters.</p>
 <h3 id="cargo-layering-note">Cargo layering note<a class="headerlink" href="#cargo-layering-note" title="Permanent link">&para;</a></h3>
-<p><code>fission-sleigh</code> depends only on <code>fission-pcode</code> (IR types). Orchestration therefore lives in <code>fission-decompiler</code>, which depends on both <code>fission-pcode</code> and <code>fission-sleigh</code>, avoiding a workspace dependency cycle.</p>
+<p><code>fission-sleigh</code> depends on the leaf <code>fission-pcode-ir</code> (P-code IR types), not
+on <code>fission-pcode</code>. Orchestration therefore lives in <code>fission-decompiler</code>,
+which depends on both <code>fission-pcode</code> and <code>fission-sleigh</code>, avoiding a
+workspace dependency cycle.</p>
 <h3 id="fission-static"><code>fission-static</code><a class="headerlink" href="#fission-static" title="Permanent link">&para;</a></h3>
 <p><code>fission-static</code> is a service/provider crate:</p>
 <ul>
@@ -2261,7 +2270,11 @@ snapshot table yet.</p>
 <p>Printer and postprocess must not reconstruct structure after this point.</p>
 <h2 id="pass-pipeline-architecture">Pass Pipeline Architecture<a class="headerlink" href="#pass-pipeline-architecture" title="Permanent link">&para;</a></h2>
 <p>Fission uses an explicit <code>Pass</code> pipeline framework (<code>nir::action_pipeline</code>) for all HIR transformation stages. Each stage is registered as a named <code>Pass</code> with a declared <code>GhidraActionConcept</code>, and is executed by a <code>PassManager</code> (<code>Pipeline</code> + <code>ActionGroup</code>) that owns fixed-point iteration and budget.</p>
-<p><strong>Structuring stage</strong> (<code>nir::structuring::passes</code>) is wired into this framework via <code>run_structuring_pipeline</code>, called from <code>render_mlil_preview_with_binary_and_context</code> after <code>normalize_hir_function</code>.</p>
+<p><strong>Structuring</strong> is driven by <code>CollapseDriver</code> inside <code>PreviewBuilder::build_hir</code>,
+which runs before normalization (see <a href="../PHASES/">PHASES.md</a>, "Execution order
+is not phase order"). The post-normalize <code>run_structuring_pipeline</code> is an
+extension-point shim (<code>PostStructuringCleanupPass</code> returns <code>Unchanged</code>); it is
+not where structuring happens.</p>
 <p><strong>Enforcement rules (architectural)</strong>:</p>
 <ol>
 <li>Every new transformation must be expressed as a <code>NirPass</code> implementation — not as an inline patch inside <code>build_sese_region_body</code>, <code>CollapseDriver</code>, or any other internal loop.</li>

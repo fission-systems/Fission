@@ -1872,7 +1872,7 @@
 <tbody>
 <tr>
 <td><a href="../crates/fission-util"><code>crates/fission-util</code></a></td>
-<td>In-house replacements for small external crates: SHA-256, LRU cache, platform directories, hex (leaf; only OS bindings; see <a href="../DEPENDENCY_REDUCTION/">DEPENDENCY_REDUCTION.md</a>)</td>
+<td>In-house replacements for small external crates: SHA-256, BLAKE3, LRU cache, platform directories, temporary directories, hex (leaf; only OS bindings; see <a href="../DEPENDENCY_REDUCTION/">DEPENDENCY_REDUCTION.md</a>)</td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-core"><code>crates/fission-core</code></a></td>
@@ -1884,7 +1884,7 @@
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-analysis-protocol"><code>crates/fission-analysis-protocol</code></a></td>
-<td>Result shapes <code>fission_cli</code> prints as JSON (<code>list</code>, <code>callgraph</code>, <code>disasm</code>)</td>
+<td>Result shapes <code>fission_cli</code> prints as JSON (<code>list</code>, <code>callgraph</code>, <code>disasm</code>, <code>evidence explain</code>)</td>
 </tr>
 <tr>
 <td><a href="https://github.com/fission-systems/Fission/tree/main/crates/fission-analysis-db"><code>crates/fission-analysis-db</code></a></td>
@@ -1936,7 +1936,7 @@
 </tr>
 <tr>
 <td><code>crates/fission-dir</code></td>
-<td>Internal verification tool: checks the printed output against the p-code with the emulator and solver (<code>verify</code>, <code>call</code>); not an output surface (ADR 0021). The retired DIR-product code (<code>product</code>, <code>native</code>) awaits removal</td>
+<td>Internal verification tool: checks the printed output against the p-code with the emulator and solver (<code>verify</code>, <code>call</code>); not an output surface (ADR 0021). The retired DIR-product native reconstructor and <code>DirPipeline</code> were removed (#2380); <code>product.rs</code> now holds the verification contract (<code>PcodeFoundation</code>, <code>ValidationVerdict</code>, <code>AssuranceReport</code>)</td>
 </tr>
 <tr>
 <td><code>crates/fission-quotient</code></td>
