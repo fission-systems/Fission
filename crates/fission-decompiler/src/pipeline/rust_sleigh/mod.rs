@@ -5,6 +5,7 @@ pub mod bounds;
 mod config;
 mod decode;
 mod evidence;
+mod language_support;
 
 pub use config::RustSleighDecompileConfig;
 pub use evidence::RustSleighPipelineEvidence;

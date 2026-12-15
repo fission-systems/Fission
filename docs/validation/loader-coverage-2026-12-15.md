@@ -97,10 +97,13 @@ component section id, an inflate length table (ZIP, 3 of 7 tests).
 
 Defects and limits found on the way, not fixed here:
 
-- `decomp` on a JVM or Dalvik program prints x86-looking text: those languages
-  have no readiness gate, so the pipeline runs and produces nonsense. The
-  loader maps the code and names the operands; the SLEIGH `cpool` operation is
-  still unanswered.
+- `decomp` on a JVM or Dalvik program is refused (`nir_unsupported`, typed
+  `nir_architecture_unsupported`) and prints the assembly listing under the
+  reason: the value model has no slot for an operand stack or a frame's virtual
+  registers, and the SLEIGH `cpool` operation is still unanswered by the
+  loader. Before the gate `Hello.add(a, b) { return a + b; }` decompiled to a
+  function returning an unassigned variable (JVM) or `return sp;` (Dalvik).
+  `disasm`, `pcode` and the emulator are unaffected.
 - The lifter decodes `x86:LE:16:Real Mode` as 32-bit even for a raw image, so an
   OMF-86 16-bit object disassembles wrongly (the bytes and fixups are right).
 - OMF libraries (`LIB`), `COMDEF`, OMF-51 and OMF-166 are not read.
