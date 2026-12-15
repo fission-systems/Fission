@@ -352,6 +352,15 @@ pub struct NirRenderOptions {
     /// register-space varnodes that map to hidden registers.
     #[serde(default, skip)]
     pub pspec_hidden_registers: std::collections::HashSet<String>,
+
+    /// Register names from `.pspec` `<incidentalcopy>`.
+    ///
+    /// A COPY into one of these registers is bookkeeping, not evidence that the
+    /// register carries the function's output (Ghidra's semantics). On x86 these
+    /// are the x87 stack registers `ST0`..`ST7`, which the physical-stack model
+    /// rotates on every push, pop and `FNINIT`.
+    #[serde(default, skip)]
+    pub pspec_incidental_copy_registers: std::collections::HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -883,6 +892,7 @@ impl NirRenderOptions {
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: std::collections::HashSet::new(),
+            pspec_incidental_copy_registers: std::collections::HashSet::new(),
             // The scored objective by default; a caller wanting the
             // readable layer sets `SelectionAxis::Jumps` on the options it
             // passes, which is what makes the split per-layer rather than
