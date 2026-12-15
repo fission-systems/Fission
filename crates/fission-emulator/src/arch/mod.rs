@@ -1317,6 +1317,82 @@ impl ArchInfo {
         }
     }
 
+    /// Hudson Soft HuC6280 (PC Engine / TurboGrafx-16).
+    pub fn huc6280() -> Self {
+        Self {
+            name: "HuC6280:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "P", "MPR0", "MPR1", "MPR2", "MPR3", "MPR4", "MPR5", "MPR6", "MPR7",
+                "PC", "SP", "SPL", "SPH", "N", "V", "T", "B", "D", "I", "Z", "C",
+            ],
+            cc: Box::new(Huc6280Cc),
+        }
+    }
+
+    /// STMicroelectronics ST7 / ST72 8-bit cores.
+    pub fn st7(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "CC", "EXTI", "PC", "SP", "PCH", "PCL", "S", "H", "I", "N", "Z",
+                "C", "I0", "I1",
+            ],
+            cc: Box::new(St7Cc),
+        }
+    }
+
+    /// Mitsubishi MELPS 740 (M507xx / M3xxxx) 8-bit core.
+    pub fn melps740(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "PC", "SP", "S", "SPH", "N", "V", "T", "B", "D", "I", "Z", "C",
+            ],
+            cc: Box::new(Melps740Cc),
+        }
+    }
+
+    /// STMicroelectronics STM8 (large or medium memory model).
+    pub fn stm8(name: &'static str, pointer_size: u8) -> Self {
+        Self {
+            name,
+            pointer_size,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["CC", "A", "XH", "XL", "YH", "YL", "X", "Y", "SP", "PC"],
+            cc: Box::new(Stm8Cc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -1995,6 +2071,16 @@ impl ArchInfo {
             s if s.starts_with("Z8002:BE:16") => ArchInfo::z8000("Z8002:BE:16:default", false),
             s if s.starts_with("78K0S:LE:16") => ArchInfo::nec78k0("78K0S:LE:16:default"),
             s if s.starts_with("78K0:LE:16") => ArchInfo::nec78k0("78K0:LE:16:default"),
+            s if s.starts_with("HuC6280:LE:16") => ArchInfo::huc6280(),
+            s if s.starts_with("ST72:BE:16") => ArchInfo::st7("ST72:BE:16:default"),
+            s if s.starts_with("ST7:BE:16") => ArchInfo::st7("ST7:BE:16:default"),
+            s if s.starts_with("MELPS740:LE:16:muldiv") => {
+                ArchInfo::melps740("MELPS740:LE:16:muldiv")
+            }
+            s if s.starts_with("MELPS740:LE:16:wit") => ArchInfo::melps740("MELPS740:LE:16:wit"),
+            s if s.starts_with("MELPS740:LE:16") => ArchInfo::melps740("MELPS740:LE:16:default"),
+            s if s.starts_with("STM8:BE:24") => ArchInfo::stm8("STM8:BE:24:default", 3),
+            s if s.starts_with("STM8:BE:16") => ArchInfo::stm8("STM8:BE:16:default", 2),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

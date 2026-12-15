@@ -403,7 +403,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## HuC6280
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `huc6280` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/HuC6280`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -546,7 +547,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## M740
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `melps740`, `melps740_muldiv`, `melps740_wit` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/M740`
 - Licence texts: `LICENSE`, `M740/LICENSE`
 - NOTICE section: yes
@@ -1066,7 +1068,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ST7
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `ST70`, `ST72` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ST7`
 - Licence texts: `LICENSE`, `ST7/LICENSE`, `ST7/LICENSE.txt`
 - NOTICE section: yes
@@ -1093,7 +1096,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## STM8
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `STM8_large`, `STM8_medium` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/STM8`
 - Licence texts: `LICENSE`, `STM8/LICENSE`
 - NOTICE section: yes

@@ -1788,11 +1788,13 @@ mod tests {
                 "EBC",
                 "EVM",
                 "EmotionEngine",
+                "HuC6280",
                 "LM32",
                 "Lanai",
                 "Lua",
                 "M32R",
                 "M6800",
+                "M740",
                 "MMIX",
                 "MN103",
                 "MicroBlaze",
@@ -1812,6 +1814,8 @@ mod tests {
                 "SH4ALDSP",
                 "SM83",
                 "SPC700",
+                "ST7",
+                "STM8",
                 "TC32",
                 "TMS9900",
                 "Uxn",
@@ -1886,6 +1890,7 @@ mod tests {
                 "EBC:LE:64:default",
                 "EVM:BE:32:Cancun",
                 "HD6301:BE:16:default",
+                "HuC6280:LE:16:default",
                 "KCPSM3:BE:24:default",
                 "KCPSM6:BE:24:default",
                 "LC8670:LE:8:VMU",
@@ -1898,6 +1903,9 @@ mod tests {
                 "MC6800:BE:16:default",
                 "MC6801:BE:16:default",
                 "MC68HC11:BE:16:default",
+                "MELPS740:LE:16:default",
+                "MELPS740:LE:16:muldiv",
+                "MELPS740:LE:16:wit",
                 "MMIX:BE:64:default",
                 "MicroBlaze:BE:32:default",
                 "MicroBlaze:BE:64:default",
@@ -1926,6 +1934,10 @@ mod tests {
                 "SH4ALDSP:LE:32:default",
                 "SM83:LE:16:default",
                 "SPU:BE:32:default",
+                "ST72:BE:16:default",
+                "ST7:BE:16:default",
+                "STM8:BE:16:default",
+                "STM8:BE:24:default",
                 "TC32:LE:32:default",
                 "TMS9900:BE:16:default",
                 "Uxn:BE:16:default",
@@ -1978,7 +1990,7 @@ mod tests {
         assert!(!is_promoted_imported_language("ARC:LE:32:ARCv2"));
         assert!(is_promoted_imported_language("Rabbit2000:LE:16:default"));
         assert!(is_promoted_imported_language("pdk13:LE:16:default"));
-        assert!(!is_promoted_imported_language("STM8:BE:16:default"));
+        assert!(!is_promoted_imported_language("PDP-11:LE:16:default"));
         assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
     }
 

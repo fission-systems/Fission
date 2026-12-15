@@ -53,6 +53,7 @@ EBC/EBC                      # wave3_pe_ebc_and_elf_architectures_match_oracles
 EBC/EBC32                    # wave4_promoted_variants_and_mmix_match_oracles
 EVM/evm                      # wave5_lm32_evm_65816_and_m6800_match_oracles
 EmotionEngine/r5900          # sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles (MIPS-I subset only)
+HuC6280/huc6280             # wave11_huc6280_st7_melps740_stm8_match_oracles
 LM32/lm32_be                 # wave5_lm32_evm_65816_and_m6800_match_oracles
 LM32/lm32_le                 # wave5_lm32_evm_65816_and_m6800_match_oracles
 Lanai/lanai                  # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles
@@ -65,6 +66,9 @@ M6800/hd6301                 # wave5_lm32_evm_65816_and_m6800_match_oracles
 M6800/mc6800                 # wave5_lm32_evm_65816_and_m6800_match_oracles
 M6800/mc6801                 # wave5_lm32_evm_65816_and_m6800_match_oracles
 M6800/mc68hc11               # wave5_lm32_evm_65816_and_m6800_match_oracles
+M740/melps740               # wave11_huc6280_st7_melps740_stm8_match_oracles
+M740/melps740_muldiv        # wave11_huc6280_st7_melps740_stm8_match_oracles
+M740/melps740_wit           # wave11_huc6280_st7_melps740_stm8_match_oracles
 MMIX/mmix                    # wave4_promoted_variants_and_mmix_match_oracles
 MN103/mn103                  # wave6_mn103_tc32_vc4_and_i860_match_oracles
 MN103/mn103_am33             # wave6_mn103_tc32_vc4_and_i860_match_oracles
@@ -113,6 +117,10 @@ SH4ALDSP/sh4aldsp_le         # wave4_promoted_variants_and_mmix_match_oracles
 SM83/sm83                    # wave7_sm83_v810_cdp1802_8008_4004_match_oracles
 SPC700/spc700-65816          # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 SPC700/spc700-native         # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
+ST7/ST70                    # wave11_huc6280_st7_melps740_stm8_match_oracles
+ST7/ST72                    # wave11_huc6280_st7_melps740_stm8_match_oracles
+STM8/STM8_large             # wave11_huc6280_st7_melps740_stm8_match_oracles
+STM8/STM8_medium            # wave11_huc6280_st7_melps740_stm8_match_oracles
 TC32/tc32                    # wave6_mn103_tc32_vc4_and_i860_match_oracles
 TMS9900/tms9900              # wave8_tms9900_match_oracle
 Uxn/uxn                      # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles

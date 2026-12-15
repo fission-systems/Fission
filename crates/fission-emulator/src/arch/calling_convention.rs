@@ -1956,6 +1956,86 @@ impl CallingConvention for Nec78k0Cc {
     }
 }
 
+/// Hudson Soft HuC6280 convention (`huc6280.cspec`).
+pub struct Huc6280Cc;
+impl CallingConvention for Huc6280Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// STMicroelectronics ST7 / ST72 convention (`ST7.cspec`).
+pub struct St7Cc;
+impl CallingConvention for St7Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["X", "A", "Y"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["X", "A"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Mitsubishi MELPS 740 convention (`melps740.cspec`).
+pub struct Melps740Cc;
+impl CallingConvention for Melps740Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// STMicroelectronics STM8 convention (`STM8.cspec`).
+pub struct Stm8Cc;
+impl CallingConvention for Stm8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "CC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2060,7 +2140,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 71] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 75] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2132,6 +2212,10 @@ mod killed_by_call_tests {
             (&Z8001Cc, &[]),
             (&Z8002Cc, &[]),
             (&Nec78k0Cc, &[]),
+            (&Huc6280Cc, &[]),
+            (&St7Cc, &[]),
+            (&Melps740Cc, &[]),
+            (&Stm8Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2409,6 +2493,29 @@ mod cspec_parity_tests {
             (
                 ArchInfo::nec78k0("78K0S:LE:16:default"),
                 "78K0S:LE:16:default",
+            ),
+            (ArchInfo::huc6280(), "HuC6280:LE:16:default"),
+            (ArchInfo::st7("ST7:BE:16:default"), "ST7:BE:16:default"),
+            (ArchInfo::st7("ST72:BE:16:default"), "ST72:BE:16:default"),
+            (
+                ArchInfo::melps740("MELPS740:LE:16:default"),
+                "MELPS740:LE:16:default",
+            ),
+            (
+                ArchInfo::melps740("MELPS740:LE:16:muldiv"),
+                "MELPS740:LE:16:muldiv",
+            ),
+            (
+                ArchInfo::melps740("MELPS740:LE:16:wit"),
+                "MELPS740:LE:16:wit",
+            ),
+            (
+                ArchInfo::stm8("STM8:BE:24:default", 3),
+                "STM8:BE:24:default",
+            ),
+            (
+                ArchInfo::stm8("STM8:BE:16:default", 2),
+                "STM8:BE:16:default",
             ),
         ];
         for (arch, language_id) in cases {

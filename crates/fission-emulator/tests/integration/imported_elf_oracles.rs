@@ -2924,6 +2924,96 @@ fn wave10_picoblaze_vmu_z8000_and_78k0_match_oracles() {
     assert_eq!(emu.read_register_u64("A").unwrap(), 152);
 }
 
+#[test]
+fn wave11_huc6280_st7_melps740_stm8_match_oracles() {
+    // 1. Hudson HuC6280: LDA #10; CLC; ADC #32 (=42); SEC; SBC #5 (=37);
+    //    EOR #3 (=38); ASL A; ASL A (=152); BRA next.
+    let huc6280_code: [u8; 14] = [
+        0xA9, 0x0A, // LDA #10
+        0x18, // CLC
+        0x69, 0x20, // ADC #32
+        0x38, // SEC
+        0xE9, 0x05, // SBC #5
+        0x49, 0x03, // EOR #3
+        0x0A, // ASL A
+        0x0A, // ASL A
+        0x80, 0x00, // BRA next
+    ];
+    let entry = 0x100u64;
+    let stop = entry + huc6280_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&huc6280_code, "HuC6280:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("HuC6280");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 2. STMicroelectronics ST7 / ST72: LD A,#10; ADD A,#32; SUB A,#5;
+    //    XOR A,#3; ADD A,#0x72 (=152); JRA next.
+    let st7_code: [u8; 12] = [
+        0xA6, 0x0A, // LD A, #10
+        0xAB, 0x20, // ADD A, #32
+        0xA0, 0x05, // SUB A, #5
+        0xA8, 0x03, // XOR A, #3
+        0xAB, 0x72, // ADD A, #0x72
+        0x20, 0x00, // JRA next
+    ];
+    let stop = entry + st7_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&st7_code, "ST7:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("ST7");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&st7_code, "ST72:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("ST72");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 3. Mitsubishi MELPS 740: LDA #10; CLC; ADC #32; SEC; SBC #5;
+    //    EOR #3; ASL A x2 (=152); BRA next.
+    let melps740_code: [u8; 14] = [
+        0xA9, 0x0A, // LDA #10
+        0x18, // CLC
+        0x69, 0x20, // ADC #32
+        0x38, // SEC
+        0xE9, 0x05, // SBC #5
+        0x49, 0x03, // EOR #3
+        0x0A, // ASL A
+        0x0A, // ASL A
+        0x80, 0x00, // BRA next
+    ];
+    let stop = entry + melps740_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&melps740_code, "MELPS740:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("MELPS740 default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&melps740_code, "MELPS740:LE:16:wit", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("MELPS740 wit");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&melps740_code, "MELPS740:LE:16:muldiv", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("MELPS740 muldiv");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 4. STMicroelectronics STM8 (large and medium memory models):
+    //    LD A,#10; ADD A,#32; SUB A,#5; XOR A,#3; ADD A,#0x72 (=152); JRA next.
+    let stm8_code: [u8; 12] = [
+        0xA6, 0x0A, // LD A, #10
+        0xAB, 0x20, // ADD A, #32
+        0xA0, 0x05, // SUB A, #5
+        0xA8, 0x03, // XOR A, #3
+        0xAB, 0x72, // ADD A, #0x72
+        0x20, 0x00, // JRA next
+    ];
+    let stop = entry + stm8_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&stm8_code, "STM8:BE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("STM8 large");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&stm8_code, "STM8:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("STM8 medium");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS
