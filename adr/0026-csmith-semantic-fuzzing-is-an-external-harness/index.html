@@ -1857,9 +1857,12 @@ whose arity disagrees with their call sites).</p>
    are not the defaults.</p>
 </li>
 <li>
-<p><strong>Not a gate (ADR 0016).</strong> This PR adds no workflow. A later PR may add a
-   bounded scheduled job that reports through <code>reusable-report-red.yml</code> and a
-   regression corpus of minimized cases; neither blocks merges.</p>
+<p><strong>Not a gate (ADR 0016).</strong> A weekly scheduled job
+   (<code>semantic-fuzz.yml</code>) runs a bounded campaign and replays a regression
+   corpus of minimized cases (<code>xtask/semantic-fuzz-corpus</code>), and reports
+   through <code>reusable-report-red.yml</code>; neither blocks merges. In the corpus,
+   only an entry that used to round-trip and no longer does fails the
+   replay; a recorded defect that changes is reported, not failed.</p>
 </li>
 <li>
 <p><strong>Start narrow.</strong> Supported now: x86-64 Linux, unstripped, gcc and clang,
@@ -1881,7 +1884,7 @@ whose arity disagrees with their call sites).</p>
 <li>Two native-execution paths now exist (VERIFY_REPLAY and this harness);
   both are limited to programs the repository generates or checks in, and
   this one only runs inside the sandbox.</li>
-<li>Follow-up work: scheduled job and regression corpus (P1); <code>--pointers</code>
+<li>Follow-up work: <code>--pointers</code>
   and <code>default</code> profiles at scale; stripped binaries via address-based
   substitution; AArch64 through a cross toolchain and an emulated runner
   (P2).</li>

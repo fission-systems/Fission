@@ -884,6 +884,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#regression-corpus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Regression corpus
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scheduled-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduled run
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#self-test" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1910,6 +1932,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#regression-corpus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Regression corpus
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#scheduled-run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduled run
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#self-test" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1970,6 +2014,8 @@ container that allows user namespaces).</p>
 </span><span id="__span-1-5"><a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>semantic-fuzz<span class="w"> </span>reproduce<span class="w"> </span>--case<span class="w"> </span>scalar-868405494-gcc-O2-x86_64-unstripped<span class="w"> </span>--minimized
 </span><span id="__span-1-6"><a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>semantic-fuzz<span class="w"> </span>report<span class="w">                             </span><span class="c1"># the latest run again</span>
 </span><span id="__span-1-7"><a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>semantic-fuzz<span class="w"> </span>self-test<span class="w"> </span>--cases<span class="w"> </span><span class="m">40</span><span class="w"> </span>--mutants<span class="w"> </span><span class="m">3</span><span class="w">   </span><span class="c1"># does the harness catch wrong code?</span>
+</span><span id="__span-1-8"><a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>semantic-fuzz<span class="w"> </span>corpus<span class="w">                             </span><span class="c1"># replay the regression corpus</span>
+</span><span id="__span-1-9"><a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>cargo<span class="w"> </span>xtask<span class="w"> </span>semantic-fuzz<span class="w"> </span>corpus-add<span class="w"> </span>--case<span class="w"> </span>scalar-868405494-gcc-O2-x86_64-unstripped<span class="w"> </span>--name<span class="w"> </span>sign-extend-compare-gcc-o2
 </span></code></pre></div>
 <p><code>--cases N</code> is the number of seeds; each seed is expanded across the matrix
 (<code>--compiler</code> x <code>--opt</code> x <code>--arch</code> x <code>--stripped/--unstripped/--both</code>). Case
@@ -2112,8 +2158,112 @@ input is Csmith's output and the decompiled C.</p>
 (<code>semantic-fuzz interesting</code>) keeps a candidate only when it still compiles,
 runs cleanly under gcc's UBSan, prints the same
 under gcc and clang at -O0, and still gives the same verdict at the same stage.
+Before any of that, gcc and clang must both accept it as strict C11
+(<code>-std=c11 -pedantic-errors</code>, with a missing return value, an implicit
+declaration, a declaration or definition without a prototype, an
+integer/pointer mix-up, an uninitialized read and a <code>printf</code> argument that
+does not match its format made errors; the Csmith headers count as system
+headers). UBSan does not see a function that falls off its end, a call with
+the wrong number of arguments through a declaration without a prototype, a
+pointer compared with an integer or a mismatched <code>printf</code> argument, and
+C-Reduce finds all four; every Csmith original passes the check.
 The result is <code>minimized.c</code> in the case's directory: <code>cases/&lt;id&gt;/</code>, or
 <code>repro/&lt;id&gt;/</code> for a case that only <code>reproduce</code> rebuilt.</p>
+<h2 id="regression-corpus">Regression corpus<a class="headerlink" href="#regression-corpus" title="Permanent link">&para;</a></h2>
+<p><code>xtask/semantic-fuzz-corpus/</code> holds minimized programs and
+<code>MANIFEST.tsv</code>, one line per entry: its <code>name</code>, its <code>program</code>
+(<code>&lt;program&gt;.c</code>; one program can serve several entries), the <code>case</code> id whose
+compiler, optimization level and architecture it is replayed with, the
+verdict it is <code>expect</code>ed to give, and a <code>note</code>.</p>
+<p><code>corpus</code> replays every entry and compares verdicts:</p>
+<table>
+<thead>
+<tr>
+<th>Recorded</th>
+<th>Now</th>
+<th>Outcome</th>
+<th>Fails the check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Equivalent</code></td>
+<td><code>Equivalent</code></td>
+<td>same</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>Equivalent</code></td>
+<td>anything else</td>
+<td>regressed</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>a defect</td>
+<td>the same defect</td>
+<td>same</td>
+<td>no</td>
+</tr>
+<tr>
+<td>a defect</td>
+<td><code>Equivalent</code></td>
+<td>fixed: change <code>expect</code> to <code>Equivalent</code></td>
+<td>no</td>
+</tr>
+<tr>
+<td>a defect</td>
+<td>another failure</td>
+<td>changed</td>
+<td>no</td>
+</tr>
+<tr>
+<td>any</td>
+<td><code>InfrastructureFailure</code></td>
+<td>infra</td>
+<td>yes</td>
+</tr>
+<tr>
+<td>any</td>
+<td><code>Unsupported</code></td>
+<td>skipped (another host)</td>
+<td>no</td>
+</tr>
+</tbody>
+</table>
+<p>So a guard holds behavior that works today, and a known bug stays visible
+without holding the check red. <code>corpus-add</code> copies a case's <code>minimized.c</code>
+(or <code>--source FILE</code>) as a new program, or with <code>--program NAME</code> replays a
+program already in the corpus under another case's build, and records the
+verdict it gives now; a program that is not strict C (as above),
+<code>InvalidTestCase</code>, <code>Unsupported</code> or an infrastructure failure here is
+refused. <code>corpus</code> checks every program for strict C again and fails if one
+is not.</p>
+<p>The first entries are three minimized programs, each with the builds where
+it fails (or failed) and some where it round-trips:</p>
+<ul>
+<li><code>sign-extend-compare</code>: an <code>int8_t</code> compared as unsigned was zero-extended
+  where it should be sign-extended at gcc -O2 and clang -O1 and -O2; fixed
+  on main, so all its entries now guard the fix;</li>
+<li><code>stale-quotient</code>: at gcc -O2, a quotient is re-evaluated after the
+  variable holding its divisor was overwritten, so the reconstruction
+  divides by zero;</li>
+<li><code>lost-loop-store</code>: a store inside a loop is lost: dropped at gcc -O2, taken
+  from an unset register at gcc -O1, and gone with the whole rotated loop at
+  clang -O1.</li>
+</ul>
+<h2 id="scheduled-run">Scheduled run<a class="headerlink" href="#scheduled-run" title="Permanent link">&para;</a></h2>
+<p><code>.github/workflows/semantic-fuzz.yml</code> runs every Monday (and on manual
+dispatch) on <code>ubuntu-24.04</code>, whose packages are the versions in the lock:
+100 seeds as gcc and clang at -O0 and -O2 (400 cases) with <code>--verify</code>, seeded
+by the run number, then <code>corpus</code>. The job summary shows both summaries; the
+retained cases, records and corpus results are attached as
+<code>semantic-fuzz-&lt;run number&gt;</code> for 30 days. It is not a gate (ADR 0016): a red
+run (a behavioral difference, an infrastructure failure or a corpus
+regression) opens or updates the <code>CI red: Semantic fuzz</code> issue through
+<code>reusable-report-red.yml</code> with the counts, and the first green run closes it.
+The campaign finds differences in most runs today, so expect that issue to
+stay open while the defects it counts are being fixed; each weekly comment
+carries the equivalent-of-valid figure, which is the trend to watch.</p>
 <h2 id="self-test">Self-test<a class="headerlink" href="#self-test" title="Permanent link">&para;</a></h2>
 <p><code>self-test</code> measures the harness on cases that round-trip as <code>Equivalent</code>:</p>
 <ul>
