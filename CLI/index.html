@@ -3979,6 +3979,14 @@ silent. The <code>--json</code> payload stays a bare array of rows, so it has no
 that indexes the array. An agent reading the JSON can compare the row count
 with <code>--count</code>; the warning's address is where the next instruction would
 start.</p>
+<p>A direct jump, conditional jump or call whose target lands strictly inside
+another instruction of the same window (an overlapping-instruction trick such
+as a jump over a junk byte) is annotated. Text mode appends
+<code>; target 0x… is inside the instruction at 0x…; decode from 0x… to follow this branch</code>
+to the jumping row, and the <code>--json</code> row gets a <code>note</code> string with the same
+text. Rows without such a target have no <code>note</code> key. The listing itself is not
+changed: re-run <code>disasm --addr &lt;target&gt;</code> to see the code the branch reaches.
+Only the address-window form annotates; <code>--function</code> output does not.</p>
 <h3 id="full-function-output">Full-function output<a class="headerlink" href="#full-function-output" title="Permanent link">&para;</a></h3>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-65-1"><a id="__codelineno-65-1" name="__codelineno-65-1" href="#__codelineno-65-1"></a>fission_cli<span class="w"> </span>disasm<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000<span class="w"> </span>--function
 </span></code></pre></div>
