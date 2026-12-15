@@ -8,10 +8,10 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
-const SLOTS: usize = 256;
+const SLOTS: usize = 65536;
 const KEY_LIMIT: usize = 64;
 const ENTRY_LIMIT: usize = 64 * 1024;
-const PAYLOAD_LIMIT: usize = 2 * 1024 * 1024;
+const PAYLOAD_LIMIT: usize = 512 * 1024 * 1024;
 
 struct Entry {
     bytes: Box<[u8]>,
