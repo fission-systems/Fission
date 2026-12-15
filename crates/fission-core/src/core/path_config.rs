@@ -768,6 +768,42 @@ impl PathConfig {
         paths
     }
 
+    /// The IDA FLIRT signature files (`*.sig`) in the user's own signature
+    /// directories (`--signature-path`, `FISSION_SIGNATURE_PATH`). There is no
+    /// bundle copy: Fission ships none, so a `.sig` is only ever the user's.
+    pub fn all_flirt_signature_paths(&self) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        for dir in crate::resource_roots::user_signature_dirs() {
+            for path in Self::flirt_signatures_in_dir(&dir) {
+                if !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
+    }
+
+    /// The `*.sig` files directly in `dir` (extension compared without case),
+    /// sorted so the order never depends on the filesystem.
+    pub(crate) fn flirt_signatures_in_dir(dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("sig"))
+            })
+            .collect();
+        paths.sort();
+        paths
+    }
+
     /// The FID databases in one directory: a packed `<stem>.fn.fpk` (named by the
     /// `.fidbf` the loaders expect, which resolves its packed siblings) or a bare
     /// `.fidbf`. Sorted, so the order never depends on the filesystem.

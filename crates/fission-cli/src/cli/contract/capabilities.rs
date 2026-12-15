@@ -389,6 +389,7 @@ fn resource_status_json() -> Value {
                 "path": sig.path,
                 "exists": sig.exists,
                 "fid_databases": sig.fid_databases,
+                "flirt_signatures": sig.flirt_signatures,
             })
         })
         .collect();
