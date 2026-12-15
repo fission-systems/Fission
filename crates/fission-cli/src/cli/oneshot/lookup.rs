@@ -194,17 +194,13 @@ pub(crate) fn whatis_json(binary: &LoadedBinary, address: u64, include_facts: bo
         && let Some(entry) = function_entry
         && let Some(obj) = out.as_object_mut()
     {
-        let cf_facts = fission_static::analysis::control_flow_facts_for(binary);
+        let cf_slices =
+            fission_static::analysis::function_control_flow_facts_batch(binary, &[entry], 0x4000);
         let noreturn = fission_static::analysis::noreturn::no_return_functions_for(binary);
         let provenance = fission_static::analysis::build_function_provenance_index(binary, None);
-        super::functions::insert_function_facts(
-            obj,
-            binary,
-            entry,
-            &cf_facts,
-            &noreturn,
-            &provenance,
-        );
+        if let Some(slice) = cf_slices.first() {
+            super::functions::insert_function_facts(obj, entry, slice, &noreturn, &provenance);
+        }
     }
     out["source"] = super::disasm::source_line(binary, address).unwrap_or(Value::Null);
     out

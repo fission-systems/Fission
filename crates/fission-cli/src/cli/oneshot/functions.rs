@@ -52,16 +52,12 @@ fn low_bit_mode_name(binary: &LoadedBinary) -> &'static str {
 /// onto a JSON object (`list --facts`, `whatis --facts`).
 pub(crate) fn insert_function_facts(
     obj: &mut serde_json::Map<String, serde_json::Value>,
-    binary: &LoadedBinary,
     address: u64,
-    cf_facts: &fission_static::analysis::ControlFlowFacts,
+    slice: &fission_static::analysis::FunctionControlFlowFacts,
     noreturn: &std::collections::BTreeSet<u64>,
     provenance: &fission_static::analysis::FunctionProvenanceIndex,
 ) {
     let hex = |v: u64| format!("0x{v:x}");
-    let max_bytes =
-        fission_static::analysis::control_flow_facts::function_max_bytes(binary, address, 0x4000);
-    let slice = cf_facts.facts_for_function(binary, address, max_bytes);
     obj.insert(
         "is_noreturn".into(),
         serde_json::json!(noreturn.contains(&address)),
@@ -83,14 +79,15 @@ pub(crate) fn insert_function_facts(
     obj.insert(
         "control_flow_facts".into(),
         serde_json::json!({
-            "labels": slice.labels.into_iter().map(hex).collect::<Vec<_>>(),
+            "labels": slice.labels.iter().copied().map(hex).collect::<Vec<_>>(),
             "flow_edges": slice
                 .flow_edges
-                .into_iter()
+                .iter()
+                .copied()
                 .map(|(from, to)| serde_json::json!({ "from": hex(from), "to": hex(to) }))
                 .collect::<Vec<_>>(),
-            "indirect_targets": slice.indirect_targets.into_iter().map(hex).collect::<Vec<_>>(),
-            "noreturn_callsites": slice.noreturn_callsites.into_iter().map(hex).collect::<Vec<_>>(),
+            "indirect_targets": slice.indirect_targets.iter().copied().map(hex).collect::<Vec<_>>(),
+            "noreturn_callsites": slice.noreturn_callsites.iter().copied().map(hex).collect::<Vec<_>>(),
         }),
     );
 }
@@ -114,15 +111,17 @@ pub(crate) fn function_list_value_with_facts(
         canonical_functions_sorted(binary)
     };
     let facts_bundle = include_facts.then(|| {
-        (
-            fission_static::analysis::control_flow_facts_for(binary),
-            fission_static::analysis::noreturn::no_return_functions_for(binary),
-            fission_static::analysis::build_function_provenance_index(binary, None),
-        )
+        let addresses: Vec<u64> = functions.iter().map(|f| f.address).collect();
+        let cf_slices =
+            fission_static::analysis::function_control_flow_facts_batch(binary, &addresses, 0x4000);
+        let noreturn = fission_static::analysis::noreturn::no_return_functions_for(binary);
+        let provenance = fission_static::analysis::build_function_provenance_index(binary, None);
+        (cf_slices, noreturn, provenance)
     });
     let funcs: Vec<serde_json::Value> = functions
         .iter()
-        .map(|f| {
+        .enumerate()
+        .map(|(idx, f)| {
             let mut entry = serde_json::json!({
                 "address": format!("0x{:x}", f.address),
                 "name": f.display_name(),
@@ -142,10 +141,10 @@ pub(crate) fn function_list_value_with_facts(
             if binary.runs_in_low_bit_mode(f.address) {
                 entry["isa_mode"] = serde_json::json!(low_bit_mode_name(binary));
             }
-            if let Some((cf_facts, noreturn, provenance)) = &facts_bundle
+            if let Some((cf_slices, noreturn, provenance)) = &facts_bundle
                 && let Some(obj) = entry.as_object_mut()
             {
-                insert_function_facts(obj, binary, f.address, cf_facts, noreturn, provenance);
+                insert_function_facts(obj, f.address, &cf_slices[idx], noreturn, provenance);
             }
             entry
         })
