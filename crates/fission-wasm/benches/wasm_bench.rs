@@ -95,7 +95,7 @@ fn main() {
     });
 
     measure("processors_membership", 100_000, || {
-        black_box(PROCESSORS.iter().any(|p| *p == "x86"));
+        black_box(PROCESSORS.contains(&"x86"));
     });
 
     let unknown_op = r#"{"op":"no_such_op"}"#;

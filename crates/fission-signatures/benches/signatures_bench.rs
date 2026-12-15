@@ -229,7 +229,7 @@ fn main() {
     });
 
     let pat = PatternByte::new(0x5a, 0xf0);
-    let hay = vec![0x5au8; 64];
+    let hay = [0x5au8; 64];
     measure("pattern_byte_match_64", 2_000_000, || {
         let hits = hay
             .iter()
