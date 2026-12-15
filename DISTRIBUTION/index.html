@@ -2152,7 +2152,7 @@ change, and only <code>release-tag.yml</code> attaches the results to a release.
 <td><code>fission-mcp.mcpb</code></td>
 <td><code>cd.yml</code> mcp-bundle: <code>mcpb validate</code>, then the bundled server lists its tools</td>
 <td>Releases page (Claude Desktop and other MCPB clients); the official MCP Registry</td>
-<td><code>release-tag.yml</code>; mcp-registry, when <code>FISSION_PUBLISH_MCP_REGISTRY</code> is <code>true</code></td>
+<td><a href="https://github.com/fission-systems/fission-mcp-registry">fission-mcp-registry</a> <code>publish.yml</code>, which pulls the latest release</td>
 </tr>
 </tbody>
 </table>
@@ -2255,12 +2255,16 @@ x86_64. MCPB picks by OS, not by CPU, so Linux arm64 users install
 bundled server returns from <code>tools/list</code>, so the two cannot drift.</p>
 <p>The <a href="https://registry.modelcontextprotocol.io">official MCP Registry</a> lists
 the server as <code>io.github.fission-systems/fission</code>, pointing at that release
-asset with its SHA-256. <code>release-tag.yml</code> mcp-registry publishes the entry
-with <code>mcp-publisher</code> (pinned, its Sigstore bundle verified) and the
-workflow's own OIDC token, which proves the <code>io.github.fission-systems</code>
-namespace; no credential is stored. It runs for final releases only, does
-nothing until the repository variable <code>FISSION_PUBLISH_MCP_REGISTRY</code> is
-<code>true</code>, and never gates the release.</p>
+asset with its SHA-256. The entry is published from its own repository,
+<a href="https://github.com/fission-systems/fission-mcp-registry">fission-systems/fission-mcp-registry</a>,
+whose <code>publish.yml</code> pulls the latest release like the Homebrew tap does:
+when the registry does not list that version yet, it checks the bundle
+against <code>SHA256SUMS</code>, renders the entry and publishes it with <code>mcp-publisher</code>
+(pinned, its Sigstore bundle verified) and its own OIDC token, which the
+registry grants the whole <code>io.github.fission-systems</code> namespace. No
+credential is stored, and pre-releases are never listed. Glama reads
+<code>glama.json</code> and the Claude Code plugin marketplace reads
+<code>.claude-plugin/marketplace.json</code>, so both stay in this repository.</p>
 <h2 id="not-built">Not built<a class="headerlink" href="#not-built" title="Permanent link">&para;</a></h2>
 <p><strong>PyPI and npm wrappers.</strong> Each archive is about 106 MB, past PyPI's default
 100 MB file limit, and an npm wrapper would download the same archive in a
