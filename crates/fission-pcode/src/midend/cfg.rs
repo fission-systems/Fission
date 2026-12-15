@@ -97,9 +97,57 @@ pub(super) fn without_callother_noops(
     }
     let mut stripped = pcode.clone();
     for block in &mut stripped.blocks {
+        let removed: HashSet<u32> = block
+            .ops
+            .iter()
+            .filter(|op| is_noop(op))
+            .map(|op| op.seq_num)
+            .collect();
+        if removed.is_empty() {
+            continue;
+        }
         block.ops.retain(|op| !is_noop(op));
+        retarget_branches_past_removed_ops(block, &removed);
     }
     Some(stripped)
+}
+
+/// Point every forward relative branch of `block` whose target op was removed
+/// (`removed` holds the removed ops' sequence numbers) at the first remaining
+/// op after it in the block, which is where control went next anyway.
+///
+/// SLEIGH numbers p-code ops across a function, so a branch to the end of
+/// one instruction targets the first op of the next. When that op is a
+/// removed no-op, the target would otherwise name no op, and both the CFG
+/// builder and the instruction-local analyses would lose the branch.
+fn retarget_branches_past_removed_ops(
+    block: &mut crate::pcode::PcodeBasicBlock,
+    removed: &HashSet<u32>,
+) {
+    let kept: Vec<u32> = block.ops.iter().map(|op| op.seq_num).collect();
+    for op in &mut block.ops {
+        if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+            continue;
+        }
+        let Some(target) = op.inputs.first() else {
+            continue;
+        };
+        let Some(target_seq) = instruction_local_branch_target_seq(op, target) else {
+            continue;
+        };
+        if target_seq <= op.seq_num || !removed.contains(&target_seq) {
+            continue;
+        }
+        let Some(&next) = kept.iter().find(|&&seq| seq > target_seq) else {
+            // The rest of the block was removed; the branch ends the
+            // instruction, which the end-of-instruction rules already handle.
+            continue;
+        };
+        let delta = next - op.seq_num;
+        let target = &mut op.inputs[0];
+        target.offset = u64::from(delta);
+        target.constant_val = i64::from(delta);
+    }
 }
 
 /// `pcode` without the instruction-local branches that the calling
@@ -1348,5 +1396,91 @@ mod abi_register_state_fold_tests {
     #[test]
     fn without_cspec_register_state_nothing_folds() {
         assert!(fold_abi_proven_local_branches(&checked_push(), None, &options(false)).is_none());
+    }
+
+    /// Two instructions in one block; the second starts with a no-op userop
+    /// that the first one's end-of-instruction branch targets.
+    fn branch_to_a_removed_noop() -> (PcodeFunction, MlilPreviewOptions) {
+        let (a, b) = (0x1000, 0x1002);
+        let ops = vec![
+            // -> seq 3, the first op of the next instruction
+            op(
+                0,
+                a,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(3, 4), tmp(0x30, 1)],
+            ),
+            op(
+                1,
+                a,
+                PcodeOpcode::Copy,
+                Some(reg(FSW)),
+                vec![Varnode::constant(0x41, 2)],
+            ),
+            op(
+                2,
+                a,
+                PcodeOpcode::Copy,
+                Some(reg(FTW)),
+                vec![Varnode::constant(0, 2)],
+            ),
+            op(
+                3,
+                b,
+                PcodeOpcode::CallOther,
+                None,
+                vec![Varnode::constant(7, 4)],
+            ),
+            op(
+                4,
+                b,
+                PcodeOpcode::Copy,
+                Some(reg(FTW)),
+                vec![Varnode::constant(1, 2)],
+            ),
+            op(
+                5,
+                0x1004,
+                PcodeOpcode::Return,
+                None,
+                vec![Varnode::constant(0, 8)],
+            ),
+        ];
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: a,
+                successors: vec![],
+                ops,
+            }],
+        };
+        let mut options = MlilPreviewOptions::default();
+        options.userops.insert(7, "x87CheckPending".to_string());
+        options
+            .cspec_callother_noops
+            .insert("x87CheckPending".to_string());
+        (func, options)
+    }
+
+    #[test]
+    fn a_branch_to_a_removed_noop_goes_to_the_op_after_it() {
+        let (func, options) = branch_to_a_removed_noop();
+        let stripped = without_callother_noops(&func, &options).expect("the userop is a no-op");
+        let block = &stripped.blocks[0];
+        assert!(block.ops.iter().all(|o| o.opcode != PcodeOpcode::CallOther));
+        let branch = &block.ops[0];
+        let target = same_block_forward_branch_target_op_idx(
+            block,
+            0,
+            block.ops.len(),
+            branch,
+            &branch.inputs[0],
+        )
+        .expect("the branch still names an op of this block");
+        assert_eq!(
+            block.ops[target].seq_num, 4,
+            "the op after the removed userop"
+        );
     }
 }
