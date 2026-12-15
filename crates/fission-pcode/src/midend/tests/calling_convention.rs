@@ -6637,3 +6637,70 @@ fn x87_rotation_of_a_loaded_value_still_returns_it() {
     assert!(!code.contains("void loads_then_rotates"), "{code}");
     assert!(code.contains("return "), "{code}");
 }
+
+/// `fld` between the pushes and the call of `printf("%g", x)`: the x87
+/// physical-stack model starts every waiting x87 instruction with the
+/// `x87CheckPending` CALLOTHER. The x86 `.cspec` gives it an empty
+/// `<callotherfixup>` body, so the decompiler drops it; as an opaque op it
+/// ended argument recovery and the call lost every pushed argument.
+#[test]
+fn an_empty_callotherfixup_userop_does_not_end_argument_recovery() {
+    let mut options = preview_options_x86();
+    options.calling_convention = CallingConvention::X86_32;
+    options.userops.insert(7, "x87CheckPending".to_string());
+    options
+        .cspec_callother_noops
+        .insert("x87CheckPending".to_string());
+
+    let op = |seq: u32, opcode, address, inputs, asm: Option<&str>| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address,
+        output: None,
+        inputs,
+        asm_mnemonic: asm.map(str::to_string),
+    };
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x401000,
+            successors: vec![],
+            ops: vec![
+                op(
+                    0,
+                    PcodeOpcode::Store,
+                    0x401000,
+                    vec![cst(3, 8), uniq(0x1000, 4), cst(34, 4)],
+                    Some("mov dword ptr [ESP - 0x4], 0x22"),
+                ),
+                op(
+                    1,
+                    PcodeOpcode::Store,
+                    0x401002,
+                    vec![cst(3, 8), uniq(0x1004, 4), cst(17, 4)],
+                    Some("mov dword ptr [ESP - 0x8], 0x11"),
+                ),
+                op(2, PcodeOpcode::CallOther, 0x401003, vec![cst(7, 4)], None),
+                op(
+                    3,
+                    PcodeOpcode::Store,
+                    0x401004,
+                    vec![cst(3, 8), uniq(0x1008, 4), cst(0x401009, 4)],
+                    Some("mov dword ptr [ESP - 0xc], 0x401009"),
+                ),
+                op(4, PcodeOpcode::Call, 0x401004, vec![cst(0x401100, 4)], None),
+                op(
+                    5,
+                    PcodeOpcode::Return,
+                    0x401009,
+                    vec![cst(0, 4), reg(0x00, 4)],
+                    None,
+                ),
+            ],
+        }],
+    };
+
+    let code = render_mlil_preview(&func, "caller", 0x401000, &options).expect("preview render");
+    assert!(code.contains("sub_401100(17, 34);"), "{code}");
+    assert!(!code.contains("x87CheckPending"), "{code}");
+}

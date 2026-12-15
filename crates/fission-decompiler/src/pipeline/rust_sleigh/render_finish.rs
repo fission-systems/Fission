@@ -67,6 +67,7 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
         &reg_map,
     ) {
         options.cspec_alloca_probe_targets = resolved.callfixup_targets("alloca_probe");
+        options.cspec_callother_noops = resolved.callother_noops().into_iter().collect();
         if let Some(proto) = resolved.default_proto.as_ref() {
             fission_pcode::midend::cspec::apply::apply_resolved_proto_to_options(options, proto);
         }

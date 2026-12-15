@@ -137,6 +137,21 @@ pub struct CspecCallFixup {
     pub targets: Vec<String>,
 }
 
+/// A `<callotherfixup targetop="...">` block: how a decompiler should read a
+/// user-defined p-code op (CALLOTHER), as Ghidra applies it.
+///
+/// Fission only honors fixups whose `<body>` is empty: such a userop has no
+/// effect the decompiler models (the emulator still executes it). A
+/// non-empty body is recorded but not interpreted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CspecCallOtherFixup {
+    /// The userop name the fixup replaces, e.g. `"x87CheckPending"`.
+    pub targetop: String,
+    /// The `<body>` holds no p-code (only whitespace, comments or an empty
+    /// CDATA section).
+    pub empty_body: bool,
+}
+
 /// Parsed contents of a `.cspec` file.
 #[derive(Debug, Clone)]
 pub struct CspecDocument {
@@ -148,6 +163,8 @@ pub struct CspecDocument {
     pub prototypes: Vec<CspecPrototype>,
     /// All `<callfixup>` blocks in the document.
     pub callfixups: Vec<CspecCallFixup>,
+    /// All `<callotherfixup>` blocks in the document.
+    pub callotherfixups: Vec<CspecCallOtherFixup>,
 }
 
 impl CspecDocument {
@@ -227,9 +244,21 @@ pub struct ResolvedCspec {
     /// Carried through unchanged from the raw `CspecDocument` -- target
     /// symbol names need no register resolution.
     pub callfixups: Vec<CspecCallFixup>,
+    /// Carried through unchanged from the raw `CspecDocument`.
+    pub callotherfixups: Vec<CspecCallOtherFixup>,
 }
 
 impl ResolvedCspec {
+    /// Userop names whose `<callotherfixup>` body is empty: CALLOTHERs a
+    /// decompiler drops.
+    pub fn callother_noops(&self) -> Vec<String> {
+        self.callotherfixups
+            .iter()
+            .filter(|fixup| fixup.empty_body)
+            .map(|fixup| fixup.targetop.clone())
+            .collect()
+    }
+
     /// See `CspecDocument::callfixup_targets`.
     pub fn callfixup_targets(&self, name: &str) -> Vec<String> {
         self.callfixups
@@ -281,6 +310,7 @@ impl CspecDocument {
             stack_pointer_offset: sp_offset,
             default_proto,
             callfixups: self.callfixups.clone(),
+            callotherfixups: self.callotherfixups.clone(),
         }
     }
 }
@@ -478,6 +508,71 @@ enum ParseState {
     CallFixup,
 }
 
+/// Every `<callotherfixup targetop="...">` in `xml`, with whether its
+/// `<body>` is empty. The tokenizer drops CDATA, so this reads the raw text.
+fn parse_callother_fixups(xml: &str) -> Vec<CspecCallOtherFixup> {
+    const OPEN: &str = "<callotherfixup";
+    const CLOSE: &str = "</callotherfixup>";
+    let mut fixups = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find(OPEN) {
+        let element = &rest[start..];
+        let Some(tag_end) = element.find('>') else {
+            break;
+        };
+        let end = element
+            .find(CLOSE)
+            .map_or(element.len(), |i| i + CLOSE.len());
+        rest = &element[end..];
+        // `<callotherfixup` inside a comment is not an element.
+        if xml_scan_in_comment(xml, xml.len() - element.len()) {
+            continue;
+        }
+        let Some(targetop) = crate::xml_scan::extract_attr(&element[..tag_end], "targetop") else {
+            continue;
+        };
+        let content = &element[..end];
+        let body = content
+            .find("<body>")
+            .and_then(|open| {
+                let inner = &content[open + "<body>".len()..];
+                inner.find("</body>").map(|close| &inner[..close])
+            })
+            .unwrap_or("");
+        fixups.push(CspecCallOtherFixup {
+            targetop: targetop.to_string(),
+            empty_body: body_is_empty(body),
+        });
+    }
+    fixups
+}
+
+/// Whether `offset` lies inside an XML comment of `xml`.
+fn xml_scan_in_comment(xml: &str, offset: usize) -> bool {
+    let before = &xml[..offset];
+    match (before.rfind("<!--"), before.rfind("-->")) {
+        (Some(open), Some(close)) => open > close,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// A fixup body with no p-code: whitespace, XML comments and CDATA markers
+/// only. A `#` line is a SLEIGH comment inside the CDATA.
+fn body_is_empty(body: &str) -> bool {
+    let mut text = body.to_string();
+    while let Some(open) = text.find("<!--") {
+        let close = text[open..]
+            .find("-->")
+            .map_or(text.len(), |i| open + i + "-->".len());
+        text.replace_range(open..close, "");
+    }
+    let text = text.replace("<![CDATA[", "").replace("]]>", "");
+    text.lines()
+        .map(|line| line.split('#').next().unwrap_or("").trim())
+        .all(str::is_empty)
+}
+
 struct CspecParser<'a> {
     xml: &'a str,
     state_stack: Vec<ParseState>,
@@ -540,6 +635,7 @@ impl<'a> CspecParser<'a> {
             default_proto: self.default_proto,
             prototypes: self.prototypes,
             callfixups: self.callfixups,
+            callotherfixups: parse_callother_fixups(self.xml),
         }
     }
 
@@ -898,6 +994,48 @@ fn parse_tag_body(body: &str) -> (String, HashMap<String, String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_empty_callotherfixup_body_is_a_decompiler_noop() {
+        let xml = r#"<compiler_spec>
+  <!-- <callotherfixup targetop="commented"><pcode><body><![CDATA[ ]]></body></pcode></callotherfixup> -->
+  <callotherfixup targetop="x87CheckPending">
+    <pcode>
+      <body><![CDATA[
+        # checked only by the emulator
+      ]]></body>
+    </pcode>
+  </callotherfixup>
+  <callotherfixup targetop="setISAMode">
+    <pcode incidentalcopy="true">
+      <input name="newTB"/>
+      <!-- NOP -->
+      <body><![CDATA[
+        r0 = r0;
+      ]]></body>
+    </pcode>
+  </callotherfixup>
+</compiler_spec>"#;
+        let doc = CspecDocument::parse_str(xml).expect("parse");
+        assert_eq!(
+            doc.callotherfixups,
+            vec![
+                CspecCallOtherFixup {
+                    targetop: "x87CheckPending".to_string(),
+                    empty_body: true,
+                },
+                CspecCallOtherFixup {
+                    targetop: "setISAMode".to_string(),
+                    empty_body: false,
+                },
+            ]
+        );
+        let resolved = doc.resolve(&SlaRegisterMap::default());
+        assert_eq!(
+            resolved.callother_noops(),
+            vec!["x87CheckPending".to_string()]
+        );
+    }
 
     /// Approximate x86-64 SLA register offsets (from ELEM_VARNODE_SYM in the .sla file).
     fn make_x64_reg_map() -> SlaRegisterMap {

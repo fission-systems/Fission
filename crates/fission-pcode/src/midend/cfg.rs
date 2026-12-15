@@ -56,6 +56,52 @@ pub(super) fn lsda_extra_edges(
 const EH_EXCEPTION_POINTER_USEROP: u32 = 0x7fff_ff01;
 const EH_SELECTOR_USEROP: u32 = 0x7fff_ff02;
 
+/// `pcode` without the CALLOTHERs whose `.cspec` `<callotherfixup>` body is
+/// empty (`options.cspec_callother_noops`), or `None` when it has none.
+///
+/// Ghidra reads such a fixup as the decompiler's view of the userop: nothing.
+/// Left in, the op is an opaque call to the builder, so it ends argument and
+/// return-value recovery exactly as a real call would. Only an op with no
+/// output is dropped; an empty body cannot define one.
+pub(super) fn without_callother_noops(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    if options.cspec_callother_noops.is_empty() {
+        return None;
+    }
+    let is_noop = |op: &PcodeOp| {
+        op.opcode == PcodeOpcode::CallOther
+            && op.output.is_none()
+            && op
+                .inputs
+                .first()
+                .filter(|index| index.is_constant)
+                .and_then(|index| {
+                    let raw = if index.offset != 0 {
+                        index.offset
+                    } else {
+                        u64::try_from(index.constant_val).ok()?
+                    };
+                    u32::try_from(raw).ok()
+                })
+                .and_then(|index| options.userops.get(&index))
+                .is_some_and(|name| options.cspec_callother_noops.contains(name))
+    };
+    if !pcode
+        .blocks
+        .iter()
+        .any(|block| block.ops.iter().any(|op| is_noop(op)))
+    {
+        return None;
+    }
+    let mut stripped = pcode.clone();
+    for block in &mut stripped.blocks {
+        block.ops.retain(|op| !is_noop(op));
+    }
+    Some(stripped)
+}
+
 /// Give each C++ landing pad of `pcode` its entry state.
 ///
 /// A landing pad is entered by the personality routine unwinding into it, which

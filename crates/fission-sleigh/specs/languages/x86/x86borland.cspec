@@ -147,4 +147,12 @@
     <model name="__fastcall"/>
   </resolveprototype>
   <eval_current_prototype name="__stdcall/__fastcall"/>
+  <!-- Fission: a pending unmasked x87 exception (#MF) is delivered by the
+       emulator; the decompiler models no effect for the check. -->
+  <callotherfixup targetop="x87CheckPending">
+    <pcode>
+      <body><![CDATA[
+      ]]></body>
+    </pcode>
+  </callotherfixup>
 </compiler_spec>
