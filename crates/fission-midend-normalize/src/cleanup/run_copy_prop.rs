@@ -837,6 +837,9 @@ fn alias_changes_width_without_conversion(
     let (Some(dst_ty), Some(root_ty)) = (types.get(dst), types.get(root.as_str())) else {
         return false;
     };
+    if dst_ty.contains_vector() || root_ty.contains_vector() {
+        return dst_ty != root_ty;
+    }
     let scalar_bits = |ty: &NirType| match ty {
         NirType::Int { bits, .. } | NirType::Float { bits } => Some(*bits),
         NirType::Bool => Some(8),

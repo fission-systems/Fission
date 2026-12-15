@@ -57,17 +57,23 @@
             "enum": [
               "absent",
               "same",
-              "differs"
+              "differs",
+              "unknown"
             ],
-            "description": "What the path held before this run, compared byte for byte with this build's guide."
+            "description": "What the path held before this run, compared byte for byte with this build's guide; unknown if the path could not be read."
           },
           "status": {
             "enum": [
               "installed",
               "unchanged",
-              "skipped"
+              "skipped",
+              "failed"
             ],
-            "description": "`installed`: written (over a differing file only with `--force`). `unchanged`: already this build's guide. `skipped`: differs and `--force` was not given, so it was left alone."
+            "description": "`installed`: written (over a differing file only with `--force`). `unchanged`: already this build's guide. `skipped`: differs and `--force` was not given, so it was left alone. `failed`: the target could not be read or written."
+          },
+          "error": {
+            "type": "string",
+            "description": "The read or write failure, present only for failed targets."
           }
         },
         "additionalProperties": false

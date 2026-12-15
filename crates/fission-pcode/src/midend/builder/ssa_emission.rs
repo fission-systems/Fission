@@ -47,7 +47,11 @@ pub(super) struct SsaEmissionPlan {
     /// (`ssa_dead_definition_pieces`); their piece assignments are not emitted.
     pub dead_pieces: BTreeSet<SsaValueId>,
     conditional_edges: BTreeMap<usize, SsaConditionalCopies>,
-    transported_phis: BTreeSet<SsaValueId>,
+    pub(super) transported_phis: BTreeSet<SsaValueId>,
+    /// One binding per lane web (`prepare_ssa_lane_webs`), by web index.
+    pub(super) lane_webs: Vec<String>,
+    /// Where each lane-web value sits inside its web's binding.
+    pub(super) lane_views: BTreeMap<SsaValueId, super::ssa_lane_webs::SsaLaneView>,
 }
 
 #[derive(Debug, Clone)]
@@ -125,6 +129,20 @@ impl SsaEmissionPlan {
             };
             if let Some(&previous) = owners.get(name.as_str()) {
                 let prior = ssa.value(previous).expect("validated binding owner");
+                // The lanes of one lane web share its binding by design.
+                let same_lane_web = match (self.lane_views.get(&previous), self.lane_views.get(&id))
+                {
+                    (Some(left), Some(right)) => {
+                        left.web == right.web
+                            && (prior.storage != value.storage
+                                || ssa.value_high_variables[previous.0 as usize]
+                                    == ssa.value_high_variables[id.0 as usize])
+                    }
+                    _ => false,
+                };
+                if same_lane_web {
+                    continue;
+                }
                 if prior.definition == SsaValueDefinition::Input
                     || value.definition == SsaValueDefinition::Input
                     || prior.storage != value.storage
@@ -392,12 +410,17 @@ impl<'a> PreviewBuilder<'a> {
             }
             self.ssa_emission.storages.insert(storage);
         }
+        self.prepare_ssa_lane_webs();
         for (site, pieces) in self.scalar_ssa.operation_outputs.clone() {
             if pieces.len() <= 1
                 || !pieces
                     .iter()
                     .all(|piece| self.ssa_emission.bindings.contains_key(&piece.value))
             {
+                continue;
+            }
+            if let Some(name) = self.ssa_lane_web_write_name(&pieces) {
+                self.ssa_emission.operation_bindings.insert(site, name);
                 continue;
             }
             let output = self.pcode.blocks[site.block as usize].ops[site.op as usize]
@@ -1400,15 +1423,21 @@ impl<'a> PreviewBuilder<'a> {
             };
             return Some(ssa_piece_view(shifted, vn.size));
         }
+        if let Some(window) = self.ssa_lane_web_read(&pieces, vn.size) {
+            return Some(window);
+        }
         let ty = type_from_size(vn.size, false);
         let mut combined = None;
         for piece in &pieces {
             let value = self.scalar_ssa.value(piece.value)?;
             let name = self.ssa_emission.bindings.get(&piece.value)?;
-            if pieces.len() == 1 && value.storage.size == vn.size {
+            let lane = self.ssa_lane_piece(piece.value, value.storage.size);
+            if lane.is_none() && pieces.len() == 1 && value.storage.size == vn.size {
                 return Some(PreHirExpr::Var(name.clone()));
             }
-            let narrowed = ssa_piece_view(PreHirExpr::Var(name.clone()), value.storage.size);
+            let narrowed = lane.unwrap_or_else(|| {
+                ssa_piece_view(PreHirExpr::Var(name.clone()), value.storage.size)
+            });
             let widened = PreHirExpr::Cast {
                 ty: ty.clone(),
                 expr: Box::new(narrowed),
@@ -1456,7 +1485,7 @@ impl<'a> PreviewBuilder<'a> {
         self.ssa_emission.bindings.get(&piece.value).cloned()
     }
 
-    fn ssa_piece_shift(&self, size: u32, offset: u32, piece_size: u32) -> u32 {
+    pub(super) fn ssa_piece_shift(&self, size: u32, offset: u32, piece_size: u32) -> u32 {
         let bytes = if self.options.is_big_endian {
             size.saturating_sub(offset.saturating_add(piece_size))
         } else {
@@ -1483,6 +1512,10 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Vec::new();
         };
+        if self.ssa_write_is_lane_web(pieces) {
+            // The write assigned the web's binding itself.
+            return Vec::new();
+        }
         let size = self.pcode.blocks[block].ops[op]
             .output
             .as_ref()
@@ -2022,7 +2055,7 @@ mod initialization_tests {
     }
 }
 
-fn ssa_piece_view(expr: PreHirExpr, size: u32) -> PreHirExpr {
+pub(super) fn ssa_piece_view(expr: PreHirExpr, size: u32) -> PreHirExpr {
     let ty = ssa_piece_type(size);
     let narrowed = PreHirExpr::Cast {
         ty: ty.clone(),

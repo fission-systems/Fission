@@ -330,7 +330,9 @@ pub(crate) fn shadow_binop(
         x if x == SymBinOpKind::FloatLe as u32 => SymExpr::new_fle(a_expr, b_expr),
         _ => {
             // Unknown op: fall back to first taint id (legacy union).
-            let id = a_node.or(b_node).unwrap();
+            let Some(id) = a_node.or(b_node) else {
+                return;
+            };
             let n = (dst_sz as usize).min(64) as u64;
             for i in 0..n {
                 emu.state.set_shadow_memory(dst_sp, dst_off + i, id);

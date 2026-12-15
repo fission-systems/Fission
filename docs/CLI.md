@@ -56,11 +56,11 @@ These are the commands most users should start with:
 ```bash
 fission_cli info <binary>
 fission_cli list <binary>
-fission_cli disasm <binary> --addr <ADDR>
+fission_cli disasm <binary> --addr <ADDR>   # or --name <NAME>
 fission_cli decomp <binary> --addr <ADDR>
 fission_cli strings <binary>
 fission_cli hex <binary> --addr <ADDR>
-fission_cli search <binary> --bytes <HEX>
+fission_cli search <binary> --bytes <HEX>   # or --text, --value, --crypto
 fission_cli patch <binary> --addr <ADDR> --bytes <HEX>
 ```
 
@@ -247,6 +247,20 @@ fission_cli disasm app.exe --addr 0x140001000 --function
 fission_cli disasm app.exe --addr 0x140001000 --function --json
 ```
 
+A function the binary names can be selected by exact name instead of address,
+the same way as `decomp --name`:
+
+```bash
+fission_cli disasm app.exe --name main
+fission_cli disasm app.exe --name main --function
+```
+
+`--name` cannot be combined with `--addr`, and one of them is required. A name
+that no discovered function has fails with `function_not_found`; a name that
+stands for several addresses fails with `function_ambiguous` and lists them,
+and you pass one with `--addr`. Stripped binaries have no names to select by;
+use `list` and `--addr`.
+
 Use `--function` when you want function boundaries instead of a fixed number of instructions.
 With `--json`, `function.size_bytes` is the recorded extent as an integer, or
 `null` with `function.size_unknown_reason: "not_recorded"` when no extent was
@@ -321,7 +335,25 @@ fission_cli search app.exe --bytes "48 8b ?? 24"     # ?? matches any byte
 fission_cli search app.exe --text "license"
 fission_cli search app.exe --value 0x140001000        # the binary's endianness
 fission_cli search app.exe --bytes 5548 --section .text --limit 20
+fission_cli search app.exe --crypto --xrefs           # known cipher/hash constants, by name
 ```
+
+`--crypto` looks for the constants that ciphers, hashes and checksums cannot be
+written without, and names the algorithm: the AES S-boxes and the `Te0`/`Td0`
+T-tables, the CRC-32 / CRC-32C tables, SHA-256 and MD5 round constants, the
+SHA-1 and MD5 initial states, ChaCha/Salsa20's `expand 32-byte k`, the Base64
+alphabets, and a few distinctive words (the TEA delta, MT19937's constants,
+RC5's `P32`). Each row adds `algorithm`, `constant`, `encoding` and `size` to
+the usual `address` and `section`. With `--xrefs`, a constant lists the
+functions that read it. A single 32-bit word that sits inside code (an
+instruction operand) also lists the function that holds it.
+
+It finds constants that are *present*. An implementation that computes its table
+at run time, or splits a constant across instructions, has nothing to find, and a
+hit says the bytes occur, not that the code is that algorithm: `0x6A09E667` is
+also the high half of SHA-512's first state word. Tables are matched in either
+byte order; a single word only in the binary's own. It combines with `--bytes`,
+`--text` and `--value`.
 
 ### Change bytes
 
@@ -406,6 +438,41 @@ binary's own metadata; each type names the analysis that produced it
 (`source`: `cpp_rtti`, `dwarf`, `pdb`, `go`, `rust_vtable`, `objc`, `swift`,
 `pe_header`, `elf_header`, `te_header`). Objective-C, Swift and Rust-vtable
 recovery have no test coverage yet, so their types carry `"verified": false`.
+
+Every type in `types --json` also carries `vtables` and `bases`; both are empty
+except for MSVC C++ classes (`source: cpp_rtti` on a PE image). They are read
+from the image's RTTI, in the 32-bit absolute layout (COL signature 0) and the
+64-bit image-relative layout (signature 1):
+
+- `vtables[]` is `{address, offset, col_address, entries[]}`. `address` is slot
+  0, the word after the pointer to the Complete Object Locator (`??_R4`);
+  `offset` is the COL's `offset`, where that vtable's vptr sits in the object
+  (0 for the primary vtable, so a class with several bases has one entry per
+  vtable, all on the one type). `entries` are the slot targets up to the first
+  word that is null, a known COL pointer, or not a pointer into an executable
+  section. A COL pointer with no code after it is not a vtable and adds none.
+- `bases[]` lists the class hierarchy descriptor's base class array (`??_R3` ->
+  `??_R2`) without the class itself: `name`, `type_descriptor`, displacement
+  fields and `direct`. The array is flattened, so an indirect base is listed too
+  with `direct: false`; only direct bases appear in the type's `name`. A
+  hierarchy that does not read cleanly gives an empty list, not a partial one.
+
+A vtable gets the data symbol `Class::vftable` (`Class::vftable_<offset>` for a
+secondary one), unless the image already names that address. A function that is
+a vtable slot is named `Class::vfuncN` only when the primary vtables prove it:
+slot N of one class, or of a set of classes of which one is a base of all the
+others. A function shared by unrelated classes, found in different slots, or
+reachable only through a secondary vtable keeps `vfunc_<address>`. `list` and
+`whatis` show these names as they are; `decomp` prints a `::` as `_x3A_`
+escapes in the code (`fission_symbol_C_x3A__x3A_vfunc1`, the way it already
+spells any name that is not a C identifier) and the real name in its header
+comment. Where a function stores a vtable address, `decomp` now writes the
+`Class::vftable` global instead of the bare integer.
+
+The recovery is checked against real compiler output: the x86-32 and x64
+fixtures under `crates/fission-loader/testdata/` (`msvc_rtti_vtables.cpp`,
+built with clang-cl and lld-link for the MSVC ABI) are compared with the PDB
+written beside each image, with and without the PDB present at load time.
 
 `disasm --json` rows carry `source: {file, line}` wherever a DWARF line table
 covers the instruction; a binary without one gets no `source` key at all.
@@ -642,6 +709,15 @@ include the same capture. An unavailable stream is `null` with a corresponding
 `stdout_error` / `stderr_error`; it must not be treated as empty output.
 The capture is retained VFS descriptor 1/2 content, not a redirection transcript.
 
+Use `--stdin-mock TEXT` for short UTF-8 input. For arbitrary bytes, including
+NUL, use `--stdin-file PATH`; `--stdin-file -` reads raw bytes from this
+process's stdin. The two options are mutually exclusive:
+
+```sh
+fission_cli sandbox ./protocol.elf --stdin-file request.bin --json
+cat request.bin | fission_cli sandbox ./protocol.elf --stdin-file - --json
+```
+
 A successful CLI process means the sandbox/report command completed. Inspect
 `halt_requested`, the guest `exit_code`, output and quality budgets to determine
 the target's verdict. Some crackmes exit zero on both correct and incorrect
@@ -709,6 +785,15 @@ makes a database from the library the binary was actually linked with:
 fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41
 fission_cli --signature-path sigs identify ./static_app --json
 ```
+
+`identify` with no usable FID database for the binary (`resources status` shows
+`fid_dir: None`, or the databases there are for other languages or cannot be
+read) has nothing to search, so `functions_matched: 0` says nothing about the
+binary. It says so: one `warning: no usable FID database was found ...` line
+on stderr and, under `--contract v1`, a `{"code": "fid_no_databases", ...}` entry
+in the envelope's `warnings`. The result and the exit code are unchanged. A
+database that is loaded for this binary's language but holds nothing for it (as
+the shipped ones usually do for newer glibc, above) is not warned about.
 
 Inputs are static libraries (`ar` archives: each object member is read),
 relocatable objects, and unstripped executables or shared objects. Every
@@ -798,7 +883,16 @@ call and is stubbed the same way, then returns. A call statically proven not
 to return ends both runs there; stores made before it are still compared. A
 callee's own effects -- an out-parameter it would have written -- are absent
 on both sides. Globals are the ones the pseudocode declares, read and written
-at their declared width in the program image.
+at their declared width in the program image. Writable zero-initialized image
+memory (`.bss`, up to 256 KiB) starts as zeros in even-numbered runs and as
+the run's synthetic bytes in odd-numbered ones: a program has usually written
+its globals by the time a function is called, and over zeros a store wider
+than the machine's changes nothing a comparison could see. A run that reads or
+writes those bytes is counted as a synthetic-model run, not native-admissible.
+Not seeded, so a store wider than the machine's there still goes unseen:
+images without section headers, bytes past the 256 KiB cap (taken in section
+order), TLS and heap zeros, and zero bytes inside file-backed data such as an
+initialized `.data` array. A single run (`--runs 1`) never seeds.
 
 Refused rather than guessed: a function whose decode is incomplete (cut off at
 its instruction limit, or a call whose continuation was not decoded and is not
@@ -812,7 +906,11 @@ Outcomes include `equivalent` when every planned sample agreed, `diverged`
 when a difference was found, and `inconclusive` when the tier has insufficient
 evidence, including agreement across only part of the planned samples.
 `unsupported` reports an interpreter or model limitation and `harness`
-reports a failed emulator setup or run. A batch prints one JSON line per
+reports a failed emulator setup or run. The ground-truth emulator accepts
+ELF, PE, Raw Binary, Intel HEX, Motorola S-record, and UF2 images. Other
+formats, including Mach-O, report category `harness` with an emulator setup
+reason naming the unsupported format; `inconclusive` means the emulator ran
+but produced insufficient evidence. A batch prints one JSON line per
 function and a summary of outcomes and the most common reasons on stderr.
 Include the `unsupported` count alongside the `diverged` count.
 
@@ -916,9 +1014,11 @@ fission_cli verify ./a.out --all --mutate --mutate-sites 2 --runs 64
 `--mutate` measures the verifier rather than the decompiler (ADR 0021,
 #1684). For every tier that calls a function `equivalent`, it re-runs that
 tier on deliberately broken copies of the printed tree and counts how many it
-catches. There are six operators: `flip_comparison` (`<` and `<=`, `==` and
+catches. There are seven operators: `flip_comparison` (`<` and `<=`, `==` and
 `!=`), `const_off_by_one`, `drop_store`, `swap_call_args`, `swap_extension`
-(zero- and sign-extension) and `remove_mask`. `--mutate-sites` (default 2)
+(zero- and sign-extension), `remove_mask` and `widen_store` (a store,
+through a pointer or to a named global, writes twice its width: the value
+converted to the wider unsigned type, so zero or sign-copy bytes follow it). `--mutate-sites` (default 2)
 caps the mutants per operator per function; they are spread evenly over the
 body. Each function's JSON gains `mutation.tiers.<tier>.<operator>`, with
 `sites`, `mutants`, `killed`, `survived` and `inconclusive`, and
@@ -977,10 +1077,17 @@ give, from a freshly loaded image each time, and reports how it ended.
 fission_cli call app.elf --name add --arg 2 --arg 3 --json
 fission_cli call app.elf --addr 0x401130 --arg -1 --arg 0x10 --json
 fission_cli call app.elf --name reload_after_call --stub-calls 0 --json
+fission_cli call app.elf --name check --arg-str hunter2 --json
+fission_cli call app.elf --name sum_bytes --arg-bytes 410042 --arg 3 --json
 ```
 
-Arguments go into the calling convention's integer argument slots: decimal,
-`0x` hex, or negative (taken as the 64-bit two's complement). `outcome` is
+Arguments are passed in the order their flags appear. `--arg` supplies a
+decimal, `0x` hex, or negative integer (taken as the 64-bit two's complement).
+`--arg-str` copies UTF-8 text to readable/writable guest memory, adds a trailing
+NUL, and passes its pointer. `--arg-bytes` copies hexadecimal bytes (an optional
+`0x` prefix is accepted) without adding a terminator and passes their pointer.
+The `args` field in the JSON report contains the resulting integer values and
+guest pointers in call order. `outcome` is
 `returned` (with `return_value`), `instruction_budget` (`--max-inst`, default
 1,000,000), `process_exited`, or `stopped` with a reason. With
 `--stub-calls VALUE` each call the function makes is stopped instead of run:
@@ -992,7 +1099,7 @@ the binary's code in the emulator; use it only on binaries you may run.
 emulated program may open host files: `allow` (the default) lets it open any
 existing host path, which dynamic-loader library search relies on; `deny`
 leaves it only the binary itself and the files the command was explicitly given
-(`fuzz --file`, `sandbox --stdin-mock`). The MCP tools always pass `deny`. The ground-truth emulator that `verify` runs on always starts at `deny` (it never needs host files).
+(`fuzz --file`, `sandbox --stdin-mock`, or `sandbox --stdin-file`). The MCP tools always pass `deny`. The ground-truth emulator that `verify` runs on always starts at `deny` (it never needs host files).
 `call` prints only its report on stdout: guest console output is not echoed.
 
 ## Fuzz Command
@@ -1008,6 +1115,8 @@ fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json
 fission_cli fuzz app.elf --addr 0x401000 --arg ptr --arg len --seed 7 --stop-on-crash --json
 fission_cli fuzz app.elf --stdin --execs 20000 --json
 fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json
+fission_cli fuzz --snapshot parser.snap --corpus seeds --out fuzz-out --json
+fission_cli fuzz --snapshot parser.snap --target-module HELPER.DLL --sibling-dir beside-the-parser --json
 ```
 
 - With `--addr` or `--name`, one function is called per execution. The input
@@ -1024,6 +1133,27 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
   `CreateFileA`/`CreateFileW` and reads it with `ReadFile`, or through the
   CRT (`fopen`); the Windows HLE serves both from the input. A PE without a
   symbol table needs `--addr`, not `--name`.
+- `--snapshot FILE` (instead of a binary) fuzzes a **Windows process
+  snapshot**: a 32-bit PE process captured just before a parser runs
+  (`tools/winsnap/snapimg.c` writes the `FSNP` v1 file; design and
+  measurements in
+  `docs/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows.md`).
+  Every execution restores the captured pages, binds the input to the file the
+  parser opens, and runs from the captured entry to its return. The target's
+  own code runs as the process had it; an import of a *system* DLL is answered
+  by a model of the Win32 calls a parser uses (heap, files, the INI and string
+  APIs, a few GDI/USER calls), and **an API nobody modelled stops the run**
+  and is counted in `emulator_stops` by name: never a crash and never "returns
+  0". The heap is a page heap, so a write past a block or a use after free
+  faults where it happens (`memory_fault`, `access`, `mapped: false`).
+  `--target-module NAME` (repeatable) adds modules of the snapshot whose
+  mutual imports stay as captured (the module the snapshot enters is always
+  one); `--sibling-dir DIR` makes its files (by name) readable beside the
+  parser, as its configuration files are on the real machine. `--snapshot`
+  excludes the binary and the ELF-only flags (`--addr`, `--name`, `--stdin`,
+  `--file`, `--argv`, `--snapshot-at`). Faults are not delivered to the guest:
+  a fault is the crash (first-chance), so a guest that relies on its own SEH
+  handler to continue is not modelled yet.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -1048,7 +1178,11 @@ fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --j
 The JSON (`schema` `fission.fuzz.v1`) has `execs`, `coverage` (`edges`
 reached), `corpus`, `crashes` (each with `kind`, `pc`, `found_at_exec`,
 `input`, `minimized`, `fault`, `pc_trace`, `registers`, `stack`),
-`timeouts`, `emulator_stops`, `budget` and `timing`. With `--out DIR` the corpus, every crash's
+`timeouts`, `emulator_stops`, `budget` and `timing`. `binary` is the path
+given (the snapshot's, with `--snapshot`) and `harness` says what ran:
+`{"kind": "program" | "function" | "snapshot", ...}`; a `snapshot` harness
+carries `entry` (the address entered) and `target_modules` (those whose own
+code runs, entry module first). With `--out DIR` the corpus, every crash's
 input and minimized input, and `report.json` are written there. The emulator
 runs the binary's code, so use this only on binaries you may run.
 
@@ -1435,13 +1569,20 @@ Typical workflow:
 
 ## Disasm Command
 
-`disasm` is the address-targeted disassembly surface.
+`disasm` is the address-targeted disassembly surface; a function can also be named instead of addressed.
 
 ### Required option
 
+Exactly one of:
+
 ```bash
 --addr <ADDR>
+--name <NAME>
 ```
+
+`--name` selects the function with that exact name, as `list` prints it, the
+same way `decomp --name` does (see "Disassemble by address" above for the
+errors).
 
 ### Windowed instruction output
 
@@ -2074,7 +2215,13 @@ a `skill_differs` warning reaches the envelope's `warnings`. With
 `--dry-run`, each status is what a real run would do and nothing is written.
 The `--json` payload is `{dry_run, force, skill, bytes, targets: [{agent,
 path, previous, status}], warnings}`; `agent` is `claude-code`, `codex`,
-`opencode`, or null for `--dir`. Schema: `fission_cli schema skill`
+`opencode`, or null for `--dir`. Failed targets have `status: "failed"`
+and an `error` string, with `previous: "unknown"` if the original content
+could not be read. The installer continues through every target and reports
+all outcomes. It exits 1 outside contract mode; contract mode returns
+`partial_failure` (exit 4) for mixed success/failure or `all_items_failed`
+(exit 1) when every target fails, with the complete report in `data`.
+Schema: `fission_cli schema skill`
 ([`cli-skill-data.v1.schema.json`](schemas/cli-skill-data.v1.schema.json)).
 
 ## MCP server (`mcp`)

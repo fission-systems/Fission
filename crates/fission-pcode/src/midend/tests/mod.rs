@@ -27,6 +27,7 @@ mod clamp_dump;
 mod cross_pass_validation;
 mod declared_width;
 mod entry_param_promotion;
+mod lane_web;
 mod line_provenance;
 mod movw_movt_pair;
 mod normalize_arith;

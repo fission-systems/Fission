@@ -4,7 +4,7 @@ use crate::prelude::{
     HashMap, HashSet, PreHirBinaryOp, PreHirExpr, PreHirStmt, fold_logical_chain, negate_expr,
     simplify_logical_expr,
 };
-use fission_midend_prehir::util::label_cleanup::cleanup_redundant_labels_reporting;
+use fission_midend_prehir::util::label_cleanup::cleanup_redundant_labels_reporting_with_hasher;
 
 /// `global_refs`, when given, is the whole-function referenced-label set
 /// (as opposed to `stmts`-local `collect_referenced_labels`, which only sees
@@ -740,16 +740,8 @@ pub fn cleanup_redundant_boundary_labels(
     stmts: &mut Vec<PreHirStmt>,
     global_refs: Option<&HashSet<String>>,
 ) -> bool {
-    // `cleanup_redundant_labels` lives in fission-midend-core and takes
-    // std's RandomState-hashed HashSet -- a third crate boundary this
-    // pipeline's FxBuildHasher alias doesn't reach. Converting only at
-    // this narrow call site (rather than propagating std::collections::
-    // HashSet through global_refs/active_refs everywhere) keeps the rest
-    // of this crate's own label bookkeeping on the deterministic hasher.
-    let std_refs: Option<std::collections::HashSet<String>> =
-        global_refs.map(|refs| refs.iter().cloned().collect());
     let (cleaned, changed) =
-        cleanup_redundant_labels_reporting(std::mem::take(stmts), std_refs.as_ref());
+        cleanup_redundant_labels_reporting_with_hasher(std::mem::take(stmts), global_refs);
     *stmts = cleaned;
     changed
 }

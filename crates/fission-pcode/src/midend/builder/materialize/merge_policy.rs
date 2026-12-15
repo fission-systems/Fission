@@ -243,6 +243,7 @@ impl<'a> PreviewBuilder<'a> {
                     kind,
                     MergeBindingCandidateIncomingKind::VarOrConst
                         | MergeBindingCandidateIncomingKind::Arithmetic
+                        | MergeBindingCandidateIncomingKind::UserOpValue
                 )
             })
     }

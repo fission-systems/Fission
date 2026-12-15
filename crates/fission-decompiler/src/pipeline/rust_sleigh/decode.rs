@@ -1319,12 +1319,9 @@ mod tests {
     }
 
     /// Every table entry is a successor of the indirect branch. Entry 0 here
-    /// targets 0x100060, the join block the other cases branch to, and it is
-    /// dropped: the successors are the other three, and `decomp` of this
-    /// function loses the switch entirely. Found when this fixture replaced
-    /// the absent benchmark object; kept ignored until the resolver is fixed.
+    /// targets 0x100060, the join block the other cases branch to; dropping it
+    /// left only the other three successors and made `decomp` lose the switch.
     #[test]
-    #[ignore = "known defect: a jump-table entry that targets a join block is dropped from the BranchInd successors"]
     fn the_jump_table_resolves_an_entry_that_targets_a_join_block() {
         let binary = arm_switch_fixture("armv5_be_switch.o");
         let (pcode, _diag, _userops) = decode_rust_sleigh_pcode(

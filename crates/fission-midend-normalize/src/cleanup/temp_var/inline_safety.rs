@@ -1,7 +1,7 @@
 use super::super::condexe;
 use super::super::utils::{
     collect_defined_labels, count_var_uses_in_stmt, expr_contains_var, expr_has_side_effects,
-    expr_mentions_var, is_low_cost_flag_intrinsic,
+    expr_mentions_var, is_low_cost_flag_intrinsic, stmt_mentions_var,
 };
 use super::binding_liveness::stmt_defines_var;
 use super::binding_recovery::collect_all_body_names_expr;
@@ -38,25 +38,24 @@ pub(super) fn find_inline_forward_target(
     let mut scan_idx = def_idx + 1;
     while scan_idx < stmts.len() {
         let stmt = &stmts[scan_idx];
-        let uses = count_var_uses_in_stmt(stmt, name);
-        let redefines = stmt_redefines_temp(stmt, name);
-        if redefines {
+        if stmt_redefines_temp(stmt, name) {
             return None;
         }
+        let has_uses = stmt_mentions_var(stmt, name);
         // A target that assigns `name` somewhere inside it -- in an arm, or in
         // a loop it holds -- has uses after that assignment (later in the arm,
         // or on the next trip round the loop) that read the new value, and
         // substitution rewrites every read in the target.
-        if uses > 0 && super::binding_liveness::stmt_defines_var(stmt, name) {
+        if has_uses && super::binding_liveness::stmt_defines_var(stmt, name) {
             return None;
         }
-        if uses > 0 && stmt_allows_inline_target(stmt) {
+        if has_uses && stmt_allows_inline_target(stmt) {
             if if_arm_use_sees_changed_inputs(stmt, name, &stmts[def_idx]) {
                 return None;
             }
             return Some(scan_idx);
         }
-        if uses == 0 {
+        if !has_uses {
             if stmt_redefines_expr_dependency(stmt, &stmts[def_idx]) {
                 return None;
             }
@@ -111,8 +110,7 @@ pub(super) fn if_arm_use_sees_changed_inputs(
     // A label in an arm can be a loop's head: a `goto` back to it runs the
     // use again after the writes that follow it.
     if [then_body, else_body].into_iter().any(|arm| {
-        arm.iter()
-            .any(|arm_stmt| count_var_uses_in_stmt(arm_stmt, name) > 0)
+        arm.iter().any(|arm_stmt| stmt_mentions_var(arm_stmt, name))
             && !collect_defined_labels(arm).is_empty()
     }) {
         return true;
@@ -152,7 +150,7 @@ impl InputWriteOrder<'_> {
     }
 
     fn stmt(&self, stmt: &PreHirStmt, written: bool) -> Option<bool> {
-        if count_var_uses_in_stmt(stmt, self.name) == 0 {
+        if !stmt_mentions_var(stmt, self.name) {
             return Some(written || self.writes(stmt));
         }
         if written {
