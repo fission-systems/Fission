@@ -1,6 +1,6 @@
 # ADR 0011: HIR presentation contract
 
-**Status:** Accepted — §1 and §6 amended by [ADR 0015](0015-single-output-surface.md) (one output surface)  
+**Status:** Accepted — §1 and §6 amended by [ADR 0015](0015-single-output-surface.md) (one output surface); location amended by [ADR 0028](0028-presentation-crate-extraction.md) (presentation is the crate `fission-presentation`)  
 **Last verified:** 2026-10-26
 
 ## Context
@@ -163,7 +163,7 @@ dead `x`).
 - [ADR 0007](0007-ai-overfit-and-validation-firewall.md) — overfit firewall
 - [ADR 0008](0008-nir-substrate-and-owner-boundaries.md) — substrate vs owners
 - Repo policy: root `Agents.md` § NIR vs HIR
-- Implementation: `crates/fission-pcode/src/render/`
-  (`presentation/`, `printer/`, `pipeline.rs`, `layer.rs`)
+- Implementation: `crates/fission-presentation/` (passes + firewall, ADR 0028)
+  and `crates/fission-pcode/src/render/` (`printer/`, `pipeline.rs`, `layer.rs`)
 - Module boundary: presentation is crate-root `render`, not nested under `nir/`
 - Boundary scan: `scripts/check/owner_boundaries.sh`

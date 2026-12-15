@@ -91,6 +91,10 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
         if !pspec.hidden_registers.is_empty() {
             options.pspec_hidden_registers = pspec.hidden_registers.into_iter().collect();
         }
+        if !pspec.incidental_copy_registers.is_empty() {
+            options.pspec_incidental_copy_registers =
+                pspec.incidental_copy_registers.into_iter().collect();
+        }
     }
 }
 

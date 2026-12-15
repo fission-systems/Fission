@@ -808,6 +808,7 @@ dependencies = [
  "fission-midend-prehir",
  "fission-midend-structuring",
  "fission-pcode-ir",
+ "fission-presentation",
  "fission-signatures",
  "fission-sleigh",
  "indexmap",
@@ -824,6 +825,14 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "fission-presentation"
+version = "1.2.0"
+dependencies = [
+ "fission-midend-core",
+ "rustc-hash",
 ]
 
 [[package]]
