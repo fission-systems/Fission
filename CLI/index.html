@@ -2991,6 +2991,15 @@ launched in the emulator, never natively, and the script also gets <code>machine
 breakpoints (<code>bp</code>, <code>rm_bp</code>), watchpoints (<code>watch</code>, <code>unwatch</code>), <code>resume</code>,
 <code>step</code>, <code>step_over</code>, <code>step_out</code>, registers (<code>pc</code>, <code>reg</code>, <code>regs</code>, <code>set_reg</code>),
 memory (<code>read</code>, <code>read_string</code>, <code>write</code>), <code>disasm</code>, <code>events</code> and <code>output</code>.
+With <code>--record</code> (and <code>--record-interval N</code>, default 64) the machine also keeps
+a time-travel history: <code>step_count()</code> is the instruction count, and
+<code>seek(step)</code> / <code>back_step()</code> move the machine to an earlier or later step with
+registers and memory as they were there, returning <code>#{ requested, reached,
+reason }</code>. They are the same backend calls as <code>debug --emulator session
+--record</code>'s <code>seek</code> and <code>back-step</code>, with the same refusals: no <code>--record</code>, a
+step the run never reaches, or a replay that cannot be made exact is a script
+error. Recording must start at launch, so there is no <code>record(on)</code>; snapshot
+and restore are not exposed to scripts yet.
 <code>--emulator</code> needs a build with the default <code>debugger</code> feature.
 <code>--timeout-ms</code> bounds the wall-clock time; <code>--emulator</code> raises the default.</p>
 <p>Scripts cannot decompile or query xrefs; run those commands and feed their
