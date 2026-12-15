@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Typed immutable program metadata snapshots for Fission analysis"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 
 [dependencies]
 fission-loader = { path = "../fission-loader" }
