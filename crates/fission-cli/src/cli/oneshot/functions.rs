@@ -48,16 +48,78 @@ fn low_bit_mode_name(binary: &LoadedBinary) -> &'static str {
     }
 }
 
+/// Attach per-function `is_noreturn`, `provenance`, and `control_flow_facts`
+/// onto a JSON object (`list --facts`, `whatis --facts`).
+pub(crate) fn insert_function_facts(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    binary: &LoadedBinary,
+    address: u64,
+    cf_facts: &fission_static::analysis::ControlFlowFacts,
+    noreturn: &std::collections::BTreeSet<u64>,
+    provenance: &fission_static::analysis::FunctionProvenanceIndex,
+) {
+    let hex = |v: u64| format!("0x{v:x}");
+    let max_bytes =
+        fission_static::analysis::control_flow_facts::function_max_bytes(binary, address, 0x4000);
+    let slice = cf_facts.facts_for_function(binary, address, max_bytes);
+    obj.insert(
+        "is_noreturn".into(),
+        serde_json::json!(noreturn.contains(&address)),
+    );
+    obj.insert(
+        "provenance".into(),
+        provenance
+            .records
+            .get(&address)
+            .map(|rec| {
+                serde_json::json!({
+                    "kind": rec.kind,
+                    "confidence": rec.confidence,
+                    "evidence": rec.evidence,
+                })
+            })
+            .unwrap_or(serde_json::Value::Null),
+    );
+    obj.insert(
+        "control_flow_facts".into(),
+        serde_json::json!({
+            "labels": slice.labels.into_iter().map(hex).collect::<Vec<_>>(),
+            "flow_edges": slice
+                .flow_edges
+                .into_iter()
+                .map(|(from, to)| serde_json::json!({ "from": hex(from), "to": hex(to) }))
+                .collect::<Vec<_>>(),
+            "indirect_targets": slice.indirect_targets.into_iter().map(hex).collect::<Vec<_>>(),
+            "noreturn_callsites": slice.noreturn_callsites.into_iter().map(hex).collect::<Vec<_>>(),
+        }),
+    );
+}
+
 /// The `list --json` payload: one entry per function, in address order.
 pub(crate) fn function_list_value(
     binary: &LoadedBinary,
     include_nonuser_functions: bool,
+) -> serde_json::Value {
+    function_list_value_with_facts(binary, include_nonuser_functions, false)
+}
+
+pub(crate) fn function_list_value_with_facts(
+    binary: &LoadedBinary,
+    include_nonuser_functions: bool,
+    include_facts: bool,
 ) -> serde_json::Value {
     let functions = if include_nonuser_functions {
         discovered_functions_sorted(binary)
     } else {
         canonical_functions_sorted(binary)
     };
+    let facts_bundle = include_facts.then(|| {
+        (
+            fission_static::analysis::control_flow_facts_for(binary),
+            fission_static::analysis::noreturn::no_return_functions_for(binary),
+            fission_static::analysis::build_function_provenance_index(binary, None),
+        )
+    });
     let funcs: Vec<serde_json::Value> = functions
         .iter()
         .map(|f| {
@@ -80,6 +142,11 @@ pub(crate) fn function_list_value(
             if binary.runs_in_low_bit_mode(f.address) {
                 entry["isa_mode"] = serde_json::json!(low_bit_mode_name(binary));
             }
+            if let Some((cf_facts, noreturn, provenance)) = &facts_bundle
+                && let Some(obj) = entry.as_object_mut()
+            {
+                insert_function_facts(obj, binary, f.address, cf_facts, noreturn, provenance);
+            }
             entry
         })
         .collect();
@@ -90,10 +157,12 @@ pub(super) fn print_function_list(
     binary: &LoadedBinary,
     json: bool,
     include_nonuser_functions: bool,
+    include_facts: bool,
 ) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     if json {
-        let funcs = function_list_value(binary, include_nonuser_functions);
+        let funcs =
+            function_list_value_with_facts(binary, include_nonuser_functions, include_facts);
         writeln!(
             stdout,
             "{}",
@@ -108,6 +177,8 @@ pub(super) fn print_function_list(
         } else {
             canonical_functions_sorted(binary)
         };
+        let noreturn = include_facts
+            .then(|| fission_static::analysis::noreturn::no_return_functions_for(binary));
         writeln!(stdout, "Functions ({}):", functions.len())?;
         writeln!(stdout, "{:>18}  {:>8}  Name", "Address", "Size")?;
         writeln!(stdout, "{:─<60}", "")?;
@@ -121,13 +192,22 @@ pub(super) fn print_function_list(
             } else {
                 ""
             };
+            let noreturn_marker = if noreturn
+                .as_ref()
+                .is_some_and(|set| set.contains(&func.address))
+            {
+                " [noreturn]"
+            } else {
+                ""
+            };
             writeln!(
                 stdout,
-                "  0x{:012x}  {:>6}  {}{}",
+                "  0x{:012x}  {:>6}  {}{}{}",
                 func.address,
                 func.size,
                 func.display_name(),
-                marker
+                marker,
+                noreturn_marker
             )?;
         }
     }

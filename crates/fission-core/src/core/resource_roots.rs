@@ -539,6 +539,10 @@ pub struct ResourceStatusSnapshot {
     pub resources: ResourceAvailability,
     /// Directories named by `--signature-path` / `FISSION_SIGNATURE_PATH`.
     pub signature_paths: Vec<SignaturePathStatus>,
+    /// Active `fission.toml` path (`FISSION_CONFIG` or standard search), if any.
+    pub config_file: Option<String>,
+    /// User cache directory used by Fission (`XDG_CACHE_HOME` / platform cache).
+    pub cache_dir: Option<String>,
 }
 
 /// One user-supplied signature directory and what was found in it.
@@ -658,6 +662,8 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         })
         .collect();
     let resource_manifest = manifest_status(resolved_bundle_root().as_deref(), &build);
+    let config_file = crate::core::toml_config::TomlConfig::config_file_path().map(path_display);
+    let cache_dir = fission_cache_dir().map(path_display);
     ResourceStatusSnapshot {
         build,
         resource_manifest,
@@ -665,6 +671,8 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         resource_roots: roots,
         resources,
         signature_paths,
+        config_file,
+        cache_dir,
     }
 }
 

@@ -19,9 +19,13 @@ const DEFAULT_CANCEL_GRACE_MS: u64 = 50;
 const DEFAULT_SHUTDOWN_GRACE_MS: u64 = 100;
 const CANCEL_POLL_TICK: Duration = Duration::from_millis(25);
 
-pub(crate) fn resolve_worker_count(total_functions: usize) -> usize {
+pub(crate) fn resolve_worker_count(total_functions: usize, cli_jobs: Option<usize>) -> usize {
     if total_functions <= 1 {
         return 1;
+    }
+
+    if let Some(jobs) = cli_jobs {
+        return jobs.max(1).min(total_functions);
     }
 
     if let Ok(value) = std::env::var("FISSION_RUST_DECOMP_WORKERS") {

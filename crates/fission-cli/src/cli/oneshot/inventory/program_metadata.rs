@@ -17,6 +17,8 @@ pub(crate) fn emit_program_metadata(cli: &OneShotArgs, binary: &LoadedBinary) ->
     };
     let mut value =
         serde_json::to_value(&snapshot).context("serialize canonical program metadata snapshot")?;
+    value["integrity_report"] =
+        serde_json::to_value(snapshot.integrity_report()).context("serialize integrity report")?;
     // Malformed loader rows are left out of the snapshot, never repaired;
     // list them (with reasons) instead of dropping them silently.
     if !outcome.rejected_rows.is_empty() {

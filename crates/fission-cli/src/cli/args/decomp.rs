@@ -43,6 +43,11 @@ pub struct DecompArgs {
     #[arg(long, value_name = "N")]
     pub limit: Option<usize>,
 
+    /// Worker thread count for batch decompilation (`--all`, `--project`, `--addresses-file`).
+    /// Overrides `FISSION_RUST_DECOMP_WORKERS`.
+    #[arg(long, value_name = "N", value_parser = super::parse_nonzero_usize)]
+    pub jobs: Option<usize>,
+
     /// Include imported/runtime wrapper functions in batch selection
     #[arg(long)]
     pub include_nonuser_functions: bool,

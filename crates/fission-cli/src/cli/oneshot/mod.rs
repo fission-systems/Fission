@@ -1229,6 +1229,21 @@ fn report_tier(
 /// each one costs a solver query, and the counts per stash cover the rest.
 const SYMBOLIC_REPORT_STATE_CAP: usize = 64;
 
+fn windows_command_line(path: &str, args: &[String]) -> String {
+    let quote = |arg: &str| {
+        if arg.is_empty() || arg.contains([' ', '\t', '"']) {
+            format!("\"{}\"", arg.replace('"', "\\\""))
+        } else {
+            arg.to_string()
+        }
+    };
+    std::iter::once(path)
+        .chain(args.iter().map(String::as_str))
+        .map(quote)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Offline SRD diff: no guest execution required.
     if let Some(paths) = &args.srd_diff {
@@ -1323,9 +1338,22 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let mut pe_image = None;
     match binary.format.as_str() {
         "PE" => {
-            pe_image = Some(fission_emulator::os::windows::loader::load_pe(
-                &mut state, &binary,
-            )?);
+            if args.args.is_empty() {
+                pe_image = Some(fission_emulator::os::windows::loader::load_pe(
+                    &mut state, &binary,
+                )?);
+            } else {
+                let pe_args = fission_emulator::os::windows::PeProcessArgs {
+                    command_line: windows_command_line(
+                        &binary_path.display().to_string(),
+                        &args.args,
+                    ),
+                    ..Default::default()
+                };
+                pe_image = Some(fission_emulator::os::windows::loader::load_pe_with_args(
+                    &mut state, &binary, &pe_args,
+                )?);
+            }
         }
         "ELF" | "ELF64" => {
             // argv[0] mirrors what a real `execve` gives the guest when
@@ -1442,8 +1470,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     if args.coverage {
         emu.add_observer(Box::new(fission_emulator::observe::Coverage::new()));
     }
-    if args.taint {
+    let taint_enabled = args.taint || !args.taint_ranges.is_empty();
+    if taint_enabled {
         emu.set_shadow_mode(fission_emulator::observe::ShadowMode::Taint);
+    }
+    for &(addr, size) in &args.taint_ranges {
+        emu.taint_range(addr, size as u64, format!("cli:0x{addr:x}:{size}"));
     }
     if args.indirect_trace_out.is_some() {
         emu.add_observer(Box::new(
@@ -1568,7 +1600,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         Some(log) => report.with_behavior(log, coverage),
         None => report,
     };
-    let report = if args.taint {
+    let report = if taint_enabled {
         report.with_taint(&emu.taint)
     } else {
         report
@@ -1847,6 +1879,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             &binary,
             cli.json,
             cli.include_nonuser_functions,
+            cli.list_facts,
         )?);
     }
 
@@ -1942,6 +1975,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
             cli.raw_pcode_max_bytes,
             cli.raw_pcode_instruction_limit,
             cli.raw_pcode_continue_past_indirect,
+            cli.raw_pcode_optimize,
             cli.json,
         )?);
     }
@@ -2350,7 +2384,10 @@ mod verify_fields_tests {
                 ..base.clone()
             },
             super::OneShotArgs {
-                lookup: Some(super::LookupQuery::Whatis { address: 0x1000 }),
+                lookup: Some(super::LookupQuery::Whatis {
+                    address: 0x1000,
+                    facts: false,
+                }),
                 ..base.clone()
             },
             super::OneShotArgs {

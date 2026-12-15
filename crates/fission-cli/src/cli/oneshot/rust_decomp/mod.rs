@@ -784,7 +784,7 @@ fn run_with_functions(
 
     let use_worker_fanout = cli.decomp_all && functions.len() > 1;
     let worker_count = if use_worker_fanout {
-        workers::resolve_worker_count(functions.len())
+        workers::resolve_worker_count(functions.len(), cli.decomp_jobs)
     } else {
         1
     };

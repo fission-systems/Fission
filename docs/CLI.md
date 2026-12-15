@@ -190,6 +190,7 @@ Use `info` when you want quick metadata and binary inventory without starting a 
 ```bash
 fission_cli list app.exe
 fission_cli list app.exe --json
+fission_cli list app.exe --facts --json
 ```
 
 Use `list` to discover candidate addresses before running targeted `disasm` or `decomp`.
@@ -380,6 +381,7 @@ subcommand like `--language`:
 
 ```bash
 fission_cli languages --processor arm            # the IDs --language accepts
+fission_cli languages --processor x86 --registers --json
 fission_cli languages --json
 fission_cli --language x86:LE:64:default --base 0x400000 disasm shellcode.bin --addr 0x400000
 fission_cli --language ARM:LE:32:v8 --base 0x8000000 --entry 0x8000101 decomp firmware.bin --addr 0x8000100
@@ -422,10 +424,13 @@ that they ignore both flags.
 
 ```bash
 fission_cli whatis app.elf --addr 0x401140 --json    # function + offset, section, symbols, relocations, source line
+fission_cli whatis app.elf --addr 0x401140 --facts --json
 fission_cli types app.elf --json                      # recovered classes, structs and enums with fields
 fission_cli types app.elf --source dwarf --name point
 fission_cli api CreateFileW                           # a known API's prototype; no binary needed
 fission_cli api memcpy --32 --json
+fission_cli api GENERIC_ACCESS:0x80000000 --const --json
+fission_cli api UNICODE_STRING --struct --json
 ```
 
 `whatis` answers from the typed program-metadata snapshot (`fission-analysis-db`)
@@ -505,6 +510,7 @@ breakpoints (`bp`, `rm_bp`), watchpoints (`watch`, `unwatch`), `resume`,
 memory (`read`, `read_string`, `write`), `disasm`, `events` and `output`.
 `--emulator` needs a build with the default `debugger` feature.
 `--timeout-ms` bounds the wall-clock time; `--emulator` raises the default.
+`--max-ops`, `--max-output-bytes`, and `--max-findings` override the rest of `ScriptLimits`.
 
 Scripts cannot decompile or query xrefs; run those commands and feed their
 JSON to the script instead. `crates/fission-script/examples/list_imports.rhai`
@@ -767,6 +773,7 @@ instruction; use `--coverage` for which code ran.
 | `--ld-so PATH` | The host loader for `--dynlink` (`FISSION_LD_SO`) |
 | `--lib-path DIR` | Searched first for `DT_NEEDED` libraries, repeatable (`FISSION_LIB_PATH`) |
 | `--lazy-bind` | Bind PLT slots on first call (`FISSION_LAZY_BIND`) |
+| `--taint-range ADDR:SIZE` | Mark a guest memory range as an untrusted taint source (repeatable, implies `--taint`) |
 
 A flag that is not given leaves its environment variable in charge.
 
@@ -1117,6 +1124,7 @@ fission_cli fuzz app.elf --stdin --execs 20000 --json
 fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json
 fission_cli fuzz --snapshot parser.snap --corpus seeds --out fuzz-out --json
 fission_cli fuzz --snapshot parser.snap --target-module HELPER.DLL --sibling-dir beside-the-parser --json
+fission_cli fuzz --minidump crash.dmp --corpus seeds --out fuzz-out --json
 ```
 
 - With `--addr` or `--name`, one function is called per execution. The input
@@ -1154,6 +1162,11 @@ fission_cli fuzz --snapshot parser.snap --target-module HELPER.DLL --sibling-dir
   `--file`, `--argv`, `--snapshot-at`). Faults are not delivered to the guest:
   a fault is the crash (first-chance), so a guest that relies on its own SEH
   handler to continue is not modelled yet.
+- `--minidump FILE` (instead of a binary or `--snapshot`) loads a 32-bit x86
+  Windows full-memory minidump (`MDMP`, `.dump /ma`) into the same snapshot
+  harness; `--thread-id`, `--minidump-entry`, `--minidump-arg` and
+  `--filespec-path` override the dump's thread, EIP, stdcall arguments or
+  file-path slot when needed.
 - Every execution restores one checkpoint of the loaded state (or of the
   state at `--snapshot-at`), so executions do not see each other.
 - A crash is a guest fault: an access to unmapped or protected memory
@@ -1401,6 +1414,7 @@ Use this flag to restore compatibility/forensics coverage of those non-user func
 
 ```bash
 fission_cli decomp app.exe --all --include-nonuser-functions --json
+fission_cli decomp app.exe --all --jobs 4 --json
 ```
 
 ### Output control
@@ -1557,6 +1571,7 @@ Use JSON mode when another tool needs to consume the inventory.
 ```bash
 fission_cli list app.exe
 fission_cli list app.exe --json
+fission_cli list app.exe --facts --json
 ```
 
 Typical workflow:
@@ -1785,6 +1800,8 @@ fission_cli db sample.exe show --json
 fission_cli db sample.exe history --json
 fission_cli db sample.exe undo --json
 fission_cli db sample.exe redo --json
+fission_cli db sample.exe apply-report --json
+fission_cli db sample.exe recover --dry-run --json
 ```
 
 `watch ADDR [--size N] [--read] [--no-write]` records a data watchpoint (a
