@@ -6,6 +6,95 @@ use crate::render::lang::decode_string_literal;
 use std::borrow::Cow;
 use std::fmt::Write;
 
+/// The type a relational operand is read at: its own HIR type, or for a bare
+/// variable its binding's (`binding_type`; the context-free printer has no
+/// bindings, so a bare variable is `Unknown` there). Both printers ask this,
+/// so they agree on every operand whose type they can both see.
+pub(super) fn compare_operand_type<'a>(
+    operand: &HirExpr,
+    binding_type: impl FnOnce(&str) -> Option<&'a NirType>,
+) -> NirType {
+    match operand {
+        HirExpr::Var(name) => binding_type(name.as_str())
+            .cloned()
+            .unwrap_or(NirType::Unknown),
+        other => expr_type(other),
+    }
+}
+
+/// The casts, `[lhs, rhs]`, that make `lhs op rhs` printed as a C relational
+/// operator compute the p-code signed comparison (`INT_SLESS` /
+/// `INT_SLESSEQUAL`); C instead compares in the operands' converted type.
+///
+/// The p-code reads both operands at one width, the comparison's. HIR keeps
+/// no width on a comparison, so it is the wider operand width. A constant
+/// the builder left untyped (the zero of a sign test, `x < 0`, takes its type
+/// from an operand that had none) has no width of its own and takes the
+/// other operand's. Any other operand of unknown width (a bare variable
+/// without a binding, a pointer) leaves the comparison width unprovable, and
+/// then nothing is cast.
+///
+/// An unsigned operand of the comparison width is reinterpreted as the signed
+/// type of that width. A narrower unsigned operand is a value the lowering
+/// zero-extended to the comparison width, so it gets the signed type of the
+/// comparison width as well: C then zero-extends it as the p-code did, where
+/// the signed type of its own width would sign-extend it. A signed operand
+/// already compares signed, and so does an unsigned or untyped constant in
+/// the signed range of the comparison width: it prints as a decimal literal,
+/// whose C type is signed, with the value the p-code reads.
+///
+/// `operands` are `(lhs, its type)` and `(rhs, its type)`, the types from
+/// [`compare_operand_type`].
+pub(super) fn signed_compare_operand_casts(
+    op: HirBinaryOp,
+    operands: [(&HirExpr, &NirType); 2],
+) -> [Option<&'static str>; 2] {
+    if !matches!(
+        op,
+        HirBinaryOp::SLt | HirBinaryOp::SLe | HirBinaryOp::SGt | HirBinaryOp::SGe
+    ) {
+        return [None, None];
+    }
+    // `Some(Some(bits))` known width, `Some(None)` an untyped constant,
+    // `None` unknown.
+    let width = |(operand, ty): (&HirExpr, &NirType)| match ty {
+        NirType::Int { bits, .. } => Some(Some(*bits)),
+        _ if matches!(operand, HirExpr::Const(..)) => Some(None),
+        _ => None,
+    };
+    let [Some(lhs_bits), Some(rhs_bits)] = operands.map(width) else {
+        return [None, None];
+    };
+    let Some(bits) = lhs_bits.max(rhs_bits) else {
+        return [None, None];
+    };
+    let Some(signed_view) = signed_int_type_name(bits) else {
+        return [None, None];
+    };
+    operands.map(|(operand, ty)| {
+        let needs_view = match operand {
+            HirExpr::Const(value, _) if !matches!(ty, NirType::Int { signed: true, .. }) => {
+                let half = 1i128 << (bits.min(64) - 1);
+                !(-half..half).contains(&i128::from(*value))
+            }
+            _ => matches!(ty, NirType::Int { signed: false, .. }),
+        };
+        needs_view.then_some(signed_view)
+    })
+}
+
+/// The C spelling of the signed integer type `bits` wide.
+fn signed_int_type_name(bits: u32) -> Option<&'static str> {
+    match bits {
+        8 => Some("signed char"),
+        16 => Some("short"),
+        32 => Some("int"),
+        64 => Some("long long"),
+        128 => Some("__int128"),
+        _ => None,
+    }
+}
+
 pub(super) fn binary_precedence(op: HirBinaryOp) -> u8 {
     match op {
         HirBinaryOp::LogicalOr => 10,

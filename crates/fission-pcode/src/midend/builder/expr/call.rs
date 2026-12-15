@@ -17,8 +17,7 @@ fn callother_index(input: &Varnode) -> Option<u64> {
 fn packed_fp_result_type(language: Option<&str>, name: &str, op: &PcodeOp) -> Option<NirType> {
     use fission_midend_core::vector::{LaneType, VectorType};
 
-    if !language.is_some_and(|id| id.starts_with("x86:LE:"))
-        || op.opcode != PcodeOpcode::CallOther
+    if !language.is_some_and(|id| id.starts_with("x86:LE:")) || op.opcode != PcodeOpcode::CallOther
     {
         return None;
     }
@@ -347,7 +346,11 @@ impl<'a> PreviewBuilder<'a> {
         let ty = self
             .packed_callother_result_type(op)
             .filter(|_| args.len() == 2)
-            .or_else(|| op.output.as_ref().map(|out| type_from_size(out.size, false)))
+            .or_else(|| {
+                op.output
+                    .as_ref()
+                    .map(|out| type_from_size(out.size, false))
+            })
             .unwrap_or(NirType::Unknown);
         Ok(PreHirExpr::Call {
             origin: None,
@@ -392,7 +395,6 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 }
-
 
 #[cfg(test)]
 mod packed_fp_tests {
@@ -481,5 +483,4 @@ mod packed_fp_tests {
             builder.ensure_temp_binding_for_output(&op, op.output.as_ref().unwrap(), false);
         assert_eq!(binding.ty, expected);
     }
-
 }

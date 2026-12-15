@@ -5,6 +5,7 @@
 //! to `fission_signatures::fidbf::fpk_store`.
 
 use crate::cli::args::{FidArgs, FidCommand};
+use crate::cli::contract::mark_input_read_error;
 use anyhow::{Context, Result, bail};
 use fission_decompiler::fid::build::{FidDatabaseBuilder, FidLibraryIdentity};
 use fission_signatures::fidbf::fpk_store::{LazyFidDatabase, table_file_names, write_tables};
@@ -87,8 +88,9 @@ fn build(
         variant: String::new(),
     });
     for input in inputs {
-        let bytes =
-            std::fs::read(input).with_context(|| format!("cannot read {}", input.display()))?;
+        let bytes = std::fs::read(input)
+            .map_err(mark_input_read_error)
+            .with_context(|| format!("cannot read {}", input.display()))?;
         builder.add_file_bytes(bytes, &input.display().to_string());
     }
     let reports = builder.inputs().to_vec();

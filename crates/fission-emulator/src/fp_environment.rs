@@ -40,7 +40,10 @@ impl FpEnvironment {
             }
             FpRegisters::X87Store | FpRegisters::X87Arithmetic => {
                 ensure!(control & !0xffff == 0, "invalid x87 control-word width");
-                ensure!(status & (1 << 7) == 0, "pending x87 exception not implemented");
+                ensure!(
+                    status & (1 << 7) == 0,
+                    "pending x87 exception not implemented"
+                );
                 if registers == FpRegisters::X87Arithmetic {
                     ensure!((control >> 8) & 3 != 1, "reserved x87 precision control");
                 }

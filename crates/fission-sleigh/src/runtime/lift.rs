@@ -748,9 +748,9 @@ fn jump_table_targets_from(
 /// instructions, which decoded to more garbage with more indirect branches,
 /// and the fixed point never converged.
 ///
-/// Architectures that really do put a table between instructions (ARM's
-/// `tbb`/`tbh`) are matched during the lift instead, by shape rather than by
-/// guess -- see `branchind_scaled_offset_table`.
+/// Inline tables are read after a dispatch's p-code shape identifies the
+/// table, and only when the table ends at a decoded instruction boundary with
+/// every target at an instruction start.
 fn readonly_bytes_at<'a>(
     memory_context: &'a DecodeMemoryContext,
     addr: u64,
@@ -811,8 +811,12 @@ struct Dispatch {
     /// What the loaded entry was multiplied by before the base was added back
     /// (`add x, base, w, lsl #2` scales a byte entry by four).
     entry_scale: Option<u64>,
+    /// The absolute table target has its low (ARM/Thumb mode) bit cleared
+    /// before the indirect branch.
+    target_clears_low_bit: bool,
     /// Produced by something the reader does not model: an `and`, a partial
-    /// read it cannot place, a load from an unknown address. As an index it
+    /// read it cannot place, a load from an unknown address. The one supported
+    /// mask is the low pointer bit on an absolute table target. As an index it
     /// is still an index -- scaled, it starts a fresh stride -- but as an
     /// *addend* it is an unknown amount, never zero. Without this flag a
     /// default value meant both "nothing was added" and "something was",
@@ -835,6 +839,7 @@ impl Dispatch {
             && self.table.is_none()
             && self.index_source.is_none()
             && self.index_scale.is_none()
+            && !self.target_clears_low_bit
             && !self.opaque
     }
 }
@@ -992,7 +997,12 @@ fn dispatch_at_branch_with(
                 // else -- an unknown register, a masked value, a second load
                 // -- is an amount the table does not say, and the target is
                 // unknown.
-                if lhs.opaque || rhs.opaque || entry.table.is_some() && !other.is_plain_constant() {
+                if lhs.opaque
+                    || rhs.opaque
+                    || lhs.target_clears_low_bit
+                    || rhs.target_clears_low_bit
+                    || entry.table.is_some() && !other.is_plain_constant()
+                {
                     Dispatch::opaque()
                 } else {
                     Dispatch {
@@ -1018,8 +1028,33 @@ fn dispatch_at_branch_with(
                         entry_width: entry.entry_width,
                         entry_signed: entry.entry_signed,
                         entry_scale: entry.entry_scale,
+                        target_clears_low_bit: false,
                         opaque: false,
                     }
+                }
+            }
+            PcodeOpcode::IntAnd if op.inputs.len() == 2 => {
+                let lhs = read(&env, &written, &op.inputs[0]);
+                let rhs = read(&env, &written, &op.inputs[1]);
+                let is_absolute_table_target = |value: Dispatch, mask: &Varnode| {
+                    value.table.is_some()
+                        && value.added_const.is_none()
+                        && value.entry_scale.is_none()
+                        && !value.opaque
+                        && clears_only_low_pointer_bit(mask)
+                };
+                if is_absolute_table_target(lhs, &op.inputs[1]) {
+                    Dispatch {
+                        target_clears_low_bit: true,
+                        ..lhs
+                    }
+                } else if is_absolute_table_target(rhs, &op.inputs[0]) {
+                    Dispatch {
+                        target_clears_low_bit: true,
+                        ..rhs
+                    }
+                } else {
+                    Dispatch::opaque()
                 }
             }
             // Scaling appears even when it scales by one: an `[base + index*1]`
@@ -1189,11 +1224,17 @@ pub fn resolve_indirect_branch_dispatches(
     // this for its *flat* return value, never to attach edges.
     let mut found: BTreeMap<u64, ResolvedDispatch> = BTreeMap::new();
     let mut cfg_facts: Option<Option<DispatchCfgFacts<'_>>> = None;
+    let instruction_addresses = function
+        .blocks
+        .iter()
+        .flat_map(|block| block.ops.iter().map(|op| op.address))
+        .collect();
     let table = TableWindow {
         entry_address,
         bytes,
         memory_context,
         little_endian,
+        instruction_addresses,
     };
 
     for (block_idx, block) in function.blocks.iter().enumerate() {
@@ -1253,6 +1294,7 @@ struct TableWindow<'a> {
     bytes: &'a [u8],
     memory_context: &'a DecodeMemoryContext,
     little_endian: bool,
+    instruction_addresses: std::collections::BTreeSet<u64>,
 }
 
 impl TableWindow<'_> {
@@ -1261,8 +1303,9 @@ impl TableWindow<'_> {
     }
 
     /// A table of 4- or 8-byte absolute addresses, or of displacements from
-    /// the constant the dispatch adds back, read until a target leaves the
-    /// function.
+    /// the constant the dispatch adds back. In read-only data it ends when a
+    /// target leaves the function; an inline table ends where decoded
+    /// instructions resume.
     fn read_address_or_displacement_table(&self, value: Dispatch) -> Option<Vec<u64>> {
         const MAX_JUMP_TABLE_CASES: u64 = 4096;
         if value.opaque {
@@ -1288,7 +1331,18 @@ impl TableWindow<'_> {
             .filter(|scale| *scale == 4 || *scale == 8)
             .and_then(|scale| usize::try_from(scale).ok())?;
         let entry_width_u64 = u64_from_usize(entry_width)?;
+        // A branch can read an inline jump table from executable bytes. The
+        // ordinary table reader uses read-only sections only; for an in-function
+        // table, accept bytes only at non-instruction addresses and only when
+        // every decoded target is an instruction start. This lets the exact
+        // post-decode expression recover tables the in-lift reader may have
+        // truncated after consulting a stale register definition, without
+        // treating arbitrary instruction words as table entries.
+        let inline_table = readonly_bytes_at(self.memory_context, table_base, entry_width)
+            .is_none()
+            && internal_byte_offset(self.entry_address, self.bytes.len(), table_base).is_some();
         let mut targets = Vec::new();
+        let mut inline_table_terminated = !inline_table;
         for ordinal in 0..MAX_JUMP_TABLE_CASES {
             let Some(entry_addr) = ordinal
                 .checked_mul(entry_width_u64)
@@ -1296,9 +1350,21 @@ impl TableWindow<'_> {
             else {
                 break;
             };
-            let Some(raw) = readonly_bytes_at(self.memory_context, entry_addr, entry_width) else {
+            if inline_table && self.instruction_addresses.contains(&entry_addr) {
+                inline_table_terminated = true;
                 break;
-            };
+            }
+            let raw =
+                readonly_bytes_at(self.memory_context, entry_addr, entry_width).or_else(|| {
+                    if !inline_table {
+                        return None;
+                    }
+                    let offset =
+                        internal_byte_offset(self.entry_address, self.bytes.len(), entry_addr)?;
+                    let end = offset.checked_add(entry_width)?;
+                    self.bytes.get(offset..end)
+                });
+            let Some(raw) = raw else { break };
             let target = match displacement_base {
                 Some(base) => read_signed_entry(raw, self.little_endian)
                     .and_then(|disp| add_signed_base(base, disp)),
@@ -1307,6 +1373,14 @@ impl TableWindow<'_> {
             let Some(target) = target else {
                 break;
             };
+            let target = if value.target_clears_low_bit {
+                target & !1
+            } else {
+                target
+            };
+            if inline_table && !self.instruction_addresses.contains(&target) {
+                break;
+            }
             // A target outside the function is how a table ends: the bytes
             // after it are some other table, or not a table at all.
             if !self.targets_function(target) {
@@ -1317,8 +1391,10 @@ impl TableWindow<'_> {
             }
         }
         // One entry proves nothing -- any four readable bytes that happen
-        // to point into the function would pass.
-        (targets.len() >= 2).then_some(targets)
+        // to point into the function would pass. An inline table must also
+        // end exactly where decoded instructions resume; stopping at an
+        // invalid target or exhausting the scan is not enough evidence.
+        (inline_table_terminated && targets.len() >= 2).then_some(targets)
     }
 
     /// A table of 1- or 2-byte entries, each widened as the dispatch widens

@@ -17,7 +17,7 @@ pub use load_flags::GlobalLoadFlags;
 pub use oneshot::OneShotArgs;
 pub use work_limit::{WorkLimitFlag, overrides_with_flags};
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -97,8 +97,8 @@ pub enum ParsedInvocation {
 /// the loaded image, with the arguments given, and report how it ended.
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 #[command(
-    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with the arguments in the calling convention's integer argument slots and a return address nothing maps, and the run ends when it returns there. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThe emulated program may open any existing host file unless `--host-files deny` is given (then only the binary itself exists for it). This runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
-    after_help = "Examples:\n  fission_cli call app.elf --name add --arg 2 --arg 3 --json\n  fission_cli call app.elf --addr 0x401130 --arg 0x10 --stub-calls 0 --json"
+    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with arguments in command-line order and a return address nothing maps, and the run ends when it returns there. `--arg` supplies an integer; `--arg-str` and `--arg-bytes` copy UTF-8 text (with a trailing NUL) or raw hexadecimal bytes into guest memory and pass a pointer. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThe emulated program may open any existing host file unless `--host-files deny` is given (then only the binary itself exists for it). This runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
+    after_help = "Examples:\n  fission_cli call app.elf --name add --arg 2 --arg 3 --json\n  fission_cli call app.elf --name check --arg-str hunter2 --json\n  fission_cli call app.elf --name sum_bytes --arg-bytes 410042 --arg 3 --json\n  fission_cli call app.elf --addr 0x401130 --arg 0x10 --stub-calls 0 --json"
 )]
 pub struct CallArgs {
     /// Path to the binary (ELF or PE)
@@ -113,8 +113,20 @@ pub struct CallArgs {
     pub name: Option<String>,
 
     /// An integer argument, in order: decimal, `0x` hex, or negative; repeatable
-    #[arg(long = "arg", value_name = "VALUE", value_parser = parse_call_argument, allow_hyphen_values = true)]
+    #[arg(id = "args", long = "arg", value_name = "VALUE", value_parser = parse_call_argument, allow_hyphen_values = true)]
     pub args: Vec<u64>,
+
+    /// UTF-8 string argument, copied to guest memory with a trailing NUL
+    #[arg(id = "arg_strs", long = "arg-str", value_name = "TEXT")]
+    pub arg_strs: Vec<String>,
+
+    /// Raw byte argument, copied to guest memory (hexadecimal, no terminator)
+    #[arg(id = "arg_bytes", long = "arg-bytes", value_name = "HEX", value_parser = parse_call_bytes)]
+    pub arg_bytes: Vec<Vec<u8>>,
+
+    /// Original command-line order across `--arg`, `--arg-str`, and `--arg-bytes`.
+    #[arg(skip)]
+    pub(crate) argument_order: Vec<CallArgumentPosition>,
 
     /// Stop at every call the function makes and return this value from it
     /// instead of running the callee
@@ -139,6 +151,36 @@ pub struct CallArgs {
     /// flag of this command's own).
     #[arg(skip)]
     pub load: GlobalLoadFlags,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CallArgumentKind {
+    Integer,
+    String,
+    Bytes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CallArgumentPosition {
+    pub kind: CallArgumentKind,
+    pub value_index: usize,
+}
+
+fn call_argument_order(matches: &ArgMatches) -> Vec<CallArgumentPosition> {
+    let mut indexed = Vec::new();
+    for (id, kind) in [
+        ("args", CallArgumentKind::Integer),
+        ("arg_strs", CallArgumentKind::String),
+        ("arg_bytes", CallArgumentKind::Bytes),
+    ] {
+        if let Some(indices) = matches.indices_of(id) {
+            indexed.extend(indices.enumerate().map(|(value_index, position)| {
+                (position, CallArgumentPosition { kind, value_index })
+            }));
+        }
+    }
+    indexed.sort_by_key(|(position, _)| *position);
+    indexed.into_iter().map(|(_, argument)| argument).collect()
 }
 
 /// Whether the emulated program may open host files (`--host-files`).
@@ -410,6 +452,29 @@ pub fn parse_call_argument(s: &str) -> Result<u64, String> {
             .map_err(|e| format!("`{s}`: {e}"));
     }
     t.parse::<u64>().map_err(|e| format!("`{s}`: {e}"))
+}
+
+/// Parse a byte argument written as an even number of hexadecimal digits.
+pub fn parse_call_bytes(s: &str) -> Result<Vec<u8>, String> {
+    let hex = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    if hex.len() % 2 != 0 {
+        return Err("byte arguments need an even number of hexadecimal digits".into());
+    }
+    hex.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            let digit = |byte: u8| match byte {
+                b'0'..=b'9' => Ok(byte - b'0'),
+                b'a'..=b'f' => Ok(byte - b'a' + 10),
+                b'A'..=b'F' => Ok(byte - b'A' + 10),
+                _ => Err(format!("invalid hexadecimal byte `{}`", char::from(byte))),
+            };
+            Ok(digit(pair[0])? * 16 + digit(pair[1])?)
+        })
+        .collect()
 }
 
 /// `fission_cli languages`: the lift-ready SLEIGH language IDs, i.e. the
@@ -988,9 +1053,13 @@ pub struct SandboxArgs {
     #[arg(long)]
     pub max_inst: Option<u64>,
 
-    /// Mock standard input string to feed into console reads
-    #[arg(long)]
+    /// Mock UTF-8 standard input string to feed into console reads
+    #[arg(long, conflicts_with = "stdin_file")]
     pub stdin_mock: Option<String>,
+
+    /// Read raw stdin bytes from FILE (`-` reads this process's stdin); conflicts with --stdin-mock
+    #[arg(long, value_name = "FILE", conflicts_with = "stdin_mock")]
+    pub stdin_file: Option<PathBuf>,
 
     /// Host filesystem the emulated program may open: `allow` (default: any
     /// existing host path, as dynamic-loader library search needs) or `deny`
@@ -1227,17 +1296,27 @@ struct ListArgs {
 }
 
 #[derive(Args, Debug)]
+#[command(group(
+    clap::ArgGroup::new("disasm_target")
+        .required(true)
+        .args(["addr", "name"])
+))]
 #[command(
-    long_about = "Disassemble instructions at a specific address or decode the full containing function.\n\nUse `--function` when you want function boundaries rather than a fixed instruction window.",
-    after_help = "Examples:\n  fission_cli disasm app.exe --addr 0x140001000\n  fission_cli disasm app.exe --addr 0x140001000 --count 64\n  fission_cli disasm app.exe --addr 0x140001000 --function --json"
+    long_about = "Disassemble instructions at a specific address or decode the full containing function.\n\nUse `--function` when you want function boundaries rather than a fixed instruction window. `--name` selects a function by its exact name, as `list` prints it, the same way `decomp --name` does.",
+    after_help = "Examples:\n  fission_cli disasm app.exe --addr 0x140001000\n  fission_cli disasm app.exe --addr 0x140001000 --count 64\n  fission_cli disasm app.exe --addr 0x140001000 --function --json\n  fission_cli disasm app.exe --name main --function"
 )]
 struct DisasmArgs {
     /// Path to the binary file to analyze
     binary: PathBuf,
 
     /// Address to disassemble
-    #[arg(long, value_parser = parse_hex_address, required = true)]
-    addr: u64,
+    #[arg(long, value_parser = parse_hex_address)]
+    addr: Option<u64>,
+
+    /// Disassemble the function with this exact name (see `list`); a name
+    /// that is not found, or that stands for several addresses, is an error
+    #[arg(long, value_name = "NAME", conflicts_with = "addr")]
+    name: Option<String>,
 
     /// Disassemble the full function instead of a fixed instruction count
     #[arg(long)]
@@ -1402,8 +1481,8 @@ struct PatchArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Find where a byte pattern, a string, or a value occurs.\n\nEvery other command starts from an address; this is the one that finds it. A magic constant, a crypto table, a signature's bytes, or a pointer to an address you already know.",
-    after_help = "Examples:\n  fission_cli search app.exe --bytes \"48 8b ?? 24\"\n  fission_cli search app.exe --text \"password\"\n  fission_cli search app.exe --value 0x140004000 --xrefs\n  fission_cli search app.exe --bytes 4889e5 --section .text --limit 20"
+    long_about = "Find where a byte pattern, a string, or a value occurs.\n\nEvery other command starts from an address; this is the one that finds it. A magic constant, a crypto table, a signature's bytes, or a pointer to an address you already know. `--crypto` looks for the constants of well-known ciphers, hashes and checksums for you.",
+    after_help = "Examples:\n  fission_cli search app.exe --crypto --xrefs\n  fission_cli search app.exe --bytes \"48 8b ?? 24\"\n  fission_cli search app.exe --text \"password\"\n  fission_cli search app.exe --value 0x140004000 --xrefs\n  fission_cli search app.exe --bytes 4889e5 --section .text --limit 20"
 )]
 struct SearchArgs {
     /// Path to the binary file to analyze
@@ -1436,6 +1515,11 @@ struct SearchArgs {
     /// Also report which functions reference each match (runs disassembly)
     #[arg(long)]
     xrefs: bool,
+
+    /// Find the constants of well-known ciphers, hashes and checksums
+    /// (AES, SHA-1/256, MD5, CRC-32, ChaCha, TEA, MT19937, Base64)
+    #[arg(long)]
+    crypto: bool,
 
     #[command(flatten)]
     common: CommonBinaryOutputArgs,
@@ -1839,7 +1923,16 @@ where
     T: Into<OsString>,
 {
     let argv: Vec<OsString> = iter.into_iter().map(Into::into).collect();
-    let (invocation, warnings) = finish_canonical(CliArgs::parse_from(argv));
+    let mut matches = CliArgs::command().get_matches_from(argv);
+    let argument_order = matches
+        .subcommand_matches("call")
+        .map(call_argument_order)
+        .unwrap_or_default();
+    let mut cli = CliArgs::from_arg_matches_mut(&mut matches).unwrap_or_else(|error| error.exit());
+    if let CliCommand::Call(call) = &mut cli.command {
+        call.argument_order = argument_order;
+    }
+    let (invocation, warnings) = finish_canonical(cli);
     for warning in warnings {
         eprintln!("{warning}");
     }
@@ -2102,10 +2195,16 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.count = disasm.count;
                     args.json = disasm.common.json;
                     args.verbose = disasm.common.verbose;
-                    if disasm.function {
-                        args.disasm_function = Some(disasm.addr);
-                    } else {
-                        args.disasm = Some(disasm.addr);
+                    // `--name` is resolved to an address once the binary is
+                    // loaded (see `execute_command`); until then the target is
+                    // carried in `function_name`, as `decomp --name` does.
+                    args.function_name = disasm.name;
+                    args.disasm_by_name = args.function_name.is_some();
+                    args.disasm_whole_function = disasm.function;
+                    match (disasm.addr, disasm.function) {
+                        (Some(addr), true) => args.disasm_function = Some(addr),
+                        (Some(addr), false) => args.disasm = Some(addr),
+                        (None, _) => {}
                     }
                     args
                 }
@@ -2199,6 +2298,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         sections: search.sections,
                         limit: search.limit,
                         with_xrefs: search.xrefs,
+                        crypto: search.crypto,
                     });
                     args.json = search.common.json;
                     args.verbose = search.common.verbose;
@@ -2421,6 +2521,69 @@ mod tests {
             ParsedInvocation::Fid(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
         }
+    }
+
+    #[test]
+    fn call_argument_kinds_keep_their_command_line_order() {
+        let ParsedInvocation::Call(args) = parse_oneshot_args_from([
+            "fission_cli",
+            "call",
+            "binary",
+            "--addr",
+            "0x1000",
+            "--arg-str",
+            "text",
+            "--arg",
+            "7",
+            "--arg-bytes",
+            "00ff",
+        ]) else {
+            panic!("call invocation expected");
+        };
+        assert_eq!(args.args, vec![7]);
+        assert_eq!(args.arg_strs, vec!["text"]);
+        assert_eq!(args.arg_bytes, vec![vec![0, 255]]);
+        assert_eq!(
+            args.argument_order,
+            vec![
+                CallArgumentPosition {
+                    kind: CallArgumentKind::String,
+                    value_index: 0,
+                },
+                CallArgumentPosition {
+                    kind: CallArgumentKind::Integer,
+                    value_index: 0,
+                },
+                CallArgumentPosition {
+                    kind: CallArgumentKind::Bytes,
+                    value_index: 0,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn call_byte_arguments_require_complete_hex_bytes() {
+        assert_eq!(parse_call_bytes("0x410042"), Ok(vec![0x41, 0, 0x42]));
+        assert!(parse_call_bytes("abc").is_err());
+        assert!(parse_call_bytes("gg").is_err());
+    }
+
+    #[test]
+    fn sandbox_stdin_sources_are_mutually_exclusive() {
+        assert!(
+            CliArgs::command()
+                .try_get_matches_from([
+                    "fission_cli",
+                    "sandbox",
+                    "binary",
+                    "--stdin-file",
+                    "input.bin",
+                    "--stdin-mock",
+                    "text",
+                ])
+                .is_err()
+        );
     }
 
     #[test]
@@ -2801,6 +2964,52 @@ mod tests {
         assert_eq!(parsed.disasm, Some(0x1400));
         assert_eq!(parsed.disasm_function, None);
         assert_eq!(parsed.count, 32);
+        assert_eq!(parsed.function_name, None);
+        assert!(!parsed.disasm_by_name);
+    }
+
+    #[test]
+    fn disasm_name_is_carried_until_the_binary_is_loaded() {
+        let parsed = parse_canonical(&["fission_cli", "disasm", "bin.exe", "--name", "main"]);
+        // No address yet: the name is resolved once the binary is loaded,
+        // so neither address field may hold a placeholder.
+        assert_eq!(parsed.disasm, None);
+        assert_eq!(parsed.disasm_function, None);
+        assert_eq!(parsed.function_name.as_deref(), Some("main"));
+        assert!(parsed.disasm_by_name);
+        assert!(!parsed.disasm_whole_function);
+
+        let whole = parse_canonical(&[
+            "fission_cli",
+            "disasm",
+            "bin.exe",
+            "--name",
+            "main",
+            "--function",
+        ]);
+        assert_eq!(whole.disasm, None);
+        assert_eq!(whole.disasm_function, None);
+        assert!(whole.disasm_by_name);
+        assert!(whole.disasm_whole_function);
+    }
+
+    #[test]
+    fn disasm_requires_exactly_one_of_addr_and_name() {
+        let neither = CliArgs::try_parse_from(["fission_cli", "disasm", "bin.exe"])
+            .expect_err("disasm with no target must be refused");
+        assert_eq!(neither.kind(), ErrorKind::MissingRequiredArgument);
+
+        let both = CliArgs::try_parse_from([
+            "fission_cli",
+            "disasm",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--name",
+            "main",
+        ])
+        .expect_err("--addr and --name name two targets");
+        assert_eq!(both.kind(), ErrorKind::ArgumentConflict);
     }
 
     #[test]

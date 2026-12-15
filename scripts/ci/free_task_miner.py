@@ -21,7 +21,7 @@ Detectors (each yields a finding only when the fix is determinable):
 The two Rust detectors run on ONE crate per run, picked from DOC_CRATES by day of
 year, so a run stays bounded. Their issues carry the hidden marker
 `<!-- free-task-kind:comment-only -->`; free_model_draft.py then refuses any edit that
-adds or removes a Rust line that is not a comment, so the model cannot change logic.
+changes more than comments and docs of Rust files, so the model cannot change logic.
 
 Findings are grouped per kind into issues (MAX_GROUP: 12 files and 40 replacements for
 the Markdown kinds, 8 files and 15 items for the Rust kinds). Each body carries one
