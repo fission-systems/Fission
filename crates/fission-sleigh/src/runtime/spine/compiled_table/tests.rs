@@ -927,7 +927,10 @@ fn generated_runtime_lifts_fninit_without_compatibility_emitter() {
     let const_copy = |value: u64, size: u32| {
         ops.iter().any(|op| {
             op.opcode == PcodeOpcode::Copy
-                && op.output.as_ref().is_some_and(|o| !o.is_constant && o.size == size)
+                && op
+                    .output
+                    .as_ref()
+                    .is_some_and(|o| !o.is_constant && o.size == size)
                 && op.inputs[0].is_constant
                 && (op.inputs[0].constant_val as u64) & 0xffff == value
         })
