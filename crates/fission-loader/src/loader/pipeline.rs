@@ -1,6 +1,6 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, hex, java_class, mz_ne, te, uf2, wasm},
+    formats::{aout, dex, hex, java_class, mz_ne, te, uf2, wasm},
     macho, pe,
 };
 use crate::prelude::*;
@@ -25,6 +25,7 @@ pub enum DetectedFormat {
     Uf2,
     Wasm,
     JavaClass,
+    Dex,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,6 +173,7 @@ impl LoaderPipeline {
             DetectedFormat::Uf2 => uf2::Uf2Loader::parse_with_language(data, path, language),
             DetectedFormat::Wasm => wasm::WasmLoader::parse(data, path),
             DetectedFormat::JavaClass => java_class::JavaClassLoader::parse(data, path),
+            DetectedFormat::Dex => dex::DexLoader::parse(data, path),
         }
     }
 
@@ -209,6 +211,9 @@ impl LoaderPipeline {
         // was refused as `Not a Mach-O binary (magic: cafebabe)`.
         if looks_like_java_class(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::JavaClass));
+        }
+        if dex::DexLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Dex));
         }
         if looks_like_macho(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::MachO));
@@ -374,8 +379,10 @@ mod tests {
         assert!(format!("{err}").contains("UnsupportedLoaderFamily(WebAssemblyLoader)"));
 
         let dex = *b"dex\n035\0\0\0\0\0";
-        let err = LoaderPipeline::detect(&dex).expect_err("dex does not load");
-        assert!(format!("{err}").contains("UnsupportedLoaderFamily(DexLoader)"));
+        assert_eq!(
+            LoaderPipeline::detect(&dex).expect("dex routes to DexLoader"),
+            DetectedFormat::Dex
+        );
 
         // A universal header with a plausible architecture count still routes
         // to Mach-O, whatever its slices turn out to hold.
