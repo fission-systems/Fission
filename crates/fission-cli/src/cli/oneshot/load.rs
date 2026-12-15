@@ -332,6 +332,9 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
             .unwrap_or_else(|| "payload".to_string());
         let label = match format {
             fission_loader::loader::containers::ContainerFormat::ZipArchive => "ZIP archive",
+            fission_loader::loader::containers::ContainerFormat::WasmComponent => {
+                "WebAssembly component"
+            }
             _ => "gzip file",
         };
         let listed = members::container_members(&binary_data, format, &stem).map_err(|err| {

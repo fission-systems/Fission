@@ -166,3 +166,36 @@ fn a_zip_without_a_member_or_with_a_text_member_is_refused_by_name() {
     assert!(!out.status.success());
     assert!(stderr(&out).contains("notes.txt"), "{}", stderr(&out));
 }
+
+const COMPONENT: &str = "crates/fission-loader/tests/fixtures/wasm_component/comp.wasm";
+
+#[test]
+fn a_wasm_component_lists_and_loads_its_modules() {
+    let info = json(&run(&["info", COMPONENT, "--json", "--no-db"]));
+    assert_eq!(info["format"], "WebAssembly component");
+    assert_eq!(info["member_counts"]["object"], 3);
+    let names: Vec<&str> = info["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["module0", "module1", "component0/module0"]);
+    let nested = json(&run(&[
+        "info",
+        COMPONENT,
+        "--member",
+        "component0/module0",
+        "--json",
+        "--no-db",
+    ]));
+    assert_eq!(nested["archive_member"], "component0/module0");
+    assert_eq!(nested["format"], "Wasm");
+    let out = run(&["list", COMPONENT, "--no-db"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("WebAssembly component of files; pick one with --member"),
+        "{}",
+        stderr(&out)
+    );
+}

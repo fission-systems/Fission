@@ -31,6 +31,7 @@ mod pe_ready_to_run_machine;
 mod relocation_symbol_address;
 mod truncate_after_load;
 mod upx_unpack;
+mod wasm_component;
 
 #[test]
 fn every_file_is_a_module() {

@@ -9,7 +9,7 @@
 
 use super::archive::{ArchiveMember, ArchiveMemberKind, classify_member};
 use super::inflate::{MAX_INFLATED_BYTES, crc32, inflate, inflate_prefix};
-use super::{ContainerFormat, gzip, zip};
+use super::{ContainerFormat, gzip, wasm_component, zip};
 use crate::prelude::*;
 
 /// How much of a member the listing looks at to recognise it.
@@ -37,13 +37,17 @@ pub(super) enum How {
 
 /// Whether `--member` can select inside this container.
 pub fn has_members(format: ContainerFormat) -> bool {
-    matches!(format, ContainerFormat::ZipArchive | ContainerFormat::Gzip)
+    matches!(
+        format,
+        ContainerFormat::ZipArchive | ContainerFormat::Gzip | ContainerFormat::WasmComponent
+    )
 }
 
 fn entries(bytes: &[u8], format: ContainerFormat, stem: &str) -> Result<Vec<Entry>> {
     match format {
         ContainerFormat::ZipArchive => zip::entries(bytes),
         ContainerFormat::Gzip => gzip::entries(bytes, stem),
+        ContainerFormat::WasmComponent => wasm_component::entries(bytes),
         other => Err(err!(
             loader,
             "ContainerRequiresExtraction({}): its members cannot be read here",
@@ -76,10 +80,19 @@ fn prefix(bytes: &[u8], entry: &Entry) -> Vec<u8> {
     }
 }
 
+/// What a member is. Unlike a member of an `ar` archive (where `\0asm` is a
+/// relocatable WebAssembly object), a core module in a container is a program.
+fn classify(name: &str, data: &[u8]) -> ArchiveMemberKind {
+    if wasm_component::is_core_module(data) {
+        return ArchiveMemberKind::Object("Wasm".to_string());
+    }
+    classify_member(name, data)
+}
+
 fn to_member(bytes: &[u8], entry: &Entry) -> ArchiveMember {
     let kind = match &entry.how {
         How::Unsupported(why) => ArchiveMemberKind::Other(format!("a member that {why}")),
-        _ => classify_member(&entry.name, &prefix(bytes, entry)),
+        _ => classify(&entry.name, &prefix(bytes, entry)),
     };
     ArchiveMember {
         name: entry.name.clone(),
@@ -193,7 +206,7 @@ pub fn read_container_member(
         }
     };
     let data = expand(bytes, entry)?;
-    let kind = classify_member(&entry.name, &data[..data.len().min(CLASSIFY_PREFIX)]);
+    let kind = classify(&entry.name, &data[..data.len().min(CLASSIFY_PREFIX)]);
     let member = ArchiveMember {
         name: entry.name.clone(),
         offset: entry.offset,

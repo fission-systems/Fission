@@ -47,8 +47,6 @@ pub enum KnownUnsupportedLoaderFamily {
     JavaLoader,
     /// An Android DEX file.
     DexLoader,
-    /// A WebAssembly module (no SLEIGH processor to lift it with).
-    WebAssemblyLoader,
 }
 
 impl KnownUnsupportedLoaderFamily {
@@ -68,7 +66,6 @@ impl KnownUnsupportedLoaderFamily {
             Self::DecompileDebugXmlLoader => "DecompileDebugXmlLoader",
             Self::JavaLoader => "JavaLoader",
             Self::DexLoader => "DexLoader",
-            Self::WebAssemblyLoader => "WebAssemblyLoader",
         }
     }
 }
@@ -300,15 +297,6 @@ fn looks_like_java_class(bytes: &[u8]) -> bool {
 }
 
 fn known_unsupported_loader_family(bytes: &[u8]) -> Option<KnownUnsupportedLoaderFamily> {
-    // `\0asm` component-model preamble (16-bit version and 16-bit layer 1);
-    // core modules (`\0asm\x01\0\0\0`) route through `WasmLoader`.
-    if bytes.len() >= 8
-        && bytes.starts_with(b"\0asm")
-        && bytes[4..8] != 1u32.to_le_bytes()
-        && bytes[6..8] == 1u16.to_le_bytes()
-    {
-        return Some(KnownUnsupportedLoaderFamily::WebAssemblyLoader);
-    }
     // `dex\n` + three version digits + NUL.
     if bytes.len() >= 8
         && bytes.starts_with(b"dex\n")
@@ -378,10 +366,11 @@ mod tests {
             LoaderPipeline::detect(&wasm).expect("core wasm routes to WasmLoader"),
             DetectedFormat::Wasm
         );
-        // A component (version 0x0d, layer 1) as `wasm-tools` writes them.
+        // A component (version 0x0d, layer 1) as `wasm-tools` writes them is a
+        // container of core modules, not an image.
         let component = *b"\0asm\x0d\0\x01\0\x00\x0a";
-        let err = LoaderPipeline::detect(&component).expect_err("components do not load");
-        assert!(format!("{err}").contains("UnsupportedLoaderFamily(WebAssemblyLoader)"));
+        let err = LoaderPipeline::detect(&component).expect_err("components are containers");
+        assert!(format!("{err}").contains("ContainerRequiresExtraction(WasmComponent)"));
 
         let dex = *b"dex\n035\0\0\0\0\0";
         assert_eq!(
