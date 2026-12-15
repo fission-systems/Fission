@@ -198,15 +198,20 @@ fission_cli decomp image.elf.gz --addr 0x401000          # gzip: one payload, no
 A file that holds other files is not loaded as a program. `info` on it, with
 no `--member`, lists the members, and `--member NAME[@N]` selects one, which
 then loads as any other binary. The containers read this way are `ar`
-archives (`.a`, `.rlib`, MSVC `.lib`), ZIP, gzip, Microsoft Cabinet (stored and
-MSZIP folders; LZX, Quantum and multi-cabinet sets are listed and refused by
-name) and WebAssembly components (their core modules are members named
-`moduleN`, `componentK/moduleN`). A gzip file has one payload, so `--member`
-is optional there. Other analysis commands on a container without `--member`
+archives (`.a`, `.rlib`, MSVC `.lib`), ZIP, gzip, xz (LZMA2, optionally behind
+the x86 branch filter), 7z (Copy, LZMA, LZMA2, Deflate, x86 BCJ; encrypted
+folders and other methods are listed and refused by name), Microsoft Cabinet
+(stored and MSZIP folders; LZX, Quantum and multi-cabinet sets are listed and
+refused by name), OLE compound files (`.msi`, `.doc`, ...: each stream is a
+member, named by its path; Windows Installer packs a stream's name, and the
+listing shows it as stored) and WebAssembly components (their core modules are
+members named `moduleN`, `componentK/moduleN`). A gzip or xz file has one
+payload, so `--member` is optional there. Other analysis commands on a container without `--member`
 fail with a message naming the flag.
 
 The listing's `format` says which container it is: `ar archive`, `ZIP
-archive`, `gzip file`, `cabinet` or `WebAssembly component`. Before ZIP, gzip,
+archive`, `gzip file`, `xz file`, `7z archive`, `cabinet`, `compound file` or
+`WebAssembly component`. Before ZIP, gzip,
 cabinet and component support, every listing said `ar archive`; a reader that
 matched that string must accept the other values (`docs/schemas/cli-info-data.v1.schema.json`).
 Each member row has `name`, `offset` (where its stored bytes begin), `size`

@@ -44,6 +44,14 @@ fn every_integrity_check_and_a_multi_block_file_expand_to_the_original() {
 }
 
 #[test]
+fn the_x86_branch_filter_is_undone() {
+    // Calls and jumps in a real x86-64 executable were turned into absolute
+    // addresses by `xz --x86`; the original comes back only if every one is
+    // converted back.
+    assert_eq!(payload("xz/elf64_x86bcj.xz"), fixture("upx/elf64_static"));
+}
+
+#[test]
 fn uncompressed_lzma2_chunks_are_copied() {
     // The first chunk's control byte is 0x01: stored, with a dictionary reset.
     let xz = fixture("xz/random_6000.xz");
@@ -52,16 +60,16 @@ fn uncompressed_lzma2_chunks_are_copied() {
 }
 
 #[test]
-fn a_block_with_a_filter_besides_lzma2_is_refused_by_its_id() {
+fn a_block_with_another_branch_filter_is_refused_by_its_id() {
     let err = extract_container_member(
-        &fixture("xz/riscv_bcj.xz"),
+        &fixture("xz/riscv_arm64.xz"),
         ContainerFormat::Xz,
         "stem.xz",
         "stem",
     )
     .unwrap_err()
     .to_string();
-    assert!(err.contains("filter 0x4"), "{err}");
+    assert!(err.contains("filter 0xa"), "{err}");
 }
 
 #[test]

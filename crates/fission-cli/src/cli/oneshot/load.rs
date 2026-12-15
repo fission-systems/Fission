@@ -340,6 +340,7 @@ pub(crate) fn load_program(request: &LoadRequest<'_>) -> Result<Loaded> {
                 "compound file"
             }
             fission_loader::loader::containers::ContainerFormat::Xz => "xz file",
+            fission_loader::loader::containers::ContainerFormat::SevenZip => "7z archive",
             _ => "gzip file",
         };
         let listed = members::container_members(&binary_data, format, &stem).map_err(|err| {

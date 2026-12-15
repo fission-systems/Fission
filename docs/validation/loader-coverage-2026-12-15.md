@@ -69,6 +69,47 @@ MinGW object. No NDK library with packed (`--pack-dyn-relocs`) or RELR
 relocations was available, so those paths still rest on the toolchain-built
 fixtures. One real kext only.
 
+## Containers and non-native program formats
+
+Formats that were refused (`UnsupportedLoaderFamily` / `ContainerRequiresExtraction`)
+and are now read. Same rule as above: the oracle is a tool that is not the
+loader, the inputs are real files, and the samples are not committed (small
+fixtures built from committed sources are, with their commands in
+`tests/fixtures/*/README.md`).
+
+| input | files | result against the oracle |
+|---|---|---|
+| ZIP / gzip members | 5 third-party zips (2 AARs, a nupkg, `classes.jar`, the Lilu release zip; 61 members, 10.6 MB), 2 gzip | every member extracted equals Python `zipfile` byte for byte |
+| JVM `.class` | 1,430 JDK 21 `java/util` classes | per class, function count and the number of constant-pool-referencing instructions equal `javap -c -p` (73,876 instructions, 115 switches); 61,744 method/field references equal javap's text |
+| Android DEX | 3 files built by D8 (v035, v038; one holds 600 JDK classes) | 6,962 methods: code size equals `dexdump -d` for all; 36,659 method/field/type references equal dexdump; strings equal except the four longer than 80 characters, which are truncated by design |
+| OMF-86 | NASM `-f obj`, 16-bit and 32-bit | layout and patched bytes equal NASM's listing and `ndisasm` |
+| WebAssembly component | one file from `wasm-tools parse` | member offsets and sizes equal `wasm-tools objdump`; each module equals the file's bytes and loads as Wasm |
+| Cabinet | `gcab` (stored and MSZIP) up to 13.6 MB; a script-made cabinet whose second block uses the first as its DEFLATE dictionary | every file equals `cabextract`. `gcab` blocks never use the previous block, so the dictionary path rests on the script-made cabinet (checked by `cabextract` too), not on a Microsoft `makecab` file |
+| OLE compound file | `msibuild` `.msi` (FAT and mini-stream streams); a 9 MB one with 139 FAT sectors (DIFAT) | the user streams equal `msiinfo extract`. The database's own streams (`SummaryInformation`, `_StringPool`, ...) cannot be extracted by `msiinfo`, so they are listed and size-checked only |
+| xz | `xz` 5.4: CRC-32 / CRC-64 / SHA-256 / none, 9 blocks, an incompressible file (stored chunks), `--x86` on an executable | equal the originals; also `xz -9` of a 2.1 MB library, `xz -6` of a 31 MB executable, `--x86` of both and of `ls` |
+| 7z | p7zip 16.02: LZMA (solid), LZMA2, Copy, Deflate, plain and packed header, BCJ+LZMA, on a 2.1 MB library, a 142 KB executable and small files | 7 of 7 members equal the originals in each of 6 archives (BCJ applies to the two ELF files, so the x86 branch converter is checked on real code); BZip2 and AES-256 are listed and refused by method |
+
+Negative controls (each fix switched off, the test must fail): the LZMA2
+uncompressed-chunk copy and the CRC-64 polynomial (xz), the pack-stream offset
+and the BCJ displacement (7z, xz), the MSZIP history (CAB), the mini-stream
+offset (CFB), the switch padding of the JVM walker, the OMF fixup value, the
+component section id, an inflate length table (ZIP, 3 of 7 tests).
+
+Defects and limits found on the way, not fixed here:
+
+- `decomp` on a JVM or Dalvik program prints x86-looking text: those languages
+  have no readiness gate, so the pipeline runs and produces nonsense. The
+  loader maps the code and names the operands; the SLEIGH `cpool` operation is
+  still unanswered.
+- The lifter decodes `x86:LE:16:Real Mode` as 32-bit even for a raw image, so an
+  OMF-86 16-bit object disassembles wrongly (the bytes and fixups are right).
+- OMF libraries (`LIB`), `COMDEF`, OMF-51 and OMF-166 are not read.
+- 7z members in a folder larger than 512 MiB, multi-volume cabinets, encrypted
+  7z, 7z BZip2/PPMd/BCJ2/ARM filters, xz other than LZMA2 (+ x86), concatenated
+  xz streams, and CAB LZX/Quantum are listed and refused by name.
+- No sample and no tool: dyld shared cache, PEF, SOM, GZF stay refused; RAR is
+  proprietary and nothing here can make a RAR file.
+
 ## What this does not show
 
 - **Android**: the committed packed/RELR images are Android *formats* from a

@@ -285,6 +285,9 @@
             "ZIP archive",
             "gzip file",
             "cabinet",
+            "xz file",
+            "7z archive",
+            "compound file",
             "WebAssembly component"
           ],
           "description": "What holds the members. Readers that assumed `ar archive` for every listing must accept the other values."

@@ -9,7 +9,7 @@
 
 use super::archive::{ArchiveMember, ArchiveMemberKind, classify_member};
 use super::inflate::{MAX_INFLATED_BYTES, crc32, inflate, inflate_prefix};
-use super::{ContainerFormat, cab, cfb, gzip, wasm_component, xz, zip};
+use super::{ContainerFormat, cab, cfb, gzip, sevenz, wasm_component, xz, zip};
 use crate::prelude::*;
 
 /// How much of a member the listing looks at to recognise it.
@@ -33,6 +33,8 @@ pub(super) enum How {
     },
     /// A file in a cabinet folder's block run.
     Cab(cab::CabRef),
+    /// A file of a 7z archive.
+    SevenZip(sevenz::SevenRef),
     /// The payload of an xz stream.
     Xz,
     /// A stream of a compound file.
@@ -51,6 +53,7 @@ pub fn has_members(format: ContainerFormat) -> bool {
             | ContainerFormat::Cabinet
             | ContainerFormat::CompoundDocument
             | ContainerFormat::Xz
+            | ContainerFormat::SevenZip
     )
 }
 
@@ -61,6 +64,7 @@ fn entries(bytes: &[u8], format: ContainerFormat, stem: &str) -> Result<Vec<Entr
         ContainerFormat::WasmComponent => wasm_component::entries(bytes),
         ContainerFormat::Cabinet => cab::entries(bytes),
         ContainerFormat::Xz => xz::entries(bytes, stem),
+        ContainerFormat::SevenZip => sevenz::entries(bytes),
         ContainerFormat::CompoundDocument => cfb::entries(bytes),
         other => Err(err!(
             loader,
@@ -93,6 +97,7 @@ fn prefix(bytes: &[u8], entry: &Entry) -> Vec<u8> {
         How::Cab(ref file) => cab::read(bytes, file, CLASSIFY_PREFIX).unwrap_or_default(),
         How::Cfb(ref r) => cfb::read(bytes, r, CLASSIFY_PREFIX).unwrap_or_default(),
         How::Xz => xz::decode(bytes, CLASSIFY_PREFIX).unwrap_or_default(),
+        How::SevenZip(ref r) => sevenz::read(bytes, r, CLASSIFY_PREFIX).unwrap_or_default(),
         How::Unsupported(_) => Vec::new(),
     }
 }
@@ -185,6 +190,7 @@ fn expand(bytes: &[u8], entry: &Entry) -> Result<Vec<u8>> {
         }
         How::Cfb(r) => cfb::read(bytes, r, usize::MAX),
         How::Xz => xz::decode(bytes, usize::MAX),
+        How::SevenZip(r) => sevenz::read(bytes, r, usize::MAX),
         How::Cab(file) => {
             let out = cab::read(bytes, file, usize::MAX)?;
             if out.len() != entry.size {

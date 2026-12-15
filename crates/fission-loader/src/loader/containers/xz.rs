@@ -1,8 +1,8 @@
 //! xz (`.xz`): one stream of blocks, each an LZMA2 payload, with a CRC-32,
 //! CRC-64 or SHA-256 per block and an index that must agree with the blocks.
 //! The payload is the file's single member, named by the file stem minus
-//! `.xz`. Only the LZMA2 filter is read; a block that also names a BCJ or
-//! delta filter is listed and refused by that filter's id.
+//! `.xz`. Only LZMA2, optionally behind the x86 branch (BCJ) filter, is read;
+//! a block naming any other filter is refused by that filter's id.
 //!
 //! The decoder is the LZMA decoder UPX unpacking already uses
 //! (`packers::upx::lzma`), driven chunk by chunk.
@@ -15,6 +15,7 @@ use crate::prelude::*;
 const MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0];
 const FOOTER_MAGIC: [u8; 2] = *b"YZ";
 const FILTER_LZMA2: u64 = 0x21;
+const FILTER_X86: u64 = 0x04;
 const MAX_BLOCKS: u64 = 1 << 20;
 
 fn malformed(what: &str) -> FissionError {
@@ -206,6 +207,7 @@ fn decode_block(
         return Err(malformed("block header sets reserved flags"));
     }
     let n_filters = usize::from(flags & 3) + 1;
+    let mut x86_start: Option<u32> = None;
     let mut p = 2usize;
     let body = &header[..header_len - 4];
     let compressed = if flags & 0x40 != 0 {
@@ -225,10 +227,19 @@ fn decode_block(
             .get(p..p + props_len)
             .ok_or_else(|| malformed("filter properties are truncated"))?;
         p += props_len;
-        if !(id == FILTER_LZMA2 && i == n_filters - 1 && props_len == 1 && props[0] <= 40) {
+        let last = i == n_filters - 1;
+        if id == FILTER_LZMA2 && last && props_len == 1 && props[0] <= 40 {
+            // read below
+        } else if id == FILTER_X86 && !last && (props_len == 0 || props_len == 4) {
+            x86_start = Some(if props_len == 4 {
+                u32::from_le_bytes([props[0], props[1], props[2], props[3]])
+            } else {
+                0
+            });
+        } else {
             return Err(err!(
                 loader,
-                "UnsupportedFormat: xz block uses filter 0x{id:x}; only the LZMA2 filter is read"
+                "UnsupportedFormat: xz block uses filter 0x{id:x}; only LZMA2 and the x86 branch filter are read"
             ));
         }
     }
@@ -236,7 +247,11 @@ fn decode_block(
         return Err(malformed("block header padding is not zero"));
     }
     let data_at = at + header_len;
-    let (data, consumed) = lzma2(&bytes[data_at..limit.min(bytes.len())])?;
+    let (mut data, consumed) = lzma2(&bytes[data_at..limit.min(bytes.len())])?;
+    if let Some(start) = x86_start {
+        // The integrity check covers the original data, so run it after.
+        super::bcj::x86_decode(&mut data, start);
+    }
     if let Some(c) = compressed {
         if c as usize != consumed {
             return Err(malformed("block compressed size differs from its header"));
@@ -273,7 +288,7 @@ fn decode_block(
 
 /// An LZMA2 stream: its output and the input bytes it used (control bytes
 /// included, up to and with the terminating `0x00`).
-fn lzma2(src: &[u8]) -> Result<(Vec<u8>, usize)> {
+pub(super) fn lzma2(src: &[u8]) -> Result<(Vec<u8>, usize)> {
     let mut out: Vec<u8> = Vec::new();
     let mut at = 0usize;
     let mut decoder: Option<LzmaDecoder> = None;

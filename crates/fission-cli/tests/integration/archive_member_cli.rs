@@ -244,3 +244,17 @@ fn an_xz_file_loads_its_payload_without_a_member_name() {
     assert_eq!(loaded["archive_member"], "riscv_crc64");
     assert_eq!(loaded["format"], "ELF64");
 }
+
+const SEVENZ: &str = "crates/fission-loader/tests/fixtures/sevenz/bcj.7z";
+
+#[test]
+fn a_7z_lists_and_loads_its_files_including_a_bcj_filtered_executable() {
+    let info = json(&run(&["info", SEVENZ, "--json", "--no-db"]));
+    assert_eq!(info["format"], "7z archive");
+    assert_eq!(info["member_counts"]["object"], 2);
+    let loaded = json(&run(&[
+        "info", SEVENZ, "--member", "x.elf", "--json", "--no-db",
+    ]));
+    assert_eq!(loaded["archive_member"], "x.elf");
+    assert_eq!(loaded["format"], "ELF64");
+}

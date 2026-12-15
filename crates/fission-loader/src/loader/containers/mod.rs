@@ -1,11 +1,13 @@
 use crate::prelude::*;
 
 pub mod archive;
+mod bcj;
 mod cab;
 mod cfb;
 mod gzip;
 pub mod inflate;
 pub mod members;
+mod sevenz;
 mod wasm_component;
 mod xz;
 mod zip;
