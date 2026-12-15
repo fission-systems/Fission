@@ -933,6 +933,50 @@ fn mxcsr_ftz_flushes_a_tiny_result_to_zero_and_sets_underflow_and_inexact() {
     );
 }
 
+/// DAZ is modelled only for the arithmetic that runs in the FP environment.
+/// The other ops that read an FP source (compares, roundings, the host-math
+/// userops) stop on a denormal source under DAZ instead of answering for
+/// the unflushed value; without DAZ, or with no denormal, they run.
+#[test]
+fn mxcsr_daz_stops_unmodelled_fp_ops_on_a_denormal_source() {
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let run = |code: &[u8], mxcsr: u64, xmm0: &[u64], xmm1: &[u64]| {
+        let mut emu = x64_machine(code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &qwords(xmm0));
+        write_reg(&mut emu, "xmm1", &qwords(xmm1));
+        emu.run().is_ok()
+    };
+    const DAZ: u64 = 1 << 6;
+    let one = 0x3ff0000000000000u64;
+    // ucomisd xmm0,xmm1: p-code compares.
+    let ucomisd = [0x66, 0x0f, 0x2e, 0xc1];
+    assert!(run(&ucomisd, 0x1f80, &[1, 0], &[0, 0]));
+    assert!(!run(&ucomisd, 0x1f80 | DAZ, &[1, 0], &[0, 0]));
+    assert!(run(&ucomisd, 0x1f80 | DAZ, &[one, 0], &[0, 0]));
+    // minpd xmm0,xmm1: a host-math userop; the denormal is in the upper lane.
+    let minpd = [0x66, 0x0f, 0x5d, 0xc1];
+    assert!(run(&minpd, 0x1f80, &[one, 1], &[one, one]));
+    assert!(!run(&minpd, 0x1f80 | DAZ, &[one, 1], &[one, one]));
+    assert!(run(&minpd, 0x1f80 | DAZ, &[one, one], &[one, one]));
+}
+
+/// FTZ is refused on host-math userops whose result can be tiny.
+#[test]
+fn mxcsr_ftz_stops_a_host_math_divide() {
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    // divpd xmm0,xmm1
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&[0x66, 0x0f, 0x5e, 0xc1], 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &qwords(&[0x3ff0000000000000; 2]));
+        write_reg(&mut emu, "xmm1", &qwords(&[0x4000000000000000; 2]));
+        emu.run().is_ok()
+    };
+    assert!(run(0x1f80));
+    assert!(!run(0x1f80 | (1 << 15)));
+}
+
 #[test]
 fn live_fpcr_controls_fadd_and_preserves_fpsr_sticky_state() {
     // fadd d0,d0,d1; same halfway case, Arm's upward encoding differs.
