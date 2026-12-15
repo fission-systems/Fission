@@ -2273,7 +2273,10 @@ fn build_preview_callee_summaries(
                 instruction_limit,
                 next_function,
                 &decoded.pcode,
-                decoded.complete_decode,
+                // A body every path of which reached its end was read whole
+                // even when the symbol table gives it no size, as the
+                // receiver walk above already takes it.
+                decoded.complete_decode || decoded.lifted_every_path,
                 decoded.single_pass_instructions,
             )
         });
@@ -3758,6 +3761,36 @@ mod tests {
             .collect::<BTreeSet<_>>();
 
         assert_eq!(outcomes, BTreeSet::from([(Some(4), Some(3))]));
+    }
+
+    /// `__set_thread_area` of `x64_xor_gate_o2.elf` is `mov rsi, rdi; ...;
+    /// syscall; ret`, sixteen bytes in a stripped image that gives it no size.
+    /// Every path of it was lifted, so its argument count is proven; before,
+    /// only a body that filled its sized window counted, and the caller's
+    /// `call` printed `__set_thread_area()` with the register it passed (`ptr`)
+    /// left out.
+    #[test]
+    fn a_callee_the_symbol_table_gives_no_size_still_proves_its_arity() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-causal/testdata/x64_xor_gate_o2.elf");
+        let binary = fission_loader::loader::LoadedBinary::from_file(&path)
+            .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()));
+        let target = 0x100191c;
+        assert_eq!(
+            binary.function_at_exact(target).map(|f| f.size),
+            Some(0),
+            "the premise: the fixture's symbol table gives the callee no size"
+        );
+        let mut ctx = NirTypeContext::default();
+        let facts =
+            super::build_preview_callee_summaries(&binary, target, "__set_thread_area", &mut ctx)
+                .expect("callee summary");
+        let (_, prototype) = facts.summaries.expect("within budget");
+        let prototype = prototype.expect("a prototype");
+        assert!(
+            prototype.proven_min_arity == Some(1) || prototype.locked_exact_arity == Some(1),
+            "{prototype:?}"
+        );
     }
 
     #[test]

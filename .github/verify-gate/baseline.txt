@@ -17,9 +17,7 @@
 #
 # Families A-E are described in #1549.
 
-crates/fission-causal/testdata/x64_rfc_auth_o2.elf 0x10015c3 ground_truth #1549 B __init_tp stored byte differs from machine
 crates/fission-causal/testdata/x64_rfc_auth_o2.elf 0x1001629 ground_truth #2069 __copy_tls prints a 64-bit pointer as an int (shown once #1981 seeds .bss)
-crates/fission-causal/testdata/x64_xor_gate_o2.elf 0x100159a ground_truth #1549 B __init_tp stored byte differs from machine
 crates/fission-causal/testdata/x64_xor_gate_o2.elf 0x1001600 ground_truth #2069 __copy_tls prints a 64-bit pointer as an int (shown once #1981 seeds .bss)
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
@@ -31,7 +29,6 @@ crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf 0x10c0 ground_trut
 # belong with the families in #1549. Generated from this PR's Linux
 # verify-gate-results artifact, the authority per the header above.
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002090 ground_truth #1549 untriaged: added with the manifest entry, see the PR
-crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002316 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x100237c ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002610 ground_truth #1549 untriaged: added with the manifest entry, see the PR
 crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1002be0 ground_truth #1549 untriaged: added with the manifest entry, see the PR
