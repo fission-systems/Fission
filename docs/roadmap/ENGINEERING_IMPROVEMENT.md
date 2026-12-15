@@ -25,7 +25,7 @@ decompiler quality work follows [RUST_DECOMPILER_ROADMAP.md](RUST_DECOMPILER_ROA
 | Phase specification | P0 | Every algorithm has a named owner, inputs, outputs and checked invariants | ARCHITECTURE.md owners; `IrStage`/`IrInvariant`/`PassContract`/`ValidationMode`; `MAX_STRUCTURING_PASSES`, pass-gate and owner-boundary lints | One document that maps the code to phases, says where execution order differs, and lists loops, timing coverage and duplicated analyses; CI that fails when that document goes stale |
 | Pipeline observability | P1 | See why output came out as it did: which passes ran, how long they took, why loops stopped | `NirBuildStats` (canonical telemetry), `pass_metrics` per normalize pass, `pcode-stages`/`debug_decomp` bundle, `--nir-stats`, `[PERF]`/`[DIAG]` stderr traces, `FISSION_VERIFY_IR` | Loop stop reasons and gate skips; disjoint phase time (the stage durations nest); a per-pass table in the stage bundle |
 | Performance engineering | P1 | Faster and leaner with the same output, proven by numbers | `decomp --benchmark` (per-function `decomp_sec`, run wall/CPU), [BUILD_PERFORMANCE.md](../BUILD_PERFORMANCE.md), work budgets | A report that turns a benchmark run into percentiles, phase and pass time and peak RSS, and compares runs fairly; a written protocol |
-| Library API | P2 | Rust projects can use Fission without spawning the CLI | `fission_cli::cli::oneshot::embed` (in-process CLI contract, used by `fission-wasm`), `fission-analysis-protocol` result shapes | A decision: whether and how that seam becomes a supported crate |
+| Library API | P2 | Rust projects can use Fission without spawning the CLI | `fission_cli::cli::oneshot::embed` (in-process CLI contract, used by `fission-wasm`), `fission-analysis-protocol` result shapes | A decision on how that seam becomes a crate (made: ADR 0027), then the crate |
 
 ## Pull requests (all open as of 2026-12-15)
 
@@ -36,7 +36,7 @@ Each item is a separate PR; none is merged yet, so the items below describe prop
 | Observability | #2425 | `NirBuildStats::fixpoint_metrics`: runs, gate skips, rounds and why each loop stopped (converged, cycle, round cap, work budget) for every normalize action group, the type-signature fixed point and the merge/type loop |
 | Observability | #2430 | `pass_report` in the `pcode-stages` bundle: four disjoint phases that sum to the total, and every normalize pass with runs, changes and time; the four stage durations documented as nested |
 | Performance | #2427 | `scripts/report/decomp_latency.py` (P50/P95/P99, disjoint phases, top passes, peak RSS, fair before/after comparison) and `docs/PERFORMANCE_BASELINE.md` |
-| Library API | #2428 | ADR 0027 (Proposed): a `fission-sdk` facade over the `embed` seam, with three open questions for the owner |
+| Library API | #2428 | ADR 0027 (Accepted 2026-12-15, design only): `fission-sdk` as an experimental 0.x facade over `embed`, depending on `fission-cli`, distributed as a git dependency on release tags; ADR 0001 updated |
 | Phase specification | #2431 | `docs/architecture/PHASES.md`: the phase map P0–P9, execution order, invariants, loops, timing coverage, consolidation candidates, and a machine-checked anchor list |
 | Phase specification | #2432 (stacked on #2431) | `scripts/check/phase_spec_anchors.py` in CI: fails when a file, symbol or enum variant the spec names no longer matches the code |
 
@@ -78,8 +78,10 @@ Ordered; each needs its own PR with evidence.
 5. **Regression signal from deterministic counters.** Wall time is too noisy for
    CI; work-budget units and `fixpoint_metrics` rounds are not. A report-only CI
    job first, a gate only after it proves stable.
-6. **Library API**, only if ADR 0027 is accepted: extract or wrap `embed`, add the
-   public-API listing, `cargo-semver-checks` and the out-of-tree consumer.
+6. **Library API**, in the order ADR 0027 sets: the `fission-sdk` 0.x crate over
+   `embed` (`load`, `functions`, `decompile`, the error enum), then the public-API
+   listing, `cargo-semver-checks` and the out-of-tree consumer in CI, then the
+   remaining calls. No crates.io publication and no `embed` extraction yet.
 
 ## Done when
 
@@ -89,5 +91,5 @@ Ordered; each needs its own PR with evidence.
   times, pass table, loop stop reasons, invariant findings.
 - Performance changes ship with a baseline, a profile-chosen target and
   unchanged output hashes, measured off the shared machine.
-- The library question is decided in an accepted ADR, and if the answer is
-  yes, a downstream crate builds against the SDK in CI.
+- `fission-sdk` 0.x exists as ADR 0027 describes, and a downstream crate builds
+  against its public API in CI.
