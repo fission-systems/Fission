@@ -328,10 +328,33 @@ impl OsEnvironment for WindowsEnv {
         // of those slots point into it.
         let globals = CrtGlobals::build(state, binary.inner().is_64bit)?;
         *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = Some(globals);
-        self.imports
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .patch_iat(state, binary, &globals)
+        let mut imports = self.imports.lock().unwrap_or_else(|e| e.into_inner());
+        imports.patch_iat(state, binary, &globals)?;
+        if binary.format != "PE" {
+            return Ok(());
+        }
+        // Programs without an import table find their APIs through
+        // `PEB.Ldr`; the module list's stubs follow the IAT's trampolines.
+        let inner = binary.inner();
+        let image_size = inner
+            .sections
+            .iter()
+            .map(|s| s.virtual_address.saturating_add(s.virtual_size))
+            .max()
+            .map_or(0, |end| end.saturating_sub(inner.image_base));
+        let exe_name = std::path::Path::new(&inner.path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image.exe");
+        crate::os::windows::ldr::install(
+            state,
+            inner.is_64bit,
+            inner.image_base,
+            image_size,
+            inner.entry_point,
+            exe_name,
+            &mut imports,
+        )
     }
 
     fn resolve_stub(&self, _binary: &LoadedBinary, magic_addr: u64) -> Option<String> {
