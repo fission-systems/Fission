@@ -568,6 +568,7 @@ define token modrm (8)
   frow          = (4,7)
   fpage         = (3,3)
   freg          = (0,2)
+  freg_index    = (0,2)
   rexw          = (3,3)
   rexr          = (2,2)
   rexx          = (1,1)
@@ -2238,60 +2239,87 @@ macro shrdflags(op1,result,count) {
  conditionalAssign(OF, count==0, OF, ((op1 s< 0) ^ (result s< 0))); 
 }
 
+# Physical Tag Word fields are indexed by (TOP + logical_index) mod 8.
+# The ST registers remain logical views: rotate them when TOP changes.
+macro fsettagraw(index, tag) {
+    local shift:2 = ((((FPUStatusWord >> 11) + index) & 7) << 1);
+    FPUTagWord = (FPUTagWord & ~(3:2 << shift)) | (tag << shift);
+}
+
+macro fsettag(index, value) {
+    local exp:2 = value[64,15];
+    local sig:8 = value[0,64];
+    local valid:1 = (exp != 0) && (exp != 0x7fff) && ((sig >> 63) != 0);
+    local zero:1 = (exp == 0) && (sig == 0);
+    local tag:2 = 2 - (2 * zext(valid)) - zext(zero);
+    fsettagraw(index, tag);
+}
+
+macro fclearc1() {
+    FPUStatusWord = FPUStatusWord & 0xfdff;
+    C1 = 0;
+}
+
 macro fdec() {
     local tmp = ST7;
-	ST7 = ST6;
-	ST6 = ST5;
-	ST5 = ST4;
-	ST4 = ST3;
-	ST3 = ST2;
-	ST2 = ST1;
-	ST1 = ST0;
-	ST0 = tmp;
+    ST7 = ST6;
+    ST6 = ST5;
+    ST5 = ST4;
+    ST4 = ST3;
+    ST3 = ST2;
+    ST2 = ST1;
+    ST1 = ST0;
+    ST0 = tmp;
+    FPUStatusWord = (FPUStatusWord & 0xc7ff) | ((FPUStatusWord - 0x0800) & 0x3800);
 }
 
 macro finc() {
     local tmp = ST0;
-	ST0 = ST1;
-	ST1 = ST2;
-	ST2 = ST3;
-	ST3 = ST4;
-	ST4 = ST5;
-	ST5 = ST6;
-	ST6 = ST7;
-	ST7 = tmp;
+    ST0 = ST1;
+    ST1 = ST2;
+    ST2 = ST3;
+    ST3 = ST4;
+    ST4 = ST5;
+    ST5 = ST6;
+    ST6 = ST7;
+    ST7 = tmp;
+    FPUStatusWord = (FPUStatusWord & 0xc7ff) | ((FPUStatusWord + 0x0800) & 0x3800);
+}
+
+# Restore a different TOP without moving the physical register contents.
+macro fsettop(new_status) {
+    local desired:2 = new_status & 0x3800;
+    <rotate>
+    if ((FPUStatusWord & 0x3800) == desired) goto <done>;
+    finc();
+    goto <rotate>;
+    <done>
+}
+
+macro fsyncflags() {
+    C0 = FPUStatusWord[8,1];
+    C1 = FPUStatusWord[9,1];
+    C2 = FPUStatusWord[10,1];
+    C3 = FPUStatusWord[14,1];
 }
 
 macro fpop() {
-	ST0 = ST1;
-	ST1 = ST2;
-	ST2 = ST3;
-	ST3 = ST4;
-	ST4 = ST5;
-	ST5 = ST6;
-	ST6 = ST7;
+    fsettagraw(0:2, 3:2);
+    finc();
 }
 
- macro fpushv(val) {
-	ST7 = ST6;
-	ST6 = ST5;
-	ST5 = ST4;
-	ST4 = ST3;
-	ST3 = ST2;
-	ST2 = ST1;
-	ST1 = ST0;
-	ST0 = val;
+macro fpushv(val) {
+    local pushed:10 = val;
+    fdec();
+    ST0 = pushed;
+    fsettag(0:2, ST0);
+    fclearc1();
 }
 
 macro fpopv(val) {
     val = ST0;
-	ST0 = ST1;
-	ST1 = ST2;
-	ST2 = ST3;
-	ST3 = ST4;
-	ST4 = ST5;
-	ST5 = ST6;
-	ST6 = ST7;
+    fclearc1();
+    fpop();
 }
 
 macro fcom(val) {
@@ -2301,7 +2329,7 @@ macro fcom(val) {
     C0 = C2 | ( ST0 f< val  ); 
     C3 = C2 | ( ST0 f== val );
 
-    FPUStatusWord = (zext(C0)<<8) | (zext(C1)<<9) | (zext(C2)<<10) | (zext(C3)<<14);
+    FPUStatusWord = (FPUStatusWord & 0xb8ff) | (zext(C0)<<8) | (zext(C1)<<9) | (zext(C2)<<10) | (zext(C3)<<14);
 }
 
 macro fcomi(val) {
@@ -5383,71 +5411,70 @@ define pcodeop f2xm1;
 :F2XM1          is vexMode=0 & byte=0xD9; byte=0xF0 
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = f2xm1(ST0); 
+    ST0 = f2xm1(ST0); fsettag(0:2, ST0);
 } # compute 2^x-1
 
 :FABS           is vexMode=0 & byte=0xD9; byte=0xE1 
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = abs(ST0); 
+    ST0 = abs(ST0); fsettag(0:2, ST0);
 }
     
 :FADD m32fp      is vexMode=0 & byte=0xD8; reg_opcode=0 ... & m32fp 
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f+ float2float(m32fp); 
+    ST0 = ST0 f+ float2float(m32fp); fsettag(0:2, ST0);
 }
  
 :FADD m64fp      is vexMode=0 & byte=0xDC; reg_opcode=0 ... & m64fp            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f+ float2float(m64fp); 
+    ST0 = ST0 f+ float2float(m64fp); fsettag(0:2, ST0);
 } 
 
 :FADD ST0, freg     is vexMode=0 & byte=0xD8; frow=12 & fpage=0 & freg & ST0        
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f+ freg; 
+    ST0 = ST0 f+ freg; fsettag(0:2, ST0);
 }
              
-:FADD freg, ST0     is vexMode=0 & byte=0xDC; frow=12 & fpage=0 & freg & ST0        
+:FADD freg, ST0     is vexMode=0 & byte=0xDC; frow=12 & fpage=0 & freg & freg_index & ST0
 { 
     FPUInstructionPointer = inst_start;
-    freg = freg f+ ST0; 
+    freg = freg f+ ST0; fsettag(freg_index:2, freg);
 }        
 
 :FADDP              is vexMode=0 & byte=0xDE; byte=0xC1                 
 { 
     FPUInstructionPointer = inst_start;
-    ST1 = ST0 f+ ST1; 
+    ST1 = ST0 f+ ST1; fsettag(1:2, ST1);
     fpop(); 
 }      
 
-:FADDP freg, ST0    is vexMode=0 & byte=0xDE; frow=12 & fpage=0 & freg & ST0        
+:FADDP freg, ST0    is vexMode=0 & byte=0xDE; frow=12 & fpage=0 & freg & freg_index & ST0
 { 
     FPUInstructionPointer = inst_start;
-    freg = ST0 f+ freg; 
+    freg = ST0 f+ freg; fsettag(freg_index:2, freg);
     fpop();
 }    
 
 :FIADD m32     is vexMode=0 & byte=0xDA; reg_opcode=0 ... & m32            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f+ int2float(m32); 
+    ST0 = ST0 f+ int2float(m32); fsettag(0:2, ST0);
 }   
 
 :FIADD m16     is vexMode=0 & byte=0xDE; reg_opcode=0 ... & m16            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f+ int2float(m16); 
+    ST0 = ST0 f+ int2float(m16); fsettag(0:2, ST0);
 }   
 
 define pcodeop from_bcd;
 :FBLD  m80     is vexMode=0 & byte=0xDF; reg_opcode=4 ... & m80            
 { 
     FPUInstructionPointer = inst_start;
-    fdec(); 
-    ST0 = from_bcd(m80); 
+    local pushed:10 = from_bcd(m80); fpushv(pushed);
 }
 
 define pcodeop to_bcd;
@@ -5461,7 +5488,7 @@ define pcodeop to_bcd;
 :FCHS           is vexMode=0 & byte=0xD9; byte=0xE0                 
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = f- ST0; 
+    ST0 = f- ST0; fsettag(0:2, ST0);
 }
 
 :FCLEX          is vexMode=0 & byte=0x9B; byte=0xDB; byte=0xE2      
@@ -5480,55 +5507,55 @@ define pcodeop to_bcd;
 { 
    FPUInstructionPointer = inst_start;
    if ( !CF ) goto inst_next; 
-   ST0 = freg; 
+   ST0 = freg; fsettag(0:2, ST0);
 }   
 
 :FCMOVE ST0, freg   is vexMode=0 & byte=0xDA; frow=12 & fpage=1 & freg & ST0        
 { 
     FPUInstructionPointer = inst_start;
     if ( !ZF ) goto inst_next; 
-    ST0 = freg; 
+    ST0 = freg; fsettag(0:2, ST0);
 }   
 
 :FCMOVBE ST0, freg  is vexMode=0 & byte=0xDA; frow=13 & fpage=0 & freg & ST0        
 { 
     FPUInstructionPointer = inst_start;
     if ( !CF & !ZF ) goto inst_next; 
-    ST0 = freg; 
+    ST0 = freg; fsettag(0:2, ST0);
 } 
 
 :FCMOVU  ST0, freg  is vexMode=0 & byte=0xDA; frow=13 & fpage=1 & freg & ST0        
 { 
     FPUInstructionPointer = inst_start;
     if ( !PF ) goto inst_next; 
-    ST0 = freg; 
+    ST0 = freg; fsettag(0:2, ST0);
 }   
 
 :FCMOVNB ST0, freg  is vexMode=0 & byte=0xDB; frow=12 & fpage=0 & freg & ST0        
 { 
     FPUInstructionPointer = inst_start;
     if ( CF ) goto inst_next; 
-    ST0 = freg; 
+    ST0 = freg; fsettag(0:2, ST0);
 }    
 
 :FCMOVNE ST0, freg  is vexMode=0 & byte=0xDB; frow=12 & fpage=1 & freg & ST0        
 { 
     FPUInstructionPointer = inst_start;
     if ( ZF ) goto inst_next; 
-    ST0 = freg; 
+    ST0 = freg; fsettag(0:2, ST0);
 }    
 
 :FCMOVNBE ST0, freg is vexMode=0 & byte=0xDB; frow=13 & fpage=0 & freg & ST0
 {
     FPUInstructionPointer = inst_start;
     if ( CF | ZF ) goto inst_next;
-    ST0 = freg;
+    ST0 = freg; fsettag(0:2, ST0);
 }   
 :FCMOVNU  ST0, freg is vexMode=0 & byte=0xDB; frow=13 & fpage=1 & freg & ST0        
 { 
     FPUInstructionPointer = inst_start;
     if ( PF ) goto inst_next; 
-    ST0 = freg; 
+    ST0 = freg; fsettag(0:2, ST0);
 }    
                                                                  
 :FCOM m32fp       is vexMode=0 & byte=0xD8; reg_opcode=2 ... & m32fp            
@@ -5625,7 +5652,7 @@ define pcodeop fcos;
 :FCOS			    is vexMode=0 & byte=0xD9; byte=0xFF					
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = fcos(ST0); 
+    ST0 = fcos(ST0); fsettag(0:2, ST0);
 }
                                                                  
 :FDECSTP		    is vexMode=0 & byte=0xD9; byte=0xF6
@@ -5645,114 +5672,114 @@ define pcodeop fcos;
 :FDIV m32fp      is vexMode=0 & byte=0xD8; reg_opcode=6 ... & m32fp            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f/ float2float(m32fp); 
+    ST0 = ST0 f/ float2float(m32fp); fsettag(0:2, ST0);
 }    
 
 :FDIV m64fp      is vexMode=0 & byte=0xDC; reg_opcode=6 ... & m64fp            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f/ float2float(m64fp); 
+    ST0 = ST0 f/ float2float(m64fp); fsettag(0:2, ST0);
 }    
 
 :FDIV ST0,freg      is vexMode=0 & byte=0xD8; frow=15 & fpage=0 & freg & ST0        
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f/ freg; 
+    ST0 = ST0 f/ freg; fsettag(0:2, ST0);
 }            
 
-:FDIV freg,ST0      is vexMode=0 & byte=0xDC; frow=15 & fpage=1 & freg & ST0        
+:FDIV freg,ST0      is vexMode=0 & byte=0xDC; frow=15 & fpage=1 & freg & freg_index & ST0
 { 
     FPUInstructionPointer = inst_start;
-    freg = freg f/ ST0; 
+    freg = freg f/ ST0; fsettag(freg_index:2, freg);
 }           
 
-:FDIVP freg,ST0     is vexMode=0 & byte=0xDE; frow=15 & fpage=1 & freg & ST0        
+:FDIVP freg,ST0     is vexMode=0 & byte=0xDE; frow=15 & fpage=1 & freg & freg_index & ST0
 { 
     FPUInstructionPointer = inst_start;
-    freg = freg f/ ST0;
+    freg = freg f/ ST0; fsettag(freg_index:2, freg);
     fpop();
 }       
 
 :FDIVP              is vexMode=0 & byte=0xDE; byte=0xF9                 
 { 
     FPUInstructionPointer = inst_start;
-    ST1 = ST1 f/ ST0; 
+    ST1 = ST1 f/ ST0; fsettag(1:2, ST1);
     fpop();
 }         
 
 :FIDIV m32     is vexMode=0 & byte=0xDA; reg_opcode=6 ... & m32            
 { 
     FPUInstructionPointer = inst_start; 
-    ST0 = ST0 f/ int2float(m32); 
+    ST0 = ST0 f/ int2float(m32); fsettag(0:2, ST0);
 }      
 
 :FIDIV m16     is vexMode=0 & byte=0xDE; reg_opcode=6 ... & m16            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f/ int2float(m16); 
+    ST0 = ST0 f/ int2float(m16); fsettag(0:2, ST0);
 }      
                                                               
 :FDIVR m32fp     is vexMode=0 & byte=0xD8; reg_opcode=7 ... & m32fp 
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = float2float(m32fp) f/ ST0; 
+    ST0 = float2float(m32fp) f/ ST0; fsettag(0:2, ST0);
 }    
 
 :FDIVR m64fp     is vexMode=0 & byte=0xDC; reg_opcode=7 ... & m64fp            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = float2float(m64fp) f/ ST0; 
+    ST0 = float2float(m64fp) f/ ST0; fsettag(0:2, ST0);
 }    
 
 :FDIVR ST0,freg     is vexMode=0 & byte=0xD8; frow=15 & fpage=1 & freg & ST0        
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = freg f/ ST0; 
+    ST0 = freg f/ ST0; fsettag(0:2, ST0);
 }            
 
-:FDIVR freg,ST0     is vexMode=0 & byte=0xDC; frow=15 & fpage=0 & freg & ST0        
+:FDIVR freg,ST0     is vexMode=0 & byte=0xDC; frow=15 & fpage=0 & freg & freg_index & ST0
 { 
     FPUInstructionPointer = inst_start;
-    freg = ST0 f/ freg; 
+    freg = ST0 f/ freg; fsettag(freg_index:2, freg);
 }           
 
-:FDIVRP freg,ST0    is vexMode=0 & byte=0xDE; frow=15 & fpage=0 & freg & ST0        
+:FDIVRP freg,ST0    is vexMode=0 & byte=0xDE; frow=15 & fpage=0 & freg & freg_index & ST0
 { 
     FPUInstructionPointer = inst_start;
-    freg = ST0 f/ freg; 
+    freg = ST0 f/ freg; fsettag(freg_index:2, freg);
     fpop();
 }       
 
 :FDIVRP             is vexMode=0 & byte=0xDE; byte=0xF1                 
 { 
     FPUInstructionPointer = inst_start;
-    ST1 = ST0 f/ ST1; 
+    ST1 = ST0 f/ ST1; fsettag(1:2, ST1);
     fpop();
 }         
 
 :FIDIVR m32    is vexMode=0 & byte=0xDA; reg_opcode=7 ... & m32 
 {
     FPUInstructionPointer = inst_start;
-    ST0 = int2float(m32) f/ ST0; 
+    ST0 = int2float(m32) f/ ST0; fsettag(0:2, ST0);
 }      
 
 :FIDIVR m16    is vexMode=0 & byte=0xDE; reg_opcode=7 ... & m16            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = int2float(m16) f/ ST0; 
+    ST0 = int2float(m16) f/ ST0; fsettag(0:2, ST0);
 }      
 
 define pcodeop ffree;
-:FFREE freg         is vexMode=0 & byte=0xDD; frow=12 & fpage=0 & freg          
+:FFREE freg         is vexMode=0 & byte=0xDD; frow=12 & fpage=0 & freg & freg_index
 { 
     FPUInstructionPointer = inst_start;
-    FPUTagWord = ffree(freg);   # Set freg to invalid value
+    fsettagraw(freg_index:2, 3:2);
 }
 
-:FFREEP freg        is vexMode=0 & byte=0xDF; frow=12 & fpage=0 & freg          
+:FFREEP freg        is vexMode=0 & byte=0xDF; frow=12 & fpage=0 & freg & freg_index
 { 
     FPUInstructionPointer = inst_start;
-    FPUTagWord = ffree(freg); 
+    fsettagraw(freg_index:2, 3:2);
     fpop();   # FFREE and pop
 }
                                                                   
@@ -5789,33 +5816,31 @@ define pcodeop ffree;
 :FILD m16      is vexMode=0 & byte=0xDF; reg_opcode=0 ... & m16           
 { 
     FPUInstructionPointer = inst_start;
-    fdec(); ST0 = int2float(m16); 
+    local pushed:10 = int2float(m16); fpushv(pushed);
 }         
 
 :FILD m32      is vexMode=0 & byte=0xDB; reg_opcode=0 ... & m32
 { 
     FPUInstructionPointer = inst_start;
-    fdec(); 
-    ST0 = int2float(m32); 
+    local pushed:10 = int2float(m32); fpushv(pushed);
 }         
 
 :FILD m64      is vexMode=0 & byte=0xDF; reg_opcode=5 ... & m64
 { 
     FPUInstructionPointer = inst_start;
-    fdec(); 
-    ST0 = int2float(m64); 
+    local pushed:10 = int2float(m64); fpushv(pushed);
 }         
                                                                   
 :FINCSTP            is vexMode=0 & byte=0xD9; byte=0xF7                 
 { 
     FPUInstructionPointer = inst_start;
-    finc(); 
+    finc(); fclearc1();
 }                                   
 
 :FINIT              is vexMode=0 & byte=0x9B; byte=0xDB; byte=0xE3          
 {
     FPUControlWord = 0x037f;        
-    FPUStatusWord = 0x0000;         
+    fsettop(0:2); FPUStatusWord = 0x0000; fsyncflags();
     FPUTagWord = 0xffff;            
     FPUDataPointer = 0x00000000;        
     FPUInstructionPointer = 0x00000000;     
@@ -5829,7 +5854,7 @@ define pcodeop ffree;
 :FNINIT         is vexMode=0 & byte=0xDB; byte=0xE3                 
 {
     FPUControlWord = 0x037f;        
-    FPUStatusWord = 0x0000;         
+    fsettop(0:2); FPUStatusWord = 0x0000; fsyncflags();
     FPUTagWord = 0xffff;            
     FPUDataPointer = 0x00000000;        
     FPUInstructionPointer = 0x00000000;     
@@ -5902,15 +5927,13 @@ define pcodeop ffree;
 :FLD m32fp        is vexMode=0 & byte=0xD9; (mod != 0b11 & reg_opcode=0) ... & m32fp            
 { 
     FPUInstructionPointer = inst_start;
-    fdec();
-    ST0 = float2float(m32fp); 
+    local pushed:10 = float2float(m32fp); fpushv(pushed);
 }           
 
 :FLD m64fp        is vexMode=0 & byte=0xDD; reg_opcode=0 ... & m64fp
 {
     FPUInstructionPointer = inst_start;
-    fdec(); 
-    ST0 = float2float(m64fp);
+    local pushed:10 = float2float(m64fp); fpushv(pushed);
 }            
 
 :FLD m80fp        is vexMode=0 & byte=0xDB; reg_opcode=5 ... & m80fp
@@ -5987,7 +6010,9 @@ define pcodeop fldenv;
 :FLDENV Mem     is vexMode=0 & byte=0xD9; (mod != 0b11 & reg_opcode=4) ... & Mem
 {
   FPUControlWord           = *:2 (Mem);
-  FPUStatusWord            = *:2 (Mem +  4);
+  local restored:2 = *:2 (Mem + 4);
+  fsettop(restored);
+  FPUStatusWord = restored; fsyncflags();
   FPUTagWord               = *:2 (Mem +  8);
   FPUDataPointer           = *:4 (Mem + 20);
   FPUInstructionPointer    = *:4 (Mem + 12);
@@ -5997,51 +6022,51 @@ define pcodeop fldenv;
 :FMUL m32fp       is vexMode=0 & byte=0xD8; reg_opcode=1 ... & m32fp
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f* float2float(m32fp); 
+    ST0 = ST0 f* float2float(m32fp); fsettag(0:2, ST0);
 }  
 
 :FMUL m64fp       is vexMode=0 & byte=0xDC; reg_opcode=1 ... & m64fp            
 { 
-    ST0 = ST0 f* float2float(m64fp); 
+    ST0 = ST0 f* float2float(m64fp); fsettag(0:2, ST0);
     FPUInstructionPointer = inst_start;
 }  
 
 :FMUL freg      is vexMode=0 & byte=0xD8; frow=12 & fpage=1 & freg          
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f* freg; 
+    ST0 = ST0 f* freg; fsettag(0:2, ST0);
 }          
 
-:FMUL freg      is vexMode=0 & byte=0xDC; frow=12 & fpage=1 & freg          
+:FMUL freg      is vexMode=0 & byte=0xDC; frow=12 & fpage=1 & freg & freg_index
 { 
     FPUInstructionPointer = inst_start;
-    freg = freg f* ST0; 
+    freg = freg f* ST0; fsettag(freg_index:2, freg);
 }         
 
-:FMULP freg     is vexMode=0 & byte=0xDE; frow=12 & fpage=1 & freg          
+:FMULP freg     is vexMode=0 & byte=0xDE; frow=12 & fpage=1 & freg & freg_index
 { 
     FPUInstructionPointer = inst_start;
-    freg = ST0 f* freg; 
+    freg = ST0 f* freg; fsettag(freg_index:2, freg);
     fpop(); 
 }     
 
 :FMULP          is vexMode=0 & byte=0xDE; byte=0xC9                         
 { 
     FPUInstructionPointer = inst_start;
-    ST1 = ST0 f* ST1; 
+    ST1 = ST0 f* ST1; fsettag(1:2, ST1);
     fpop(); 
 }       
 
 :FIMUL m32      is vexMode=0 & byte=0xDA; reg_opcode=1 ... & m32            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f* int2float(m32); 
+    ST0 = ST0 f* int2float(m32); fsettag(0:2, ST0);
 }    
 
 :FIMUL m16      is vexMode=0 & byte=0xDE; reg_opcode=1 ... & m16            
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f* int2float(m16); 
+    ST0 = ST0 f* int2float(m16); fsettag(0:2, ST0);
 }    
 
 :FNOP           is vexMode=0 & byte=0xD9; byte=0xD0                 
@@ -6053,7 +6078,7 @@ define pcodeop fpatan;
 :FPATAN		is vexMode=0 & byte=0xD9; byte=0xF3
 {
     FPUInstructionPointer = inst_start;
-    ST1 = fpatan(ST1, ST0); 
+    ST1 = fpatan(ST1, ST0); fsettag(1:2, ST1);
     fpop(); 
 }
 
@@ -6063,7 +6088,7 @@ define pcodeop fpatan;
     local tmp = ST0 f/ ST1;
     tmp = trunc(tmp);
     tmp = tmp f* ST1;
-    ST0 = ST0 f- tmp;
+    ST0 = ST0 f- tmp; fsettag(0:2, ST0);
 }
 
 :FPREM1         is vexMode=0 & byte=0xD9; byte=0xF5
@@ -6072,14 +6097,14 @@ define pcodeop fpatan;
     local tmp = ST0 f/ ST1;
     tmp = round(tmp);
     tmp = tmp f* ST1;
-    ST0 = ST0 f- tmp;
+    ST0 = ST0 f- tmp; fsettag(0:2, ST0);
 }
 
 define pcodeop fptan;
 :FPTAN		is vexMode=0 & byte=0xD9; byte=0xF2			
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = fptan(ST0); 
+    ST0 = fptan(ST0); fsettag(0:2, ST0);
     one:4 = 1;
     tmp:10 = int2float(one);
     fpushv(tmp); 
@@ -6089,13 +6114,13 @@ define pcodeop fptan;
 { 
     FPUInstructionPointer = inst_start;
     local tmp = round(ST0);
-    ST0 = tmp; 
+    ST0 = tmp; fsettag(0:2, ST0);
 }
 
 :FRSTOR Mem     is vexMode=0 & byte=0xDD; reg_opcode=4 ... & Mem
 {
   FPUControlWord           = *:2  (Mem);
-  FPUStatusWord            = *:2  (Mem +  4);
+  FPUStatusWord            = *:2  (Mem +  4); fsyncflags();
   FPUTagWord               = *:2  (Mem +  8);
   FPUDataPointer           = *:4  (Mem + 20);
   FPUInstructionPointer    = *:4  (Mem + 12);
@@ -6130,7 +6155,7 @@ define pcodeop fptan;
   *:10 (Mem + 98) = ST7;
 
   FPUControlWord = 0x037f;
-  FPUStatusWord = 0x0000;
+  fsettop(0:2); FPUStatusWord = 0x0000; fsyncflags();
   FPUTagWord = 0xffff;
   FPUDataPointer = 0x00000000;
   FPUInstructionPointer = 0x00000000;
@@ -6156,7 +6181,7 @@ define pcodeop fptan;
   *:10 (Mem + 98) = ST7;
 
   FPUControlWord = 0x037f;
-  FPUStatusWord = 0x0000;
+  fsettop(0:2); FPUStatusWord = 0x0000; fsyncflags();
   FPUTagWord = 0xffff;
   FPUDataPointer = 0x00000000;
   FPUInstructionPointer = 0x00000000;
@@ -6167,28 +6192,28 @@ define pcodeop fscale;
 :FSCALE		    is vexMode=0 & byte=0xD9; byte=0xFD			
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = fscale(ST0, ST1); 
+    ST0 = fscale(ST0, ST1); fsettag(0:2, ST0);
 }
 
 define pcodeop fsin;
 :FSIN		    is vexMode=0 & byte=0xD9; byte=0xFE			
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = fsin(ST0); 
+    ST0 = fsin(ST0); fsettag(0:2, ST0);
 }
 
 :FSINCOS	    is vexMode=0 & byte=0xD9; byte=0xFB			
 { 
     FPUInstructionPointer = inst_start;
     tmp:10 = fcos(ST0); 
-    ST0 = fsin(ST0); 
+    ST0 = fsin(ST0); fsettag(0:2, ST0);
     fpushv(tmp);
 }
 
 :FSQRT          is vexMode=0 & byte=0xD9; byte=0xFA                 
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = sqrt(ST0); 
+    ST0 = sqrt(ST0); fsettag(0:2, ST0);
 }
 
 :FST m32fp   is vexMode=0 & byte=0xD9; (mod != 0b11 & reg_opcode=2) ... & m32fp            
@@ -6203,10 +6228,10 @@ define pcodeop fsin;
     m64fp = float2float(ST0); 
 }     
 
-:FST freg       is vexMode=0 & byte=0xDD; frow=13 & fpage=0 & freg          
+:FST freg       is vexMode=0 & byte=0xDD; frow=13 & fpage=0 & freg & freg_index
 { 
     FPUInstructionPointer = inst_start;
-    freg = ST0; 
+    freg = ST0; fsettag(freg_index:2, freg); fclearc1();
 }             
 
 :FSTP m32fp  is vexMode=0 & byte=0xD9; (mod != 0b11 & reg_opcode=3) ... & m32fp 
@@ -6229,10 +6254,11 @@ define pcodeop fsin;
     fpopv(m80fp); 
 }             
 
-:FSTP freg      is vexMode=0 & byte=0xDD; frow=13 & fpage=1 & freg 
+:FSTP freg      is vexMode=0 & byte=0xDD; frow=13 & fpage=1 & freg & freg_index
 {
     FPUInstructionPointer = inst_start;
-    fpopv(freg); 
+    freg = ST0; fsettag(freg_index:2, freg); fclearc1();
+    fpop();
 }                    
 
 :FSTCW m16      is vexMode=0 & byte=0x9B; byte=0xD9; (mod != 0b11 & reg_opcode=7) ... & m16
@@ -6288,99 +6314,99 @@ define pcodeop fsin;
 :FSUB m32fp  is vexMode=0 & byte=0xD8; reg_opcode=4 ... & m32fp  
 {
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f- float2float(m32fp); 
+    ST0 = ST0 f- float2float(m32fp); fsettag(0:2, ST0);
 }          
 
 :FSUB m64fp  is vexMode=0 & byte=0xDC; reg_opcode=4 ... & m64fp            
 {
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f- float2float(m64fp); 
+    ST0 = ST0 f- float2float(m64fp); fsettag(0:2, ST0);
 }          
 
 :FSUB ST0,freg  is vexMode=0 & byte=0xD8; frow=14 & fpage=0 & freg & ST0   
 {
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f- freg; 
+    ST0 = ST0 f- freg; fsettag(0:2, ST0);
 }                  
 
-:FSUB freg,ST0  is vexMode=0 & byte=0xDC; frow=14 & fpage=1 & freg & ST0 
+:FSUB freg,ST0  is vexMode=0 & byte=0xDC; frow=14 & fpage=1 & freg & freg_index & ST0
 { 
     FPUInstructionPointer = inst_start;
-    freg = freg f- ST0; 
+    freg = freg f- ST0; fsettag(freg_index:2, freg);
 }                 
 
 :FSUBP          is vexMode=0 & byte=0xDE; byte=0xE9
 {
     FPUInstructionPointer = inst_start;
-    ST1 = ST1 f- ST0; 
+    ST1 = ST1 f- ST0; fsettag(1:2, ST1);
     fpop(); 
 }               
 
-:FSUBP freg,ST0 is vexMode=0 & byte=0xDE; frow=14 & fpage=1 & freg & ST0
+:FSUBP freg,ST0 is vexMode=0 & byte=0xDE; frow=14 & fpage=1 & freg & freg_index & ST0
 {
     FPUInstructionPointer = inst_start;
-    freg = freg f- ST0; 
+    freg = freg f- ST0; fsettag(freg_index:2, freg);
     fpop(); 
 }             
 
 :FISUB m32 is vexMode=0 & byte=0xDA; (mod != 0b11 & reg_opcode=4) ... & m32 
 {
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f- int2float(m32); 
+    ST0 = ST0 f- int2float(m32); fsettag(0:2, ST0);
 }            
 
 :FISUB m16 is vexMode=0 & byte=0xDE; reg_opcode=4 ... & m16 
 {
     FPUInstructionPointer = inst_start;
-    ST0 = ST0 f- int2float(m16); 
+    ST0 = ST0 f- int2float(m16); fsettag(0:2, ST0);
 }            
                                                                     
 :FSUBR m32fp  is vexMode=0 & byte=0xD8; reg_opcode=5 ... & m32fp   
 {
     FPUInstructionPointer = inst_start;
-    ST0 = float2float(m32fp) f- ST0; 
+    ST0 = float2float(m32fp) f- ST0; fsettag(0:2, ST0);
 }          
 
 :FSUBR m64fp  is vexMode=0 & byte=0xDC; reg_opcode=5 ... & m64fp 
 {
     FPUInstructionPointer = inst_start;
-    ST0 = float2float(m64fp) f- ST0; 
+    ST0 = float2float(m64fp) f- ST0; fsettag(0:2, ST0);
 }          
 
 :FSUBR ST0,freg  is vexMode=0 & byte=0xD8; frow=14 & fpage=1 & freg & ST0 
 {
     FPUInstructionPointer = inst_start;
-    ST0 = freg f- ST0; 
+    ST0 = freg f- ST0; fsettag(0:2, ST0);
 }                  
 
-:FSUBR freg,ST0  is vexMode=0 & byte=0xDC; frow=14 & fpage=0 & freg & ST0
+:FSUBR freg,ST0  is vexMode=0 & byte=0xDC; frow=14 & fpage=0 & freg & freg_index & ST0
 { 
     FPUInstructionPointer = inst_start;
-    freg = ST0 f- freg; 
+    freg = ST0 f- freg; fsettag(freg_index:2, freg);
 }                 
 
 :FSUBRP          is vexMode=0 & byte=0xDE; byte=0xE1 
 {
     FPUInstructionPointer = inst_start;
-    ST1 = ST0 f- ST1; fpop(); 
+    ST1 = ST0 f- ST1; fsettag(1:2, ST1); fpop();
 }               
 
-:FSUBRP freg,ST0 is vexMode=0 & byte=0xDE; frow=14 & fpage=0 & freg & ST0 
+:FSUBRP freg,ST0 is vexMode=0 & byte=0xDE; frow=14 & fpage=0 & freg & freg_index & ST0
 {
     FPUInstructionPointer = inst_start;
-    freg = ST0 f- freg; fpop(); 
+    freg = ST0 f- freg; fsettag(freg_index:2, freg); fpop();
 }             
 
 :FISUBR m32 is vexMode=0 & byte=0xDA; reg_opcode=5 ... & m32  
 {
     FPUInstructionPointer = inst_start;
-    ST0 = int2float(m32) f- ST0; 
+    ST0 = int2float(m32) f- ST0; fsettag(0:2, ST0);
 }            
 
 :FISUBR m16 is vexMode=0 & byte=0xDE; reg_opcode=5 ... & m16           
 { 
     FPUInstructionPointer = inst_start;
-    ST0 = int2float(m16) f- ST0; 
+    ST0 = int2float(m16) f- ST0; fsettag(0:2, ST0);
 }            
                                                                     
 :FTST           is vexMode=0 & byte=0xD9; byte=0xE4                 
@@ -6443,23 +6469,23 @@ define pcodeop fsin;
   # equal to zero  
   C3 = ( ST0 f== fzero );
   
-  FPUStatusWord = (zext(C0)<<8) | (zext(C1)<<9) | (zext(C2)<<10) | (zext(C3)<<14);
+  FPUStatusWord = (FPUStatusWord & 0xb8ff) | (zext(C0)<<8) | (zext(C1)<<9) | (zext(C2)<<10) | (zext(C3)<<14);
 }
                                                                     
-:FXCH freg      is vexMode=0 & byte=0xD9; frow=12 & fpage=1 & freg  
+:FXCH freg      is vexMode=0 & byte=0xD9; frow=12 & fpage=1 & freg & freg_index
 { 
     FPUInstructionPointer = inst_start;
     local tmp = ST0; 
-    ST0 = freg; 
-    freg = tmp; 
+    ST0 = freg; fsettag(0:2, ST0);
+    freg = tmp; fsettag(freg_index:2, freg); fclearc1();
 }          
 
 :FXCH           is vexMode=0 & byte=0xD9; byte=0xC9                 
 { 
     FPUInstructionPointer = inst_start;
     local tmp = ST0;
-    ST0 = ST1;
-    ST1 = tmp; 
+    ST0 = ST1; fsettag(0:2, ST0);
+    ST1 = tmp; fsettag(1:2, ST1); fclearc1();
 }                    
 
 # fxsave and fxrstor
@@ -6512,7 +6538,7 @@ define pcodeop log2;
     FPUInstructionPointer = inst_start;
     significand:10 = extract_significand(ST0);
     exponent:10 = extract_exponent(ST0);
-    ST0 = exponent;
+    ST0 = exponent; fsettag(0:2, ST0);
     fpushv(significand);
 }
 
@@ -6520,7 +6546,7 @@ define pcodeop log2;
 {
     FPUInstructionPointer = inst_start;
     local log2st0:10 = log2(ST0);
-    ST1 = ST1 f* log2st0;
+    ST1 = ST1 f* log2st0; fsettag(1:2, ST1);
     fpop();
 }
 :FYL2XP1        is vexMode=0 & byte=0xD9; byte=0xF9
@@ -6529,7 +6555,7 @@ define pcodeop log2;
     one:4 = 1;
     tmp:10 = int2float(one);
     log2st0:10 = log2(ST0 f+ tmp);
-    ST1 = ST1 f* log2st0;
+    ST1 = ST1 f* log2st0; fsettag(1:2, ST1);
     fpop(); 
 }
 

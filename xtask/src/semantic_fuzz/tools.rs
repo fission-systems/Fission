@@ -70,7 +70,7 @@ fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
-fn csmith_include(csmith: &Path) -> Option<PathBuf> {
+pub fn csmith_include(csmith: &Path) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("CSMITH_INCLUDE") {
         let dir = PathBuf::from(dir);
         return dir.join("csmith.h").is_file().then_some(dir);
