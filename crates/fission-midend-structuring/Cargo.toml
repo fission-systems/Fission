@@ -15,3 +15,10 @@ fission-core = { path = "../fission-core" }
 fission-midend-core = { path = "../fission-midend-core" }
 fission-midend-prehir = { path = "../fission-midend-prehir" }
 rustc-hash = "2.1"
+
+[[bench]]
+name = "midend_structuring_bench"
+harness = false
+
+[lints]
+workspace = true

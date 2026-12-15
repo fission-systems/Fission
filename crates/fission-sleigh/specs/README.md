@@ -39,9 +39,9 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
 - `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
 - `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
   `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
-  Promotion is per entry: the other entries of a listed processor stay compile-only. 108 entries
-  across 43 processors are listed (see the file for the exact rows); the manifest has 258
-  `executable_candidate` and 136 `registered_compile_only` entries. Some promoted entries have no
+  Promotion is per entry: the other entries of a listed processor stay compile-only. 119 entries
+  across 51 processors are listed (see the file for the exact rows); the manifest has 269
+  `executable_candidate` and 125 `registered_compile_only` entries. Some promoted entries have no
   loader opinion path and are reached only by naming the language explicitly (for example Alpha
   NT/VMS siblings, AMDGPU wave64 variants, PRU revisions V0-V3, xCORE XS1/XS2, and several raw
   bytecode/firmware targets).
@@ -139,6 +139,8 @@ and logged here.
 | 2026-12-07 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | PowerPC `fctid[z]`/`fctiw[z]` select the saturating result and a NaN's most negative value instead of a raw `FLOAT_TRUNC` | #1996 |
 | 2026-12-07 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Fused single-rounding `NEON_fpmuladd`/`NEON_fpmulsub` for scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` and vector/by-element `FMLA`/`FMLS` (`AARCH64neon.sinc`, `AARCH64instructions.sinc`); control: unchanged source reproduced all 381 digests first | #1072 |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
+| 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
+| 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -336,6 +338,20 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   FRSTOR loads logical ST values and synchronizes C0–C3. Re-apply with
   `scripts/sleigh/apply_x86_x87_stack_state.py`. This is not full stack-fault
   delivery, MMX aliasing, or coverage of alternate environment layouts.
+- `x86/ia.sinc` (both x86 entries): checked simple pushes and register/extended
+  stores preserve destination/TOP on unmasked stack faults, write indefinite
+  results when masked, and expose pending exceptions through `x87CheckPending`
+  on waiting instructions (not FN forms). Re-apply with
+  `scripts/sleigh/apply_x86_x87_stack_faults.py` after the stack-state script.
+  Arithmetic empty operands, composite pushes and narrow stores are not yet covered.
+- `x86/*.cspec` (all ten): two Fission additions read by `fission-cspec` for the decompiler;
+  the lifted p-code and every digest are unchanged. A `<callotherfixup
+  targetop="x87CheckPending">` with an empty body: Ghidra's contract, the decompiler sees
+  nothing in place of the op (the emulator still executes it). A `<fission_register_state>`
+  element (Fission's own, not a Ghidra element) with the x87 state the calling convention
+  fixes: an empty stack with TOP 0 on entry, and after a call an empty stack or one or two
+  return values (ST0, or ST0 and ST1). The decompiler proves the stack-fault checks above
+  from it (`KnownBitsAnalysis` in `fission-pcode-ir`).
 - `x86/ia.sinc` (and the compiled `x86.sla`, `x86-64.sla`): `0x90` is a NOP, and `F3 90`
   PAUSE, only when REX.B is 0; with REX.B it is `xchg r8d, eax` (`90+rd`), and REX.W/R/X
   alone no longer turn it into a 32-bit `xchg eax, eax` that clears RAX[63:32] (#1059). A

@@ -15,3 +15,7 @@ fission-core = { path = "../fission-core" }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "ttd_bench"
+harness = false
