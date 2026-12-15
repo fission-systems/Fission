@@ -33,17 +33,42 @@ Negative controls (each fix switched off, the test must fail): applying the
 COFF patches (3 field tests fail), bigobj detection (1), the non-x86 PLT
 decoders (2), the packed-relocation expansion (3 of 4).
 
+## Real third-party files (not committed)
+
+The first round used a stock toolchain's output. A second round read files
+that other people built; they are downloaded samples and are **not** in the
+repository (see the PR checklist). Each is named so the run can be repeated.
+
+| input | files | result against the oracle |
+|---|---|---|
+| NDK r25 (clang 14, LLD 14) Android libraries: `androidx.graphics:graphics-path` 1.0.1 and `androidx.sqlite:sqlite-bundled-android` 2.5.0, from maven.google.com, 4 ABIs each (8 `.so`, `.note.android.ident` present; plain `RELA`/`REL`, **not** packed) | arm64-v8a, armeabi-v7a, x86, x86-64 | relocation offsets and counts equal `llvm-readelf --relocs` in 8 of 8 (symbol names differ only in the `@LIBC` version suffix, as before this work). PLT entry addresses equal the oracle in arm64-v8a (7/7 and 599/599), x86-64 (7/7, 1205/1205) and x86 (7/7, 1193/1193, after the fix below). armeabi-v7a: 7 and 1365 entries, names in slot order equal the `JUMP_SLOT` symbols after demangler formatting is normalised |
+| MinGW-w64 (GCC 13) objects: `libmingw32.a`, `libmingwex.a`, `crt2.o` of Ubuntu's `mingw-w64-x86-64-dev` and `mingw-w64-i686-dev` | 437 + 437 objects | all load; 29,700 (amd64) and 26,846 (i386) records; 0 objects differ from `llvm-objdump -r` in section, offset, type or symbol. Types seen: `ADDR64`, `ADDR32NB`, `SECREL`, `REL32` (amd64); `DIR32`, `SECREL`, `REL32` (i386) |
+| MSVC-built objects: `zlibstatic.lib` / `zlibstaticd.lib` of the NuGet package `zlib-msvc14-x64` 1.2.11.7795 (cl.exe, `/DEFAULTLIB:MSVCRT`) | 15 + 15 objects | all load; 1,492 records in each set; 0 differ from `llvm-objdump -r`. Types: `ADDR32NB` 1,012, `REL32` 455, `ADDR64` 25. The Debug and Release sets have the same record counts |
+
+The real x86 NDK library found a defect: the PLT of a position-independent
+i386 image jumps through `ff a3 disp32` (`%ebx`-relative, `%ebx` = `.got.plt`),
+which the x86 decoder did not know, so no entry was named. It does now
+(`6cb2466f`; two tests fail without it).
+
+What these runs do not cover: the MinGW and MSVC checks compare the record
+table, not each patched field, at that scale (the field values are checked
+against `llvm-mc` on the committed clang fixtures only). Only x64 MSVC and
+x86/x64 MinGW objects were available; no MSVC x86/ARM64 object, no ARM
+MinGW object. No NDK library with packed (`--pack-dyn-relocs`) or RELR
+relocations was available, so those paths still rest on the toolchain-built
+fixtures. **No real kext was obtained** (below).
+
 ## What this does not show
 
-- **Android**: images are Android *formats* from a stock toolchain. No NDK,
-  bionic startup objects, `.note.android.ident`, or file from a device was
-  read. Whether real NDK libraries load as well is **not measured**.
+- **Android**: the committed packed/RELR images are Android *formats* from a
+  stock toolchain. The real NDK libraries above are plain-relocation builds;
+  no file from a device and no real packed or RELR library was read.
 - **kext**: the committed file is a linked `MH_BUNDLE` with its filetype
   patched to `MH_KEXT_BUNDLE`. It shows the filetype takes the Mach-O path.
   A real kext (Apple `ld -kext`, classic `LC_DYSYMTAB` relocations,
   `__mod_init_func`) was **not** available and is **not measured**.
-- **COFF**: objects are clang's. MSVC- and MinGW-built objects were not
-  available. The ARM Thumb-2 branch and `MOV32T` encodings, `SECTION` and
+- **COFF**: the committed fixtures are clang's; MinGW and MSVC are covered by
+  the real-file table (x64/x86 only). The ARM Thumb-2 branch and `MOV32T` encodings, `SECTION` and
   `SECREL` are recorded, not applied.
 - **PLT**: PPC64, MIPS, SPARC, LoongArch and Thumb-mode PLTs still have
   unnamed stubs. The BTI-led entry, a negative ARM offset and a second ARM
