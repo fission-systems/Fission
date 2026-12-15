@@ -3109,7 +3109,10 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// The rewrite applies only when the input lowered at the producer is the
     /// same expression as the difference lowered right after it, which is
-    /// exactly the case where the two values share one name.
+    /// exactly the case where the two values share one name. A read through a
+    /// widening view of that name (`(uint64_t)x` for a 64-bit read of a
+    /// 32-bit carrier, see `name_emitted_for_definition`) still names the same
+    /// variable, so the view is looked through for the comparison.
     fn restate_rebound_compare_inputs(
         &mut self,
         operands: &X86CompareOperands,
@@ -3143,7 +3146,7 @@ impl<'a> PreviewBuilder<'a> {
         // lowered `IntAdd`/`IntSub`, so it takes their storage type; the
         // compare's signedness view is applied to it by the caller.
         let ty = pcode_output_type_from_size(PcodeOpcode::IntSub, value.size);
-        if value == operands.lhs && lhs == post {
+        if value == operands.lhs && self.same_rebound_name(&lhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
                 lhs: Box::new(post),
@@ -3152,7 +3155,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             return Ok((restored, rhs));
         }
-        if value == operands.rhs && rhs == post {
+        if value == operands.rhs && self.same_rebound_name(&rhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
                 lhs: Box::new(lhs.clone()),
@@ -3162,6 +3165,32 @@ impl<'a> PreviewBuilder<'a> {
             return Ok((lhs, restored));
         }
         Ok((lhs, rhs))
+    }
+
+    /// Whether a compare input lowered at the producer and the difference
+    /// lowered after it are the same variable: equal expressions, or the
+    /// input is a widening integer cast of exactly that variable.
+    fn same_rebound_name(&self, input: &PreHirExpr, post: &PreHirExpr) -> bool {
+        if input == post {
+            return true;
+        }
+        let PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: view_bits, ..
+            },
+            expr,
+        } = input
+        else {
+            return false;
+        };
+        let PreHirExpr::Var(name) = expr.as_ref() else {
+            return false;
+        };
+        matches!(post, PreHirExpr::Var(post_name) if post_name == name)
+            && matches!(
+                self.lookup_expr_source_type(expr),
+                NirType::Int { bits, .. } if bits > 0 && bits < *view_bits
+            )
     }
 
     fn lower_unsigned_compare_operands(
