@@ -455,7 +455,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## KonamiCPU
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `konami` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/KonamiCPU`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -914,7 +915,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## S1C6200
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `s1c6200` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/S1C6200`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1171,7 +1173,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TLCS90
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tlcs90` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TLCS90`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1437,7 +1440,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## XaviX
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `XaviX` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/XaviX`
 - Licence texts: `LICENSE`, `XaviX/LICENSE`, `XaviX/LICENSE.txt`
 - NOTICE section: yes
@@ -1456,7 +1460,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Z380
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `z380` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Z380`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot

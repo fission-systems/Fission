@@ -2036,6 +2036,108 @@ impl CallingConvention for Stm8Cc {
     }
 }
 
+/// Konami CPU convention (`konami.cspec`).
+pub struct KonamiCc;
+impl CallingConvention for KonamiCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "D", "X", "Y", "U"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "X", "Y", "U"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Zilog Z380 convention (`z380.cspec`).
+pub struct Z380Cc;
+impl CallingConvention for Z380Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "HL", "BC", "DE", "IX", "IY"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["HL"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "HL"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Seiko Epson S1C6200 assembly convention (`s1c6200.cspec`).
+pub struct S1c6200Cc;
+impl CallingConvention for S1c6200Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "C", "Z"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64
+    }
+}
+
+/// XaviX convention (`XaviX.cspec`).
+pub struct XavixCc;
+impl CallingConvention for XavixCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y", "N", "V", "B", "D", "Z", "C"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Toshiba TLCS-90 convention (`tlcs90.cspec`).
+pub struct Tlcs90Cc;
+impl CallingConvention for Tlcs90Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "A", "BC", "DE", "HL", "fS", "fZ", "fH", "fX", "fV", "fN", "fC",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2140,7 +2242,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 75] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 80] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2216,6 +2318,11 @@ mod killed_by_call_tests {
             (&St7Cc, &[]),
             (&Melps740Cc, &[]),
             (&Stm8Cc, &[]),
+            (&KonamiCc, &[]),
+            (&Z380Cc, &[]),
+            (&S1c6200Cc, &[]),
+            (&XavixCc, &[]),
+            (&Tlcs90Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2517,6 +2624,11 @@ mod cspec_parity_tests {
                 ArchInfo::stm8("STM8:BE:16:default", 2),
                 "STM8:BE:16:default",
             ),
+            (ArchInfo::konami(), "KONAMI:BE:16:default"),
+            (ArchInfo::z380(), "Z380:LE:32:default"),
+            (ArchInfo::s1c6200(), "S1C6200:BE:16:default"),
+            (ArchInfo::xavix(), "XaviX:LE:24:default"),
+            (ArchInfo::tlcs90(), "TLCS90:LE:16:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

@@ -3014,6 +3014,95 @@ fn wave11_huc6280_st7_melps740_stm8_match_oracles() {
     assert_eq!(emu.read_register_u64("A").unwrap(), 152);
 }
 
+#[test]
+fn wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles() {
+    // 1. Konami CPU: LDA #10; ADDA #32 (=42); SUBA #5 (=37); EORA #3 (=38);
+    //    ADDA #0x72 (=152); BRA next.
+    let konami_code: [u8; 12] = [
+        0x10, 0x0A, // LDA #10
+        0x14, 0x20, // ADDA #32
+        0x1C, 0x05, // SUBA #5
+        0x2C, 0x03, // EORA #3
+        0x14, 0x72, // ADDA #0x72
+        0x60, 0x00, // BRA next
+    ];
+    let entry = 0x100u64;
+    let stop = entry + konami_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&konami_code, "KONAMI:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("KONAMI");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 2. Zilog Z380: LD A,#10; ADD A,#32; SUB #5; XOR #3; ADD A,A x2
+    //    (=152); JR next.
+    let z380_code: [u8; 12] = [
+        0x3E, 0x0A, // LD A, #10
+        0xC6, 0x20, // ADD A, #32
+        0xD6, 0x05, // SUB #5
+        0xEE, 0x03, // XOR #3
+        0x87, // ADD A, A
+        0x87, // ADD A, A
+        0x18, 0x00, // JR next
+    ];
+    let stop = entry + z380_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&z380_code, "Z380:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("Z380");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 3. Seiko Epson S1C6200: LD A,#9; LD B,#3; ADD A,B (=12); SUB A,B (=9);
+    //    XOR A,B (=10); JP next. Program memory is word-addressed (wordsize=2):
+    //    entry 0x100 is word 0x80 and the 6 instructions end at word 0x86.
+    let s1c6200_code: [u8; 12] = [
+        0x0E, 0x09, // LD A, #9
+        0x0E, 0x13, // LD B, #3
+        0x0A, 0x81, // ADD A, B
+        0x0A, 0xA1, // SUB A, B
+        0x0A, 0xE1, // XOR A, B
+        0x00, 0x86, // JP word 0x86 (byte 0x10C)
+    ];
+    let stop = entry + s1c6200_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&s1c6200_code, "S1C6200:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("S1C6200");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 10);
+    assert_eq!(emu.read_register_u64("B").unwrap(), 3);
+
+    // 4. XaviX: LDA #10; CLC; ADC #32; SEC; SBC #5; EOR #3; ASL x2 (=152);
+    //    JMP 0x0200.
+    let xavix_code: [u8; 15] = [
+        0xA9, 0x0A, // LDA #10
+        0x18, // CLC
+        0x69, 0x20, // ADC #32
+        0x38, // SEC
+        0xE9, 0x05, // SBC #5
+        0x49, 0x03, // EOR #3
+        0x0A, // ASL
+        0x0A, // ASL
+        0x4C, 0x00, 0x02, // JMP 0x0200
+    ];
+    let mut emu = build_raw_emulator_at(&xavix_code, "XaviX:LE:24:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("XaviX");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 5. Toshiba TLCS-90: LD A,#10; ADD A,#32; SUB A,#5; XOR A,#3;
+    //    ADD A,#0x72 (=152); JR next.
+    let tlcs90_code: [u8; 12] = [
+        0x36, 0x0A, // LD A, #10
+        0x68, 0x20, // ADD A, #32
+        0x6A, 0x05, // SUB A, #5
+        0x6D, 0x03, // XOR A, #3
+        0x68, 0x72, // ADD A, #0x72
+        0xC8, 0x00, // JR next
+    ];
+    let stop = entry + tlcs90_code.len() as u64;
+    let mut emu = build_raw_emulator_at(&tlcs90_code, "TLCS90:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(stop).expect("TLCS90");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

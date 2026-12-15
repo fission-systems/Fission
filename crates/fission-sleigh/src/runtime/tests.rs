@@ -172,8 +172,8 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 288);
-    assert_eq!(compile_only, 106);
+    assert_eq!(executable_candidates, 293);
+    assert_eq!(compile_only, 101);
 
     for language_id in [
         "s390x:BE:64:default",
@@ -316,6 +316,11 @@ fn runtime_registry_covers_all_ghidra_processors() {
         "ST7:BE:16:default",
         "STM8:BE:16:default",
         "STM8:BE:24:default",
+        "KONAMI:BE:16:default",
+        "S1C6200:BE:16:default",
+        "TLCS90:LE:16:default",
+        "XaviX:LE:24:default",
+        "Z380:LE:32:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));

@@ -4286,7 +4286,7 @@
         "konami.ldefs",
         "konami.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8569,7 +8569,7 @@
         "s1c6200.cspec",
         "s1c6200.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9477,7 +9477,7 @@
         "tlcs90.ldefs",
         "tlcs90.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10678,7 +10678,7 @@
         "XaviX.ldefs",
         "XaviX.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10751,7 +10751,7 @@
         "z380.ldefs",
         "z380.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

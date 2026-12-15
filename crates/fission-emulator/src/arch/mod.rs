@@ -1393,6 +1393,106 @@ impl ArchInfo {
         }
     }
 
+    /// Konami CPU (6809-derived gate-array CPU).
+    pub fn konami() -> Self {
+        Self {
+            name: "KONAMI:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "S",
+            gp_regs: &[
+                "A", "B", "D", "X", "Y", "U", "S", "PC", "XFER", "DP", "CC", "E", "F", "H", "I",
+                "N", "Z", "V", "C",
+            ],
+            cc: Box::new(KonamiCc),
+        }
+    }
+
+    /// Zilog Z380 (Z80-compatible 32-bit core).
+    pub fn z380() -> Self {
+        Self {
+            name: "Z380:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "F", "B", "C", "D", "E", "H", "L", "AF", "BC", "DE", "HL", "IX", "IY", "SP",
+                "PC", "BCX", "DEX", "HLX", "IXX", "IYX", "SPX", "SR", "I", "R", "S_flag", "Z_flag",
+                "H_flag", "PV_flag", "N_flag", "C_flag",
+            ],
+            cc: Box::new(Z380Cc),
+        }
+    }
+
+    /// Seiko Epson S1C6200 / E0C6200 4-bit core.
+    pub fn s1c6200() -> Self {
+        Self {
+            name: "S1C6200:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "B", "XP", "XHL", "YP", "YHL", "SP", "PC", "I", "D", "Z", "C",
+            ],
+            cc: Box::new(S1c6200Cc),
+        }
+    }
+
+    /// XaviX 6502-derived microcontroller.
+    pub fn xavix() -> Self {
+        Self {
+            name: "XaviX:LE:24:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "P", "PC", "SP", "PCL", "PCH", "S", "SH", "N", "V", "B", "D", "I",
+                "Z", "C", "SSP",
+            ],
+            cc: Box::new(XavixCc),
+        }
+    }
+
+    /// Toshiba TLCS-90 (TMP90C840 family).
+    pub fn tlcs90() -> Self {
+        Self {
+            name: "TLCS90:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "F", "A", "C", "B", "E", "D", "L", "H", "AF", "BC", "DE", "HL", "IX", "IY", "SP",
+                "PC", "fS", "fZ", "fI", "fH", "fX", "fV", "fN", "fC",
+            ],
+            cc: Box::new(Tlcs90Cc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2081,6 +2181,11 @@ impl ArchInfo {
             s if s.starts_with("MELPS740:LE:16") => ArchInfo::melps740("MELPS740:LE:16:default"),
             s if s.starts_with("STM8:BE:24") => ArchInfo::stm8("STM8:BE:24:default", 3),
             s if s.starts_with("STM8:BE:16") => ArchInfo::stm8("STM8:BE:16:default", 2),
+            s if s.starts_with("KONAMI:BE:16") => ArchInfo::konami(),
+            s if s.starts_with("Z380:LE:32") => ArchInfo::z380(),
+            s if s.starts_with("S1C6200:BE:16") => ArchInfo::s1c6200(),
+            s if s.starts_with("XaviX:LE:24") => ArchInfo::xavix(),
+            s if s.starts_with("TLCS90:LE:16") => ArchInfo::tlcs90(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
