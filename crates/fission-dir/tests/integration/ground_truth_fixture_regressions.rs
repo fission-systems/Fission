@@ -28,12 +28,17 @@ fn ground_truth_at_path(path: &std::path::Path, address: u64) -> (VerifyOutcome,
     let fixture = path.display();
     let binary = LoadedBinary::from_file(path).unwrap_or_else(|e| panic!("load {fixture}: {e}"));
     let facts = FactStore::from_binary(&binary);
+    // A start found by analysis rather than the symbol table is verified the
+    // way `fission_cli verify --addr` does: from its address alone.
     let func = binary
         .functions
         .iter()
         .find(|f| f.address == address)
-        .unwrap_or_else(|| panic!("{fixture}: no function at {address:#x}"))
-        .clone();
+        .cloned()
+        .unwrap_or_else(|| fission_loader::loader::FunctionInfo {
+            address,
+            ..Default::default()
+        });
     let pair = decompile_one(&binary, &facts, &func)
         .unwrap_or_else(|e| panic!("{fixture} {address:#x}: decompile: {e}"));
     let mut harness = EmulatorHarness::build(path, Some(STEP_BUDGET))
@@ -303,4 +308,27 @@ fn zero_extension_before_an_arithmetic_shift_is_kept() {
             "{name}: expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
         );
     }
+}
+
+/// musl `memchr` (static x86-64). The 8-byte scan leaves through a block it
+/// shares with the entry path (`mov rax, rdi; mov rcx, rdx; jmp tail`), after
+/// the scan advanced `rdi`. Two defects once lost the pointer it found: the
+/// copy of `rdi` there was hoisted above that block's label, so the scan's
+/// exit read the starting pointer (or nothing), and the low lane of `rax`,
+/// also written by `setz al`, was declared `bool`, which kept 0 or 1 of the
+/// pointer's low byte.
+#[test]
+fn shared_scan_exit_returns_the_pointer_it_found() {
+    let (outcome, checked, planned) = ground_truth_at(
+        "../../fission-emulator/testdata/x64_static_printf_malloc.elf",
+        0x1006560,
+    );
+    assert!(
+        !matches!(
+            outcome,
+            VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+        ),
+        "memchr: {outcome:?} ({checked}/{planned} runs)"
+    );
+    assert!(checked > 0, "memchr: no run executed ({checked}/{planned})");
 }
