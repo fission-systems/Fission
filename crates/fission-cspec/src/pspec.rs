@@ -11,6 +11,9 @@
 //!    memory-mapped I/O or hardware register spaces.
 //! 5. Annotate `<register_data>` — hidden registers (internal SLEIGH state variables)
 //!    to suppress from output, and vector-lane sizes for SIMD register display.
+//! 6. Record `<incidentalcopy>` registers — a COPY into one of them (x87 `ST0`..`ST7`
+//!    rotated by the physical-stack model) is bookkeeping, not evidence that the
+//!    register carries a function output.
 //!
 //! # Fission Design
 //!
@@ -19,6 +22,7 @@
 //! - `pspec_hidden_registers`: names to filter from NIR output (e.g. `bit64`, `segover`)
 //! - `pspec_tracked_context`: `(name, value)` pairs → constant-fold in dataflow
 //! - `pspec_programcounter`: authoritative PC register name for PC-rel patterns
+//! - `pspec_incidental_copy_registers`: registers whose COPY writes are not output evidence
 //! - `pspec_volatile_ranges`: suppress optimisation across these address ranges
 //!
 //! Zero-dependency: hand-written XML state machine, same approach as `cspec.rs`.
@@ -84,6 +88,13 @@ pub struct PspecDocument {
     ///
     /// Used to annotate SIMD registers with valid lane widths for vector display.
     pub vector_lane_sizes: HashMap<String, Vec<u32>>,
+
+    /// Register names listed in `<incidentalcopy>`.
+    ///
+    /// Ghidra's semantics: copies into these registers are incidental and do not
+    /// make the register a function output. x86 lists the x87 stack registers
+    /// `ST0`..`ST7`, which the physical-stack model rotates on every push/pop.
+    pub incidental_copy_registers: HashSet<String>,
 }
 
 impl PspecDocument {
@@ -109,6 +120,8 @@ impl PspecDocument {
         let mut in_volatile = false;
         // outputop / inputop from <volatile> tag (informational; not used yet).
         let mut _volatile_outputop: Option<String> = None;
+        // Are we inside <incidentalcopy>?
+        let mut in_incidental_copy = false;
 
         let mut rest = content;
         loop {
@@ -145,6 +158,12 @@ impl PspecDocument {
                 }
                 "tracked_set" => {
                     in_block = "tracked_set";
+                }
+                "incidentalcopy" => {
+                    in_incidental_copy = true;
+                }
+                "/incidentalcopy" => {
+                    in_incidental_copy = false;
                 }
                 "volatile" => {
                     in_volatile = true;
@@ -193,6 +212,10 @@ impl PspecDocument {
                 "register" => {
                     if let Some(name) = extract_attr(segment, "name") {
                         let name = name.to_string();
+                        if in_incidental_copy {
+                            doc.incidental_copy_registers.insert(name);
+                            continue;
+                        }
                         // hidden="true"
                         if extract_attr(segment, "hidden")
                             .map_or(false, |v| v.eq_ignore_ascii_case("true"))
@@ -363,6 +386,21 @@ mod tests {
             vec![("a".to_string(), 1), ("b".to_string(), 2)]
         );
         assert_eq!(doc.tracked_set, vec![("DF".to_string(), 0)]);
+    }
+
+    #[test]
+    fn incidental_copy_registers_are_not_register_data() {
+        let doc = PspecDocument::parse_str(
+            r#"<incidentalcopy><register name="ST0"/><register name="ST1"/></incidentalcopy><register_data><register name="DR0" group="DEBUG"/></register_data>"#,
+        );
+        let mut incidental: Vec<_> = doc.incidental_copy_registers.iter().cloned().collect();
+        incidental.sort();
+        assert_eq!(incidental, vec!["ST0".to_string(), "ST1".to_string()]);
+        assert!(!doc.register_groups.contains_key("ST0"));
+        assert_eq!(
+            doc.register_groups.get("DR0").map(String::as_str),
+            Some("DEBUG")
+        );
     }
 
     #[test]

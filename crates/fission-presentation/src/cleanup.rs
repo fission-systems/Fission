@@ -6,10 +6,6 @@
 
 use super::*;
 
-/// ```text
-/// goto Lcond;
-/// Lbody:
-
 /// Peel redundant integer casts in the presentation tree (HIR only).
 pub(super) fn simplify_presentation_casts(func: &mut HirFunction) {
     let mut var_types: HashMap<String, NirType> = HashMap::new();

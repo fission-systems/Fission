@@ -17,7 +17,7 @@
  * the presentation guards on reads of globals through this binary: a read
  * before a call that writes the same global, and a load through a pointer
  * before a store to a global. The other two are in the source but do not
- * reach them, so unit tests cover them (`render/presentation/tests.rs`):
+ * reach them, so unit tests cover them (`fission-presentation/src/tests.rs`):
  * `touch`'s unused read is gone before presentation (AArch64 loads into the
  * zero register, which lifting drops; x86-64 loads into the return
  * register, so the decompiled function returns it), and clang turns `classify_state`'s chain into one load and a
