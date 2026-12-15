@@ -2160,7 +2160,7 @@ the exact native fault. Both can start from the same capture moment.</p>
    not export) stops the run with the reason; a name that is not a file, not
    in the snapshot and not a system DLL fails the load with
    <code>ERROR_MOD_NOT_FOUND</code>, as on a machine without the file. Tested on
-   fixtures built from source (<code>crates/fission-fuzz/testdata/src/winsnap_*.c</code>),
+   fixtures built from source (<code>crates/fission-fuzz/fixtures/src/winsnap_*.c</code>),
    not on the proprietary chain: <strong>the 12/80 figure was not re-measured</strong>
    (the snapshot and filter files of the original run were no longer
    available to this change), so what the loader does to that count is
@@ -2221,7 +2221,7 @@ the exact native fault. Both can start from the same capture moment.</p>
   run ends at the store (<code>MemoryFault</code> at the <code>movl $1,(%eax)</code>, <code>last_return</code>
   <code>None</code>), pinned by
   <code>a_fault_under_an_seh_handler_is_first_chance_not_delivered</code> in
-  <code>crates/fission-fuzz/tests/winsnap.rs</code>. The test says it is a measurement:
+  <code>crates/fission-fuzz/tests/integration/winsnap.rs</code>. The test says it is a measurement:
   the day delivery lands it changes on purpose.</li>
 <li><strong>Does the evaluation target need it?</strong> No evidence that it does. The
   differential in §3 has no row where the native run returned and the
@@ -2295,7 +2295,7 @@ cleanup of the harness.</p>
 </span><span id="__span-0-17"><a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>  --files siblings/ --input sample.ext
 </span><span id="__span-0-18"><a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>
 </span><span id="__span-0-19"><a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a># the test fixture: built from source, no Windows machine
-</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>crates/fission-fuzz/testdata/src/build_winsnap.sh
+</span><span id="__span-0-20"><a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>crates/fission-fuzz/fixtures/src/build_winsnap.sh
 </span></code></pre></div>
 <p><code>FISSION_WINSNAP_TRACE=1</code> prints every modelled API call with its first six
 stack arguments.</p>

@@ -2241,7 +2241,7 @@ records:</p>
 <li><strong>No check script on main.</strong> The task named
   <code>scripts/check_no_fission_analysis_dependency.sh</code>; <strong>it does not exist on
   <code>main</code></strong>. Phase 2 adds the check as a test instead:
-  <code>crates/fission-fuzz/tests/dependency_boundary.rs</code>. It reads the workspace
+  <code>crates/fission-fuzz/tests/integration/invariants/dependency_boundary.rs</code>. It reads the workspace
   manifests (normal and build path dependencies; dev-dependencies excluded)
   and fails if:</li>
 <li>fission-fuzz names a direct dependency outside the allowlist;</li>
@@ -2311,7 +2311,7 @@ the out-of-process extension protocol over the CLI contract.)</p>
 <li>PE behind planted-bug fixtures built from source (done:
      <code>planted_x64.exe</code>, <code>planted_x86_32.exe</code>, §12);</li>
 <li>on PE, a <code>CreateFile</code>/<code>ReadFile</code> model that reads <code>--file</code> (done:
-     <code>planted_file_x64.exe</code>, <code>tests/pe_file.rs</code>);</li>
+     <code>planted_file_x64.exe</code>, <code>tests/integration/pe_file.rs</code>);</li>
 <li>on PE, a Windows HLE that dispatches faults to SEH handlers;</li>
 <li>argv placeholders;</li>
 <li>a harder fixture (a checksum-gated or word-compared magic) to evaluate
@@ -2324,7 +2324,7 @@ the out-of-process extension protocol over the CLI contract.)</p>
 <ul>
 <li><strong>Execs/s</strong> on the small checked-in fixtures.</li>
 <li><strong>Time to first crash</strong>, in executions (not seconds), on a planted-bug
-  fixture built from source in the repo (<code>crates/fission-fuzz/testdata/src/
+  fixture built from source in the repo (<code>crates/fission-fuzz/fixtures/src/
   planted.c</code>, rebuilt by <code>build.sh</code>). The fixture hides a store to an
   unmapped address behind a four-byte magic (<code>F Z ! 0x7f</code>) checked one byte
   at a time.</li>
@@ -2430,7 +2430,7 @@ coverage, corpus; <code>fission_cli fuzz planted_x64.elf {--name parse|--stdin}
 </ul>
 <p><strong>AArch64, MEASURED.</strong> <code>planted_aarch64.elf</code> is the same <code>planted.c</code>,
 built by clang 18 and LLD 18 (<code>--target=aarch64-linux-gnu</code>, same flags;
-<code>build.sh</code>). The acceptance tests in <code>tests/planted.rs</code> run on both
+<code>build.sh</code>). The acceptance tests in <code>tests/integration/planted.rs</code> run on both
 fixtures. Time to first crash, with the same command and seeds 0–19 as the
 x86-64 table:</p>
 <table>
@@ -2660,7 +2660,7 @@ with <code>FISSION_FUZZ_INPUT_FILE</code> set to <code>input.bin</code>: it open
 same address as in <code>planted_x64.exe</code>. With <code>--file input.bin</code> and the same
 command and seeds it finds the planted store on 20/20 seeds at exec 774,
 the same as <code>planted_x64.exe</code> on <code>--stdin</code>, with no emulator stops.
-<code>tests/pe_file.rs</code> checks that, and that the same budget on stdin or another
+<code>tests/integration/pe_file.rs</code> checks that, and that the same budget on stdin or another
 file name finds nothing.</p>
 <p><strong>Word compares and a checksum, MEASURED.</strong> <code>planted.c</code> checks its magic
 one byte at a time, so coverage alone can climb it by havoc (the
@@ -2751,7 +2751,7 @@ parse</code>) and the whole program (<code>--stdin</code>):</p>
 bytes 4..8 to the body's length, so no single deletion keeps the input
 crashing. Minimization stopped at 16 bytes: <code>BUG!</code> followed by four zero
 bytes, with the checksum of that body. The acceptance tests
-(<code>tests/gated.rs</code>) therefore check the minimized input against all three
+(<code>tests/integration/gated.rs</code>) therefore check the minimized input against all three
 gates rather than against one byte string.</p>
 <p><strong>MEASURED binary size</strong> (<code>cargo build -p fission-cli --release --locked</code>,
 with and without <code>--features fuzz</code>, same tree):</p>
