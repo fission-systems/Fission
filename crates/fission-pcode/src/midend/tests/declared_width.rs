@@ -40,8 +40,22 @@ fn lift_x86_64(code: &[u8], base: u64) -> PcodeFunction {
     PcodeFunction { blocks }
 }
 
+/// `x = (unsigned wide)x`: the register's zero extension of its own lane
+/// (`rcx = zext(ecx)`). Storing it back at the declared width gives `x`
+/// unchanged, so it narrows nothing.
+fn zero_extends_itself(lhs: &str, rhs: &fission_midend_prehir::PreHirExpr) -> bool {
+    matches!(
+        rhs,
+        fission_midend_prehir::PreHirExpr::Cast {
+            ty: NirType::Int { signed: false, .. },
+            expr,
+        } if matches!(expr.as_ref(), fission_midend_prehir::PreHirExpr::Var(name) if name == lhs)
+    )
+}
+
 /// Every assignment to a declared local whose right-hand side is an integer
-/// wider than the local's declared integer type.
+/// wider than the local's declared integer type, other than a zero extension
+/// of the local itself.
 fn narrowing_assignments(func: &PreHirFunction) -> Vec<String> {
     fn walk(
         stmts: &[PreHirStmt],
@@ -60,6 +74,7 @@ fn narrowing_assignments(func: &PreHirFunction) -> Vec<String> {
                         declared.get(lhs.as_str()),
                         fission_midend_prehir::util::expr_type(rhs),
                     ) && bits < rhs_bits
+                        && !zero_extends_itself(lhs, rhs)
                     {
                         out.push(format!(
                             "{name}: `{lhs}` is declared {bits} bits wide and is assigned a \
@@ -139,5 +154,48 @@ fn a_zero_idiom_does_not_narrow_the_wide_value_written_after_it() {
         narrowed.is_empty(),
         "a definition is wider than the local it is stored in:\n{}\n{raw:#?}",
         narrowed.join("\n")
+    );
+}
+
+/// `xor ecx, ecx; cmp edi, 0x84; cmovb ecx, edi; movzx ecx, word [rcx+rcx+T];
+/// lea rdi, [rcx+U]; mov rax, rdi; ret`: a table lookup whose index is
+/// `edi < 132 ? edi : 0`. Every 32-bit write of `ecx` is followed by
+/// `rcx = zext(ecx)`, and the guarded `cmovb` write is read and then
+/// redefined by the `movzx`.
+const CMOV_AFTER_ZERO_IDIOM: [u8; 30] = [
+    0x31, 0xc9, 0x81, 0xff, 0x84, 0x00, 0x00, 0x00, 0x0f, 0x42, 0xcf, 0x0f, 0xb7, 0x8c, 0x09, 0x80,
+    0x0e, 0x00, 0x01, 0x48, 0x8d, 0xb9, 0x00, 0x07, 0x00, 0x01, 0x48, 0x89, 0xf8, 0xc3,
+];
+
+/// The zero extension x86 writes after a 32-bit definition holds nothing the
+/// 32-bit lane does not, so it does not widen the lane's declaration. When it
+/// did, the zero idiom's name looked like a computed 64-bit default to the
+/// guarded `cmovb` write, which took a name of its own: the select lost its
+/// default, and the index was a variable nothing assigns when `edi >= 132`.
+#[test]
+fn a_guarded_write_after_a_zero_idiom_keeps_the_zero_default() {
+    let pcode = lift_x86_64(&CMOV_AFTER_ZERO_IDIOM, 0x201000);
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.image_base = 0;
+    let code = render_mlil_preview(&pcode, "lookup", 0x201000, &options).expect("preview");
+    let lines: Vec<&str> = code.lines().map(str::trim).collect();
+    // The select is either a ternary with the zero default, or a guarded
+    // assignment whose variable is assigned zero on the path that skips it.
+    let ternary = lines.iter().any(|line| {
+        line.contains(" < 132 ? ") && (line.ends_with(": 0;") || line.ends_with(": 0);"))
+    });
+    let guarded = lines
+        .iter()
+        .position(|line| line.starts_with("if (") && line.contains(" < 132)"))
+        .and_then(|at| lines.get(at + 1))
+        .and_then(|line| line.split_once(" = "))
+        .map(|(name, _)| name.to_string());
+    let defaulted = guarded
+        .as_ref()
+        .is_some_and(|name| lines.iter().any(|line| *line == format!("{name} = 0;")));
+    assert!(
+        ternary || defaulted,
+        "the index must be zero when the guarded write is skipped (guarded \
+         variable: {guarded:?}):\n{code}"
     );
 }
