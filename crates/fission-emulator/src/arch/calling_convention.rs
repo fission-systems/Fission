@@ -2575,6 +2575,93 @@ impl CallingConvention for TopSmCc {
     }
 }
 
+/// Toshiba MeP assembly convention (`mep.cspec`).
+pub struct MePCc;
+impl CallingConvention for MePCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r2", "r3", "r4", "r9", "r10", "r11", "r12", "lp", "hi", "lo",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r1", "r2", "r3", "r4"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lp")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Vitesse IQ2000 assembly convention (`iq2000.cspec`).
+pub struct Iq2000Cc;
+impl CallingConvention for Iq2000Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+            "r14", "r15", "r24", "r25", "r31",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r31")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Motorola 88000 (88open) convention (`m88k.cspec`).
+pub struct M88kCc;
+impl CallingConvention for M88kCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r1")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        32 + n as u64 * 4
+    }
+}
+
+/// ST20 transputer-stack convention (`st20.cspec`).
+pub struct St20Cc;
+impl CallingConvention for St20Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["Areg", "Breg", "Creg"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "Areg"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2679,7 +2766,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 101] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 105] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2781,6 +2868,10 @@ mod killed_by_call_tests {
             (&A29kCc, &[]),
             (&NovaCc, &[]),
             (&TopSmCc, &[]),
+            (&MePCc, &[]),
+            (&Iq2000Cc, &[]),
+            (&M88kCc, &[]),
+            (&St20Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -3144,6 +3235,11 @@ mod cspec_parity_tests {
             (ArchInfo::a29k(false), "a29k:LE:32:default"),
             (ArchInfo::nova(), "Nova:BE:16:default"),
             (ArchInfo::topsm(), "topsm:LE:16:default"),
+            (ArchInfo::mep(true), "MeP:BE:32:default"),
+            (ArchInfo::mep(false), "MeP:LE:32:default"),
+            (ArchInfo::iq2000(), "iq2000:BE:32:default"),
+            (ArchInfo::m88k(), "88000:BE:32:default"),
+            (ArchInfo::st20(), "ST20:LE:32:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

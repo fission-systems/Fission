@@ -3628,6 +3628,103 @@ fn wave18_a29k_nova_and_topsm_match_oracles() {
     assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
 }
 
+#[test]
+fn wave19_mep_iq2000_m88000_and_st20_match_oracles() {
+    // 1. Toshiba MeP (big- and little-endian): MOV r1,#10; MOV r2,#32;
+    //    ADD3 r1,r1,r2; MOV r2,#5; SUB r1,r2; MOV r2,#3; XOR r1,r2;
+    //    MOV r2,#114; ADD3 r1,r1,r2; BRA rel12 to 0x0140.
+    let mep_words: [u16; 10] = [
+        0x510A, // mov r1,#10
+        0x5220, // mov r2,#32
+        0x9121, // add3 r1,r1,r2
+        0x5205, // mov r2,#5
+        0x0124, // sub r1,r2
+        0x5203, // mov r2,#3
+        0x1122, // xor r1,r2
+        0x5272, // mov r2,#114
+        0x9121, // add3 r1,r1,r2
+        0xB02E, // bra +0x2E -> 0x0140
+    ];
+    let entry = 0x100u64;
+    let mut be_code = Vec::new();
+    for w in mep_words {
+        be_code.extend_from_slice(&w.to_be_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&be_code, "MeP:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("MeP BE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 152);
+    let mut le_code = Vec::new();
+    for w in mep_words {
+        le_code.extend_from_slice(&w.to_le_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&le_code, "MeP:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("MeP LE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 152);
+
+    // 2. Vitesse IQ2000: LI r2/#10; LI r3/#32; ADD; LI r3/#5; SUB;
+    //    LI r3/#3; XOR; LI r3/#114; ADD; J 0x0140 with a delay-slot NOP.
+    let iq2000_code: [u32; 11] = [
+        0x2402000A, // li r2,#10
+        0x24030020, // li r3,#32
+        0x00431020, // add r2,r2,r3
+        0x24030005, // li r3,#5
+        0x00431022, // sub r2,r2,r3
+        0x24030003, // li r3,#3
+        0x00431026, // xor r2,r2,r3
+        0x24030072, // li r3,#114
+        0x00431020, // add r2,r2,r3
+        0x08000050, // j 0x0140
+        0x00000000, // nop (delay slot)
+    ];
+    let mut code = Vec::new();
+    for w in iq2000_code {
+        code.extend_from_slice(&w.to_be_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&code, "iq2000:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("IQ2000");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 152);
+
+    // 3. Motorola MC88100: ADD r2,r0/#10; ADD r2,r2/#32; SUB r2,r2/#5;
+    //    XOR r2,r2/#3; ADD r2,r2/#114; BR +11 words to 0x0140.
+    let m88k_code: [u32; 6] = [
+        0x7040000A, // add r2,r0,#10
+        0x70420020, // add r2,r2,#32
+        0x74420005, // sub r2,r2,#5
+        0x50420003, // xor r2,r2,#3
+        0x70420072, // add r2,r2,#114
+        0xC000000B, // br +0xB words -> 0x0140
+    ];
+    let mut code = Vec::new();
+    for w in m88k_code {
+        code.extend_from_slice(&w.to_be_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&code, "88000:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("M88000");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 152);
+
+    // 4. STMicroelectronics ST20: LDC 9; LDC 8; PFIX 5 + OPR 3 (mul) = 72;
+    //    LDC 2; PFIX 5 + OPR 3 (mul) = 144; LDC 8; OPR 5 (add) = 152;
+    //    J +6 to 0x0110.
+    let st20_code: [u8; 10] = [
+        0x49, // ldc 9
+        0x48, // ldc 8
+        0x25, 0xF3, // mul
+        0x42, // ldc 2
+        0x25, 0xF3, // mul
+        0x48, // ldc 8
+        0xF5, // add
+        0x06, // j +6 -> 0x0110
+    ];
+    let mut emu = build_raw_emulator_at(&st20_code, "ST20:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0110).expect("ST20");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("Areg").unwrap(), 152);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

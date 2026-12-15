@@ -2014,6 +2014,104 @@ impl ArchInfo {
         }
     }
 
+    /// Toshiba Media Embedded Processor (MeP-c4) 32-bit core.
+    pub fn mep(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "MeP:BE:32:default"
+            } else {
+                "MeP:LE:32:default"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "tp", "gp", "sp", "pc", "lp", "hi", "lo", "sar", "psw", "id", "tmp", "epc", "exc",
+                "cfg", "vid", "npc", "dbg", "depc", "opt", "rcfg", "ccfg", "csr0", "csr3", "csr9",
+                "csr10", "csr11", "csr29", "csr30", "csr31",
+            ],
+            cc: Box::new(MePCc),
+        }
+    }
+
+    /// Vitesse IQ2000 32-bit MIPS-I-like network processor core.
+    pub fn iq2000() -> Self {
+        Self {
+            name: "iq2000:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "r29",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24",
+                "r25", "r26", "r27", "r28", "r29", "r30", "r31", "pc",
+            ],
+            cc: Box::new(Iq2000Cc),
+        }
+    }
+
+    /// Motorola MC88100 (88000 family) 32-bit RISC core.
+    pub fn m88k() -> Self {
+        Self {
+            name: "88000:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "r31",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24",
+                "r25", "r26", "r27", "r28", "r29", "r30", "r31", "PC", "PSR", "FPCR", "FPSR", "CY",
+            ],
+            cc: Box::new(M88kCc),
+        }
+    }
+
+    /// STMicroelectronics ST20-C2/C4 transputer-derived stack core.
+    pub fn st20() -> Self {
+        Self {
+            name: "ST20:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "Iptr",
+            sp_reg: "Wptr",
+            gp_regs: &[
+                "Areg",
+                "Breg",
+                "Creg",
+                "Wptr",
+                "Iptr",
+                "Status",
+                "ErrorFlag",
+                "HaltOnError",
+            ],
+            cc: Box::new(St20Cc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2744,6 +2842,11 @@ impl ArchInfo {
             s if s.starts_with("a29k:LE:32") => ArchInfo::a29k(false),
             s if s.starts_with("Nova:BE:16") => ArchInfo::nova(),
             s if s.starts_with("topsm:LE:16") => ArchInfo::topsm(),
+            s if s.starts_with("MeP:BE:32") => ArchInfo::mep(true),
+            s if s.starts_with("MeP:LE:32") => ArchInfo::mep(false),
+            s if s.starts_with("iq2000:BE:32") => ArchInfo::iq2000(),
+            s if s.starts_with("88000:BE:32") => ArchInfo::m88k(),
+            s if s.starts_with("ST20:LE:32") => ArchInfo::st20(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

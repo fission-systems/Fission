@@ -4145,7 +4145,7 @@
         "iq2000.ldefs",
         "iq2000.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4837,7 +4837,7 @@
         "m88k.ldefs",
         "m88k.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -5454,7 +5454,7 @@
         "mep.pspec",
         "mep.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -5474,7 +5474,7 @@
         "mep.pspec",
         "mep.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8959,7 +8959,7 @@
         "st20.ldefs",
         "st20.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

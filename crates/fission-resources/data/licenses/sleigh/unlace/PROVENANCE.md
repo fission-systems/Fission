@@ -432,7 +432,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## IQ2000
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `iq2000` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/IQ2000`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -586,7 +587,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## M88000
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `m88k` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/M88000`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -605,7 +607,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## MeP
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `mep_be`, `mep_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/MeP`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1072,7 +1075,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ST20
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `st20` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ST20`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
