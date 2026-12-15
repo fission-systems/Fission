@@ -42,7 +42,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`crates/fission-decompiler`](https://github.com/fission-systems/Fission/tree/main/crates/fission-decompiler) | Decompilation orchestration, Rust-Sleigh bridge, routing/workers |
 | [`crates/fission-sleigh`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh) | Sleigh decode/lift; CFG skeleton. `specs/` is the SLEIGH spec source, crate `fission-sleigh-specs`, compiled into the binary (ADR 0022) |
 | [`crates/fission-slacomp`](https://github.com/fission-systems/Fission/tree/main/crates/fission-slacomp) | SLEIGH compiler (`.slaspec` to `.sla`, `fission_slacomp`); builds each language from `crates/fission-sleigh/specs` on first use, checked against `compiled.sha256` (#1199) |
-| [`crates/fission-sleigh/specs`](../crates/fission-sleigh/specs) | Crate `fission-sleigh-specs`: the SLEIGH spec source (`languages/`, manifests, `compiled.sha256`) and the build step that compiles it into `fission_cli` (ADR 0022); see its [README](../crates/fission-sleigh/specs/README.md) |
+| [`crates/fission-sleigh/specs`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh/specs) | Crate `fission-sleigh-specs`: the SLEIGH spec source (`languages/`, manifests, `compiled.sha256`) and the build step that compiles it into `fission_cli` (ADR 0022); see its [README](https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/README.md) |
 
 ## Top-level directories
 
