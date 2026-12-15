@@ -13,7 +13,7 @@ document says so instead of hiding it (see [Execution order](#execution-order-is
 
 Ownership rules stay where they are: [ARCHITECTURE.md](ARCHITECTURE.md) for
 owners and the quality firewall, ADR 0008/0012 for the NIR owner boundaries,
-ADR 0011/0015 for HIR presentation. When this file and those disagree, they win
+ADR 0011/0015/0028 for HIR presentation. When this file and those disagree, they win
 and this file is wrong.
 
 The paths and symbols this file names are checked against the code: see
@@ -31,7 +31,7 @@ The paths and symbols this file names are checked against the code: see
 | P5 | Type and variable recovery | `fission-midend-normalize` (`types/`, `recovery/variable_merge/`) | `apply_type_signature_fixed_point`, `run_stage_merge` | `PreHirFunction` → `PreHirFunction` (in place) |
 | P6 | IR normalization and simplification | `fission-midend-normalize` (`pipeline/`) on the `fission-midend-prehir` action-pipeline framework | `run_normalize_pipeline` (`crates/fission-midend-normalize/src/pipeline/groups.rs`) | `PreHirFunction` → `PreHirFunction` (in place) |
 | P7 | Control-flow structuring | `fission-midend-structuring` + the `fission-pcode` host (`midend/structuring/`, `midend/pass/`) | `CollapseDriver::run` (`crates/fission-pcode/src/midend/structuring/collapse_driver.rs`) | `PreviewBuilder` (CFG + lowered blocks) → `Vec<PreHirStmt>` |
-| P8 | HIR construction and presentation | `fission-midend-prehir` (conversion), `fission-pcode` (`render/presentation/`, ADR 0011) | `printed_hir_tree` (`crates/fission-pcode/src/render/layered/mod.rs`) | `PreHirFunction` → `HirFunction` → presented `HirFunction` (a clone) |
+| P8 | HIR construction and presentation | `fission-midend-prehir` (conversion), `fission-presentation` (ADR 0011, ADR 0028) | `printed_hir_tree` (`crates/fission-pcode/src/render/layered/mod.rs`) | `PreHirFunction` → `HirFunction` → presented `HirFunction` (a clone) |
 | P9 | Final code output | `fission-pcode` (`render/lang/`), `fission-cli` (`cli/oneshot/`) | `render_final_surface` (`crates/fission-pcode/src/render/lang/mod.rs`); `record_to_json` (CLI) | presented `HirFunction` → code text + line mappings → CLI JSON record |
 
 ## Execution order is not phase order
@@ -326,7 +326,7 @@ crates/fission-pcode/src/midend/pass/structuring.rs OrphanGotoRepairPass
 crates/fission-midend-prehir/src/ir/convert.rs prehir_stmts_to_hir_stmts
 crates/fission-midend-prehir/src/ir/function.rs into_hir_function
 crates/fission-pcode/src/render/layered/mod.rs printed_hir_tree
-crates/fission-pcode/src/render/presentation/mod.rs apply_hir_presentation_with_globals
+crates/fission-presentation/src/lib.rs apply_hir_presentation_with_globals
 crates/fission-pcode/src/render/lang/mod.rs render_final_surface
 crates/fission-cli/src/cli/oneshot/rust_decomp/serialize.rs record_to_json
 crates/fission-midend-core/src/ir/validation.rs IrInvariantSet
