@@ -1,0 +1,2085 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/validation/loader-coverage-2026-12-15/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Loader coverage work, measured (2026-12-15) - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#loader-coverage-work-measured-2026-12-15" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Loader coverage work, measured (2026-12-15)
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Method
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#results" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#real-third-party-files-not-committed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Real third-party files (not committed)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#containers-and-non-native-program-formats" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Containers and non-native program formats
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#what-this-does-not-show" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What this does not show
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="loader-coverage-work-measured-2026-12-15">Loader coverage work, measured (2026-12-15)<a class="headerlink" href="#loader-coverage-work-measured-2026-12-15" title="Permanent link">&para;</a></h1>
+<p>What changed in <code>fission-loader</code> after the
+<a href="../loader-support-matrix-2026-12-02/">2026-12-02 support matrix</a>, and what the
+evidence for each change is. These are loader facts (what is read, named and
+applied). Nothing here is a decompilation-quality claim, and <code>fission_cli
+verify</code> was not run: no pass of the decompiler was touched.</p>
+<h2 id="method">Method<a class="headerlink" href="#method" title="Permanent link">&para;</a></h2>
+<p>Every input is a real toolchain product built in the work environment
+(clang/lld/llvm-mc 22), not a file from a device, an SDK or a vendor
+toolchain. The oracle for each table is a reader that is not the loader:
+<code>llvm-objdump -r</code>, <code>llvm-readelf --relocs</code>, <code>readelf -r</code>, <code>llvm-nm</code>, and
+<code>llvm-mc --disassemble</code> over the patched bytes. "Before" is <code>origin/main</code> at
+8f6acc1f; "after" is this branch. The fixtures and the commands that built
+them are in <code>crates/fission-loader/tests/fixtures/*/README.md</code>.</p>
+<h2 id="results">Results<a class="headerlink" href="#results" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>input</th>
+<th>before</th>
+<th>after</th>
+<th>oracle</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>loose COFF <code>.obj</code>, AMD64 / I386 / ARM64 (clang, <code>-O1</code>)</td>
+<td>loads; 0 relocation records; a call to an external has no target</td>
+<td>every record read (8 / 5 / 10, each section, offset, type and symbol equal <code>llvm-objdump -r</code>); fields hold the linked values</td>
+<td>call/<code>lea</code>/<code>adrp</code>+<code>add</code>/<code>ldr</code> targets disassembled by <code>llvm-mc</code> from the patched bytes equal the symbol addresses the loader reports</td>
+</tr>
+<tr>
+<td>loose COFF <code>.obj</code>, ARM Thumb-2 (<code>ARMNT</code> 0x1c4)</td>
+<td>refused: <code>unknown binary format</code></td>
+<td>loads as <code>ARM:LE:32:v8T</code>, functions are Thumb entries, 7 records equal <code>llvm-objdump -r</code>; <code>ADDR32</code> applied</td>
+<td><code>llvm-objdump -r</code></td>
+</tr>
+<tr>
+<td>COFF bigobj</td>
+<td>not detected</td>
+<td>detected and loaded; a bigobj converted from a plain fixture loads identically</td>
+<td>a real LLVM-built bigobj (65,303 sections, from a generated assembly file, not committed) loads with its call recorded</td>
+</tr>
+<tr>
+<td>non-x86 <code>.plt</code> (AArch64, AArch64+BTI, ARM, RISC-V64), 2 entries each</td>
+<td>the stubs of those machines were unnamed</td>
+<td>all 8 entries named at their address; the one for a symbol the image defines is a <code>plt_thunk</code> to it</td>
+<td>slots equal <code>readelf -r</code> <code>JUMP_SLOT</code> offsets; entry addresses equal <code>llvm-objdump -d</code></td>
+</tr>
+<tr>
+<td>Android <code>--pack-dyn-relocs=android</code> / <code>relr</code>, AArch64 / ARMv7 / x86-64 / i686 (12 images with the plain builds)</td>
+<td>plain: 9 relocation records (AArch64). packed: 1 (android) and 2 (relr), no <code>RELATIVE</code>, the <code>GLOB_DAT</code> slot missing</td>
+<td>9 in all three; the set of offsets and symbols equals <code>llvm-readelf --relocs</code> in 12 of 12 images</td>
+<td><code>llvm-readelf --relocs</code>; RELR addends equal the pointers in the file (<code>llvm-nm</code>: <code>f1</code>..<code>f3</code>)</td>
+</tr>
+</tbody>
+</table>
+<p><code>llvm-readelf</code> prints no addend for a RELR entry, so its addend column is not
+the oracle there; the stored pointer is.</p>
+<p>Negative controls (each fix switched off, the test must fail): applying the
+COFF patches (3 field tests fail), bigobj detection (1), the non-x86 PLT
+decoders (2), the packed-relocation expansion (3 of 4).</p>
+<h2 id="real-third-party-files-not-committed">Real third-party files (not committed)<a class="headerlink" href="#real-third-party-files-not-committed" title="Permanent link">&para;</a></h2>
+<p>The first round used a stock toolchain's output. A second round read files
+that other people built; they are downloaded samples and are <strong>not</strong> in the
+repository (see the PR checklist). Each is named so the run can be repeated.</p>
+<table>
+<thead>
+<tr>
+<th>input</th>
+<th>files</th>
+<th>result against the oracle</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>NDK r25 (clang 14, LLD 14) Android libraries: <code>androidx.graphics:graphics-path</code> 1.0.1 and <code>androidx.sqlite:sqlite-bundled-android</code> 2.5.0, from maven.google.com, 4 ABIs each (8 <code>.so</code>, <code>.note.android.ident</code> present; plain <code>RELA</code>/<code>REL</code>, <strong>not</strong> packed)</td>
+<td>arm64-v8a, armeabi-v7a, x86, x86-64</td>
+<td>relocation offsets and counts equal <code>llvm-readelf --relocs</code> in 8 of 8 (symbol names differ only in the <code>@LIBC</code> version suffix, as before this work). PLT entry addresses equal the oracle in arm64-v8a (7/7 and 599/599), x86-64 (7/7, 1205/1205) and x86 (7/7, 1193/1193, after the fix below). armeabi-v7a: 7 and 1365 entries, names in slot order equal the <code>JUMP_SLOT</code> symbols after demangler formatting is normalised</td>
+</tr>
+<tr>
+<td>MinGW-w64 (GCC 13) objects: <code>libmingw32.a</code>, <code>libmingwex.a</code>, <code>crt2.o</code> of Ubuntu's <code>mingw-w64-x86-64-dev</code> and <code>mingw-w64-i686-dev</code></td>
+<td>437 + 437 objects</td>
+<td>all load; 29,700 (amd64) and 26,846 (i386) records; 0 objects differ from <code>llvm-objdump -r</code> in section, offset, type or symbol. Types seen: <code>ADDR64</code>, <code>ADDR32NB</code>, <code>SECREL</code>, <code>REL32</code> (amd64); <code>DIR32</code>, <code>SECREL</code>, <code>REL32</code> (i386)</td>
+</tr>
+<tr>
+<td>MSVC-built objects: <code>zlibstatic.lib</code> / <code>zlibstaticd.lib</code> of the NuGet package <code>zlib-msvc14-x64</code> 1.2.11.7795 (cl.exe, <code>/DEFAULTLIB:MSVCRT</code>)</td>
+<td>15 + 15 objects</td>
+<td>all load; 1,492 records in each set; 0 differ from <code>llvm-objdump -r</code>. Types: <code>ADDR32NB</code> 1,012, <code>REL32</code> 455, <code>ADDR64</code> 25. The Debug and Release sets have the same record counts</td>
+</tr>
+<tr>
+<td>Real kext: Lilu 1.7.2 <code>RELEASE</code> (acidanthera, public release zip; fat <code>x86_64</code> <code>MH_KEXT_BUNDLE</code> + <code>i386</code> <code>MH_OBJECT</code>)</td>
+<td>1 file, 2 slices</td>
+<td>the <code>x86_64</code> slice loads (11 sections incl. <code>__mod_init_func</code>, 147 functions, no entry point). All 143 <code>T</code>/<code>t</code> symbols of <code>llvm-nm</code> are functions at the same address (the 4 more are loader-synthesized <code>vfunc_*</code>, not checked). Before: 0 slots named, although <code>LC_DYSYMTAB</code> holds 971 external and 326 local relocations; after: 971 of 971 external relocations name their slot at the address <code>llvm-objdump --macho -r</code> lists (names equal after the loader's existing underscore-strip and demangling, 0 unexplained)</td>
+</tr>
+</tbody>
+</table>
+<p>The real kext found a second one: a kext is linked without dyld info, so the
+slots it imports through (<code>__got</code>, vtable pointers) are bound only by
+<code>LC_DYSYMTAB</code> external relocations, which the Mach-O reader did not read. It now
+names them for <code>MH_KEXT_BUNDLE</code> images (<code>relocation_symbols</code>), counting the
+relocation offset from the first segment. In this kext the first entry, offset
+<code>0x1f000</code>, is the first <code>__got</code> slot and the first writable segment starts at
+<code>0x1f000</code> too, so the other common rule ("first writable segment") would put it
+outside the image. The test that builds a small image by hand fails without the
+fix.</p>
+<p>The real x86 NDK library found a defect: the PLT of a position-independent
+i386 image jumps through <code>ff a3 disp32</code> (<code>%ebx</code>-relative, <code>%ebx</code> = <code>.got.plt</code>),
+which the x86 decoder did not know, so no entry was named. It does now
+(<code>6cb2466f</code>; two tests fail without it).</p>
+<p>What these runs do not cover: the MinGW and MSVC checks compare the record
+table, not each patched field, at that scale (the field values are checked
+against <code>llvm-mc</code> on the committed clang fixtures only). Only x64 MSVC and
+x86/x64 MinGW objects were available; no MSVC x86/ARM64 object, no ARM
+MinGW object. No NDK library with packed (<code>--pack-dyn-relocs</code>) or RELR
+relocations was available, so those paths still rest on the toolchain-built
+fixtures. One real kext only.</p>
+<h2 id="containers-and-non-native-program-formats">Containers and non-native program formats<a class="headerlink" href="#containers-and-non-native-program-formats" title="Permanent link">&para;</a></h2>
+<p>Formats that were refused (<code>UnsupportedLoaderFamily</code> / <code>ContainerRequiresExtraction</code>)
+and are now read. Same rule as above: the oracle is a tool that is not the
+loader, the inputs are real files, and the samples are not committed (small
+fixtures built from committed sources are, with their commands in
+<code>tests/fixtures/*/README.md</code>).</p>
+<table>
+<thead>
+<tr>
+<th>input</th>
+<th>files</th>
+<th>result against the oracle</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>ZIP / gzip members</td>
+<td>5 third-party zips (2 AARs, a nupkg, <code>classes.jar</code>, the Lilu release zip; 61 members, 10.6 MB), 2 gzip</td>
+<td>every member extracted equals Python <code>zipfile</code> byte for byte</td>
+</tr>
+<tr>
+<td>JVM <code>.class</code></td>
+<td>1,430 JDK 21 <code>java/util</code> classes</td>
+<td>per class, function count and the number of constant-pool-referencing instructions equal <code>javap -c -p</code> (73,876 instructions, 115 switches); 61,744 method/field references equal javap's text</td>
+</tr>
+<tr>
+<td>Android DEX</td>
+<td>3 files built by D8 (v035, v038; one holds 600 JDK classes)</td>
+<td>6,962 methods: code size equals <code>dexdump -d</code> for all; 36,659 method/field/type references equal dexdump; strings equal except the four longer than 80 characters, which are truncated by design</td>
+</tr>
+<tr>
+<td>OMF-86</td>
+<td>NASM <code>-f obj</code>, 16-bit and 32-bit</td>
+<td>layout and patched bytes equal NASM's listing and <code>ndisasm</code></td>
+</tr>
+<tr>
+<td>WebAssembly component</td>
+<td>one file from <code>wasm-tools parse</code></td>
+<td>member offsets and sizes equal <code>wasm-tools objdump</code>; each module equals the file's bytes and loads as Wasm</td>
+</tr>
+<tr>
+<td>Cabinet</td>
+<td><code>gcab</code> (stored and MSZIP) up to 13.6 MB; a script-made cabinet whose second block uses the first as its DEFLATE dictionary</td>
+<td>every file equals <code>cabextract</code>. <code>gcab</code> blocks never use the previous block, so the dictionary path rests on the script-made cabinet (checked by <code>cabextract</code> too), not on a Microsoft <code>makecab</code> file</td>
+</tr>
+<tr>
+<td>OLE compound file</td>
+<td><code>msibuild</code> <code>.msi</code> (FAT and mini-stream streams); a 9 MB one with 139 FAT sectors (DIFAT)</td>
+<td>the user streams equal <code>msiinfo extract</code>. The database's own streams (<code>SummaryInformation</code>, <code>_StringPool</code>, ...) cannot be extracted by <code>msiinfo</code>, so they are listed and size-checked only</td>
+</tr>
+<tr>
+<td>xz</td>
+<td><code>xz</code> 5.4: CRC-32 / CRC-64 / SHA-256 / none, 9 blocks, an incompressible file (stored chunks), <code>--x86</code> on an executable</td>
+<td>equal the originals; also <code>xz -9</code> of a 2.1 MB library, <code>xz -6</code> of a 31 MB executable, <code>--x86</code> of both and of <code>ls</code></td>
+</tr>
+<tr>
+<td>7z</td>
+<td>p7zip 16.02: LZMA (solid), LZMA2, Copy, Deflate, plain and packed header, BCJ+LZMA, on a 2.1 MB library, a 142 KB executable and small files</td>
+<td>7 of 7 members equal the originals in each of 6 archives (BCJ applies to the two ELF files, so the x86 branch converter is checked on real code); BZip2 and AES-256 are listed and refused by method</td>
+</tr>
+</tbody>
+</table>
+<p>Negative controls (each fix switched off, the test must fail): the LZMA2
+uncompressed-chunk copy and the CRC-64 polynomial (xz), the pack-stream offset
+and the BCJ displacement (7z, xz), the MSZIP history (CAB), the mini-stream
+offset (CFB), the switch padding of the JVM walker, the OMF fixup value, the
+component section id, an inflate length table (ZIP, 3 of 7 tests).</p>
+<p>Defects and limits found on the way, not fixed here:</p>
+<ul>
+<li><code>decomp</code> on a JVM or Dalvik program prints x86-looking text: those languages
+  have no readiness gate, so the pipeline runs and produces nonsense. The
+  loader maps the code and names the operands; the SLEIGH <code>cpool</code> operation is
+  still unanswered.</li>
+<li>The lifter decodes <code>x86:LE:16:Real Mode</code> as 32-bit even for a raw image, so an
+  OMF-86 16-bit object disassembles wrongly (the bytes and fixups are right).</li>
+<li>OMF libraries (<code>LIB</code>), <code>COMDEF</code>, OMF-51 and OMF-166 are not read.</li>
+<li>7z members in a folder larger than 512 MiB, multi-volume cabinets, encrypted
+  7z, 7z BZip2/PPMd/BCJ2/ARM filters, xz other than LZMA2 (+ x86), concatenated
+  xz streams, and CAB LZX/Quantum are listed and refused by name.</li>
+<li>No sample and no tool: dyld shared cache, PEF, SOM, GZF stay refused; RAR is
+  proprietary and nothing here can make a RAR file.</li>
+</ul>
+<h2 id="what-this-does-not-show">What this does not show<a class="headerlink" href="#what-this-does-not-show" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Android</strong>: the committed packed/RELR images are Android <em>formats</em> from a
+  stock toolchain. The real NDK libraries above are plain-relocation builds;
+  no file from a device and no real packed or RELR library was read.</li>
+<li><strong>kext</strong>: the committed file is a linked <code>MH_BUNDLE</code> with its filetype
+  patched to <code>MH_KEXT_BUNDLE</code>; it is only mechanical evidence about the
+  filetype. One real kext (Lilu 1.7.2, above) was measured. Not covered: other
+  kexts (one sample), the <code>i386</code> slice of that fat file (the loader takes the
+  <code>x86_64</code> one), the 326 local relocations (they name no symbol, so nothing is
+  recorded), <code>LC_DYSYMTAB</code> relocations of other file types (the base rule was
+  not measured), and arm64 kexts.</li>
+<li><strong>COFF</strong>: the committed fixtures are clang's; MinGW and MSVC are covered by
+  the real-file table (x64/x86 only). The ARM Thumb-2 branch and <code>MOV32T</code> encodings, <code>SECTION</code> and
+  <code>SECREL</code> are recorded, not applied.</li>
+<li><strong>PLT</strong>: PPC64, MIPS, SPARC, LoongArch and Thumb-mode PLTs still have
+  unnamed stubs. The BTI-led entry, a negative ARM offset and a second ARM
+  <code>add</code> are hand-encoded unit tests (mechanical), not real files.</li>
+<li><strong>No regression sweep.</strong> The 10,630-file corpus of the 2026-12-02 matrix is
+  machine-local and was not re-run. The guard is the crate's tests (406 unit,
+  61 integration, 29 malformed-header) and <code>cargo check</code> of
+  <code>fission-decompiler</code> and <code>fission-cli</code>; <code>fission_cli</code> itself was not built
+  or run here.</li>
+<li>COFF undefined externals moved from <code>0xffff1000_00000000 + 8n</code> to slots just
+  after the last section (a 32-bit displacement could not reach the old ones).
+  Anything outside this repository that matched the old addresses would notice.</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

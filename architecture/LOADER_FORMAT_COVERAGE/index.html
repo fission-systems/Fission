@@ -1808,8 +1808,8 @@ relocations into <code>RelocationsDb</code>, <strong>Imp</strong> imports/export
 <td>yes</td>
 <td>sections, or <code>PT_LOAD</code> when there are none</td>
 <td><code>.symtab</code>/<code>.dynsym</code>, versions</td>
-<td>REL/RELA, ET_REL patching</td>
-<td>PLT/GOT imports (PLT stubs decoded on x86/x86-64 only); a stub for a symbol the object defines is a <code>plt_thunk</code> to it (#1566)</td>
+<td>REL/RELA, Android-packed (<code>APS2</code>) and RELR expanded to RELA (<code>elf/packed_relocs.rs</code>), ET_REL patching</td>
+<td>PLT/GOT imports (<code>.plt</code> entries decoded on x86 incl. position-independent i386, x86-64, AArch64, ARM and RISC-V, <code>elf/plt.rs</code>; checked on real NDK x86/x86-64/arm64/armv7 libraries); a stub for a symbol the object defines is a <code>plt_thunk</code> to it (#1566)</td>
 <td>yes</td>
 <td>DWARF, <code>.gnu_debuglink</code>/build-id companions, eh_frame/LSDA</td>
 <td>ET_REL (<code>.o</code>, <code>.ko</code>) maps sections at synthetic bases</td>
@@ -1824,7 +1824,7 @@ relocations into <code>RelocationsDb</code>, <strong>Imp</strong> imports/export
 <td>indirect symbols (stubs, lazy/non-lazy pointers)</td>
 <td><code>LC_MAIN</code>/<code>LC_UNIXTHREAD</code></td>
 <td>DWARF</td>
-<td>ObjC/Swift analyzers; no filetype gate, so kexts take the generic path (not verified on a real kext)</td>
+<td>ObjC/Swift analyzers; no filetype gate, so kexts take the generic path; <code>MH_KEXT_BUNDLE</code> images also name the slots of their <code>LC_DYSYMTAB</code> external relocations (checked on one real x86-64 kext, Lilu 1.7.2: 971/971)</td>
 </tr>
 <tr>
 <td>Universal (fat) Mach-O</td>
@@ -1840,15 +1840,15 @@ relocations into <code>RelocationsDb</code>, <strong>Imp</strong> imports/export
 </tr>
 <tr>
 <td>COFF object (<code>coff/</code>)</td>
-<td>i386/AMD64/ARM/ARM64 machine + sane header</td>
+<td>i386/AMD64/ARM/ARMNT/ARM64 machine + sane header; bigobj (<code>0000 FFFF</code>)</td>
 <td>yes</td>
 <td>yes</td>
 <td>yes</td>
-<td><strong>no</strong> (<code>IMAGE_RELOCATION</code> not read)</td>
-<td>externals</td>
+<td>yes: <code>IMAGE_RELOCATION</code> read, recorded, and applied for AMD64, I386, ARM64 and ARM/ARMNT data kinds (<code>coff/relocations.rs</code>); <code>SECTION</code>/<code>SECREL</code>, ARM branch and <code>MOV32</code> encodings are recorded, not applied</td>
+<td>externals get slots after the last section</td>
 <td>none</td>
 <td>no</td>
-<td>bigobj (<code>0000 FFFF</code> header) is not detected; short import objects are identified inside archives</td>
+<td>Thumb-2 (ARMNT) objects load as <code>ARM:LE:32:v8T</code> with every function a Thumb entry; short import objects are identified inside archives. Measured on clang objects for four targets, plus real MinGW-w64 (874) and MSVC (30) x64/x86 objects whose record tables equal <code>llvm-objdump -r</code> (<code>docs/validation/loader-coverage-2026-12-15.md</code>)</td>
 </tr>
 <tr>
 <td>UEFI TE (<code>formats/te.rs</code>)</td>
@@ -1959,9 +1959,21 @@ relocations into <code>RelocationsDb</code>, <strong>Imp</strong> imports/export
 <td>GNU, BSD and COFF naming; short imports identified, not loaded. GNU thin archives: <code>ContainerRequiresExtraction(ThinArchive)</code>. Added after the baseline (#1542)</td>
 </tr>
 <tr>
-<td>ZIP, gzip, xz, 7z, RAR, CAB, OLE CFB</td>
-<td>magics (<code>containers/</code>)</td>
-<td>no: <code>ContainerRequiresExtraction(..)</code></td>
+<td>ZIP, gzip, xz, 7z, CAB, OLE CFB (<code>containers/{zip,gzip,xz,sevenz,cab,cfb,bcj,members,inflate}.rs</code>)</td>
+<td>magics</td>
+<td>one member at a time, as for <code>ar</code>: CLI <code>--member NAME[@N]</code> (gzip: optional); <code>info</code> lists members with <code>format</code> <code>ZIP archive</code> / <code>gzip file</code> / <code>xz file</code> / <code>7z archive</code> / <code>cabinet</code> / <code>compound file</code></td>
+<td>per member</td>
+<td>per member</td>
+<td>per member</td>
+<td>per member</td>
+<td></td>
+<td></td>
+<td>DEFLATE and LZMA/LZMA2 in safe Rust (the LZMA decoder is the one UPX unpacking uses), capped at the header's size and 512 MiB; CRC-32 / CRC-64 / SHA-256 / CAB block checksums checked. xz: LZMA2 (+ x86 BCJ); 7z: Copy, LZMA, LZMA2, Deflate, x86 BCJ, header packed or plain; CAB: stored and MSZIP only; CFB: FAT, mini-stream and DIFAT. Encrypted 7z, BZip2/PPMd/ARM... filters, LZX, Quantum, cabinet sets listed and refused by name</td>
+</tr>
+<tr>
+<td>RAR</td>
+<td>magic (<code>containers/</code>)</td>
+<td>no: <code>ContainerRequiresExtraction(Rar)</code></td>
 <td></td>
 <td></td>
 <td></td>
@@ -1971,7 +1983,7 @@ relocations into <code>RelocationsDb</code>, <strong>Imp</strong> imports/export
 <td></td>
 </tr>
 <tr>
-<td>Ghidra families (GZF, dyld cache, PEF, SOM, OMF)</td>
+<td>Ghidra families (GZF, dyld cache, PEF, SOM)</td>
 <td>magics</td>
 <td>no: <code>UnsupportedLoaderFamily(..)</code></td>
 <td></td>
@@ -1981,6 +1993,18 @@ relocations into <code>RelocationsDb</code>, <strong>Imp</strong> imports/export
 <td></td>
 <td></td>
 <td></td>
+</tr>
+<tr>
+<td>OMF-86 object (<code>formats/omf.rs</code>)</td>
+<td><code>THEADR</code>/<code>LHEADR</code> record</td>
+<td>yes</td>
+<td>per segment</td>
+<td><code>PUBDEF</code></td>
+<td><code>FIXUPP</code> applied</td>
+<td><code>EXTDEF</code></td>
+<td></td>
+<td></td>
+<td>checked on NASM <code>-f obj</code> output against its listing and ndisasm</td>
 </tr>
 <tr>
 <td>UF2 (<code>formats/uf2.rs</code>)</td>
@@ -1995,16 +2019,28 @@ relocations into <code>RelocationsDb</code>, <strong>Imp</strong> imports/export
 <td>added after the baseline (was "unknown"). <code>NOT_MAIN_FLASH</code> blocks skipped; file containers refused; families that disagree about an address refused</td>
 </tr>
 <tr>
-<td>JVM <code>.class</code>, Android DEX, WebAssembly module/component</td>
-<td>class-file version where a universal header has its count; <code>dex\n</code>; <code>\0asm</code></td>
-<td>no: <code>UnsupportedLoaderFamily(JavaLoader / DexLoader / WebAssemblyLoader)</code> (#1575)</td>
+<td>JVM <code>.class</code>, Android DEX (<code>formats/{java_class,dex}.rs</code>)</td>
+<td>class-file version where a universal header has its count; <code>dex\n</code></td>
+<td>yes: each method's code is one function in a <code>.code</code> section</td>
+<td><code>.code</code></td>
+<td>methods</td>
+<td>constant-pool / index operands named in <code>relocation_symbols</code></td>
+<td></td>
+<td></td>
+<td></td>
+<td>the SLEIGH <code>cpool</code> operation is not answered by the loader; checked against javap (1,430 JDK 21 classes) and dexdump (6,962 methods)</td>
+</tr>
+<tr>
+<td>WebAssembly component</td>
+<td><code>\0asm</code>, layer 1</td>
+<td>its core modules are members (<code>moduleN</code>, <code>componentK/moduleN</code>), loaded as ordinary Wasm with <code>--member</code></td>
+<td>per module</td>
 <td></td>
 <td></td>
 <td></td>
 <td></td>
 <td></td>
-<td></td>
-<td>was "Not a Mach-O binary" (class) and "unknown binary format"</td>
+<td>offsets and sizes checked against <code>wasm-tools objdump</code></td>
 </tr>
 <tr>
 <td>anything else (XBE, LE/LX, ...)</td>
@@ -2049,8 +2085,10 @@ first within a rank.</p>
    names, the MSVC/GNU symbol-index members) and load a chosen member through
    the existing ELF/COFF object loaders; short import objects in <code>.lib</code>s are
    identified, not loaded. <strong>Done</strong> (#1542).</li>
-<li><strong>COFF object relocations.</strong> <code>IMAGE_RELOCATION</code> records are ignored, so a
-   <code>.obj</code>'s calls to externals have no targets. Same depth as ELF ET_REL.</li>
+<li><strong>COFF object relocations.</strong> <code>IMAGE_RELOCATION</code> records were ignored, so a
+   <code>.obj</code>'s calls to externals had no targets. Same depth as ELF ET_REL.
+   <strong>Done</strong> (AMD64, I386, ARM64 and ARM data kinds applied; Thumb-2 branch and
+   <code>MOV32T</code> encodings recorded only).</li>
 <li><strong>ELF core dumps.</strong> Already map; read <code>NT_PRSTATUS</code> (registers at the
    fault) and <code>NT_FILE</code> (which file each mapping came from) into typed facts.</li>
 <li><strong>MZ (16-bit real mode x86) and a.out.</strong> Parsed already; need a load spec
@@ -2070,9 +2108,45 @@ first within a rank.</p>
 not read, most frequent first: dyld shared caches; PLT stubs on non-x86 ELF
 (unnamed); COFF object relocations (item 4); .NET IL-only assemblies; PE images
 with no entry point reporting the image base as one.</p>
+<p>Since then (2026-12-15, <code>docs/validation/loader-coverage-2026-12-15.md</code>):
+non-x86 PLT entries for AArch64, ARM and RISC-V, COFF object relocations and
+bigobj, Thumb-2 COFF objects and Android-packed/RELR ELF relocations are read.
+Still refused, and what each needs before it can be added honestly:</p>
+<table>
+<thead>
+<tr>
+<th>Input</th>
+<th>Why it is still refused</th>
+<th>What a real implementation needs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>dyld shared cache</td>
+<td>one image is a Mach-O whose segments live at cache mappings; modern caches are split across <code>.01</code>, <code>.02</code>... and <code>.symbols</code> files</td>
+<td>a real cache to test against (none can be built off Apple's toolchain), then a member-style <code>--image</code> selector</td>
+</tr>
+<tr>
+<td>JVM / Dalvik constant pool</td>
+<td>the class and DEX loaders map the code and name each pool operand, but the SLEIGH <code>cpool</code> operation still has no loader-provided answer</td>
+<td>an ADR for the pool contract</td>
+</tr>
+<tr>
+<td>RAR; CAB LZX/Quantum; 7z BZip2/PPMd/AES and branch filters other than x86; xz filters other than x86</td>
+<td>each needs its own decoder or key; RAR is a proprietary format and there is no tool in reach to produce samples</td>
+<td>a safe-Rust decoder per method, behind the same member contract</td>
+</tr>
+<tr>
+<td>GZF, PEF, SOM</td>
+<td>no sample and no tool in reach to produce one; named by Ghidra's loader list only</td>
+<td>samples, then a per-format parser</td>
+</tr>
+</tbody>
+</table>
 <p>Dropped: Xbox XBE, LE/LX and NE (narrow audience; NE and LE also need 16-bit
-segmented addressing), Mach-O kexts as a separate item (they already take the
-Mach-O path).</p>
+segmented addressing), Mach-O kexts as a separate item (they take the Mach-O path;
+the one real kext measured needed its <code>LC_DYSYMTAB</code> relocations read, which
+is now done for <code>MH_KEXT_BUNDLE</code>).</p>
 
 
 
