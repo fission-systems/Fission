@@ -97,6 +97,10 @@
          <lastmod>2026-12-15</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/SLEIGH_SPECS/</loc>
+         <lastmod>2026-12-15</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/TELEMETRY/</loc>
          <lastmod>2026-12-15</lastmod>
     </url>
@@ -1658,6 +1662,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-14-signed-constant-displacements/</loc>
+         <lastmod>2026-12-15</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-15-multi-arch-abi-and-partial-register/</loc>
          <lastmod>2026-12-15</lastmod>
     </url>
     <url>
