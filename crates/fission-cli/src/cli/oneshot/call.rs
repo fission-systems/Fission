@@ -3,7 +3,7 @@
 //! harness `verify`'s ground-truth tier calls functions through; this command
 //! hands it the caller's arguments instead of generated ones.
 
-use crate::cli::args::CallArgs;
+use crate::cli::args::{CallArgs, CallArgumentKind, CallArgumentPosition};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
@@ -84,16 +84,94 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
     let image = super::load::load_execution_image(&args.binary, &args.load)?;
     let mut harness = fission_dir::EmulatorHarness::from_binary(image, Some(args.max_inst))
         .context("failed to set up the emulator for this binary")?;
+    harness.set_host_files(args.host_files.into());
+
+    let argument_order = if args.argument_order.is_empty() {
+        (0..args.args.len())
+            .map(|value_index| CallArgumentPosition {
+                kind: CallArgumentKind::Integer,
+                value_index,
+            })
+            .chain(
+                (0..args.arg_strs.len()).map(|value_index| CallArgumentPosition {
+                    kind: CallArgumentKind::String,
+                    value_index,
+                }),
+            )
+            .chain(
+                (0..args.arg_bytes.len()).map(|value_index| CallArgumentPosition {
+                    kind: CallArgumentKind::Bytes,
+                    value_index,
+                }),
+            )
+            .collect::<Vec<_>>()
+    } else {
+        args.argument_order.clone()
+    };
+    let mut scratch = Vec::new();
+    let mut string_offsets = vec![None; args.arg_strs.len()];
+    let mut byte_offsets = vec![None; args.arg_bytes.len()];
+    for argument in &argument_order {
+        match argument.kind {
+            CallArgumentKind::Integer => {}
+            CallArgumentKind::String => {
+                let value = args
+                    .arg_strs
+                    .get(argument.value_index)
+                    .context("invalid string argument order")?;
+                string_offsets[argument.value_index] = Some(scratch.len());
+                scratch.extend_from_slice(value.as_bytes());
+                scratch.push(0);
+            }
+            CallArgumentKind::Bytes => {
+                let value = args
+                    .arg_bytes
+                    .get(argument.value_index)
+                    .context("invalid byte argument order")?;
+                byte_offsets[argument.value_index] = Some(scratch.len());
+                scratch.extend_from_slice(value);
+            }
+        }
+    }
+    let scratch_base =
+        if string_offsets.iter().any(Option::is_some) || byte_offsets.iter().any(Option::is_some) {
+            Some(harness.install_scratch(&scratch)?)
+        } else {
+            None
+        };
+    let mut call_args = Vec::with_capacity(argument_order.len());
+    for argument in &argument_order {
+        let value = match argument.kind {
+            CallArgumentKind::Integer => *args
+                .args
+                .get(argument.value_index)
+                .context("invalid integer argument order")?,
+            CallArgumentKind::String => scratch_base
+                .context("string arguments need guest memory")?
+                .checked_add(
+                    string_offsets[argument.value_index].context("missing string offset")? as u64,
+                )
+                .context("string argument address overflow")?,
+            CallArgumentKind::Bytes => scratch_base
+                .context("byte arguments need guest memory")?
+                .checked_add(
+                    byte_offsets[argument.value_index].context("missing byte offset")? as u64,
+                )
+                .context("byte argument address overflow")?,
+        };
+        call_args.push(value);
+    }
+
     let mut report = json!({
         "address": hex(address),
-        "args": args.args.iter().map(|a| hex(*a)).collect::<Vec<_>>(),
+        "args": call_args.iter().map(|a| hex(*a)).collect::<Vec<_>>(),
     });
     let result = match args.stub_calls {
-        None => outcome_json(&harness.call(address, &args.args)?),
+        None => outcome_json(&harness.call(address, &call_args)?),
         Some(value) => {
             let flow = fission_dir::call_sites(&binary, address)
                 .context("failed to decode the function's calls")?;
-            let stubbed = harness.call_stubbed(address, &args.args, &flow, &|_| value)?;
+            let stubbed = harness.call_stubbed(address, &call_args, &flow, &|_| value)?;
             let mut result = stubbed_json(&stubbed);
             result["stub_return"] = hex(value).into();
             result
@@ -108,7 +186,7 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
     } else {
         println!(
             "call 0x{address:x}({}): {}",
-            args.args
+            call_args
                 .iter()
                 .map(|a| hex(*a))
                 .collect::<Vec<_>>()

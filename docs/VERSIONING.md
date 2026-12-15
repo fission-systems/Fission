@@ -1,6 +1,6 @@
 # Versioning policy
 
-**Last verified:** 2026-12-05
+**Last verified:** 2026-12-08
 
 ## Semantic versioning
 
@@ -11,6 +11,84 @@ Fission follows **SemVer** (`MAJOR.MINOR.PATCH`), including during **`0.y.z`**:
 - **`PATCH`**: Bug fixes and internal refactors that do not change outward contracts.
 
 While in `0.x`, **minor releases may still introduce significant behavior changes** if they are flagged in release notes and evaluation docs; patch releases should remain low-risk.
+
+## Bump rule
+
+The version of a release is set by the largest change merged since the
+previous tag:
+
+| A PR since the previous tag | Release notes section | Minimum bump |
+| --- | --- | --- |
+| labelled `risk:breaking`, or titled `type!: ...` | Breaking Changes | `MAJOR`, and only under the [deprecation policy](#deprecation-policy): the item was deprecated at least two minor releases and six months earlier |
+| labelled `enhancement`, or titled `feat: ...`: a new command, flag, JSON field or MCP tool | New Capabilities | `MINOR` |
+| anything else | any other section | `PATCH` |
+
+The classification is the one the release notes use
+(`scripts/release/draft_notes.py`, the sections of `.github/release.yml`):
+the first matching label wins, a conventional title prefix decides only when
+no managed label is present, and a `type!:` title is a breaking change
+whatever its labels. PRs the notes exclude (bot authors, `skip-changelog`,
+Release PRs) set no bump. **Prepare Release PR** refuses a version smaller
+than the minimum and names the PRs that force it. If a PR is misclassified,
+fix its label or title and re-run; do not pick a smaller version by hand.
+
+A pre-release follows the rule on its base version: `v1.1.0-rc.1` needs what
+`v1.1.0` needs, and after `v1.1.0-rc.1` the same changes allow `v1.1.0-rc.2`
+and `v1.1.0`. To see the minimum before dispatching, from a checkout with
+main and the tags fetched (`git fetch origin main --tags`):
+
+```bash
+python3 scripts/release/draft_notes.py bump --target origin/main
+python3 scripts/release/draft_notes.py bump --target origin/main --version v1.0.1   # exit 1 if too small
+```
+
+`--target` is the candidate commit (default `HEAD`, the local checkout, which
+need not be main). The previous tag is the nearest `v*` tag reachable from
+that commit (`git describe`), not counting pre-release tags unless
+`--version` is itself a pre-release; `--prev` overrides it. The PRs counted
+are those whose merge commits are in `previous..target`, read with `gh api`,
+the same range Prepare Release PR drafts the notes from.
+
+## Cadence
+
+- **P0 correctness fixes ship promptly as `PATCH` releases** (`1.0.1`,
+  `1.0.2`, ...): a fix for wrong output, a false proof, a crash or a hang does
+  not wait for the next feature release.
+- **Features ship in `MINOR` releases** (`1.1.0`, ...), when the maintainer
+  cuts one.
+
+### Maintenance branch
+
+A `release/1.0.x` branch is created **only when it is first needed**: when a
+P0 fix must ship while main already holds a feature.
+
+Until then there is no maintenance branch, and every release is cut from main.
+`release-tag.yml` today accepts only the merge of a Release PR on main, on top
+of a candidate that is itself on main. A patch release therefore contains
+everything on main since the previous tag, and one feature merged since then
+makes the bump rule refuse a patch version. **So while a patch batch is being
+cut, feature merges are held**: nothing labelled `enhancement`, `risk:breaking`
+or titled `feat:` / `type!:` merges between the previous tag and the patch
+release's tag. Creating `release/1.0.x` means changing `prepare-release.yml`
+and `release-tag.yml` to accept it, documented here and in
+[`docs/RELEASE.md`](RELEASE.md) in the same PR.
+
+## Additive changes
+
+These are `MINOR` changes, not breaking ones, and clients must be written to
+tolerate them (both accepted by the owner on 2026-12-08):
+
+1. **A new error code.** Adding an error code to the contract is a minor
+   change. A client must treat an error code it does not know as a generic
+   failure (fission-plugin-api RFC 0001, Q12). Removing or renaming a code, or
+   changing its meaning, is still breaking.
+2. **A new value of an open string field.** Adding a value to an existing open
+   string field (for example `backend`, `reason`, `requirements`, or a future
+   `transport`) is a minor change. A client must treat a value it does not
+   know as unknown, not as an error (ADR 0025, Q4; PR #2135). Removing a
+   value, or changing what an existing value means, is still breaking.
+
+New JSON fields were already additive: clients must tolerate unknown keys.
 
 ## Deprecation policy
 
@@ -74,7 +152,7 @@ change in the release notes ([`CLI.md`](CLI.md#removed-before-10)).
 ## Branches
 
 - **`main`** is the integration branch; tags are cut from commits that pass merge gates described in [`CONTRIBUTING.md`](https://github.com/fission-systems/Fission/blob/main/CONTRIBUTING.md).
-- Long-lived release branches are **optional**; if adopted later, document them here and in [`docs/RELEASE.md`](RELEASE.md).
+- There is no maintenance branch yet; `release/1.0.x` is created only when first needed ([Maintenance branch](#maintenance-branch)). The `release/vX.Y.Z` branches **Prepare Release PR** pushes are the Release PRs' heads, not maintenance branches.
 
 ## Pre-releases
 

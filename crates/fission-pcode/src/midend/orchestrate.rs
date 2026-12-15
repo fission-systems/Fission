@@ -134,6 +134,8 @@ pub fn build_raw_hir(
     let pcode = split.as_ref().unwrap_or(pcode);
     super::builder::with_discarded_register_origins(|| {
         let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
+        // Only call arities and parameter types are read from this build.
+        builder.disable_join_web_repair();
         builder.build_hir(name, address)
     })
 }
@@ -472,8 +474,8 @@ fn render_mlil_preview_with_binary_and_context_output(
     // An LSDA landing pad is entered from any call in its try range, an edge
     // no `goto` spells: the split adds it from every call to every pad label.
     {
-        let (register_names, callee_saved) =
-            register_web_split_names(builder.register_namer(), options);
+        let split_sets = register_web_split_names_cached(builder.register_namer(), options);
+        let (register_names, callee_saved) = &*split_sets;
         let landing_pads = builder.lsda_landing_pad_labels();
         let split = fission_midend_normalize::split_register_named_variable_webs(
             &mut hir,
@@ -683,11 +685,6 @@ fn render_mlil_preview_with_binary_and_context_output(
     // real type names on the bindings, which is what the printed declarations
     // will carry and what a consumer comparing against debug info needs.
     let variable_instruction_addresses = builder.recovered_variable_instruction_addresses();
-    let mut recovered_variables = crate::render::recovered_variables_with_instruction_addresses(
-        &hir,
-        &variable_instruction_addresses,
-    );
-    attach_definition_type_evidence(&hir, &mut recovered_variables);
     if debug.preview_debug {
         eprintln!("[mlil-preview] stage=print start fn=0x{address:x}");
     }
@@ -700,6 +697,19 @@ fn render_mlil_preview_with_binary_and_context_output(
         .into_iter()
         .collect();
     let printed_hir = crate::render::printed_hir_tree(&hir, options);
+    // The types reported beside the code are spelled the way the code spells
+    // them: a function's same-sized layouts that cannot share a definition
+    // are named by the printed tree.
+    let recovered_variables =
+        crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
+            let mut variables = crate::render::recovered_variables_with_instruction_addresses(
+                &hir,
+                &variable_instruction_addresses,
+                names,
+            );
+            attach_definition_type_evidence(&hir, &mut variables);
+            variables
+        });
     // The same tree in the requested syntax; C is the scored surface and the
     // default. A language this build cannot print is an error, not C.
     let (rendered, line_mappings) =
@@ -744,11 +754,14 @@ fn render_mlil_preview_with_binary_and_context_output(
         prehir: Some(prehir),
         hir_function: Some(hir_function),
         printed_globals: {
-            let mut globals = crate::render::printed_globals(&printed_hir, options);
+            let mut globals =
+                crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
+                    crate::render::printed_globals(&printed_hir, options, names)
+                });
             // A literal normalize re-spelled for its callee's character width
             // names the bytes its first spelling was read from.
             let mut literals = builder.string_literal_addresses.clone();
-            let mut printed_names = std::collections::HashSet::new();
+            let mut printed_names = crate::midend::HashSet::default();
             crate::render::for_each_expr_in_function(&printed_hir, &mut |expr| {
                 if let crate::midend::ir::HirExpr::AddressOfGlobal(name) = expr {
                     printed_names.insert(name.clone());
@@ -995,14 +1008,14 @@ fn attach_definition_type_evidence(
 /// `<programcounter>`). A write to one of them is machine state, not a value
 /// of the source program, and renaming it to a temporary would let the
 /// scratch cleanup erase it from the output. The second set holds the
-/// calling convention's callee-saved registers (`.cspec` `<unaffected>`).
-/// A name belongs to a register when its storage overlaps the register's.
+/// Calling-convention register names and callee-saved subset cached across
+/// functions sharing the same register map and ABI control configuration.
 pub(crate) fn register_web_split_names(
     namer: &crate::midend::cspec::RegisterNamer,
     options: &MlilPreviewOptions,
 ) -> (
-    std::collections::HashSet<String>,
-    std::collections::HashSet<String>,
+    crate::midend::HashSet<String>,
+    crate::midend::HashSet<String>,
 ) {
     let Some(map) = namer.sla_map.as_deref() else {
         return Default::default();
@@ -1026,8 +1039,9 @@ pub(crate) fn register_web_split_names(
     .into_iter()
     .flatten()
     .collect();
-    let mut names = std::collections::HashSet::new();
-    let mut callee_saved = std::collections::HashSet::new();
+    let mut names = crate::midend::HashSet::default();
+    let mut callee_saved = crate::midend::HashSet::default();
+    names.reserve(map.len());
     for (&(offset, size), name) in map {
         if control
             .iter()
@@ -1045,4 +1059,72 @@ pub(crate) fn register_web_split_names(
         }
     }
     (names, callee_saved)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct RegisterWebSplitKey {
+    sla_map_ptr: usize,
+    sla_map_len: usize,
+    pointer_size: u32,
+    stack_pointer_offset: Option<u64>,
+    return_target: Option<(u64, u32)>,
+    pspec_programcounter: Option<String>,
+    cspec_unaffected_offsets: Vec<u64>,
+}
+
+type RegisterWebSplitSets = (
+    crate::midend::HashSet<String>,
+    crate::midend::HashSet<String>,
+);
+
+struct RegisterWebSplitEntry {
+    weak_sla: std::sync::Weak<rustc_hash::FxHashMap<(u64, u32), String>>,
+    key: RegisterWebSplitKey,
+    sets: std::sync::Arc<RegisterWebSplitSets>,
+}
+
+fn register_web_split_names_cached(
+    namer: &crate::midend::cspec::RegisterNamer,
+    options: &MlilPreviewOptions,
+) -> std::sync::Arc<RegisterWebSplitSets> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<RegisterWebSplitEntry>>> =
+        std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
+
+    let Some(sla_arc) = namer.sla_map.as_ref() else {
+        return std::sync::Arc::new(Default::default());
+    };
+    let key = RegisterWebSplitKey {
+        sla_map_ptr: std::sync::Arc::as_ptr(sla_arc) as usize,
+        sla_map_len: sla_arc.len(),
+        pointer_size: namer.pointer_size,
+        stack_pointer_offset: namer.stack_pointer_offset,
+        return_target: namer.return_target,
+        pspec_programcounter: options.pspec_programcounter.clone(),
+        cspec_unaffected_offsets: options.cspec_unaffected_offsets.clone(),
+    };
+
+    if let Ok(guard) = CACHE.lock()
+        && let Some(entry) = guard
+            .iter()
+            .find(|entry| entry.key == key && entry.weak_sla.strong_count() > 0)
+    {
+        return std::sync::Arc::clone(&entry.sets);
+    }
+
+    let sets = std::sync::Arc::new(register_web_split_names(namer, options));
+    if let Ok(mut guard) = CACHE.lock() {
+        guard.retain(|entry| entry.weak_sla.strong_count() > 0);
+        if let Some(entry) = guard.iter().find(|entry| entry.key == key) {
+            return std::sync::Arc::clone(&entry.sets);
+        }
+        if guard.len() >= 8 {
+            guard.remove(0);
+        }
+        guard.push(RegisterWebSplitEntry {
+            weak_sla: std::sync::Arc::downgrade(sla_arc),
+            key,
+            sets: std::sync::Arc::clone(&sets),
+        });
+    }
+    sets
 }

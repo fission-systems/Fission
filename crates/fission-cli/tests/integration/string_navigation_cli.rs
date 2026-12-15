@@ -156,5 +156,5 @@ fn unsupported_isa_is_refused_without_success_json() {
     );
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported machine for ELF"));
+    assert!(super::diagnostic_words(&output.stderr).contains("unsupported machine for ELF"));
 }

@@ -3,7 +3,7 @@
 | Gate | Trigger | Required evidence |
 |---|---|---|
 | Fast Gate | All PR targets, GitHub merge candidates and pushes to main | Change plan from event SHAs, with affected Linux tests, CLI smoke and pre-merge lanes when selected |
-| Heavy | Nightly or workflow dispatch | Linux workspace tests, Windows and macOS coverage, MSRV, compile surface and the RustSec advisory check |
+| Heavy | Nightly or workflow dispatch | Linux workspace tests, Windows tests and native debugger, macOS build, compile surface and the RustSec advisory check; coverage is advisory |
 | FreshBench full sweep | Nightly or workflow dispatch | One shard per M1 build (48), per-function results, and comparison with a compatible passing main sweep |
 | Release PR | `Prepare Release PR` dispatch | Version bump, drafted notes and the pinned candidate; never tags |
 | Release E2E and packages | Intentional release dispatch or SemVer tag push | L0 and L1 on the exact SHA, which must be the merged Release PR on top of its candidate; release CLI E2E and five unpacked platform packages |
@@ -31,7 +31,8 @@ The native debugger lane exercises Linux, Windows and macOS processes on hosted
 runners. The macOS job enables Developer Tools and signs the test executable.
 Run this job on a real PR before making the merge queue required. The solver
 lane uses a short differential suite with Z3 4.13.4. SLEIGH and interpreter
-changes run the native differential on x86-64 and AArch64 runners (below). Loader changes cover ELF,
+changes run the native differential on x86-64 and AArch64 runners, and the
+decode differential against llvm-mc and GNU objdump (both below). Loader changes cover ELF,
 PE and Mach-O fixtures, and decompiler changes add a small checked-in corpus.
 The verify gate runs `fission_cli verify --all` (concrete, emulator ground
 truth, solver) over the checked-in fixtures in `.github/verify-gate/manifest.txt`
@@ -155,7 +156,7 @@ the run's `ci-red` issue. It can also be dispatched by hand.
 
 ## Scheduled runs report into issues
 
-Heavy, fuzz, determinism, the native differential, the toolchain canary and the FreshBench sweep end with `reusable-report-red.yml`. While a
+Heavy, fuzz, determinism, the native and decode differentials, the toolchain canary and the FreshBench sweep end with `reusable-report-red.yml`. While a
 workflow is red on main there is one open issue titled `CI red: <workflow>`
 with the `ci-red` label; each further red run comments with its SHA and run,
 and the first green run closes it. Cancelled runs report nothing. Fuzzing runs
@@ -277,6 +278,65 @@ register, flag, vector register and a 16 KiB scratch buffer.
 The PR and nightly runs share the seed, so every PR case is also a nightly case.
 A divergence only the nightly finds gets a curated case before it is added to
 the baseline, so the PR run reproduces every entry.
+
+## Decode differential (SLEIGH decoder against llvm-mc and objdump)
+
+One wrong instruction length derails a whole function, and the decoder comes
+from the same SLEIGH specs as everything else
+([ADR 0017](adr/0017-ghidra-is-not-an-oracle.md)). The decode differential
+(`crates/fission-sleigh/tests/integration/decode_differential/`) compares
+Fission's decoder (`RuntimeSleighFrontend::decode_single_no_pcode`, the decode
+behind `fission_cli disasm` and function discovery) with two implementations
+independent of SLEIGH and of each other: LLVM (`llvm-mc --disassemble`) and
+GNU binutils (`objdump -b binary -D`).
+
+- **What.** Structure only, never disassembly text: per byte string, whether
+  it starts with a valid instruction, the instruction's length, and a direct
+  branch or call's target. Both oracles agreeing and Fission differing is
+  DIVERGED (`accepts`, `rejects`, `length`, `target`, or `panic`); the
+  oracles disagreeing with each other, or one giving no usable answer, is
+  INCONCLUSIVE, counted and printed with an example, never failing.
+- **ISAs.** x86-64, i386, AArch64, ARMv7 (A32), Thumb (T32 on ARMv7), MIPS32
+  big- and little-endian, RV64GC and PowerPC 64 big-endian. Both oracles
+  support all nine; a future ISA only one of them supports would be
+  inconclusive-only until a second oracle exists. `isa.rs` maps each to its
+  Fission language, `llvm-mc` triple and objdump machine.
+- **Cases.** Every baseline line's witness, directed encodings (branches and
+  calls of every form, invalid encodings) and seeded random byte strings:
+  4,000 per ISA on PRs, 100,000 nightly, same seed.
+- **Tools.** External programs, never Rust dependencies: the test runs the
+  paths in `FISSION_LLVM_MC` and `FISSION_OBJDUMP` and is `#[ignore]`d.
+  `.github/actions/setup-decode-oracles` installs Ubuntu 24.04's
+  release-pocket llvm-18 / libllvm18 1:18.1.3-1 and binutils-multiarch
+  2.42-4ubuntu2 from Launchpad, SHA-256 pinned, cached, unpacked rather than
+  installed, and records both `--version` lines in the job summary. The lanes
+  set `FISSION_REQUIRE_TEST_INPUTS=1`, so a missing tool fails the run.
+- **Gate.** `baseline.txt` has one line per ISA, kind and mnemonic (or
+  family), each with a witness byte string and a reason. Every run decodes the
+  witnesses, so a line that no longer reproduces fails the run whatever the
+  case count, and a fix removes its line. A divergence no line covers fails
+  with a `REPRO` (seed, case id, bytes, each side's answer) and a ready
+  baseline line.
+- **Where.** On pull requests and merge candidates that touch
+  `crates/fission-sleigh/` (spec source and the test included), the action or
+  the nightly workflow, the `decode-diff` pre-merge lane runs it on
+  `ubuntu-24.04`. `decode-differential.yml` runs it nightly at 03:35 UTC (or
+  dispatched with a case count and seed) and reports into a `ci-red` issue.
+  Locally:
+  `FISSION_LLVM_MC=... FISSION_OBJDUMP=... cargo nextest run -p fission-sleigh --test integration --run-ignored only -E 'test(=decode_differential::decoders_agree)' --no-capture`
+  (objdump must be a multi-target build).
+
+## Toolchain
+
+Fission promises no minimum supported Rust version (MSRV); the owner decided
+this on 2026-12-09 (#1178). No manifest declares `rust-version`, and CI is the only
+toolchain contract: it runs `stable`. The practical floor is at least Rust 1.88
+(1.89 with the `sentry` feature), set by let-chains and locked dependencies, and
+nothing checks it. An MSRV check was removed (#1178) because, without a declared
+`rust-version`, it skipped every checking step (checkout, setup, reading the
+value and the summary still ran) and reported success. To promise an MSRV,
+declare `rust-version` in the workspace and add a lane that compiles on that
+toolchain and fails when it cannot read the value.
 
 ## Toolchain canary
 
@@ -428,7 +488,10 @@ The maintainer reviews and merges one Release PR; the workflows do the rest.
    `release/vX.Y.Z`. Re-running it for the same version updates that branch
    and PR in place; it never opens a second one, never force-pushes, and keeps
    the notes' maintainer blocks. `dry_run` only writes the draft into the run
-   summary. It never tags or publishes.
+   summary. It never tags or publishes. It refuses, dry run included, a
+   version smaller than the PRs since the previous tag allow, naming the PRs
+   that force the bump ([bump rule](VERSIONING.md#bump-rule);
+   `python3 scripts/release/draft_notes.py bump` prints the minimum).
 2. **Start CI on the PR.** GitHub does not start workflows for a PR or push
    made with `GITHUB_TOKEN`, so the required checks do not appear on their
    own. This repository also has "Allow GitHub Actions to create and approve

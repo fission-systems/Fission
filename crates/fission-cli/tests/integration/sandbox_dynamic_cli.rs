@@ -7,13 +7,18 @@
 //! build_concolic_sys.py`) reads one byte of stdin at entry 0x400078, exits 0
 //! from 0x4000a2 when it is `A`, and from 0x4000ab otherwise.
 use serde_json::Value;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 const CONCOLIC: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../fission-emulator/testdata/x64_concolic_branch_sys.elf"
+);
+const BINARY_STDIN: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../fission-emulator/testdata/x64_binary_stdin_sys.elf"
 );
 
 fn run(args: &[&str]) -> Output {
@@ -30,10 +35,51 @@ fn report(args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).expect("sandbox json")
 }
 
+fn run_with_stdin(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .args(args)
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run fission_cli");
+    child
+        .stdin
+        .take()
+        .expect("child stdin")
+        .write_all(input)
+        .expect("write binary stdin");
+    child.wait_with_output().expect("wait for fission_cli")
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("fission-sandbox-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
+}
+
+#[test]
+fn sandbox_reads_nul_containing_stdin_from_a_file_or_process_stdin() {
+    let bytes = [b'A', 0, b'B', 0xff];
+    let path = scratch("binary-input.bin");
+    std::fs::write(&path, bytes).expect("write binary input");
+    let path = path.to_str().expect("temporary path is UTF-8");
+
+    let from_file = report(&["sandbox", BINARY_STDIN, "--stdin-file", path, "--json"]);
+    assert_eq!(
+        from_file["guest_output"]["stdout"],
+        serde_json::json!(bytes)
+    );
+
+    let piped = run_with_stdin(
+        &["sandbox", BINARY_STDIN, "--stdin-file", "-", "--json"],
+        &bytes,
+    );
+    assert!(piped.status.success(), "{piped:?}");
+    let report: Value =
+        serde_json::from_slice(&piped.stdout).unwrap_or_else(|error| panic!("{error}: {piped:?}"));
+    assert_eq!(report["guest_output"]["stdout"], serde_json::json!(bytes));
 }
 
 /// Given `B`, exploration toward the success branch solves the byte that
@@ -105,6 +151,36 @@ fn ttd_seek_reports_registers_and_memory_at_the_step() {
     // Not asked for, not reported.
     let plain = report(&["sandbox", CONCOLIC, "--stdin-mock", "A", "--json"]);
     assert!(plain.get("ttd_state").is_none());
+}
+
+/// A seek restores the machine to an earlier step -- exit and halt state and
+/// the guest's output included -- but the report's top-level `exit_code`,
+/// `halt_requested` and `guest_output` still describe the run that happened.
+/// The machine at the sought step is `ttd_state`, not these.
+#[test]
+fn a_ttd_seek_leaves_the_runs_exit_halt_and_output_in_the_report() {
+    let plain = report(&["sandbox", CONCOLIC, "--stdin-mock", "A", "--json"]);
+    assert_eq!(plain["exit_code"], 0, "fixture should exit 0: {plain}");
+    assert_eq!(plain["halt_requested"], true, "{plain}");
+
+    let sought = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-seek",
+        "8",
+        "--json",
+    ]);
+    assert_eq!(sought["ttd_state"]["step"], 8, "{sought}");
+    assert_eq!(sought["exit_code"], plain["exit_code"], "{sought}");
+    assert_eq!(
+        sought["halt_requested"], plain["halt_requested"],
+        "{sought}"
+    );
+    assert_eq!(sought["guest_output"], plain["guest_output"], "{sought}");
 }
 
 /// A snapshot taken right after the program read `A` carries that byte: a

@@ -1724,16 +1724,27 @@ fn ppc_fcti_saturates_and_a_nan_is_the_most_negative_value() {
     }
 }
 
-/// One little-endian e500 SPE instruction with `rB = b`; the result is `rD`.
-/// The big-endian language reads the wrong word of a wider unique
-/// (fission-systems/Fission#2010), so these run on `PowerPC:LE:32:e500`.
+/// One e500 SPE instruction with `rB = b`; the result is `rD`.
 fn e500_convert(insn: u32, b: u64) -> u64 {
-    let mut emu = one_insn_machine(
-        "PowerPC:LE:32:e500",
-        ArchInfo::ppc32(),
-        insn.to_le_bytes(),
-        0x6000_0000u32.to_le_bytes(),
-    );
+    e500_convert_for_endian(insn, b, false)
+}
+
+fn e500_convert_for_endian(insn: u32, b: u64, big_endian: bool) -> u64 {
+    let (language, code, padding) = if big_endian {
+        (
+            "PowerPC:BE:32:e500",
+            insn.to_be_bytes(),
+            0x6000_0000u32.to_be_bytes(),
+        )
+    } else {
+        (
+            "PowerPC:LE:32:e500",
+            insn.to_le_bytes(),
+            0x6000_0000u32.to_le_bytes(),
+        )
+    };
+    let mut emu = one_insn_machine(language, ArchInfo::ppc32(), code, padding);
+    assert_eq!(emu.state.spaces_layout.big_endian, big_endian);
     // efdctsiz r5,r4 / efdctui r5,r4 (binutils e500.d) read r4, write r5;
     // evfsctsiz r1,r2 reads r2, writes r1.
     let (src, dst) = if insn == 0x1020_129a {
@@ -1766,6 +1777,58 @@ fn e500_efdctsiz_a_nan_is_zero() {
             e500_convert(insn, v.to_bits()) & 0xffff_ffff,
             want,
             "efdctsiz {v:e}"
+        );
+    }
+}
+
+/// Direct P-code probe: the same low lane is at different byte offsets
+/// in the LE and BE backing storage.
+#[test]
+fn unique_low_word_uses_the_guest_byte_order() {
+    let pattern = 0x1234_5678_7fff_ffffu64;
+    for big_endian in [false, true] {
+        let mut state = MachineState::new();
+        state.spaces_layout.big_endian = big_endian;
+        let wide = slot(0x100, 8);
+        run(
+            &mut state,
+            PcodeOpcode::Copy,
+            &[constant(pattern, 8)],
+            &wide,
+        );
+        let low = slot(wide.offset + if big_endian { 4 } else { 0 }, 4);
+        let zero_extended = slot(0x200, 8);
+        run(&mut state, PcodeOpcode::IntZExt, &[low], &zero_extended);
+        let bytes: [u8; 8] = state
+            .read_space(zero_extended.space_id, zero_extended.offset, 8)
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let value = if big_endian {
+            u64::from_be_bytes(bytes)
+        } else {
+            u64::from_le_bytes(bytes)
+        };
+        assert_eq!(value, 0x7fff_ffff, "big_endian={big_endian}");
+    }
+}
+
+/// #2010: the low half of an eight-byte unique lies at +4 on BE,
+/// not at its base. Both languages must return the clipped low word.
+#[test]
+fn e500_big_endian_efdctsiz_reads_the_low_unique_word() {
+    let insn = 0x10a0_22fau32;
+    for (value, expected) in [
+        (f64::NAN, 0u64),
+        (3e9, 0x7fff_ffff),
+        (-3e9, 0x8000_0000),
+        (2.9, 2),
+        (-2.9, 0xffff_fffe),
+    ] {
+        assert_eq!(
+            e500_convert_for_endian(insn, value.to_bits(), true) & 0xffff_ffff,
+            expected,
+            "PowerPC:BE:32:e500 efdctsiz {value:e}"
         );
     }
 }
@@ -1806,5 +1869,51 @@ fn e500_unsigned_and_vector_conversions_keep_their_own_clip() {
         let got = e500_convert(evfsctsiz, lanes(lo, hi));
         assert_eq!(got & 0xffff_ffff, want_lo, "evfsctsiz low {lo:e}");
         assert_eq!(got >> 32, want_hi, "evfsctsiz high {hi:e}");
+    }
+}
+
+#[test]
+fn x86_scalar_conversions_use_mxcsr_rounding_and_sticky_status() {
+    // CVTSI2SS of 2^24+1 and CVTSD2SS of 1+2^-24 are exact halfway cases.
+    for (rc, integer, narrow) in [
+        (0u64, 0x4b80_0000, 0x3f80_0000),
+        (1, 0x4b80_0000, 0x3f80_0000),
+        (2, 0x4b80_0001, 0x3f80_0001),
+        (3, 0x4b80_0000, 0x3f80_0000),
+    ] {
+        let initial = (0x1f80 | (rc << 13)) | 4;
+        let mut emu = setup_machine(X64_FIXTURE, &[0xf3, 0x0f, 0x2a, 0xc0], &[0x90], 1);
+        emu.write_register_u64("MXCSR", initial).unwrap();
+        emu.write_register_u64("EAX", (1 << 24) + 1).unwrap();
+        write_xmm_lanes(&mut emu, "XMM0", [0, 11, 22, 33]);
+        emu.run().expect("cvtsi2ss");
+        assert_eq!(read_xmm_lanes(&mut emu, "XMM0"), [integer, 11, 22, 33]);
+        assert_eq!(emu.read_register_u64("MXCSR").unwrap(), initial | 0x20);
+
+        let mut emu = setup_machine(X64_FIXTURE, &[0xf2, 0x0f, 0x5a, 0xc1], &[0x90], 1);
+        emu.write_register_u64("MXCSR", initial).unwrap();
+        emu.write_register_u64("XMM1_Qa", 0x3ff0_0000_1000_0000)
+            .unwrap();
+        write_xmm_lanes(&mut emu, "XMM0", [0, 11, 22, 33]);
+        emu.run().expect("cvtsd2ss");
+        assert_eq!(read_xmm_lanes(&mut emu, "XMM0"), [narrow, 11, 22, 33]);
+        assert_eq!(emu.read_register_u64("MXCSR").unwrap(), initial | 0x20);
+    }
+}
+
+#[test]
+fn aarch64_generic_conversions_use_fpcr_and_fpsr() {
+    // SCVTF H5,W0: 2049 is halfway between two adjacent half values.
+    // FCVT H4,D3: 1 + 2^-11 is the analogous halfway point.
+    for (rc, integer, narrow) in [(0u64, 0x6800, 0x3c00), (1, 0x6801, 0x3c01)] {
+        let mut emu = aarch64_machine(&[0x1ee2_0005, 0x1e63_c064]);
+        emu.write_register_u64("FPCR", rc << 22).unwrap();
+        emu.write_register_u64("FPSR", 1 << 27).unwrap();
+        emu.write_register_u64("w0", 2049).unwrap();
+        emu.write_register_u64("d3", 0x3ff0_0200_0000_0000).unwrap();
+        emu.run().expect("scvtf/fcvt");
+        assert_eq!(emu.read_register_u64("h5").unwrap(), integer);
+        assert_eq!(emu.read_register_u64("h4").unwrap(), narrow);
+        assert_eq!(emu.read_register_u64("FPSR").unwrap(), (1 << 27) | (1 << 4));
     }
 }

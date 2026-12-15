@@ -41,6 +41,17 @@ pub(crate) mod trap;
 )]
 pub(crate) mod proc_identity;
 
+// Which operations the Linux `ptrace` backend implements on each host
+// architecture; compiled everywhere so its tests run on every host.
+#[cfg_attr(
+    not(all(
+        feature = "interactive_runtime",
+        any(target_os = "linux", target_os = "android")
+    )),
+    allow(dead_code)
+)]
+pub(crate) mod linux_host;
+
 // The byte layouts the Windows backend reads; compiled everywhere so their
 // tests run on every host.
 #[cfg_attr(
@@ -48,6 +59,14 @@ pub(crate) mod proc_identity;
     allow(dead_code)
 )]
 pub(crate) mod windows_layout;
+
+// The Mach thread-state layouts; compiled everywhere so their tests run on
+// every host.
+#[cfg_attr(
+    not(all(feature = "interactive_runtime", target_os = "macos")),
+    allow(dead_code)
+)]
+pub(crate) mod mach_layout;
 
 // Platform-specific modules
 #[cfg(all(feature = "interactive_runtime", target_os = "windows"))]

@@ -166,6 +166,13 @@ contains post-load enrichment such as C++ RTTI, Go pclntab/type metadata, and
 Rust vtable scanning. These analyzers may add functions or inferred types, but
 they do not own format detection, load-spec selection, or memory mapping.
 
+The MSVC half of the C++ analyzer reads Complete Object Locators, class
+hierarchy descriptors and the vtables that point at them (`InferredTypeInfo::
+vtables` / `bases`). Its vtable slots become loader functions and its vtables
+become loader data symbols, so the program-metadata snapshot carries them as
+ordinary function and symbol rows; the class records themselves are not a
+snapshot table yet.
+
 ## Structuring Model
 
 The active structuring path is a hard-cutover Ghidra-style CFG owner model.

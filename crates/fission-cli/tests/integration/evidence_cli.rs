@@ -198,7 +198,7 @@ fn a_refused_trace_leaves_the_evidence_file_as_it_was() {
     ]);
     assert!(!refused.status.success());
     assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("another image"),
+        super::diagnostic_words(&refused.stderr).contains("another image"),
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );

@@ -18,12 +18,14 @@ mod dynamic_guards;
 mod entry_analysis;
 mod expr;
 mod init;
+mod join_web;
 mod materialize;
 mod memory;
 mod pointee_layout;
 mod scalar_ssa;
 mod ssa_dead_pieces;
 mod ssa_emission;
+mod ssa_lane_webs;
 mod ssa_live_ranges;
 mod ssa_recurrences;
 #[cfg(test)]
@@ -66,6 +68,10 @@ pub(super) fn record_register_origin(name: &str, offset: u64, size: u32) {
             .entry(name.to_string())
             .or_insert((offset, size));
     });
+}
+
+pub(super) fn snapshot_register_origins() -> HashMap<String, (u64, u32)> {
+    REGISTER_ORIGINS.with(|slot| slot.borrow().clone())
 }
 
 pub(super) fn take_register_origins() -> HashMap<String, (u64, u32)> {
@@ -591,7 +597,7 @@ impl<'a> PreviewBuilder<'a> {
     /// Push operand-side metatype evidence onto the builder's own slots.
     fn apply_operand_metatypes_to_slots(&mut self, body: &mut [PreHirStmt]) {
         if self.operand_metatypes.is_empty() {
-            fission_midend_normalize::set_operand_metatype_names(HashSet::default());
+            fission_midend_core::operand_metatypes::set_operand_metatype_names(HashSet::default());
             return;
         }
         let evidence = std::mem::take(&mut self.operand_metatypes);
@@ -664,7 +670,7 @@ impl<'a> PreviewBuilder<'a> {
         // Always set, never conditionally: an empty set has to overwrite the
         // previous function's names, or a function with no evidence of its own
         // inherits them.
-        fission_midend_normalize::set_operand_metatype_names(refined_names);
+        fission_midend_core::operand_metatypes::set_operand_metatype_names(refined_names);
         if diag {
             eprintln!(
                 "[METATYPE] evidence={} matched={} refined={} r_param={} r_local={} r_temp={}",
@@ -874,10 +880,22 @@ impl<'a> PreviewBuilder<'a> {
         Ok(body)
     }
 
-    pub(super) fn build_hir(
+    fn build_hir_pass(
         &mut self,
         name: &str,
         address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        self.build_hir_pass_with_checkpoint(name, address, &mut None)
+    }
+
+    /// One full lowering of the function. When the function can have a join
+    /// web, `checkpoint` receives the builder as it stands once the prelude is
+    /// done, so a rebuild can resume there.
+    fn build_hir_pass_with_checkpoint(
+        &mut self,
+        name: &str,
+        address: u64,
+        checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         self.current_function_name = Some(name.to_string());
         let _build = trace_span!(
@@ -906,6 +924,39 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_ssa_emission();
+        if self.join_web.seed.is_none()
+            && !self.join_web.repair_disabled
+            && self.join_web_may_apply()
+        {
+            let mut builder = self.clone();
+            // A clone shares these two with its original. The rebuild
+            // resumes from here as a fresh builder would, so it gets its own
+            // counters at the values the prelude left.
+            builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
+                self.structuring_total_work_units.get(),
+            ));
+            builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
+            *checkpoint = Some(join_web::JoinWebCheckpoint {
+                builder,
+                origins: snapshot_register_origins(),
+            });
+        }
+        self.build_hir_after_prelude(name, address)
+    }
+
+    /// The part of a lowering that follows the prelude (heritage, call-result
+    /// priming, SSA emission plan): the join-web plan, the body and the
+    /// function surface.
+    fn build_hir_after_prelude(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        if !self.prepare_join_web_emission() {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web repair declined",
+            ));
+        }
         self.plan_exact_call_argument_merges();
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
@@ -913,6 +964,9 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = self.lower_body_keeping_call_argument_promises()?;
+        if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
+            self.detect_join_webs(address);
+        }
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body
@@ -928,6 +982,12 @@ impl<'a> PreviewBuilder<'a> {
         self.trace_materialize_owner_repartition_summary();
 
         if preview_builder_diag_enabled() {
+            // Entry FP evidence is not yet a source-level prototype. Report
+            // the carrier/lane facts without manufacturing scalar/vector types
+            // or a source order for independent register-bank ABIs.
+            if let Some(line) = self.entry_fp_reads_diag(name, address) {
+                eprintln!("{line}");
+            }
             let violations = self.scan_cover_violations();
             if !violations.is_empty() {
                 eprintln!(
@@ -1311,10 +1371,15 @@ impl<'a> PreviewBuilder<'a> {
     ) -> T {
         fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let prev = self.current_lowering_site;
+        let prev_placement = self.placement_site;
+        if self.lowering_site_depth == 0 && self.join_web.pin.is_none() {
+            self.placement_site = Some(site);
+        }
         self.lowering_site_depth += 1;
         self.current_lowering_site = Some(site);
         let result = f(self);
         self.current_lowering_site = prev;
+        self.placement_site = prev_placement;
         self.lowering_site_depth = self.lowering_site_depth.saturating_sub(1);
         result
     }
@@ -1388,7 +1453,10 @@ impl<'a> PreviewBuilder<'a> {
             return binding;
         }
 
-        let ty = pcode_output_type_from_size(op.opcode, output.size);
+        let ty = self
+            .packed_callother_result_type(op)
+            .filter(|_| op.output.as_ref().is_some_and(|out| out == output))
+            .unwrap_or_else(|| pcode_output_type_from_size(op.opcode, output.size));
 
         let mut name = None;
         if is_register_space_id(output.space_id) {
@@ -1403,10 +1471,19 @@ impl<'a> PreviewBuilder<'a> {
                 let candidate = self
                     .sla_hw_name(output.offset, output.size)
                     .unwrap_or_else(|| "reg".to_string());
+                let is_flag = Self::is_x86_status_flag_output(output);
                 if !self.used_param_local_names.contains(&candidate)
-                    && (Self::is_x86_status_flag_output(output)
-                        || !self.temps.contains_key(&candidate))
+                    && (is_flag
+                        || (!self.temps.contains_key(&candidate)
+                            && self.join_web_hardware_claim_allowed(
+                                &candidate,
+                                key.def_addr,
+                                key.def_seq,
+                            )))
                 {
+                    if !is_flag {
+                        self.join_web_note_hardware_claim(&candidate, key.def_addr, key.def_seq);
+                    }
                     name = Some(candidate);
                 }
             }
@@ -1623,6 +1700,25 @@ impl<'a> PreviewBuilder<'a> {
             .unwrap_or_else(|| "reg".to_string())
     }
 
+    /// The `[DIAG] entry_fp_reads` line: entry FP-lane read evidence, or
+    /// `None` when there is none or entry register params are suppressed.
+    fn entry_fp_reads_diag(&self, name: &str, address: u64) -> Option<String> {
+        if self.suppress_entry_register_params {
+            return None;
+        }
+        let evidence = crate::midend::cspec::infer_entry_fp_reads(
+            self.pcode,
+            self.register_namer(),
+            self.options.is_big_endian,
+        );
+        (!evidence.reads.is_empty()).then(|| {
+            format!(
+                "[DIAG] entry_fp_reads fn={name} addr=0x{address:x} positional_slots={} reads={:?}",
+                evidence.positional_slots, evidence.reads
+            )
+        })
+    }
+
     #[inline]
     pub(crate) fn register_namer(&self) -> &crate::midend::cspec::RegisterNamer {
         self.register_namer_cache
@@ -1669,6 +1765,75 @@ mod entry_param_suppression_tests {
         let builder = PreviewBuilder::new(&pcode, &options, None);
 
         assert!(builder.should_suppress_entry_register_params("chkstk_ms", 0x1000));
+    }
+}
+
+#[cfg(test)]
+mod entry_fp_diag_tests {
+    use super::PreviewBuilder;
+    use crate::midend::MlilPreviewOptions;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_pcode_ir::space::REGISTER_SPACE_ID;
+
+    fn reg(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn negate_from(input: Varnode, output: Varnode) -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![PcodeOp {
+                    seq_num: 0,
+                    address: 0x1000,
+                    opcode: PcodeOpcode::FloatNeg,
+                    output: Some(output),
+                    inputs: vec![input],
+                    asm_mnemonic: None,
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn entry_fp_read_is_reported_unless_entry_params_are_suppressed() {
+        let mut options = MlilPreviewOptions {
+            calling_convention: crate::midend::CallingConvention::SystemVAmd64,
+            is_64bit: true,
+            pointer_size: 8,
+            format: "ELF64".into(),
+            ..Default::default()
+        };
+        crate::midend::cspec::test_maps::sync_preview_cspec(&mut options);
+        let empty = PcodeFunction { blocks: Vec::new() };
+        let probe = PreviewBuilder::new(&empty, &options, None);
+        let xmm0 = probe.register_namer().float_param_offsets[0];
+        let scratch = xmm0 + 0x10000;
+
+        let pcode = negate_from(reg(xmm0, 8), reg(scratch, 8));
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let line = builder.entry_fp_reads_diag("f", 0x1000).unwrap();
+        assert!(
+            line.starts_with("[DIAG] entry_fp_reads fn=f addr=0x1000"),
+            "{line}"
+        );
+        assert!(line.contains("bank_index: 0"), "{line}");
+
+        builder.suppress_entry_register_params = true;
+        assert!(builder.entry_fp_reads_diag("f", 0x1000).is_none());
+
+        // A value written before it is read is not entry evidence.
+        let written = negate_from(reg(scratch, 8), reg(scratch + 8, 8));
+        let builder = PreviewBuilder::new(&written, &options, None);
+        assert!(builder.entry_fp_reads_diag("f", 0x1000).is_none());
     }
 }
 
