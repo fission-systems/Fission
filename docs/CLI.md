@@ -503,6 +503,15 @@ launched in the emulator, never natively, and the script also gets `machine`:
 breakpoints (`bp`, `rm_bp`), watchpoints (`watch`, `unwatch`), `resume`,
 `step`, `step_over`, `step_out`, registers (`pc`, `reg`, `regs`, `set_reg`),
 memory (`read`, `read_string`, `write`), `disasm`, `events` and `output`.
+With `--record` (and `--record-interval N`, default 64) the machine also keeps
+a time-travel history: `step_count()` is the instruction count, and
+`seek(step)` / `back_step()` move the machine to an earlier or later step with
+registers and memory as they were there, returning `#{ requested, reached,
+reason }`. They are the same backend calls as `debug --emulator session
+--record`'s `seek` and `back-step`, with the same refusals: no `--record`, a
+step the run never reaches, or a replay that cannot be made exact is a script
+error. Recording must start at launch, so there is no `record(on)`; snapshot
+and restore are not exposed to scripts yet.
 `--emulator` needs a build with the default `debugger` feature.
 `--timeout-ms` bounds the wall-clock time; `--emulator` raises the default.
 
@@ -1609,6 +1618,15 @@ silent. The `--json` payload stays a bare array of rows, so it has no
 that indexes the array. An agent reading the JSON can compare the row count
 with `--count`; the warning's address is where the next instruction would
 start.
+
+A direct jump, conditional jump or call whose target lands strictly inside
+another instruction of the same window (an overlapping-instruction trick such
+as a jump over a junk byte) is annotated. Text mode appends
+`; target 0x… is inside the instruction at 0x…; decode from 0x… to follow this branch`
+to the jumping row, and the `--json` row gets a `note` string with the same
+text. Rows without such a target have no `note` key. The listing itself is not
+changed: re-run `disasm --addr <target>` to see the code the branch reaches.
+Only the address-window form annotates; `--function` output does not.
 
 ### Full-function output
 

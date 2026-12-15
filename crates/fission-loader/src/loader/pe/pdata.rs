@@ -63,6 +63,18 @@ pub(super) fn parse_pdata(
             continue;
         }
 
+        // The Windows unwinder reads `UnwindData` out of the image, so every
+        // entry a working x64 binary carries points at bytes it maps. An
+        // entry whose unwind info lies outside the image is padding or an
+        // anti-analysis decoy: its bounds name no function, and registering
+        // it splits the real code into phantom functions.
+        if loader
+            .rva_to_file_offset(unwind_rva & !1, image_base)
+            .is_none()
+        {
+            continue;
+        }
+
         let func_addr = image_base + begin_rva as u64;
         let func_size = (end_rva - begin_rva) as u64;
 
@@ -138,6 +150,35 @@ mod tests {
             discovered(0),
             vec![IMAGE_BASE + 0x2000, IMAGE_BASE + 0x2040]
         );
+    }
+
+    #[test]
+    fn an_entry_whose_unwind_info_is_outside_the_image_is_not_a_function() {
+        let mut data = pdata_with_second_entry_flags(0);
+        // Second entry: UnwindData far past the end of the image.
+        data[12 + 8..12 + 12].copy_from_slice(&0x8019_bbf0u32.to_le_bytes());
+        let sections = [crate::loader::types::SectionInfo {
+            name: ".pdata".to_string(),
+            virtual_address: IMAGE_BASE + 0x1000,
+            virtual_size: 0x200,
+            file_offset: 0,
+            file_size: 0x200,
+            is_executable: false,
+            is_readable: true,
+            is_writable: false,
+        }];
+        let loader = PeLoaderImpl {
+            data: &data,
+            sections: &sections,
+            is_64bit: true,
+            language_id: "x86:LE:64:default".to_string(),
+        };
+        let found: Vec<u64> = parse_pdata(&loader, 0x1000, 24, IMAGE_BASE)
+            .unwrap()
+            .into_iter()
+            .map(|function| function.address)
+            .collect();
+        assert_eq!(found, vec![IMAGE_BASE + 0x2000]);
     }
 
     #[test]

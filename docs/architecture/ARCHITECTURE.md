@@ -14,6 +14,10 @@ Updated: 2026-07-26
 - Facts and native preparation owner: `fission-static`
 - Printer surfaces: consume-only
 
+The decompile path phase by phase (owners, entry points, inputs and outputs,
+checked invariants, iterative loops, timing coverage) is mapped in
+[PHASES.md](PHASES.md).
+
 Ghidra parity gaps are tracked separately in
 `docs/architecture/GHIDRA_PARITY_GAP_AUDIT.md`. That audit is reporting-only:
 it must not be used as a semantic repair layer or as justification for

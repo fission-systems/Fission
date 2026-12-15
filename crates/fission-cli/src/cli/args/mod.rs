@@ -550,6 +550,8 @@ pub enum ScriptCmd {
         /// Launch the binary under the emulator and give the script a
         /// `machine` to drive.
         emulator: bool,
+        /// Snapshot interval for a recorded machine; 0 records nothing.
+        record_interval: u64,
         /// Wall-clock budget in milliseconds.
         timeout_ms: Option<u64>,
     },
@@ -1053,7 +1055,9 @@ pub struct SandboxArgs {
     #[arg(long)]
     pub max_inst: Option<u64>,
 
-    /// Mock UTF-8 standard input string to feed into console reads
+    /// Mock UTF-8 standard input: the argument itself is the text the guest reads
+    /// (`--stdin-mock -` feeds the one character `-`, not this process's stdin; use
+    /// `--stdin-file -` to pipe)
     #[arg(long, conflicts_with = "stdin_file")]
     pub stdin_mock: Option<String>,
 
@@ -1850,6 +1854,25 @@ struct ScriptRunArgs {
     #[arg(long)]
     emulator: bool,
 
+    /// Record the machine's execution so the script can call
+    /// `machine.seek(step)` and `machine.back_step()` (needs `--emulator`)
+    ///
+    /// A snapshot is kept every `--record-interval` instructions, as in
+    /// `debug --emulator session --record`. Costs memory in proportion to
+    /// the writes the program makes.
+    #[arg(long, requires = "emulator")]
+    record: bool,
+
+    /// Instructions between recorded snapshots (with `--record`)
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 64,
+        requires = "record",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    record_interval: u64,
+
     /// Wall-clock budget in milliseconds.
     ///
     /// The default suits reading a binary's inventory. Running one takes
@@ -2153,6 +2176,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         script: r.script,
                         json: r.json,
                         emulator: r.emulator,
+                        record_interval: if r.record { r.record_interval } else { 0 },
                         timeout_ms: r.timeout_ms,
                     },
                 },
@@ -2567,6 +2591,21 @@ mod tests {
         assert_eq!(parse_call_bytes("0x410042"), Ok(vec![0x41, 0, 0x42]));
         assert!(parse_call_bytes("abc").is_err());
         assert!(parse_call_bytes("gg").is_err());
+    }
+
+    #[test]
+    fn stdin_mock_help_says_it_is_literal_text_and_points_to_stdin_file_for_pipes() {
+        let command = CliArgs::command();
+        let sandbox = command
+            .find_subcommand("sandbox")
+            .expect("sandbox subcommand");
+        let help = sandbox
+            .get_arguments()
+            .find(|arg| arg.get_id() == "stdin_mock")
+            .and_then(|arg| arg.get_help())
+            .expect("--stdin-mock help")
+            .to_string();
+        assert!(help.contains("--stdin-file -"), "{help}");
     }
 
     #[test]
