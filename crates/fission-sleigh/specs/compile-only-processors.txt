@@ -1,5 +1,4 @@
 # Imported from coleleavitt/unlace; compiler parity is not semantic validation.
-2650
 78K0
 A29K
 ADSP218x
@@ -34,7 +33,6 @@ META
 MN102
 MULTOS
 MeP
-Moxie
 ND100
 NFP
 NS32000
@@ -50,12 +48,10 @@ RadeonF32
 S12Z
 S1C
 S1C6200
-S1C88
 SAM8
 SCMP
 SH5
 SHARC
-SPC700
 ST20
 ST7
 ST9
@@ -74,10 +70,8 @@ TMS320C2x
 TMS320C3x
 TMS320C54x
 TMS34010
-TMS9900
 TeakLite
 TopSM
-Uxn
 V60
 V8Ignition
 VMU
@@ -86,9 +80,7 @@ WE32100
 XA
 XaviX
 Z380
-Z8
 Z8000
-eZ80
 nanoMIPS
 uPD7725
 uPD7810

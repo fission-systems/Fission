@@ -979,6 +979,186 @@ impl ArchInfo {
         }
     }
 
+    /// Uxn stack virtual machine (Varvara).
+    pub fn uxn() -> Self {
+        Self {
+            name: "Uxn:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "WP",
+            gp_regs: &["WP", "RP"],
+            cc: Box::new(UxnCc),
+        }
+    }
+
+    /// Zilog eZ80 in 24-bit ADL mode.
+    pub fn ez80_adl() -> Self {
+        Self {
+            name: "eZ80:LE:24:ADL",
+            pointer_size: 3,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SPL",
+            gp_regs: &[
+                "A", "F", "AF", "B", "C", "D", "E", "H", "L", "BC", "DE", "HL", "IX", "IY", "SPL",
+                "SPS", "BCs", "DEs", "HLs", "IXs", "IYs",
+            ],
+            cc: Box::new(Ez80AdlCc),
+        }
+    }
+
+    /// Zilog eZ80 in 16-bit Z80 mode.
+    pub fn ez80_z80() -> Self {
+        Self {
+            name: "eZ80:LE:24:Z80",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SPS",
+            gp_regs: &[
+                "A", "F", "AF", "B", "C", "D", "E", "H", "L", "BC", "DE", "HL", "IX", "IY", "SPL",
+                "SPS", "BCs", "DEs", "HLs", "IXs", "IYs",
+            ],
+            cc: Box::new(Ez80Z80Cc),
+        }
+    }
+
+    /// Zilog Z8 (internal or external stack).
+    pub fn z8(name: &'static str, external_stack: bool) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: if external_stack { "SP" } else { "SPL" },
+            gp_regs: &["SP", "SPH", "SPL", "C", "Z", "S", "V", "D", "H", "FLAGS"],
+            cc: Box::new(Z8Cc),
+        }
+    }
+
+    /// SPC700 (SNES audio CPU, native or 65816-style mnemonic variant).
+    pub fn spc700(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "SP", "YA", "CF", "ZF", "IF", "HF", "BF", "PF", "VF", "NF",
+            ],
+            cc: Box::new(Spc700Cc),
+        }
+    }
+
+    /// Seiko Epson S1C88 core (Pokemon mini CPU).
+    pub fn s1c88() -> Self {
+        Self {
+            name: "S1C88:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "B", "L", "H", "BA", "HL", "IX", "IY", "SP", "Z", "C", "V", "N", "D", "U",
+                "I0", "I1", "BR", "SC",
+            ],
+            cc: Box::new(S1c88Cc),
+        }
+    }
+
+    /// Signetics 2650 / 2650A / 2650B.
+    pub fn s2650() -> Self {
+        Self {
+            name: "2650:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R1p", "R2p", "R3p", "CC", "IDC", "OVF", "C", "PSU", "SP",
+            ],
+            cc: Box::new(S2650Cc),
+        }
+    }
+
+    /// Texas Instruments TMS9900.
+    pub fn tms9900() -> Self {
+        Self {
+            name: "TMS9900:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "R10",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "WP", "LGT", "AGT", "EQ", "C", "OV", "OP", "XOPF", "INTM",
+            ],
+            cc: Box::new(Tms9900Cc),
+        }
+    }
+
+    /// Moxie 32-bit RISC (`moxie_be` / `moxie_le`).
+    pub fn moxie(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "moxie:BE:32:default"
+            } else {
+                "moxie:LE:32:default"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "fp", "sp", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10",
+                "r11", "r12", "r13",
+            ],
+            cc: Box::new(MoxieCc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -1632,6 +1812,18 @@ impl ArchInfo {
             s if s.starts_with("CDP1802:BE:16") => ArchInfo::cdp1802("CDP1802:BE:16:default"),
             s if s.starts_with("8008:LE:16") => ArchInfo::intel8008(),
             s if s.starts_with("4004:LE:16") => ArchInfo::intel4004(),
+            s if s.starts_with("Uxn:BE:16") => ArchInfo::uxn(),
+            s if s.starts_with("eZ80:LE:24:ADL") => ArchInfo::ez80_adl(),
+            s if s.starts_with("eZ80:LE:24:Z80") => ArchInfo::ez80_z80(),
+            s if s.starts_with("Z8:BE:16:extstack") => ArchInfo::z8("Z8:BE:16:extstack", true),
+            s if s.starts_with("Z8:BE:16") => ArchInfo::z8("Z8:BE:16:default", false),
+            s if s.starts_with("spc700:LE:16:65816") => ArchInfo::spc700("spc700:LE:16:65816"),
+            s if s.starts_with("spc700:LE:16") => ArchInfo::spc700("spc700:LE:16:default"),
+            s if s.starts_with("S1C88:LE:16") => ArchInfo::s1c88(),
+            s if s.starts_with("2650:BE:16") => ArchInfo::s2650(),
+            s if s.starts_with("TMS9900:BE:16") => ArchInfo::tms9900(),
+            s if s.starts_with("moxie:BE:32") => ArchInfo::moxie(true),
+            s if s.starts_with("moxie:LE:32") => ArchInfo::moxie(false),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
