@@ -17,3 +17,7 @@ fission-midend-core = { path = "../fission-midend-core" }
 fission-pcode-ir = { path = "../fission-pcode-ir" }
 anyhow = "1.0"
 rustc-hash = "2.1"
+
+[[bench]]
+name = "cspec_bench"
+harness = false

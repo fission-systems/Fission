@@ -1,6 +1,9 @@
 //! Microbenchmarks for `fission-mcp` protocol dispatch, envelope processing,
 //! session request loop, and child-process wakeup latency (zero external deps).
 //!
+//! Includes scaling cases across tool/response sizes and heap allocation
+//! accounting via a counting global allocator.
+//!
 //! Run with: `cargo bench -p fission-mcp`
 
 use fission_mcp::{
@@ -10,11 +13,41 @@ use fission_mcp::{
     ToolRunner, output_with_timeout, tool_result,
 };
 use serde_json::{Map, Value, json};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::OsString;
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
+
+struct CountingAllocator;
+
+static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+static DEALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        DEALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 const INFO: ServerInfo = ServerInfo {
     name: "bench",
@@ -165,6 +198,31 @@ fn measure(name: &str, iters: usize, mut f: impl FnMut()) {
     );
 }
 
+fn measure_alloc(name: &str, iters: usize, mut f: impl FnMut()) {
+    for _ in 0..iters.min(20) {
+        f();
+    }
+    let mut calls = 0u128;
+    let mut bytes = 0u128;
+    let mut deallocs = 0u128;
+    for _ in 0..iters {
+        let c0 = ALLOC_CALLS.load(Ordering::Relaxed);
+        let b0 = ALLOC_BYTES.load(Ordering::Relaxed);
+        let d0 = DEALLOC_CALLS.load(Ordering::Relaxed);
+        f();
+        black_box(());
+        calls += ALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(c0) as u128;
+        bytes += ALLOC_BYTES.load(Ordering::Relaxed).saturating_sub(b0) as u128;
+        deallocs += DEALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(d0) as u128;
+    }
+    println!(
+        "{name:<36} iters={iters:<6} allocs/op={:>8.2}  bytes/op={:>10.1}  deallocs/op={:>8.2}",
+        calls as f64 / iters as f64,
+        bytes as f64 / iters as f64,
+        deallocs as f64 / iters as f64
+    );
+}
+
 fn main() {
     let runner = BenchRunner::new(27);
     let protocol = Protocol {
@@ -190,6 +248,31 @@ fn main() {
         black_box(protocol.dispatch_with(black_box(call_line), caps, None));
     });
 
+    let tools_list_line = r#"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#;
+    for tool_count in [8usize, 32, 128, 512] {
+        let scaled = Protocol {
+            info: INFO,
+            tools: BenchRunner::new(tool_count).tools(),
+        };
+        let name = format!("scaling_tools_list_n{tool_count}");
+        let iters = match tool_count {
+            8 => 5_000,
+            32 => 3_000,
+            128 => 1_000,
+            _ => 300,
+        };
+        measure(&name, iters, || {
+            black_box(scaled.dispatch_with(black_box(tools_list_line), caps, None));
+        });
+    }
+
+    measure_alloc("alloc_dispatch_ping", 2_000, || {
+        black_box(protocol.dispatch_with(black_box(ping_line), caps, None));
+    });
+    measure_alloc("alloc_dispatch_tools_call", 2_000, || {
+        black_box(protocol.dispatch_with(black_box(call_line), caps, None));
+    });
+
     let complete_line = r#"{"jsonrpc":"2.0","id":3,"method":"completion/complete","params":{"ref":{"type":"ref/resource","uri":"mem://tool/{name}"},"argument":{"name":"name","value":"tool_2"}}}"#;
     measure("protocol_dispatch_complete", 20_000, || {
         black_box(protocol.dispatch_with(black_box(complete_line), caps, None));
@@ -197,6 +280,9 @@ fn main() {
 
     let small_env = r#"{"command":"info","ok":true,"data":{"format":"ELF"}}"#;
     measure("tool_result_passthrough_small", 20_000, || {
+        black_box(tool_result("fission_cli", &[], black_box(small_env), ""));
+    });
+    measure_alloc("alloc_tool_result_small", 2_000, || {
         black_box(tool_result("fission_cli", &[], black_box(small_env), ""));
     });
 
@@ -217,6 +303,14 @@ fn main() {
     }))
     .unwrap();
     measure("tool_result_drop_fields_256", 500, || {
+        black_box(tool_result(
+            "fission_cli",
+            &["preview_build_stats", "preview_hint_stats"],
+            black_box(&large_env),
+            "",
+        ));
+    });
+    measure_alloc("alloc_tool_result_drop_256", 100, || {
         black_box(tool_result(
             "fission_cli",
             &["preview_build_stats", "preview_hint_stats"],

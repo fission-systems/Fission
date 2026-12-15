@@ -29,3 +29,7 @@ libc = "0.2"
 
 [dev-dependencies]
 fission-sleigh-specs = { path = "../fission-sleigh/specs" }
+
+[[bench]]
+name = "emulator_bench"
+harness = false

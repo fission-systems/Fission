@@ -10,8 +10,81 @@ mod harness;
 
 use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use harness::{BenchmarkId, Criterion, black_box};
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct CountingAllocator;
+
+static ALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+static ALLOC_BYTES: AtomicUsize = AtomicUsize::new(0);
+static DEALLOC_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        ALLOC_BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        DEALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOC_CALLS.fetch_add(1, Ordering::Relaxed);
+        ALLOC_BYTES.fetch_add(new_size, Ordering::Relaxed);
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+fn measure_alloc(name: &str, iters: usize, mut f: impl FnMut()) {
+    for _ in 0..iters.min(20) {
+        f();
+    }
+    let mut calls = 0u128;
+    let mut bytes = 0u128;
+    let mut deallocs = 0u128;
+    for _ in 0..iters {
+        let c0 = ALLOC_CALLS.load(Ordering::Relaxed);
+        let b0 = ALLOC_BYTES.load(Ordering::Relaxed);
+        let d0 = DEALLOC_CALLS.load(Ordering::Relaxed);
+        f();
+        black_box(());
+        calls += ALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(c0) as u128;
+        bytes += ALLOC_BYTES.load(Ordering::Relaxed).saturating_sub(b0) as u128;
+        deallocs += DEALLOC_CALLS.load(Ordering::Relaxed).saturating_sub(d0) as u128;
+    }
+    println!(
+        "{name:<36} iters={iters:<6} allocs/op={:>8.2}  bytes/op={:>10.1}  deallocs/op={:>8.2}",
+        calls as f64 / iters as f64,
+        bytes as f64 / iters as f64,
+        deallocs as f64 / iters as f64
+    );
+}
+
+fn allocation_benchmark() {
+    let measure = std::env::args().any(|arg| arg == "--bench");
+    for size in [16usize, 64] {
+        let func = build_diamond_cfg(size);
+        let name = format!("alloc_structuring_cfg_edges_{size}");
+        if measure {
+            measure_alloc(&name, 2_000, || {
+                let result = fission_pcode_ir::block_cfg::structuring_cfg_edges(black_box(&func));
+                black_box(result);
+            });
+        } else {
+            let result = fission_pcode_ir::block_cfg::structuring_cfg_edges(black_box(&func));
+            black_box(result);
+            println!("{name}: ok");
+        }
+    }
+}
 
 /// Build a synthetic PcodeFunction with `n` blocks forming a diamond CFG.
 fn build_diamond_cfg(n: usize) -> PcodeFunction {
@@ -228,4 +301,5 @@ fn main() {
     let mut c = Criterion::from_args();
     structuring_cfg_edges_benchmark(&mut c);
     binary_load_benchmark(&mut c);
+    allocation_benchmark();
 }
