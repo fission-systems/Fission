@@ -119,3 +119,50 @@ fn patch_refuses_an_archive_member() {
         "a lone member may not replace the archive"
     );
 }
+
+const ZIP: &str = "crates/fission-loader/tests/fixtures/containers/members.zip";
+const GZIP: &str = "crates/fission-loader/tests/fixtures/containers/named.obj.gz";
+
+#[test]
+fn info_on_a_zip_lists_its_members_like_an_archive() {
+    let info = json(&run(&["info", ZIP, "--json", "--no-db"]));
+    assert_eq!(info["format"], "ZIP archive");
+    assert_eq!(info["member_counts"]["object"], 3);
+    assert_eq!(info["member_counts"]["other"], 1);
+    let names: Vec<&str> = info["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["a.obj", "notes.txt", "b.obj", "sub/r.so"]);
+    assert_eq!(info["members"][3]["format"], "Elf");
+    assert_eq!(info["members"][3]["size"], 3040);
+}
+
+#[test]
+fn member_loads_a_zip_entry_and_a_gzip_payload() {
+    let from_zip = json(&run(&[
+        "info", ZIP, "--member", "sub/r.so", "--json", "--no-db",
+    ]));
+    assert_eq!(from_zip["archive_member"], "sub/r.so");
+    assert_eq!(from_zip["format"], "ELF64");
+    // A gzip file has one payload and needs no `--member`.
+    let from_gzip = json(&run(&["info", GZIP, "--json", "--no-db"]));
+    assert_eq!(from_gzip["archive_member"], "n.obj");
+    assert_eq!(from_gzip["format"], "COFF Object");
+}
+
+#[test]
+fn a_zip_without_a_member_or_with_a_text_member_is_refused_by_name() {
+    let out = run(&["list", ZIP, "--no-db"]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains("ZIP archive of files; pick one with --member"),
+        "{}",
+        stderr(&out)
+    );
+    let out = run(&["info", ZIP, "--member", "notes.txt", "--no-db"]);
+    assert!(!out.status.success());
+    assert!(stderr(&out).contains("notes.txt"), "{}", stderr(&out));
+}

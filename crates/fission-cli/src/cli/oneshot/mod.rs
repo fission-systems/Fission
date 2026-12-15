@@ -1722,12 +1722,14 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     })? {
         load::Loaded::Program(program) => *program,
         load::Loaded::ArchiveListing {
+            container,
             members,
             universal,
             size,
         } => {
             return Ok(print_archive_info(
                 &cli.binary,
+                container,
                 &members,
                 &universal,
                 size,

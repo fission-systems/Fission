@@ -1,6 +1,10 @@
 use crate::prelude::*;
 
 pub mod archive;
+mod gzip;
+pub mod inflate;
+pub mod members;
+mod zip;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContainerFormat {

@@ -16,6 +16,7 @@ mod android_packed_relocations;
 mod archive_members;
 mod coff_malformed_headers;
 mod coff_relocations;
+mod container_members;
 mod detector_gcc_version;
 mod detector_wrapper_evidence;
 mod elf_plt_stubs;
