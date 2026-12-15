@@ -3725,6 +3725,72 @@ fn wave19_mep_iq2000_m88000_and_st20_match_oracles() {
     assert_eq!(emu.read_register_u64("Areg").unwrap(), 152);
 }
 
+#[test]
+fn wave20_visium_pdp11_and_upd7725_match_oracles() {
+    // 1. Visium (big-endian, fixed 32-bit instructions):
+    //    MOVIQ r1/#10; MOVIQ r2/#32; ADD.L r1,r1,r2; MOVIQ r2/#5;
+    //    SUB.L r1,r1,r2; MOVIQ r2/#3; XOR.L r1,r1,r2; MOVIQ r2/#114;
+    //    ADD.L r1,r1,r2; BRR tr 0x0140 with a delay-slot NOP.
+    let visium_words: [u32; 11] = [
+        0x04C1000A, // moviq r1,#10
+        0x04C20020, // moviq r2,#32
+        0x06010424, // add.l r1,r1,r2
+        0x04C20005, // moviq r2,#5
+        0x06410424, // sub.l r1,r1,r2
+        0x04C20003, // moviq r2,#3
+        0x07010424, // xor.l r1,r1,r2
+        0x04C20072, // moviq r2,#114
+        0x06010424, // add.l r1,r1,r2
+        0x78000007, // brr tr,+7 words -> 0x0140
+        0x00000000, // nop (delay slot)
+    ];
+    let entry = 0x100u64;
+    let mut code = Vec::new();
+    for w in visium_words {
+        code.extend_from_slice(&w.to_be_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&code, "visium:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("Visium");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 152);
+
+    // 2. DEC PDP-11 (little-endian, 16-bit words): ADD R1,R0; SUB R2,R0;
+    //    XOR R3,R0; ADD R4,R0; BR to 0x0120. Initial registers hold 10, 32,
+    //    5, 3, 114 -> 42 -> 37 -> 38 -> 152.
+    let pdp11_code: [u8; 10] = [
+        0x40, 0x60, // add R1,R0
+        0x80, 0xE0, // sub R2,R0
+        0xC0, 0x78, // xor R3,R0
+        0x00, 0x61, // add R4,R0
+        0x0B, 0x01, // br +0x16 -> 0x0120
+    ];
+    let mut emu = build_raw_emulator_at(&pdp11_code, "PDP-11:LE:16:default", entry, 128);
+    emu.write_register_u64("R0", 10).unwrap();
+    emu.write_register_u64("R1", 32).unwrap();
+    emu.write_register_u64("R2", 5).unwrap();
+    emu.write_register_u64("R3", 3).unwrap();
+    emu.write_register_u64("R4", 114).unwrap();
+    let outcome = emu.run_until_pc(0x0120).expect("PDP-11");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 152);
+
+    // 3. NEC uPD7725 / uPD96050 (24-bit instructions as three little-endian
+    //    bytes): LD #152,A (itype=3, id=152, dst=A) then LJMP word 0x60,
+    //    which is byte address 0x60 * 3 = 0x0120.
+    let upd_code: [u8; 6] = [
+        0x01, 0x26, 0xC0, // ld #152,a
+        0x80, 0x01, 0xA0, // ljmp word 0x0060
+    ];
+    let mut emu = build_raw_emulator_at(&upd_code, "uPD7725:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0120).expect("uPD7725");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&upd_code, "uPD96050:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0120).expect("uPD96050");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

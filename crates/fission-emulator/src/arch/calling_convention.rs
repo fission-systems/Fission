@@ -2662,6 +2662,69 @@ impl CallingConvention for St20Cc {
     }
 }
 
+/// Visium assembly convention (`visium.cspec`).
+pub struct VisiumCc;
+impl CallingConvention for VisiumCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r20", "r21", "r24",
+            "r25", "r26", "r27", "r28", "r31", "md", "mdc",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r1"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r21")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// DEC PDP-11 cdecl convention (`pdp11.cspec`).
+pub struct Pdp11Cc;
+impl CallingConvention for Pdp11Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// NEC uPD7725 / uPD96050 assembly convention (`upd7725.cspec`).
+pub struct Upd7725Cc;
+impl CallingConvention for Upd7725Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "TR", "TRB", "DP", "RP", "K", "L", "IDB", "SO"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2766,7 +2829,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 105] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 108] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2872,6 +2935,9 @@ mod killed_by_call_tests {
             (&Iq2000Cc, &[]),
             (&M88kCc, &[]),
             (&St20Cc, &[]),
+            (&VisiumCc, &[]),
+            (&Pdp11Cc, &[]),
+            (&Upd7725Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -3240,6 +3306,16 @@ mod cspec_parity_tests {
             (ArchInfo::iq2000(), "iq2000:BE:32:default"),
             (ArchInfo::m88k(), "88000:BE:32:default"),
             (ArchInfo::st20(), "ST20:LE:32:default"),
+            (ArchInfo::visium(), "visium:BE:32:default"),
+            (ArchInfo::pdp11(), "PDP-11:LE:16:default"),
+            (
+                ArchInfo::upd7725("uPD7725:LE:16:default"),
+                "uPD7725:LE:16:default",
+            ),
+            (
+                ArchInfo::upd7725("uPD96050:LE:16:default"),
+                "uPD96050:LE:16:default",
+            ),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

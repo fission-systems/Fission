@@ -172,8 +172,8 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 326);
-    assert_eq!(compile_only, 68);
+    assert_eq!(executable_candidates, 330);
+    assert_eq!(compile_only, 64);
 
     for language_id in [
         "s390x:BE:64:default",
@@ -359,6 +359,10 @@ fn runtime_registry_covers_all_ghidra_processors() {
         "MeP:LE:32:default",
         "ST20:LE:32:default",
         "iq2000:BE:32:default",
+        "PDP-11:LE:16:default",
+        "uPD7725:LE:16:default",
+        "uPD96050:LE:16:default",
+        "visium:BE:32:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -371,7 +375,6 @@ fn runtime_registry_covers_all_ghidra_processors() {
 
     for compile_only_id in [
         "CIL:LE:64:default",
-        "PDP-11:LE:16:default",
         // No provenance in the Unlace snapshot (PROVENANCE.md): stays
         // compile-only whatever the oracle shows.
         "ARC:LE:32:ARCv2",

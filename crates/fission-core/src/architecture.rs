@@ -1817,6 +1817,7 @@ mod tests {
                 "NiosII",
                 "Nova",
                 "PDK",
+                "PDP11",
                 "PRU",
                 "PicoBlaze",
                 "Propeller",
@@ -1849,6 +1850,7 @@ mod tests {
                 "VAX",
                 "VMU",
                 "VideoCore4",
+                "Visium",
                 "Wasm",
                 "WonderSwan",
                 "XA",
@@ -1860,6 +1862,7 @@ mod tests {
                 "i860",
                 "s390x",
                 "sBPF",
+                "uPD7725",
                 "uPD7810",
                 "uPD78xx",
                 "xCORE",
@@ -1960,6 +1963,7 @@ mod tests {
                 "MicroBlaze:LE:32:default",
                 "MicroBlaze:LE:64:default",
                 "Nova:BE:16:default",
+                "PDP-11:LE:16:default",
                 "PRU:LE:32:v0",
                 "PRU:LE:32:v1",
                 "PRU:LE:32:v2",
@@ -2051,9 +2055,12 @@ mod tests {
                 "spc700:LE:16:65816",
                 "spc700:LE:16:default",
                 "topsm:LE:16:default",
+                "uPD7725:LE:16:default",
                 "uPD7810:LE:16:default",
+                "uPD96050:LE:16:default",
                 "upd78:LE:16:default",
                 "vc4:LE:32:default",
+                "visium:BE:32:default",
                 "xCORE:LE:32:XS1",
                 "xCORE:LE:32:XS2",
                 "xCORE:LE:32:XS3",
@@ -2064,7 +2071,7 @@ mod tests {
         assert!(!is_promoted_imported_language("ARC:LE:32:ARCv2"));
         assert!(is_promoted_imported_language("Rabbit2000:LE:16:default"));
         assert!(is_promoted_imported_language("pdk13:LE:16:default"));
-        assert!(!is_promoted_imported_language("PDP-11:LE:16:default"));
+        assert!(!is_promoted_imported_language("clipper:LE:32:default"));
         assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
     }
 

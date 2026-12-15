@@ -782,7 +782,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## PDP11
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `pdp11` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/PDP11`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1307,7 +1308,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## uPD7725
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `upd7725`, `upd96050` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/uPD7725`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1405,7 +1407,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Visium
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `visium` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Visium`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot

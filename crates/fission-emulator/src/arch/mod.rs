@@ -2112,6 +2112,69 @@ impl ArchInfo {
         }
     }
 
+    /// Controls and Data Services Visium (GR5/GR6) 32-bit RISC core.
+    pub fn visium() -> Self {
+        Self {
+            name: "visium:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "fp", "sp", "r24",
+                "r25", "r26", "r27", "r28", "r29", "r30", "r31", "f0", "f1", "f2", "f3", "f4",
+                "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "md",
+                "mdb", "mda", "mdc", "pc", "fN", "fZ", "fC", "fV",
+            ],
+            cc: Box::new(VisiumCc),
+        }
+    }
+
+    /// DEC PDP-11 16-bit minicomputer.
+    pub fn pdp11() -> Self {
+        Self {
+            name: "PDP-11:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "SP", "PC", "R0B", "R1B", "R2B", "R3B", "R4B",
+                "R5B", "SPB", "PCB", "N", "Z", "V", "C", "PS",
+            ],
+            cc: Box::new(Pdp11Cc),
+        }
+    }
+
+    /// NEC uPD7725 / uPD96050 fixed-point DSP.
+    pub fn upd7725(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "B", "TR", "TRB", "DP", "RP", "K", "L", "SO", "IDB", "PC", "CA", "ZA", "S0A",
+                "S1A", "OV0A", "OV1A", "CB", "ZB", "S0B", "S1B", "OV0B", "OV1B", "SP",
+            ],
+            cc: Box::new(Upd7725Cc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2847,6 +2910,10 @@ impl ArchInfo {
             s if s.starts_with("iq2000:BE:32") => ArchInfo::iq2000(),
             s if s.starts_with("88000:BE:32") => ArchInfo::m88k(),
             s if s.starts_with("ST20:LE:32") => ArchInfo::st20(),
+            s if s.starts_with("visium:BE:32") => ArchInfo::visium(),
+            s if s.starts_with("PDP-11:LE:16") => ArchInfo::pdp11(),
+            s if s.starts_with("uPD7725:LE:16") => ArchInfo::upd7725("uPD7725:LE:16:default"),
+            s if s.starts_with("uPD96050:LE:16") => ArchInfo::upd7725("uPD96050:LE:16:default"),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
