@@ -1440,6 +1440,8 @@ pub fn resolve_terminal_tail_exit_stmt(
 ) -> Option<PreHirStmt> {
     let mut current: &str = target_label;
     let mut seen: HashSet<&str> = HashSet::default();
+    // Variables assigned by a pure assignment the walk stepped over.
+    let mut skipped_assigns: Vec<&str> = Vec::new();
 
     // Both per-hop questions -- how many gotos target this label, and where is
     // its `Label` statement -- are answered for *every* label by one pass, so
@@ -1487,12 +1489,32 @@ pub fn resolve_terminal_tail_exit_stmt(
                 if terminal_return.is_some() || terminal_goto.is_some() {
                     return None;
                 }
+                // The resolved exit stands in for the whole hop, so a value
+                // the hop assigns is gone from it. Remember what was skipped:
+                // a `return` that reads it needs that assignment.
+                if let PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    ..
+                } = stmt
+                {
+                    skipped_assigns.push(name.as_str());
+                }
                 continue;
             }
 
             match stmt {
                 PreHirStmt::Return(ret, _) => {
                     if terminal_return.is_some() || terminal_goto.is_some() {
+                        return None;
+                    }
+                    // `L: x = -1; return x;` resolved to `return x` hands the
+                    // caller the value `x` has where it jumps from, not the
+                    // value the skipped assignment gives it.
+                    if ret.as_ref().is_some_and(|expr| {
+                        skipped_assigns
+                            .iter()
+                            .any(|name| expr_contains_var(expr, name))
+                    }) {
                         return None;
                     }
                     terminal_return = Some(ret.clone());
@@ -4224,6 +4246,81 @@ mod rewrite_sequence_tests {
         assert_eq!(
             classify_alias_ref_sites_indexed(&sites, 1, "L_end"),
             classify_alias_ref_sites(&stmts, 1, "L_end")
+        );
+    }
+}
+
+#[cfg(test)]
+mod terminal_tail_exit_tests {
+    use super::*;
+    use fission_midend_core::ir::NirType;
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.to_string())
+    }
+
+    fn constant(value: i64) -> PreHirExpr {
+        PreHirExpr::Const(
+            value,
+            NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        )
+    }
+
+    fn assign(lhs: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(lhs.to_string()),
+            rhs,
+        }
+    }
+
+    fn ret(expr: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Return(Some(expr), Default::default())
+    }
+
+    /// `goto L; ... L: x = -1; return x;` -- the jump reaches `return -1`, not
+    /// `return x` with whatever `x` held where it jumped from.
+    #[test]
+    fn a_tail_that_assigns_what_it_returns_is_not_resolved_to_the_bare_return() {
+        let body = vec![
+            PreHirStmt::Goto("L".to_string()),
+            PreHirStmt::Label("L".to_string()),
+            assign("x", constant(-1)),
+            ret(var("x")),
+        ];
+        assert_eq!(resolve_terminal_tail_exit_stmt(&body, "L"), None);
+    }
+
+    /// The same, one hop further: the assignment sits in a hop the walk
+    /// passes through on the way to the `return`.
+    #[test]
+    fn an_assignment_in_an_earlier_hop_is_still_not_skipped() {
+        let body = vec![
+            PreHirStmt::Goto("L".to_string()),
+            PreHirStmt::Label("L".to_string()),
+            assign("x", constant(-1)),
+            PreHirStmt::Goto("M".to_string()),
+            PreHirStmt::Label("M".to_string()),
+            ret(var("x")),
+        ];
+        assert_eq!(resolve_terminal_tail_exit_stmt(&body, "L"), None);
+    }
+
+    /// An assignment the `return` does not read changes nothing it returns.
+    #[test]
+    fn an_assignment_the_return_does_not_read_is_still_skipped() {
+        let body = vec![
+            PreHirStmt::Goto("L".to_string()),
+            PreHirStmt::Label("L".to_string()),
+            assign("scratch", constant(0)),
+            ret(var("x")),
+        ];
+        assert_eq!(
+            resolve_terminal_tail_exit_stmt(&body, "L"),
+            Some(ret(var("x")))
         );
     }
 }
