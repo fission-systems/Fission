@@ -2769,6 +2769,52 @@ fn wave8_moxie_match_oracles() {
     }
 }
 
+#[test]
+fn wave9_sam8_and_scmp_match_oracles() {
+    // 1. Samsung SAM8 / SAM88RCRI: LD rf[4],#10; ADD rf[4],#32; SUB rf[4],#5;
+    //    XOR rf[4],#3; ADD rf[4],#0x72 (=152); JP 0x0200.
+    let sam8_code: [u8; 18] = [
+        0xE6, 0x04, 0x0A, // LD rf[4], #10
+        0x06, 0x04, 0x20, // ADD rf[4], #32
+        0x26, 0x04, 0x05, // SUB rf[4], #5
+        0xB6, 0x04, 0x03, // XOR rf[4], #3
+        0x06, 0x04, 0x72, // ADD rf[4], #0x72
+        0x8D, 0x02, 0x00, // JP 0x0200
+    ];
+    let entry = 0x100u64;
+    for language_id in ["SAM8:BE:16:default", "SAM88RCRI:BE:16:default"] {
+        let mut emu = build_raw_emulator_at(&sam8_code, language_id, entry, 128);
+        let outcome = emu.run_until_pc(0x0200).expect(language_id);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{language_id}: {outcome:?}"
+        );
+        let rf = emu.state.spaces_layout.by_name["rf"];
+        assert_eq!(
+            emu.state.read_space(rf, 0x04, 1).unwrap(),
+            [152],
+            "{language_id}"
+        );
+    }
+
+    // 2. National Semiconductor SC/MP: LDI #19; ADI #19; ADI #38; ADI #76
+    //    (=152); JMP relD +0 (next).
+    let scmp_code: [u8; 10] = [
+        0xC4, 0x13, // LDI #19
+        0xF4, 0x13, // ADI #19 -> 38
+        0xF4, 0x26, // ADI #38 -> 76
+        0xF4, 0x4C, // ADI #76 -> 152
+        0x90, 0x00, // JMP +0
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&scmp_code, "SCMP:LE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + scmp_code.len() as u64)
+        .expect("SCMP");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("AC").unwrap(), 152);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

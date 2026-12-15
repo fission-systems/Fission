@@ -96,6 +96,9 @@ Rabbit/rabbit3000            # wave6_rabbit_and_pdk_match_oracles
 Rabbit/rabbit4000            # wave6_rabbit_and_pdk_match_oracles
 Rabbit/rabbit6000            # wave6_rabbit_and_pdk_match_oracles
 S1C88/s1c88                  # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
+SAM8/sam8                  # wave9_sam8_and_scmp_match_oracles
+SAM8/sam88rcri             # wave9_sam8_and_scmp_match_oracles
+SCMP/scmp                  # wave9_sam8_and_scmp_match_oracles
 SH/sh2e                      # rx_v1_and_sh_variants_match_qemu
 SH/sh3                       # rx_v1_and_sh_variants_match_qemu
 SH/sh3_le                    # sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles

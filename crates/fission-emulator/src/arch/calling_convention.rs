@@ -1810,6 +1810,47 @@ impl CallingConvention for MoxieCc {
     }
 }
 
+/// Samsung SAM8/SAM88RCRI assembly convention (`sam8.cspec`).
+pub struct Sam8Cc;
+impl CallingConvention for Sam8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["C", "Z", "S", "V", "D", "H"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // No register output in the __asm prototype; SPL is the frame carrier.
+        "SPL"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// National Semiconductor SC/MP assembly convention (`scmp.cspec`).
+pub struct ScmpCc;
+impl CallingConvention for ScmpCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["AC", "E", "CY", "OV", "SRX"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "AC"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -1914,7 +1955,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 65] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 66] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -1980,6 +2021,7 @@ mod killed_by_call_tests {
             (&S2650Cc, &[]),
             (&Tms9900Cc, &[]),
             (&MoxieCc, &[]),
+            (&ScmpCc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2223,6 +2265,12 @@ mod cspec_parity_tests {
             (ArchInfo::tms9900(), "TMS9900:BE:16:default"),
             (ArchInfo::moxie(true), "moxie:BE:32:default"),
             (ArchInfo::moxie(false), "moxie:LE:32:default"),
+            (ArchInfo::sam8("SAM8:BE:16:default"), "SAM8:BE:16:default"),
+            (
+                ArchInfo::sam8("SAM88RCRI:BE:16:default"),
+                "SAM88RCRI:BE:16:default",
+            ),
+            (ArchInfo::scmp(), "SCMP:LE:16:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

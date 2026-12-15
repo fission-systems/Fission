@@ -949,7 +949,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## SAM8
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `sam8`, `sam88rcri` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/SAM8`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -971,7 +972,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## SCMP
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `scmp` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/SCMP`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot

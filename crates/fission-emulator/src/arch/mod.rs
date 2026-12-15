@@ -1159,6 +1159,43 @@ impl ArchInfo {
         }
     }
 
+    /// Samsung SAM8 / SAM88RCRI 8-bit cores.
+    pub fn sam8(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SPL",
+            gp_regs: &[
+                "SP", "SPH", "SPL", "IP", "IPH", "IPL", "C", "Z", "S", "V", "D", "H", "FLAGS",
+                "RP0", "RP1",
+            ],
+            cc: Box::new(Sam8Cc),
+        }
+    }
+
+    /// National Semiconductor SC/MP (ISP-8A/500).
+    pub fn scmp() -> Self {
+        Self {
+            name: "SCMP:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "P2",
+            gp_regs: &["PC", "P0", "P1", "P2", "P3", "AC", "E", "CY", "OV", "SRX"],
+            cc: Box::new(ScmpCc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -1824,6 +1861,9 @@ impl ArchInfo {
             s if s.starts_with("TMS9900:BE:16") => ArchInfo::tms9900(),
             s if s.starts_with("moxie:BE:32") => ArchInfo::moxie(true),
             s if s.starts_with("moxie:LE:32") => ArchInfo::moxie(false),
+            s if s.starts_with("SAM8:BE:16") => ArchInfo::sam8("SAM8:BE:16:default"),
+            s if s.starts_with("SAM88RCRI:BE:16") => ArchInfo::sam8("SAM88RCRI:BE:16:default"),
+            s if s.starts_with("SCMP:LE:16") => ArchInfo::scmp(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
