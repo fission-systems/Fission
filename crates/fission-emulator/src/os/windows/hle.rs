@@ -706,7 +706,11 @@ impl OsEnvironment for WindowsEnv {
                 let handle = emu.read_arg(0)?;
                 let context = emu.read_arg(1)?;
                 let current = self.lock_threads().current_handle(emu);
-                let status = if handle == !1u64 || handle == current {
+                let pseudo = crate::os::windows::thread_context::is_current_thread_pseudo_handle(
+                    handle,
+                    emu.arch.pointer_size,
+                );
+                let status = if pseudo || handle == current {
                     crate::os::windows::thread_context::get_context(emu, context)?
                 } else {
                     // Another thread's registers are not kept in a form this
@@ -3461,5 +3465,31 @@ mod get_context_tests {
             0xC000_0002
         );
         assert_eq!(emu.metrics.hle_miss_total(), before + 3);
+    }
+
+    #[test]
+    fn a_32_bit_guests_pseudo_handle_is_the_current_thread() {
+        let mut emu = emulator();
+        let env = WindowsEnv::new();
+        // A 32-bit guest: CONTEXT_i386 | CONTEXT_DEBUG_REGISTERS at offset 0,
+        // and GetCurrentThread() is 0xFFFF_FFFE, not !1u64.
+        emu.arch.pointer_size = 4;
+        context_with_flags(&mut emu, 0);
+        let ram = emu.state.ram_space();
+        emu.state
+            .write_space(ram, BUF, &0x0001_0010u32.to_le_bytes())
+            .unwrap();
+        assert_eq!(
+            call(&mut emu, &env, "NtGetContextThread", 0xFFFF_FFFE, BUF),
+            0
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 4, 24).unwrap(),
+            vec![0u8; 24]
+        );
+        assert_eq!(
+            emu.state.read_space(ram, BUF + 28, 4).unwrap(),
+            vec![0xAA; 4]
+        );
     }
 }

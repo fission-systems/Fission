@@ -56,6 +56,18 @@ pub fn classify(flags: u32, is_64bit: bool) -> Request {
     }
 }
 
+/// Whether `handle` is `GetCurrentThread()`'s pseudo-handle, `(HANDLE)-2`,
+/// for a guest whose pointers are `pointer_size` bytes wide. A 32-bit guest's
+/// handle is `0xFFFF_FFFE`, and an argument read from it may arrive
+/// zero-extended, so only the guest's pointer width is compared.
+pub fn is_current_thread_pseudo_handle(handle: u64, pointer_size: u8) -> bool {
+    let mask = match pointer_size {
+        8 => u64::MAX,
+        n => (1u64 << (u32::from(n) * 8)) - 1,
+    };
+    handle & mask == !1u64 & mask
+}
+
 /// Read `ContextFlags` from the guest's `CONTEXT` and answer. `context` is the
 /// guest address of the structure.
 pub fn get_context(emu: &mut Emulator, context: u64) -> Result<u32> {
@@ -107,6 +119,16 @@ mod tests {
         assert_eq!(classify(0x0010_000B, true), Request::Unmodelled);
         // CONTEXT_ALL adds the debug registers to the rest.
         assert_eq!(classify(0x0010_001F, true), Request::Unmodelled);
+    }
+
+    #[test]
+    fn the_current_thread_pseudo_handle_is_minus_two_at_the_guest_width() {
+        assert!(is_current_thread_pseudo_handle(!1u64, 8));
+        assert!(is_current_thread_pseudo_handle(0xFFFF_FFFE, 4));
+        assert!(is_current_thread_pseudo_handle(!1u64, 4));
+        assert!(!is_current_thread_pseudo_handle(0xFFFF_FFFE, 8));
+        assert!(!is_current_thread_pseudo_handle(0xFFFF_FFFF, 4));
+        assert!(!is_current_thread_pseudo_handle(0x7777, 4));
     }
 
     #[test]
