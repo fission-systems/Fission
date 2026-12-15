@@ -370,6 +370,16 @@ pub struct NirRenderOptions {
     /// pending unmasked x87 exception, which the emulator still executes).
     #[serde(default, skip)]
     pub cspec_callother_noops: std::collections::HashSet<String>,
+    /// `.cspec` `<fission_register_state><entry>`: `(register, mask, value)`
+    /// bits the calling convention fixes at function entry (x86: an empty x87
+    /// stack with TOP = 0).
+    #[serde(default, skip)]
+    pub cspec_entry_register_bits: Vec<(String, u64, u64)>,
+    /// `.cspec` `<fission_register_state><callreturn>`: the alternative states
+    /// a call may return in, each a list of `(register, mask, value)` bits that
+    /// hold together. Empty: nothing is known after a call.
+    #[serde(default, skip)]
+    pub cspec_call_return_register_bits: Vec<Vec<(String, u64, u64)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -898,6 +908,8 @@ impl NirRenderOptions {
             pspec_hidden_registers: std::collections::HashSet::new(),
             pspec_incidental_copy_registers: std::collections::HashSet::new(),
             cspec_callother_noops: std::collections::HashSet::new(),
+            cspec_entry_register_bits: Vec::new(),
+            cspec_call_return_register_bits: Vec::new(),
             // The scored objective by default; a caller wanting the
             // readable layer sets `SelectionAxis::Jumps` on the options it
             // passes, which is what makes the split per-layer rather than

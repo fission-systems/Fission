@@ -152,6 +152,35 @@ pub struct CspecCallOtherFixup {
     pub empty_body: bool,
 }
 
+/// Known bits of one register in a register state (`<register name="..."
+/// mask="..." value="..."/>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CspecRegisterBits {
+    /// The register name, resolved against the SLEIGH register map by the consumer.
+    pub register: String,
+    /// Bits whose value the state fixes.
+    pub mask: u64,
+    /// The values of those bits.
+    pub value: u64,
+}
+
+/// Fission's `<fission_register_state>` extension: register bits the calling
+/// convention fixes at function entry and after a call returns.
+///
+/// Ghidra's `<tracked_set>` gives whole-register values at entry only. This
+/// element states partial values (a 3-bit field of a status word) and the
+/// alternatives a call may return in (an empty x87 stack, or one or two values
+/// on it), which a decompiler uses to prove instruction-local fault checks
+/// cannot fire. Each alternative lists the facts that hold together.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CspecRegisterState {
+    /// `<entry>`: the state at function entry.
+    pub entry: Vec<CspecRegisterBits>,
+    /// `<callreturn><state>...</state>...</callreturn>`: the states a call may
+    /// return in. Empty: nothing is known after a call.
+    pub call_return: Vec<Vec<CspecRegisterBits>>,
+}
+
 /// Parsed contents of a `.cspec` file.
 #[derive(Debug, Clone)]
 pub struct CspecDocument {
@@ -165,6 +194,8 @@ pub struct CspecDocument {
     pub callfixups: Vec<CspecCallFixup>,
     /// All `<callotherfixup>` blocks in the document.
     pub callotherfixups: Vec<CspecCallOtherFixup>,
+    /// The `<fission_register_state>` element, if any.
+    pub register_state: CspecRegisterState,
 }
 
 impl CspecDocument {
@@ -246,6 +277,8 @@ pub struct ResolvedCspec {
     pub callfixups: Vec<CspecCallFixup>,
     /// Carried through unchanged from the raw `CspecDocument`.
     pub callotherfixups: Vec<CspecCallOtherFixup>,
+    /// Carried through unchanged; register names are resolved by the consumer.
+    pub register_state: CspecRegisterState,
 }
 
 impl ResolvedCspec {
@@ -311,6 +344,7 @@ impl CspecDocument {
             default_proto,
             callfixups: self.callfixups.clone(),
             callotherfixups: self.callotherfixups.clone(),
+            register_state: self.register_state.clone(),
         }
     }
 }
@@ -547,6 +581,95 @@ fn parse_callother_fixups(xml: &str) -> Vec<CspecCallOtherFixup> {
     fixups
 }
 
+/// The first `<fission_register_state>` element of `xml` outside a comment.
+fn parse_register_state(xml: &str) -> CspecRegisterState {
+    const OPEN: &str = "<fission_register_state>";
+    const CLOSE: &str = "</fission_register_state>";
+    let mut search = 0;
+    let element = loop {
+        let Some(found) = xml[search..].find(OPEN) else {
+            return CspecRegisterState::default();
+        };
+        let start = search + found;
+        search = start + OPEN.len();
+        if xml_scan_in_comment(xml, start) {
+            continue;
+        }
+        let inner = &xml[search..];
+        break strip_xml_comments(&inner[..inner.find(CLOSE).unwrap_or(inner.len())]);
+    };
+    let section = |text: &str, open: &str, close: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(start) = rest.find(open) {
+            let inner = &rest[start + open.len()..];
+            let end = inner.find(close).unwrap_or(inner.len());
+            out.push(inner[..end].to_string());
+            rest = &inner[(end + close.len()).min(inner.len())..];
+        }
+        out
+    };
+    let entry = section(&element, "<entry>", "</entry>")
+        .first()
+        .map(|body| parse_register_bits(body))
+        .unwrap_or_default();
+    let call_return = section(&element, "<callreturn>", "</callreturn>")
+        .first()
+        .map(|body| {
+            section(body, "<state>", "</state>")
+                .iter()
+                .map(|state| parse_register_bits(state))
+                .collect()
+        })
+        .unwrap_or_default();
+    CspecRegisterState { entry, call_return }
+}
+
+/// Every `<register name mask value/>` in `body`; entries with a missing or
+/// malformed attribute are skipped.
+fn parse_register_bits(body: &str) -> Vec<CspecRegisterBits> {
+    let number = |text: &str| -> Option<u64> {
+        let text = text.trim();
+        match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+            Some(hex) => u64::from_str_radix(hex, 16).ok(),
+            None => text.parse().ok(),
+        }
+    };
+    let mut out = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find("<register") {
+        let tag = &rest[start..];
+        let end = tag.find('>').unwrap_or(tag.len());
+        let attrs = &tag[..end];
+        rest = &tag[end..];
+        let field = |name| crate::xml_scan::extract_attr(attrs, name);
+        if let (Some(register), Some(mask), Some(value)) = (
+            field("name"),
+            field("mask").and_then(number),
+            field("value").and_then(number),
+        ) {
+            out.push(CspecRegisterBits {
+                register: register.to_string(),
+                mask,
+                value,
+            });
+        }
+    }
+    out
+}
+
+/// `text` without its XML comments.
+fn strip_xml_comments(text: &str) -> String {
+    let mut text = text.to_string();
+    while let Some(open) = text.find("<!--") {
+        let close = text[open..]
+            .find("-->")
+            .map_or(text.len(), |i| open + i + "-->".len());
+        text.replace_range(open..close, "");
+    }
+    text
+}
+
 /// Whether `offset` lies inside an XML comment of `xml`.
 fn xml_scan_in_comment(xml: &str, offset: usize) -> bool {
     let before = &xml[..offset];
@@ -636,6 +759,7 @@ impl<'a> CspecParser<'a> {
             prototypes: self.prototypes,
             callfixups: self.callfixups,
             callotherfixups: parse_callother_fixups(self.xml),
+            register_state: parse_register_state(self.xml),
         }
     }
 
@@ -1034,6 +1158,58 @@ mod tests {
         assert_eq!(
             resolved.callother_noops(),
             vec!["x87CheckPending".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_register_state_lists_entry_facts_and_call_return_alternatives() {
+        let xml = r#"<compiler_spec>
+  <!-- <fission_register_state><entry><register name="X" mask="1" value="1"/></entry></fission_register_state> -->
+  <fission_register_state>
+    <entry>
+      <register name="FPUTagWord" mask="0xffff" value="0xffff"/>
+      <!-- <register name="Commented" mask="1" value="1"/> -->
+      <register name="FPUStatusWord" mask="0x3800" value="0"/>
+      <register name="NoValue" mask="0x1"/>
+    </entry>
+    <callreturn>
+      <state>
+        <register name="FPUTagWord" mask="0xffff" value="0xffff"/>
+      </state>
+      <state>
+        <register name="FPUTagWord" mask="0x3fff" value="0x3fff"/>
+        <register name="FPUStatusWord" mask="0x3800" value="0x3800"/>
+      </state>
+    </callreturn>
+  </fission_register_state>
+</compiler_spec>"#;
+        let bits = |register: &str, mask, value| CspecRegisterBits {
+            register: register.to_string(),
+            mask,
+            value,
+        };
+        let doc = CspecDocument::parse_str(xml).expect("parse");
+        assert_eq!(
+            doc.register_state,
+            CspecRegisterState {
+                entry: vec![
+                    bits("FPUTagWord", 0xffff, 0xffff),
+                    bits("FPUStatusWord", 0x3800, 0),
+                ],
+                call_return: vec![
+                    vec![bits("FPUTagWord", 0xffff, 0xffff)],
+                    vec![
+                        bits("FPUTagWord", 0x3fff, 0x3fff),
+                        bits("FPUStatusWord", 0x3800, 0x3800),
+                    ],
+                ],
+            }
+        );
+        assert_eq!(
+            CspecDocument::parse_str("<compiler_spec/>")
+                .expect("parse")
+                .register_state,
+            CspecRegisterState::default()
         );
     }
 

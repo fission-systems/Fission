@@ -166,6 +166,8 @@ mod tests {
             pspec_hidden_registers: Default::default(),
             pspec_incidental_copy_registers: Default::default(),
             cspec_callother_noops: Default::default(),
+            cspec_entry_register_bits: Default::default(),
+            cspec_call_return_register_bits: Default::default(),
             is_data_ref_origin: false,
         };
         let mut builder = PreviewBuilder::new(&dummy, &options, None);

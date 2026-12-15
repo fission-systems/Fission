@@ -102,6 +102,99 @@ pub(super) fn without_callother_noops(
     Some(stripped)
 }
 
+/// `pcode` without the instruction-local branches that the calling
+/// convention's register state proves constant, or `None` when nothing folds.
+///
+/// SLEIGH guards some faults inside an instruction (the x87 push checks that
+/// its target register is empty). Whether the guard can fire depends on state
+/// the ABI fixes, an empty x87 stack on entry and after a call, which the
+/// `.cspec` states in `<fission_register_state>`. Left in, every guard is a
+/// branch the builder structures into the output. `KnownBitsAnalysis` proves
+/// which guards go one way on every execution allowed by those facts, and
+/// only those, with the ops they make unreachable, are removed.
+///
+/// A function with C++ landing pads is left alone: the unwinder enters them by
+/// edges the p-code does not show, so the analysis would miss executions.
+pub(super) fn fold_abi_proven_local_branches(
+    pcode: &PcodeFunction,
+    binary: Option<&LoadedBinary>,
+    options: &MlilPreviewOptions,
+) -> Option<PcodeFunction> {
+    use fission_pcode_ir::pcode::optimizer::passes::{
+        BitFact, ByteOrder, KnownBitsAnalysis, KnownBitsConfig, StateFacts,
+        fold_proven_local_branches,
+    };
+    if options.cspec_entry_register_bits.is_empty()
+        && options.cspec_call_return_register_bits.is_empty()
+    {
+        return None;
+    }
+    let has_local_cbranch = pcode.blocks.iter().any(|block| {
+        block.ops.iter().any(|op| {
+            op.opcode == PcodeOpcode::CBranch
+                && op
+                    .inputs
+                    .first()
+                    .is_some_and(|target| instruction_local_branch_target_seq(op, target).is_some())
+        })
+    });
+    if !has_local_cbranch {
+        return None;
+    }
+    let entry_address = pcode.blocks.first()?.start_address;
+    if binary.is_some_and(|binary| binary.eh_lsda.contains_key(&entry_address)) {
+        return None;
+    }
+    let register_map = options.sla_register_map.as_ref()?;
+    // The register space this function's p-code names each register in.
+    let mut spaces: HashMap<(u64, u32), u64> = HashMap::default();
+    for op in pcode.blocks.iter().flat_map(|block| &block.ops) {
+        for vn in op.output.iter().chain(&op.inputs) {
+            if !vn.is_constant && fission_pcode_ir::space::is_register_space_id(vn.space_id) {
+                spaces.entry((vn.offset, vn.size)).or_insert(vn.space_id);
+            }
+        }
+    }
+    let facts = |bits: &[(String, u64, u64)]| -> StateFacts {
+        bits.iter()
+            .filter_map(|(name, mask, value)| {
+                // The map holds lowercase hardware names; the cspec writes SLEIGH's.
+                let (&(offset, size), _) = register_map
+                    .iter()
+                    .find(|(_, n)| n.eq_ignore_ascii_case(name))?;
+                let space_id = *spaces.get(&(offset, size))?;
+                Some(BitFact {
+                    storage: Varnode {
+                        space_id,
+                        offset,
+                        size,
+                        is_constant: false,
+                        constant_val: 0,
+                    },
+                    mask: *mask,
+                    value: *value,
+                })
+            })
+            .collect()
+    };
+    let config = KnownBitsConfig {
+        byte_order: if options.is_big_endian {
+            ByteOrder::Big
+        } else {
+            ByteOrder::Little
+        },
+        entry: facts(&options.cspec_entry_register_bits),
+        call_return: options
+            .cspec_call_return_register_bits
+            .iter()
+            .map(|state| facts(state))
+            .collect(),
+        ..KnownBitsConfig::default()
+    };
+    let analysis = KnownBitsAnalysis::new(config).analyze(pcode);
+    fold_proven_local_branches(pcode, &analysis)
+}
+
 /// Give each C++ landing pad of `pcode` its entry state.
 ///
 /// A landing pad is entered by the personality routine unwinding into it, which
@@ -1103,5 +1196,157 @@ mod lsda_extra_edges_tests {
             }],
         };
         assert!(split_complex_instruction_local_cfg(&backward_loop).is_none());
+    }
+}
+
+#[cfg(test)]
+mod abi_register_state_fold_tests {
+    use super::*;
+    use crate::pcode::PcodeBasicBlock;
+
+    const FTW: u64 = 0x10a4;
+    const FSW: u64 = 0x10a2;
+
+    fn reg(offset: u64) -> Varnode {
+        Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size: 2,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn tmp(offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id: fission_pcode_ir::space::RUST_SLEIGH_UNIQUE_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn op(
+        seq: u32,
+        address: u64,
+        opcode: PcodeOpcode,
+        output: Option<Varnode>,
+        inputs: Vec<Varnode>,
+    ) -> PcodeOp {
+        PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    /// One push-like instruction: fault unless the tag field of slot 7 is
+    /// empty, else fill it; then return.
+    fn checked_push() -> PcodeFunction {
+        let i = 0x1000;
+        let ops = vec![
+            op(
+                0,
+                i,
+                PcodeOpcode::IntRight,
+                Some(tmp(0x10, 2)),
+                vec![reg(FTW), Varnode::constant(14, 4)],
+            ),
+            op(
+                1,
+                i,
+                PcodeOpcode::IntAnd,
+                Some(tmp(0x20, 2)),
+                vec![tmp(0x10, 2), Varnode::constant(3, 2)],
+            ),
+            op(
+                2,
+                i,
+                PcodeOpcode::IntNotEqual,
+                Some(tmp(0x30, 1)),
+                vec![tmp(0x20, 2), Varnode::constant(3, 2)],
+            ),
+            // -> the fault at seq 6
+            op(
+                3,
+                i,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(3, 4), tmp(0x30, 1)],
+            ),
+            op(
+                4,
+                i,
+                PcodeOpcode::Copy,
+                Some(reg(FTW)),
+                vec![Varnode::constant(0x3fff, 2)],
+            ),
+            // -> the end of the instruction
+            op(
+                5,
+                i,
+                PcodeOpcode::Branch,
+                None,
+                vec![Varnode::constant(2, 4)],
+            ),
+            op(
+                6,
+                i,
+                PcodeOpcode::Copy,
+                Some(reg(FSW)),
+                vec![Varnode::constant(0x41, 2)],
+            ),
+            op(
+                7,
+                0x1010,
+                PcodeOpcode::Return,
+                None,
+                vec![Varnode::constant(0, 8)],
+            ),
+        ];
+        PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: i,
+                successors: vec![],
+                ops,
+            }],
+        }
+    }
+
+    fn options(entry: bool) -> MlilPreviewOptions {
+        let mut options = MlilPreviewOptions::default();
+        options.sla_register_map = Some(
+            [((FTW, 2), "fputagword"), ((FSW, 2), "fpustatusword")]
+                .into_iter()
+                .map(|(key, name)| (key, name.to_string()))
+                .collect(),
+        );
+        if entry {
+            options.cspec_entry_register_bits = vec![("FPUTagWord".to_string(), 0xffff, 0xffff)];
+        }
+        options
+    }
+
+    #[test]
+    fn an_abi_empty_stack_removes_the_push_fault_path() {
+        let folded = fold_abi_proven_local_branches(&checked_push(), None, &options(true))
+            .expect("the check is proven");
+        let ops = &folded.blocks[0].ops;
+        assert!(ops.iter().all(|o| o.opcode != PcodeOpcode::CBranch));
+        assert!(
+            ops.iter().all(|o| o.output.as_ref() != Some(&reg(FSW))),
+            "the fault write is unreachable and gone"
+        );
+        assert!(ops.iter().any(|o| o.output.as_ref() == Some(&reg(FTW))));
+    }
+
+    #[test]
+    fn without_cspec_register_state_nothing_folds() {
+        assert!(fold_abi_proven_local_branches(&checked_push(), None, &options(false)).is_none());
     }
 }

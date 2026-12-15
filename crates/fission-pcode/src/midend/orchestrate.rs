@@ -127,6 +127,8 @@ pub fn build_raw_hir(
 ) -> Result<super::PreHirFunction, MlilPreviewError> {
     let without_noops = super::cfg::without_callother_noops(pcode, options);
     let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, options);
+    let pcode = folded.as_ref().unwrap_or(pcode);
     let prepared = super::cfg::with_landing_pad_entry_definitions(pcode, binary, options);
     let (pcode, options) = match &prepared {
         Some((pcode, options)) => (pcode, options),
@@ -263,6 +265,8 @@ fn render_mlil_preview_with_binary_and_context_output(
     }
     let without_noops = super::cfg::without_callother_noops(pcode, &effective_options);
     let pcode = without_noops.as_ref().unwrap_or(pcode);
+    let folded = super::cfg::fold_abi_proven_local_branches(pcode, binary, &effective_options);
+    let pcode = folded.as_ref().unwrap_or(pcode);
     let landing_pads =
         super::cfg::with_landing_pad_entry_definitions(pcode, binary, &effective_options);
     let (pcode, options) = match &landing_pads {
