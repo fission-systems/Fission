@@ -11,12 +11,22 @@ pub struct PassAggregate {
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NirBuildStats {
+    /// Wall time from the start of the NIR build to the end of normalization.
+    /// It *contains* `structuring_duration_ms` and `normalize_duration_ms`:
+    /// subtract both to get the build alone. Not deterministic.
     #[serde(default)]
     pub build_duration_ms: usize,
+    /// Wall time from the start of normalization to the end of the build
+    /// stage: normalization, post-structuring cleanup and the HIR conversion.
+    /// Contained in `build_duration_ms`. Not deterministic.
     #[serde(default)]
     pub normalize_duration_ms: usize,
+    /// Wall time of control-flow structuring inside the NIR build, before
+    /// normalization. Contained in `build_duration_ms`. Not deterministic.
     #[serde(default)]
     pub structuring_duration_ms: usize,
+    /// Wall time of HIR presentation and printing, after
+    /// `build_duration_ms` ends. Not deterministic.
     #[serde(default)]
     pub render_duration_ms: usize,
     #[serde(default)]
