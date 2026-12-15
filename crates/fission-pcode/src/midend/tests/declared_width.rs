@@ -115,3 +115,29 @@ fn a_local_is_declared_as_wide_as_every_value_assigned_to_it() {
         narrowed.join("\n")
     );
 }
+
+/// `long long neg_call(long long x) { touch(); return -x; }` as `clang 18
+/// -O0` (x86-64 ELF) emits it: `call touch; xor eax, eax; sub rax, [rbp-8]`.
+/// The 32-bit zero idiom writes `eax` (zero-extending into `rax`) and the
+/// 64-bit `sub` that follows writes `rax`, the return value.
+const NEG_CALL: [u8; 29] = [
+    0x55, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xec, 0x10, 0x48, 0x89, 0x7d, 0xf8, 0xe8, 0xbf, 0xff, 0xff,
+    0xff, 0x31, 0xc0, 0x48, 0x2b, 0x45, 0xf8, 0x48, 0x83, 0xc4, 0x10, 0x5d, 0xc3,
+];
+
+/// #2145: the zero idiom's 32-bit definition named the return register, the
+/// 64-bit `sub` wrote the same name, and the name kept the first definition's
+/// `int`: the printed function returned `-x` truncated to 32 bits.
+#[test]
+fn a_zero_idiom_does_not_narrow_the_wide_value_written_after_it() {
+    let pcode = lift_x86_64(&NEG_CALL, 0x201190);
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.image_base = 0;
+    let raw = build_raw_hir(&pcode, "neg_call", 0x201190, &options, None, None).expect("raw build");
+    let narrowed = narrowing_assignments(&raw);
+    assert!(
+        narrowed.is_empty(),
+        "a definition is wider than the local it is stored in:\n{}\n{raw:#?}",
+        narrowed.join("\n")
+    );
+}
