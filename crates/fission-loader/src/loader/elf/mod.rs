@@ -13,6 +13,7 @@ pub mod lsda;
 pub mod schema;
 use schema::*;
 
+mod packed_relocs;
 mod plt;
 mod relocation_patches;
 use relocation_patches::{
@@ -387,17 +388,23 @@ impl ElfLoader {
                 }
             }
 
+            // Android-packed and RELR relocations, expanded to ordinary RELA.
+            let packed = packed_relocs::expand(bytes, &shdrs, endian, header.machine);
+            let (reloc_bytes, reloc_shdrs): (&[u8], &[Elf64Shdr]) = match &packed {
+                Some((data, shdrs)) => (data, shdrs),
+                None => (bytes, &shdrs),
+            };
             parse_relocation_symbols_64(
-                bytes,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 &mut relocation_symbols,
                 endian,
             );
             parse_elf_iat_symbols_64(
-                bytes,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 endian,
@@ -456,9 +463,13 @@ impl ElfLoader {
             }
 
             let bytes_patched = data.as_slice();
+            let (reloc_bytes, reloc_shdrs): (&[u8], &[Elf64Shdr]) = match &packed {
+                Some((data, shdrs)) => (data, shdrs),
+                None => (bytes_patched, &shdrs),
+            };
             relocs = parse_relocations_64(
-                bytes_patched,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 endian,
@@ -710,17 +721,23 @@ impl ElfLoader {
                 }
             }
 
+            // Android-packed and RELR relocations, expanded to ordinary RELA.
+            let packed = packed_relocs::expand(bytes, &shdrs, endian, header.machine);
+            let (reloc_bytes, reloc_shdrs): (&[u8], &[Elf32Shdr]) = match &packed {
+                Some((data, shdrs)) => (data, shdrs),
+                None => (bytes, &shdrs),
+            };
             parse_relocation_symbols_32(
-                bytes,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 &mut relocation_symbols,
                 endian,
             );
             parse_elf_iat_symbols_32(
-                bytes,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 endian,
@@ -762,9 +779,13 @@ impl ElfLoader {
             }
 
             let bytes_patched = data.as_slice();
+            let (reloc_bytes, reloc_shdrs): (&[u8], &[Elf32Shdr]) = match &packed {
+                Some((data, shdrs)) => (data, shdrs),
+                None => (bytes_patched, &shdrs),
+            };
             relocs = parse_relocations_32(
-                bytes_patched,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 endian,

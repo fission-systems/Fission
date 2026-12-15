@@ -12,6 +12,7 @@
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+mod android_packed_relocations;
 mod archive_members;
 mod coff_malformed_headers;
 mod coff_relocations;
