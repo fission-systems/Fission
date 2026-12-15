@@ -58,4 +58,3 @@ crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1006920 ground_t
 # generated from this PR's verify-gate-results artifact. Untriaged on
 # purpose: a fix removes the line it fixes.
 crates/fission-dir/testdata/return_width_x64_o2.elf 0x201170 ground_truth #? untriaged: added with the manifest entry
-crates/fission-emulator/testdata/linux_hle_guard.elf 0x131f ground_truth #? untriaged: added with the manifest entry
