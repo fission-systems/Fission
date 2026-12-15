@@ -2041,6 +2041,10 @@
          <lastmod>2026-12-15</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/validation/2026-12-06-independent-qa-d45bb4e0/</loc>
+         <lastmod>2026-12-15</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/validation/call-provenance/</loc>
          <lastmod>2026-12-15</lastmod>
     </url>
@@ -2126,6 +2130,18 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/validation/wasm-feasibility-2026-12-04/</loc>
+         <lastmod>2026-12-15</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/validation/2026-12-06-independent-qa/call-result-width/</loc>
+         <lastmod>2026-12-15</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/validation/2026-12-06-independent-qa/compile-and-run/</loc>
+         <lastmod>2026-12-15</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/validation/2026-12-06-independent-qa/compile-and-run/fp/</loc>
          <lastmod>2026-12-15</lastmod>
     </url>
 </urlset>
