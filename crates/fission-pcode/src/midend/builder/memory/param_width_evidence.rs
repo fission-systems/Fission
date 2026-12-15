@@ -391,10 +391,57 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
     if pending.is_empty() {
         return false;
     }
+    taint_reaches_a_consumer(pcode, ssa, index, function_budget, pending, Vec::new())
+}
 
+/// Whether the entry value of a register lane (an SSA value whose bytes all
+/// lie in the upper half of its register) is consumed: some op reads its
+/// bits in a way that is observable, as `upper_half_of_read_is_consumed`
+/// decides for a read. `false` is "not proved".
+pub(in crate::midend::builder) fn upper_lane_value_is_consumed(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    index: &SsaUseIndex,
+    function_budget: &std::cell::Cell<usize>,
+    value: SsaValueId,
+) -> bool {
+    let Some(lane) = ssa.value(value) else {
+        return false;
+    };
+    let seed = size_mask(lane.storage.size.saturating_mul(8));
+    taint_reaches_a_consumer(
+        pcode,
+        ssa,
+        index,
+        function_budget,
+        Vec::new(),
+        vec![(value, seed)],
+    )
+}
+
+/// The shared walk: `pending` are reads to start from, `seed_values` are
+/// values whose bits are tainted from the outset.
+fn taint_reaches_a_consumer(
+    pcode: &PcodeFunction,
+    ssa: &NirScalarSsa,
+    index: &SsaUseIndex,
+    function_budget: &std::cell::Cell<usize>,
+    mut pending: Vec<(SsaUseSite, Taint)>,
+    seed_values: Vec<(SsaValueId, Taint)>,
+) -> bool {
     // Taint already explored per value; only new bits are revisited.
     let mut explored: BTreeMap<SsaValueId, Taint> = BTreeMap::new();
     let mut visited = 0usize;
+    if !expand_tainted_values(
+        index,
+        function_budget,
+        &mut explored,
+        &mut visited,
+        seed_values,
+        &mut pending,
+    ) {
+        return false;
+    }
     while let Some((use_site, mask)) = pending.pop() {
         visited += 1;
         if visited > VISIT_BUDGET || !spend(function_budget) {
@@ -466,27 +513,50 @@ pub(in crate::midend::builder) fn upper_half_of_read_is_consumed(
                 values.push((piece.value, value_mask));
             }
         }
-        while let Some((value, value_mask)) = values.pop() {
-            visited += 1;
-            if visited > VISIT_BUDGET || !spend(function_budget) {
-                return false;
-            }
-            let seen = explored.entry(value).or_insert(0);
-            let fresh = value_mask & !*seen;
-            if fresh == 0 {
-                continue;
-            }
-            *seen |= fresh;
-            for &(next_site, piece_offset) in index.uses.get(&value).into_iter().flatten() {
-                let read_mask = shl(fresh, u64::from(piece_offset.saturating_mul(8)));
-                if read_mask != 0 {
-                    pending.push((next_site, read_mask));
-                }
-            }
-            for &phi_output in index.phi_outputs.get(&value).into_iter().flatten() {
-                values.push((phi_output, fresh));
-            }
+        if !expand_tainted_values(
+            index,
+            function_budget,
+            &mut explored,
+            &mut visited,
+            values,
+            &mut pending,
+        ) {
+            return false;
         }
     }
     false
+}
+
+/// Follow tainted SSA values to the reads of them (queued on `pending`) and
+/// through phis. `false` means the search budget ran out.
+fn expand_tainted_values(
+    index: &SsaUseIndex,
+    function_budget: &std::cell::Cell<usize>,
+    explored: &mut BTreeMap<SsaValueId, Taint>,
+    visited: &mut usize,
+    mut values: Vec<(SsaValueId, Taint)>,
+    pending: &mut Vec<(SsaUseSite, Taint)>,
+) -> bool {
+    while let Some((value, value_mask)) = values.pop() {
+        *visited += 1;
+        if *visited > VISIT_BUDGET || !spend(function_budget) {
+            return false;
+        }
+        let seen = explored.entry(value).or_insert(0);
+        let fresh = value_mask & !*seen;
+        if fresh == 0 {
+            continue;
+        }
+        *seen |= fresh;
+        for &(next_site, piece_offset) in index.uses.get(&value).into_iter().flatten() {
+            let read_mask = shl(fresh, u64::from(piece_offset.saturating_mul(8)));
+            if read_mask != 0 {
+                pending.push((next_site, read_mask));
+            }
+        }
+        for &phi_output in index.phi_outputs.get(&value).into_iter().flatten() {
+            values.push((phi_output, fresh));
+        }
+    }
+    true
 }

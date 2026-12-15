@@ -33,7 +33,10 @@ fn run(source: &str) -> fission_script::ScriptRunResult {
         source,
         "test.rhai",
         limits,
-        ScriptOptions { machine: true },
+        ScriptOptions {
+            machine: true,
+            ..ScriptOptions::default()
+        },
     )
 }
 
@@ -263,7 +266,10 @@ fn machine_execution_respects_max_runtime_ms() {
         "#,
         "timeout_machine.rhai",
         limits,
-        ScriptOptions { machine: true },
+        ScriptOptions {
+            machine: true,
+            ..ScriptOptions::default()
+        },
     );
     assert_eq!(
         result.status,
@@ -294,7 +300,10 @@ fn disasm_near_section_boundary_does_not_bail_on_overread() {
         &src,
         "boundary.rhai",
         ScriptLimits::default(),
-        ScriptOptions { machine: true },
+        ScriptOptions {
+            machine: true,
+            ..ScriptOptions::default()
+        },
     );
     assert_eq!(
         result.status,
@@ -442,4 +451,141 @@ fn run_script_on_machine_clears_deadline_after_completion() {
         next_run.diagnostics
     );
     assert_eq!(next_run.findings.len(), 1);
+}
+
+// ── Time travel ─────────────────────────────────────────────────────────────
+
+fn run_recording(source: &str, interval: u64) -> fission_script::ScriptRunResult {
+    let limits = ScriptLimits {
+        max_runtime_ms: 30_000,
+        max_operations: 100_000_000,
+        ..ScriptLimits::default()
+    };
+    run_script_with(
+        &fixture(),
+        source,
+        "test.rhai",
+        limits,
+        ScriptOptions {
+            machine: true,
+            record_interval: interval,
+        },
+    )
+}
+
+/// Step until the machine has executed `n` instructions. A `step()` that lands
+/// on an import stub does not advance the count, so the loop watches the count
+/// rather than counting calls.
+fn until_step(n: u32) -> String {
+    format!("while machine.step_count() < {n} {{ machine.step(); }}")
+}
+
+/// The registers `machine` has after `n` instructions of a fresh run (the
+/// fixture exits after about twenty). Built from the machine's own `regs()`
+/// so the comparison covers every register, not a hand-picked few.
+fn regs_after_fresh_steps(n: u32) -> serde_json::Value {
+    let result = run(&format!(
+        r#"{}
+           emit(#{{ kind: "regs", regs: machine.regs(), count: machine.step_count() }});"#,
+        until_step(n)
+    ));
+    assert_eq!(
+        result.status,
+        ScriptRunStatus::Ok,
+        "{:?}",
+        result.diagnostics
+    );
+    result.findings[0].data.clone().expect("regs finding")
+}
+
+/// Record, run forward past K, seek back to K: the registers are the ones a
+/// fresh run has at K, and the seek says where it was sent and where it landed.
+#[test]
+fn seek_back_reads_the_registers_a_fresh_run_has_there() {
+    let k = 8;
+    let fresh = regs_after_fresh_steps(k);
+    let result = run_recording(
+        &format!(
+            r#"{}
+               let moved = machine.seek({k});
+               emit(#{{ kind: "regs", regs: machine.regs(), count: machine.step_count(),
+                        requested: moved.requested, reached: moved.reached }});"#,
+            until_step(16)
+        ),
+        8,
+    );
+    assert_eq!(
+        result.status,
+        ScriptRunStatus::Ok,
+        "{:?}",
+        result.diagnostics
+    );
+    let data = result.findings[0].data.clone().unwrap();
+    assert_eq!(data["regs"], fresh["regs"], "registers differ at step {k}");
+    assert_eq!(data["count"], serde_json::json!(k));
+    assert_eq!(data["requested"], serde_json::json!(k));
+    assert_eq!(data["reached"], serde_json::json!(k));
+}
+
+/// `back_step` is a seek to one step earlier, and a seek forward again lands
+/// on the registers the forward run had.
+#[test]
+fn back_step_then_seek_forward_round_trips() {
+    let before = regs_after_fresh_steps(12);
+    let go = until_step(12);
+    let result = run_recording(
+        &format!(
+            r#"{go}
+           machine.back_step();
+           let one_back = machine.step_count();
+           machine.seek(12);
+           emit(#{{ kind: "regs", regs: machine.regs(), one_back: one_back }});"#
+        ),
+        4,
+    );
+    assert_eq!(
+        result.status,
+        ScriptRunStatus::Ok,
+        "{:?}",
+        result.diagnostics
+    );
+    let data = result.findings[0].data.clone().unwrap();
+    assert_eq!(data["one_back"], serde_json::json!(11));
+    assert_eq!(data["regs"], before["regs"]);
+}
+
+/// A machine launched without recording has no history to go back into; the
+/// script is told so rather than handed a seek that did nothing.
+#[test]
+fn seek_without_recording_is_an_error() {
+    for call in ["machine.seek(0);", "machine.back_step();"] {
+        let result = run(&format!("machine.step(); machine.step(); {call}"));
+        assert_eq!(result.status, ScriptRunStatus::Error, "{call}");
+        assert!(
+            result.diagnostics[0]
+                .message
+                .contains("records no execution history"),
+            "unhelpful: {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+/// A seek past the end of the run, and a seek to a negative step, are errors,
+/// and `back_step` at the first instruction has nothing to go back to.
+#[test]
+fn seek_out_of_range_is_an_error() {
+    for (call, why) in [
+        ("machine.seek(100000000);", "reached step 20"),
+        ("machine.seek(-1);", "negative step"),
+        ("machine.back_step();", "no step before it"),
+    ] {
+        let result = run_recording(call, 8);
+        assert_eq!(result.status, ScriptRunStatus::Error, "{call}");
+        assert!(
+            result.diagnostics[0].message.contains(why),
+            "{call} failed for another reason: {:?}",
+            result.diagnostics
+        );
+    }
 }

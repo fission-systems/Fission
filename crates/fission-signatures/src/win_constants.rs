@@ -199,6 +199,21 @@ impl WinConstantsDb {
         self.groups.get(group_name)?.resolve(value)
     }
 
+    /// Find `(group_name, value)` pairs whose member name matches `name`
+    /// (case-insensitive), sorted deterministically by group name then value.
+    pub fn find_by_name(&self, name: &str) -> Vec<(&str, u64)> {
+        let mut hits = Vec::new();
+        for (group_name, group) in &self.groups {
+            for (member_name, value) in &group.values {
+                if member_name.eq_ignore_ascii_case(name) {
+                    hits.push((group_name.as_str(), *value));
+                }
+            }
+        }
+        hits.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(&b.1)));
+        hits
+    }
+
     fn add_group(&mut self, group: EnumGroup) {
         self.groups.insert(group.name.clone(), group);
     }

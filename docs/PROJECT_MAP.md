@@ -1,6 +1,6 @@
 # Fission project map
 
-Single-page orientation for directories and crates. **Canonical ownership** for engineering tasks remains [`AGENTS.md`](https://github.com/fission-systems/Fission/blob/main/AGENTS.md) (“Where To Look” table). **System design** remains [`docs/architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md).
+Single-page orientation for directories and crates. **Canonical ownership** for engineering tasks remains [`AGENTS.md`](https://github.com/fission-systems/Fission/blob/main/AGENTS.md) (“Where To Look” table). **System design** remains [`docs/architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md); the decompile path phase by phase is [`docs/architecture/PHASES.md`](architecture/PHASES.md).
 
 ## Workspace crates (`crates/`)
 

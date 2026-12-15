@@ -2589,17 +2589,18 @@ fn wave8_uxn_ez80_z8_spc700_s1c88_match_oracles() {
         0x18, 0x00, // JR next
     ];
     let entry = 0x100u64;
-    for language_id in ["eZ80:LE:24:ADL", "eZ80:LE:24:Z80"] {
-        let mut emu = build_raw_emulator_at(&ez80_code, language_id, entry, 128);
-        let outcome = emu
-            .run_until_pc(entry + ez80_code.len() as u64)
-            .expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
-        assert_eq!(emu.read_register_u64("A").unwrap(), 152, "{language_id}");
-    }
+    let mut emu = build_raw_emulator_at(&ez80_code, "eZ80:LE:24:ADL", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + ez80_code.len() as u64)
+        .expect("eZ80 ADL");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&ez80_code, "eZ80:LE:24:Z80", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + ez80_code.len() as u64)
+        .expect("eZ80 Z80");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
 
     // 3. Z8 (internal and external stack): LD R4,#10; ADD R4,#32; SUB R4,#5;
     //    XOR R4,#3; ADD R4,#0x72 (=152); JP 0x0200.
@@ -2612,20 +2613,16 @@ fn wave8_uxn_ez80_z8_spc700_s1c88_match_oracles() {
         0x8D, 0x02, 0x00, // JP 0x0200
     ];
     let entry = 0x100u64;
-    for language_id in ["Z8:BE:16:default", "Z8:BE:16:extstack"] {
-        let mut emu = build_raw_emulator_at(&z8_code, language_id, entry, 128);
-        let outcome = emu.run_until_pc(0x0200).expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
-        let rf = emu.state.spaces_layout.by_name["rf"];
-        assert_eq!(
-            emu.state.read_space(rf, 0x04, 1).unwrap(),
-            [152],
-            "{language_id}"
-        );
-    }
+    let mut emu = build_raw_emulator_at(&z8_code, "Z8:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Z8 default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
+    let mut emu = build_raw_emulator_at(&z8_code, "Z8:BE:16:extstack", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Z8 extstack");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
 
     // 4. SPC700 native and 65816 mnemonic variants: MOV A,#10; MOV X,#32;
     //    MOV Y,#5; MOV A,#19; ASL A x3 (=152); BRA next.
@@ -2640,19 +2637,22 @@ fn wave8_uxn_ez80_z8_spc700_s1c88_match_oracles() {
         0x2F, 0x00, // BRA next
     ];
     let entry = 0x200u64;
-    for language_id in ["spc700:LE:16:default", "spc700:LE:16:65816"] {
-        let mut emu = build_raw_emulator_at(&spc700_code, language_id, entry, 128);
-        let outcome = emu
-            .run_until_pc(entry + spc700_code.len() as u64)
-            .expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
-        assert_eq!(emu.read_register_u64("A").unwrap(), 152, "{language_id}");
-        assert_eq!(emu.read_register_u64("X").unwrap(), 32, "{language_id}");
-        assert_eq!(emu.read_register_u64("Y").unwrap(), 5, "{language_id}");
-    }
+    let mut emu = build_raw_emulator_at(&spc700_code, "spc700:LE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + spc700_code.len() as u64)
+        .expect("spc700");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("X").unwrap(), 32);
+    assert_eq!(emu.read_register_u64("Y").unwrap(), 5);
+    let mut emu = build_raw_emulator_at(&spc700_code, "spc700:LE:16:65816", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + spc700_code.len() as u64)
+        .expect("spc700 65816");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("X").unwrap(), 32);
+    assert_eq!(emu.read_register_u64("Y").unwrap(), 5);
 
     // 5. Seiko Epson S1C88: LD A,#10; ADD A,#32; SUB A,#5; XOR A,#3;
     //    ADD A,A; ADD A,A (=152); JRL next.
@@ -2716,10 +2716,7 @@ fn wave8_moxie_match_oracles() {
     // Moxie: LDI r0,10; LDI r1,32; ADD r0,r1 (=42); LDI r2,5; SUB r0,r2
     // (=37); LDI r3,3; XOR r0,r3 (=38); LDI r4,2; ASHL r0,r4 (=152);
     // JMPA 0x0200.
-    for (big_endian, language_id) in [
-        (true, "moxie:BE:32:default"),
-        (false, "moxie:LE:32:default"),
-    ] {
+    let build_code = |big_endian: bool| -> Vec<u8> {
         let mut code = Vec::new();
         let push16 = |code: &mut Vec<u8>, v: u16| {
             code.extend_from_slice(&if big_endian {
@@ -2752,13 +2749,9 @@ fn wave8_moxie_match_oracles() {
         push16(&mut code, 0x2826); // ASHL r0, r4
         push16(&mut code, 0x1A00); // JMPA target
         push32(&mut code, 0x0200);
-        let entry = 0x100u64;
-        let mut emu = build_raw_emulator_at(&code, language_id, entry, 128);
-        let outcome = emu.run_until_pc(0x0200).expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
+        code
+    };
+    let check_regs = |emu: &mut Emulator, language_id: &str| {
         for (reg, want) in [("r0", 152), ("r1", 32), ("r2", 5), ("r3", 3), ("r4", 2)] {
             assert_eq!(
                 emu.read_register_u64(reg).unwrap(),
@@ -2766,7 +2759,18 @@ fn wave8_moxie_match_oracles() {
                 "{language_id} {reg}"
             );
         }
-    }
+    };
+    let entry = 0x100u64;
+    let be_code = build_code(true);
+    let mut emu = build_raw_emulator_at(&be_code, "moxie:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("moxie:BE:32:default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    check_regs(&mut emu, "moxie:BE:32:default");
+    let le_code = build_code(false);
+    let mut emu = build_raw_emulator_at(&le_code, "moxie:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("moxie:LE:32:default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    check_regs(&mut emu, "moxie:LE:32:default");
 }
 
 #[test]
