@@ -214,26 +214,27 @@ pub struct Observation {
     pub producer: String,
     pub producer_version: String,
     pub run: Option<String>,
-    /// Optional process identifier associated with the observation.
+    /// Process the observation was made in, if recorded.
     pub process: Option<u32>,
-    /// Optional thread identifier associated with the observation.
+    /// Thread the observation was made on, if recorded.
     pub thread: Option<u32>,
-    /// Optional epoch value associated with the observation.
+    /// Epoch of the observation, if recorded.
     pub epoch: Option<u64>,
     /// Artifact records the claim was read from, as `schema digest#record`.
     pub artifacts: Vec<String>,
-    /// Assumptions associated with the observation.
+    /// Assumptions the observation depends on.
     pub assumptions: Vec<String>,
 }
 
-/// Evidence excluded from an evidence import.
+/// A claim about a function that does not apply to the image as it is
+/// (listed in `IndirectTargetsView::excluded`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExcludedEvidence {
-    /// Identifier of the excluded evidence.
+    /// Identifier of the excluded claim.
     pub evidence_id: String,
-    /// Address of the site associated with the evidence.
+    /// Address of the site the claim is about.
     pub site_address: u64,
-    /// Reason the evidence was excluded.
+    /// Why the claim does not apply.
     pub reason: String,
 }
 
@@ -249,15 +250,16 @@ pub struct EvidenceImport {
 /// Summary of one trace included in an evidence import.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvidenceImportedTrace {
-    /// Name or identifier of the trace.
+    /// Path of the trace file that was imported.
     pub trace: String,
-    /// Run associated with the trace.
+    /// Run the trace was recorded in.
     pub run: String,
-    /// Number of records added from the trace.
+    /// Claims from the trace that were new to the evidence file.
     pub added: usize,
-    /// Number of duplicate records found in the trace.
+    /// Claims from the trace that the evidence file already held.
     pub duplicate: usize,
-    /// Number of sites without attribution in the trace.
+    /// Transfer sites in the trace that could not be attributed to the image
+    /// or to runtime code; no claim is made for them.
     pub unattributed_sites: usize,
     pub complete: bool,
 }
