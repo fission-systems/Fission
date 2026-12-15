@@ -83,7 +83,7 @@ Three questions were open when this ADR was proposed. The answers, and why:
    leave that file unchanged.
 5. **Distribution: a git dependency on CLI release tags.**
    `fission-sdk = { git = "https://github.com/fission-systems/Fission", tag = "v1.x.y" }`.
-   The crate keeps `publish = false`, like every internal crate. API docs are
+   The crate sets `publish = false` so it cannot reach crates.io by accident. API docs are
    hosted with the project docs, not on docs.rs. Revisiting crates.io needs its
    own decision covering how the internal crates would be published and the
    measured size of the resource data against the registry's limit.
