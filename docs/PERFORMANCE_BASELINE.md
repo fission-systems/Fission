@@ -58,7 +58,7 @@ load average at the start of each run.
 | total wall time, CPU time, effective parallelism | `meta.wall_clock_sec`, `meta.cpu_total_sec`, `meta.effective_parallelism` | whole run, all functions |
 | functions, failures | `functions[]` | a failure is an `error` record or an assembly fallback |
 | per-function mean, P50/P95/P99, max | `functions[].decomp_sec` | nearest-rank percentiles |
-| phase time (sum, P95) | `preview_build_stats` durations, made disjoint | `build`, `structuring`, `normalize`, `render`; the raw fields nest ([PHASES.md](architecture/PHASES.md#timing-coverage)) |
+| phase time (sum, P95) | `preview_build_stats` durations, made disjoint | `build`, `structuring`, `normalize`, `render`; the raw fields nest: `build_duration_ms` contains `structuring_duration_ms` and `normalize_duration_ms` |
 | top normalize passes | `preview_build_stats.pass_metrics` | summed over functions |
 | peak RSS | `/usr/bin/time` log | whole process |
 
