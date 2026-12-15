@@ -380,7 +380,8 @@ fn without_entry_facts_nothing_is_proven_or_folded() {
 }
 
 #[test]
-fn a_ninth_push_keeps_its_overflow_check() {
+fn a_ninth_push_is_proven_to_overflow() {
+    // Each tag is 0, 1 or 2 after a push: no known bit says so, the pair sets do.
     let mut instructions: Vec<Vec<PcodeOp>> = (0..9).map(|_| instr(Asm::push)).collect();
     instructions.push(ret());
     let f = func(vec![instructions]);
@@ -390,12 +391,30 @@ fn a_ninth_push_keeps_its_overflow_check() {
         got[..8].iter().all(|b| *b == BranchFact::NeverTaken),
         "{got:?}"
     );
-    assert_ne!(got[8], BranchFact::NeverTaken, "the stack is full");
+    assert_eq!(got[8], BranchFact::AlwaysTaken, "the stack is full");
 
     let facts = KnownBitsAnalysis::new(config(empty_stack(), vec![])).analyze(&f);
-    let folded = fold_proven_local_branches(&f, &facts).expect("eight checks fold");
-    assert_eq!(local_cbranches(&folded).len(), 1);
-    assert!(writes_fault(&folded), "the ninth push may still fault");
+    let folded = fold_proven_local_branches(&f, &facts).expect("the checks fold");
+    assert!(local_cbranches(&folded).is_empty());
+    assert!(writes_fault(&folded), "the ninth push faults");
+}
+
+#[test]
+fn a_full_stack_is_tracked_past_the_value_set_cap() {
+    // Seven values: 3^7 tag combinations, far past the value-set cap. The
+    // pair sets still prove the store and the next push.
+    let mut instructions: Vec<Vec<PcodeOp>> = (0..7).map(|_| instr(Asm::push)).collect();
+    instructions.push(instr(Asm::store_checked));
+    instructions.push(instr(Asm::push));
+    instructions.push(ret());
+    let f = func(vec![instructions]);
+    let cfg = KnownBitsConfig {
+        max_value_set: 16,
+        ..config(empty_stack(), vec![])
+    };
+    let got = facts_of(&f, cfg);
+    assert_eq!(got.len(), 9);
+    assert!(got.iter().all(|b| *b == BranchFact::NeverTaken), "{got:?}");
 }
 
 #[test]
@@ -420,6 +439,41 @@ fn a_call_that_may_return_a_value_on_the_stack_still_proves_the_next_push() {
         facts_of(&f, config(empty_stack(), vec![])),
         vec![BranchFact::Unknown]
     );
+}
+
+#[test]
+fn past_the_state_limit_call_outcomes_are_kept_apart() {
+    // block 0: call; CBRANCH block 2 on an unknown condition
+    // block 1: R8 = 1                      (falls into block 2)
+    // block 2: push; pop; ret
+    // Block 2 is reached in 2 x 2 states that differ in R8 and in what the
+    // call left on the stack, more than the limit of 3.
+    let two_values = vec![fact(FTW, 0x0fff, 0x0fff), fact(FSW, 0x3800, 0x3000)];
+    let alternatives = vec![one_value(), two_values];
+    let skip = op(
+        PcodeOpcode::CBranch,
+        None,
+        vec![
+            Varnode {
+                space_id: RAM,
+                offset: block_addr(2),
+                size: 8,
+                is_constant: false,
+                constant_val: 0,
+            },
+            reg(R9, 1),
+        ],
+    );
+    let f = func(vec![
+        vec![call(), vec![skip]],
+        vec![vec![op(PcodeOpcode::Copy, Some(reg(R8, 1)), vec![c(1, 1)])]],
+        vec![instr(Asm::push), instr(Asm::pop), ret()],
+    ]);
+    let cfg = KnownBitsConfig {
+        max_disjuncts: 3,
+        ..config(empty_stack(), alternatives)
+    };
+    assert_eq!(facts_of(&f, cfg), vec![BranchFact::NeverTaken]);
 }
 
 #[test]
@@ -539,6 +593,63 @@ fn a_user_op_forgets_the_entry_state() {
     );
 }
 
+/// An instruction that loops internally (as x86 `BSR` lifts): count R8 down
+/// to zero, optionally moving TOP on every round.
+fn counting_loop(moves_top: bool) -> Vec<PcodeOp> {
+    instr(|a| {
+        use PcodeOpcode::*;
+        a.items.push(Item::Label("again"));
+        let less = a.calc(1, IntSub, vec![reg(R8, 1), c(1, 1)]);
+        a.set(reg(R8, 1), Copy, vec![less]);
+        if moves_top {
+            a.move_top(1);
+        }
+        let more = a.calc(1, IntNotEqual, vec![reg(R8, 1), c(0, 1)]);
+        a.items.push(Item::CBranch("again", more));
+    })
+}
+
+#[test]
+fn an_internally_looping_instruction_keeps_what_it_does_not_write() {
+    let f = func(vec![vec![
+        instr(Asm::push),
+        counting_loop(false),
+        instr(Asm::store_checked),
+        instr(Asm::pop),
+        ret(),
+    ]]);
+    assert_eq!(
+        facts_of(&f, config(empty_stack(), vec![])),
+        vec![
+            BranchFact::NeverTaken,
+            BranchFact::Unknown,
+            BranchFact::NeverTaken
+        ]
+    );
+    let facts = KnownBitsAnalysis::new(config(empty_stack(), vec![])).analyze(&f);
+    let folded = fold_proven_local_branches(&f, &facts).expect("folds");
+    assert_eq!(local_cbranches(&folded).len(), 1, "the loop stays");
+    assert!(!writes_fault(&folded));
+}
+
+#[test]
+fn an_internally_looping_instruction_forgets_what_it_writes() {
+    let f = func(vec![vec![
+        instr(Asm::push),
+        counting_loop(true),
+        instr(Asm::store_checked),
+        ret(),
+    ]]);
+    assert_eq!(
+        facts_of(&f, config(empty_stack(), vec![])),
+        vec![
+            BranchFact::NeverTaken,
+            BranchFact::Unknown,
+            BranchFact::Unknown
+        ]
+    );
+}
+
 // ------------------------------------------------- transfer-function soundness
 
 /// xorshift64*, deterministic.
@@ -574,24 +685,45 @@ fn abstraction(rng: &mut Rng, concrete: u64, size: u32) -> AVal {
     };
     let mut out = AVal::bits(size, known, concrete);
     if rng.next() % 3 == 0 {
+        // Random pair sets that keep the concrete value's pairs.
+        let mut pairs: Pairs = 0;
+        for k in 0..pair_count(size) {
+            let own = 1u8 << ((concrete >> (2 * k)) & 3);
+            let set = if rng.next() % 2 == 0 {
+                own
+            } else {
+                own | (rng.next() & 0xf) as u8
+            };
+            pairs |= Pairs::from(set) << (4 * k);
+        }
+        out = out.refine(pairs);
+    }
+    if rng.next() % 3 == 0 {
         let mut values = vec![concrete];
         for _ in 0..(rng.next() % 4) {
             // Other members must agree with the known bits.
             values.push((rng.value() & !out.mask) | out.val);
         }
-        let set = AVal::from_values(size, values, 32);
-        out = AVal {
-            mask: out.mask | set.mask,
-            val: (out.val | set.val) & (out.mask | set.mask),
-            ..set
-        };
+        out = out.refine(AVal::from_values(size, values.clone(), 32).pairs);
+        let mut values: Vec<u64> = values.into_iter().filter(|&v| contains(&out, v)).collect();
+        values.sort_unstable();
+        values.dedup();
+        if values.len() >= 2 {
+            out.set = Some(values);
+        }
     }
+    assert!(
+        contains(&out, concrete),
+        "abstraction {out:?} misses {concrete:#x}"
+    );
     out
 }
 
 fn contains(abs: &AVal, concrete: u64) -> bool {
     let concrete = concrete & AVal::width(abs.size);
-    concrete & abs.mask == abs.val && abs.set.as_ref().is_none_or(|s| s.contains(&concrete))
+    concrete & abs.mask == abs.val
+        && fits_pairs(abs.size, abs.pairs, concrete)
+        && abs.set.as_ref().is_none_or(|s| s.contains(&concrete))
 }
 
 #[test]
@@ -604,6 +736,7 @@ fn every_transfer_function_contains_the_concrete_result() {
     let unary = [IntNegate, Int2Comp, Copy];
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut checked = 0usize;
+    let mut pair_checked = 0usize;
     for round in 0..40_000 {
         let size = [1u32, 2, 4, 8][(rng.next() % 4) as usize];
         let (a, b) = (rng.value() & mask(size), rng.value() & mask(size));
@@ -664,9 +797,21 @@ fn every_transfer_function_contains_the_concrete_result() {
             contains(&bits_only, concrete),
             "{opcode:?} {ins:?} abstract {abs:?} -> bits {bits_only:?} misses {concrete:#x}"
         );
+        // So must the pair path.
+        if let Some(pairs) = eval_pairs(opcode, &abs, out_size) {
+            assert!(
+                fits_pairs(out_size, pairs, concrete),
+                "{opcode:?} {ins:?} abstract {abs:?} -> pairs {pairs:#x} misses {concrete:#x}"
+            );
+            pair_checked += 1;
+        }
         checked += 1;
     }
     assert!(checked > 30_000, "only {checked} cases checked");
+    assert!(
+        pair_checked > 10_000,
+        "only {pair_checked} pair cases checked"
+    );
 }
 
 #[test]

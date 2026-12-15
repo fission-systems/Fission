@@ -19,8 +19,13 @@
 //! but the condition codes are unknown" or "this tag is 0, 1 or 2". Here a value
 //! is described by
 //!
-//! * **known bits**: a mask of bits whose value is fixed, kept per storage byte
-//!   so overlapping registers stay consistent;
+//! * **pair sets**: for each aligned pair of bits, which of its four values it
+//!   may hold, kept per storage byte so overlapping registers stay consistent.
+//!   Known bits follow from them; they also say "this 2-bit tag is 0, 1 or 2"
+//!   for every slot of a full stack, where an exact value set would need
+//!   `3^8` members. Bitwise operations and shifts by an even amount act on
+//!   pairs independently and are computed pair by pair; other operations go
+//!   through known bits;
 //! * a **value set**: at most [`KnownBitsConfig::max_value_set`] exact values
 //!   for one varnode, dropped by any overlapping write;
 //! * a bounded **disjunction** of such states, at most
@@ -42,15 +47,19 @@
 //!
 //! Facts are only usable when the analysis converged and every CFG edge was
 //! enumerated ([`KnownBitsFacts::usable`]); otherwise every accessor gives the
-//! conservative answer.
+//! conservative answer. A computed jump (`BRANCHIND`) makes the edges
+//! incomplete: the jump-table targets the decoder records come from a table
+//! scan that can stop early.
 //!
 //! Other modelling choices, all conservative: `STORE` writes memory only
 //! (unless its space operand names tracked storage, which forgets everything);
 //! `LOAD`, floating point and operations wider than 8 bytes produce unknown
-//! values; a user op (`CALLOTHER`) forgets everything; a block with a backward
-//! instruction-local branch or control flow in the middle of the block is
-//! opaque (its successors start from nothing known and none of its ops get
-//! facts).
+//! values; a user op (`CALLOTHER`) forgets everything; an instruction that
+//! loops internally (a backward instruction-local branch, as x86 `BSR` lifts)
+//! is not interpreted: every storage one of its ops writes becomes unknown,
+//! and none of its ops get facts; a block with other control flow in the
+//! middle of the block is opaque (its successors start from nothing known and
+//! none of its ops get facts).
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -201,6 +210,8 @@ impl KnownBitsFacts {
 #[derive(Debug, Clone, Default)]
 pub struct KnownBitsAnalysis {
     config: KnownBitsConfig,
+    /// The bits that tell the configured states apart; see [`partition_bits`].
+    partition: Vec<(Varnode, u64)>,
 }
 
 // ------------------------------------------------------------------- values
@@ -215,6 +226,86 @@ struct AVal {
     val: u64,
     /// Exact possible values (sorted, deduplicated, at least two).
     set: Option<Vec<u64>>,
+    /// Per aligned bit pair `k` (bits `2k`, `2k + 1`), the values `0..4` the
+    /// pair may hold, as the 4-bit set in bits `4k..4k + 4`. Never looser
+    /// than the known bits, which are derived from it; zero beyond the width.
+    pairs: Pairs,
+}
+
+/// Per-bit-pair value sets of one value; see [`AVal::pairs`].
+type Pairs = u128;
+
+/// The pair set of a pair whose value is 0.
+const PAIR_ZERO: u8 = 0b0001;
+
+fn pair_count(size: u32) -> usize {
+    4 * size.min(8) as usize
+}
+
+fn pair_width(size: u32) -> Pairs {
+    if size >= 8 {
+        Pairs::MAX
+    } else {
+        (1u128 << (16 * size)) - 1
+    }
+}
+
+fn pair_at(pairs: Pairs, k: usize) -> u8 {
+    ((pairs >> (4 * k)) & 0xf) as u8
+}
+
+/// Pairs `from..to` holding 0.
+fn zero_pairs(from: usize, to: usize) -> Pairs {
+    (from..to).fold(0, |acc, k| acc | (Pairs::from(PAIR_ZERO) << (4 * k)))
+}
+
+fn pairs_from_bits(size: u32, mask: u64, val: u64) -> Pairs {
+    let mut out = 0;
+    for k in 0..pair_count(size) {
+        let (m, v) = ((mask >> (2 * k)) & 3, (val >> (2 * k)) & 3);
+        let set = (0..4u64)
+            .filter(|x| (x ^ v) & m == 0)
+            .fold(0u8, |acc, x| acc | (1 << x));
+        out |= Pairs::from(set) << (4 * k);
+    }
+    out
+}
+
+fn pairs_from_values(size: u32, values: &[u64]) -> Pairs {
+    let mut out = 0;
+    for &v in values {
+        for k in 0..pair_count(size) {
+            out |= 1u128 << (4 * k + ((v >> (2 * k)) & 3) as usize);
+        }
+    }
+    out
+}
+
+/// The known bits a pair set implies.
+fn bits_from_pairs(size: u32, pairs: Pairs) -> (u64, u64) {
+    let (mut mask, mut val) = (0u64, 0u64);
+    for k in 0..pair_count(size) {
+        let set = pair_at(pairs, k);
+        let (low_zero, low_one) = (set & 0b0101 != 0, set & 0b1010 != 0);
+        let (high_zero, high_one) = (set & 0b0011 != 0, set & 0b1100 != 0);
+        if low_zero != low_one {
+            mask |= 1 << (2 * k);
+            val |= u64::from(low_one) << (2 * k);
+        }
+        if high_zero != high_one {
+            mask |= 2 << (2 * k);
+            val |= u64::from(high_one) << (2 * k + 1);
+        }
+    }
+    (mask, val)
+}
+
+fn has_empty_pair(size: u32, pairs: Pairs) -> bool {
+    (0..pair_count(size)).any(|k| pair_at(pairs, k) == 0)
+}
+
+fn fits_pairs(size: u32, pairs: Pairs, value: u64) -> bool {
+    (0..pair_count(size)).all(|k| pair_at(pairs, k) & (1 << ((value >> (2 * k)) & 3)) != 0)
 }
 
 impl AVal {
@@ -239,6 +330,46 @@ impl AVal {
             mask: known,
             val: value & known,
             set: None,
+            pairs: pairs_from_bits(size, known, value),
+        }
+    }
+
+    /// The value restricted to `pairs` as well. A restriction that leaves no
+    /// value (contradictory facts) is ignored.
+    fn refine(mut self, pairs: Pairs) -> Self {
+        let pairs = self.pairs & pairs & pair_width(self.size);
+        if has_empty_pair(self.size, pairs) {
+            return self;
+        }
+        if let Some(set) = &self.set {
+            let kept: Vec<u64> = set
+                .iter()
+                .copied()
+                .filter(|&v| fits_pairs(self.size, pairs, v))
+                .collect();
+            match kept.len() {
+                0 => return self,
+                1 => return Self::constant(kept[0], self.size),
+                _ => self.set = Some(kept),
+            }
+        }
+        let (mask, val) = bits_from_pairs(self.size, pairs);
+        self.pairs = pairs;
+        self.mask = mask;
+        self.val = val;
+        self
+    }
+
+    /// Everything either value may be.
+    fn join(&self, other: &Self) -> Self {
+        let pairs = (self.pairs | other.pairs) & pair_width(self.size);
+        let (mask, val) = bits_from_pairs(self.size, pairs);
+        Self {
+            size: self.size,
+            mask,
+            val,
+            set: None,
+            pairs,
         }
     }
 
@@ -257,11 +388,10 @@ impl AVal {
         let Some(&first) = values.first() else {
             return Self::unknown(size);
         };
-        let mut known = wm;
-        for &v in &values[1..] {
-            known &= !(v ^ first);
+        if values.len() == 1 {
+            return Self::constant(first, size);
         }
-        let mut out = Self::bits(size, known, first);
+        let mut out = Self::unknown(size).refine(pairs_from_values(size, &values));
         if values.len() >= 2 && values.len() <= cap {
             out.set = Some(values);
         }
@@ -273,8 +403,8 @@ impl AVal {
     }
 
     /// Every value this may take, when that list is known and short: the value
-    /// set, or every assignment of at most [`ENUMERABLE_UNKNOWN_BITS`] unknown
-    /// bits (a boolean is `{0, 1}`).
+    /// set, or every combination the pair sets allow when there are at most
+    /// [`ENUMERABLE_VALUES`] (a boolean is `{0, 1}`).
     fn values(&self) -> Option<Vec<u64>> {
         if let Some(c) = self.as_const() {
             return Some(vec![c]);
@@ -282,9 +412,27 @@ impl AVal {
         if self.set.is_some() {
             return self.set.clone();
         }
-        let unknown = !self.mask & Self::width(self.size);
-        (unknown.count_ones() <= ENUMERABLE_UNKNOWN_BITS)
-            .then(|| subsets(unknown).map(|sub| self.val | sub).collect())
+        let mut count = 1usize;
+        for k in 0..pair_count(self.size) {
+            count *= pair_at(self.pairs, k).count_ones() as usize;
+            if count > ENUMERABLE_VALUES {
+                return None;
+            }
+        }
+        let mut out = vec![0u64];
+        for k in 0..pair_count(self.size) {
+            let set = pair_at(self.pairs, k);
+            out = out
+                .iter()
+                .flat_map(|&v| {
+                    (0..4u64)
+                        .filter(move |x| set & (1 << x) != 0)
+                        .map(move |x| v | (x << (2 * k)))
+                })
+                .collect();
+        }
+        out.sort_unstable();
+        Some(out)
     }
 
     fn known_zero(&self) -> u64 {
@@ -317,12 +465,16 @@ impl AVal {
                 return Some(true);
             }
         }
+        if (0..pair_count(self.size)).any(|k| pair_at(self.pairs, k) & PAIR_ZERO == 0) {
+            return Some(true);
+        }
         None
     }
 }
 
-/// A value with at most this many unknown bits is evaluated value by value.
-const ENUMERABLE_UNKNOWN_BITS: u32 = 4;
+/// A value with at most this many possible values (by its pair sets) is
+/// evaluated value by value.
+const ENUMERABLE_VALUES: usize = 16;
 
 /// Every subset of the bits of `bits`, starting with 0.
 fn subsets(bits: u64) -> impl Iterator<Item = u64> {
@@ -411,15 +563,94 @@ fn shift_counts(count: &AVal) -> Option<Vec<u64>> {
 
 fn meet_all(results: impl IntoIterator<Item = AVal>, size: u32) -> AVal {
     let mut iter = results.into_iter();
-    let Some(mut acc) = iter.next() else {
+    let Some(first) = iter.next() else {
         return AVal::unknown(size);
     };
-    acc.set = None;
-    for r in iter {
-        acc.mask &= r.mask & !(acc.val ^ r.val);
-        acc.val &= acc.mask;
+    iter.fold(first.join(&first), |acc, r| acc.join(&r))
+}
+
+/// Pair sets of `opcode` over `ins` for the operations that act on aligned bit
+/// pairs independently, `None` for the others.
+fn eval_pairs(opcode: PcodeOpcode, ins: &[AVal], out_size: u32) -> Option<Pairs> {
+    use PcodeOpcode::*;
+    let n = pair_count(out_size);
+    let width = pair_width(out_size);
+    let binary_same = ins.len() == 2 && ins[0].size == out_size && ins[1].size == out_size;
+    let map2 = |f: fn(u64, u64) -> u64| -> Pairs {
+        let mut out = 0;
+        for k in 0..n {
+            let (a, b) = (pair_at(ins[0].pairs, k), pair_at(ins[1].pairs, k));
+            let mut set = 0u8;
+            for x in (0..4u64).filter(|x| a & (1 << x) != 0) {
+                for y in (0..4u64).filter(|y| b & (1 << y) != 0) {
+                    set |= 1 << (f(x, y) & 3);
+                }
+            }
+            out |= Pairs::from(set) << (4 * k);
+        }
+        out
+    };
+    match opcode {
+        Copy if ins.len() == 1 && ins[0].size == out_size => Some(ins[0].pairs),
+        IntZExt if ins.len() == 1 && ins[0].size < out_size => {
+            Some(ins[0].pairs | zero_pairs(pair_count(ins[0].size), n))
+        }
+        IntAnd | BoolAnd if binary_same => Some(map2(|x, y| x & y)),
+        IntOr | BoolOr if binary_same => Some(map2(|x, y| x | y)),
+        IntXor | BoolXor if binary_same => Some(map2(|x, y| x ^ y)),
+        IntNegate if ins.len() == 1 && ins[0].size == out_size => {
+            let mut out = 0;
+            for k in 0..n {
+                let a = pair_at(ins[0].pairs, k);
+                let set = (0..4u64)
+                    .filter(|x| a & (1 << x) != 0)
+                    .fold(0u8, |acc, x| acc | (1 << (!x & 3)));
+                out |= Pairs::from(set) << (4 * k);
+            }
+            Some(out)
+        }
+        IntLeft | IntRight if ins.len() == 2 && ins[0].size == out_size => {
+            let counts = shift_counts(&ins[1])?;
+            let bits = u64::from(8 * out_size);
+            let mut out: Pairs = 0;
+            for count in counts {
+                let shifted = if count >= bits {
+                    zero_pairs(0, n)
+                } else if count % 2 != 0 {
+                    return None;
+                } else {
+                    let p = (count / 2) as usize;
+                    if opcode == IntLeft {
+                        ((ins[0].pairs << (4 * p)) & width) | zero_pairs(0, p)
+                    } else {
+                        (ins[0].pairs >> (4 * p)) | zero_pairs(n - p, n)
+                    }
+                };
+                out |= shifted;
+            }
+            Some(out)
+        }
+        IntEqual | IntNotEqual if ins.len() == 2 && ins[0].size == ins[1].size && out_size == 1 => {
+            let differ = (0..pair_count(ins[0].size))
+                .any(|k| pair_at(ins[0].pairs, k) & pair_at(ins[1].pairs, k) == 0);
+            differ.then(|| pairs_from_bits(1, 0xff, u64::from(opcode == IntNotEqual)))
+        }
+        SubPiece if ins.len() == 2 => {
+            let dropped = ins[1].as_const()?;
+            if dropped >= u64::from(ins[0].size) {
+                return None;
+            }
+            let rest = ins[0].size - dropped as u32;
+            let shifted = ins[0].pairs >> (16 * dropped);
+            Some(
+                (shifted & pair_width(rest.min(out_size))) | zero_pairs(pair_count(rest).min(n), n),
+            )
+        }
+        Piece if ins.len() == 2 && ins[0].size + ins[1].size == out_size => {
+            Some(((ins[0].pairs << (16 * ins[1].size)) | ins[1].pairs) & width)
+        }
+        _ => None,
     }
-    acc
 }
 
 fn is_comparison(opcode: PcodeOpcode) -> bool {
@@ -607,7 +838,11 @@ fn eval(opcode: PcodeOpcode, ins: &[AVal], out_size: u32, cap: usize) -> AVal {
             }
         }
     }
-    eval_bits(opcode, ins, out_size)
+    let bits = eval_bits(opcode, ins, out_size);
+    match eval_pairs(opcode, ins, out_size) {
+        Some(pairs) => bits.refine(pairs),
+        None => bits,
+    }
 }
 
 // ---------------------------------------------------------------- storage
@@ -615,12 +850,16 @@ fn eval(opcode: PcodeOpcode, ins: &[AVal], out_size: u32, cap: usize) -> AVal {
 type ByteKey = (u64, u64);
 type SetKey = (u64, u64, u32);
 
-/// One state: known bits per storage byte, value sets per varnode.
+/// One state: the pair sets of each storage byte (absent: anything), value
+/// sets per varnode.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Env {
-    bytes: BTreeMap<ByteKey, (u8, u8)>,
+    bytes: BTreeMap<ByteKey, u16>,
     sets: BTreeMap<SetKey, Vec<u64>>,
 }
+
+/// The pair sets of one byte about which nothing is known.
+const BYTE_UNKNOWN: u16 = u16::MAX;
 
 impl Env {
     fn erase(&mut self, space: u64, offset: u64, size: u32) {
@@ -651,20 +890,20 @@ impl Env {
         if !(1..=8).contains(&vn.size) {
             return None;
         }
-        let mut known = 0u64;
-        let mut value = 0u64;
+        let mut pairs: Pairs = 0;
         for index in 0..vn.size {
-            let Some(offset) = vn.offset.checked_add(byte_position(index, vn.size, order)) else {
-                continue;
-            };
-            if let Some(&(m, v)) = self.bytes.get(&(vn.space_id, offset)) {
-                known |= u64::from(m) << (8 * index);
-                value |= u64::from(v) << (8 * index);
-            }
+            let byte = vn
+                .offset
+                .checked_add(byte_position(index, vn.size, order))
+                .and_then(|offset| self.bytes.get(&(vn.space_id, offset)))
+                .copied()
+                .unwrap_or(BYTE_UNKNOWN);
+            pairs |= Pairs::from(byte) << (16 * index);
         }
-        let mut out = AVal::bits(vn.size, known, value);
+        let mut out = AVal::unknown(vn.size).refine(pairs);
         if let Some(set) = self.sets.get(&(vn.space_id, vn.offset, vn.size)) {
             out.set = Some(set.clone());
+            out = out.refine(pairs_from_values(vn.size, set));
         }
         Some(out)
     }
@@ -672,15 +911,14 @@ impl Env {
     fn write(&mut self, vn: &Varnode, value: &AVal, order: ByteOrder) {
         self.erase(vn.space_id, vn.offset, vn.size);
         for index in 0..vn.size {
-            let m = (value.mask >> (8 * index)) as u8;
-            if m == 0 {
+            let byte = (value.pairs >> (16 * index)) as u16;
+            if byte == BYTE_UNKNOWN {
                 continue;
             }
             let Some(offset) = vn.offset.checked_add(byte_position(index, vn.size, order)) else {
                 continue;
             };
-            let v = (value.val >> (8 * index)) as u8 & m;
-            self.bytes.insert((vn.space_id, offset), (m, v));
+            self.bytes.insert((vn.space_id, offset), byte);
         }
         if let Some(set) = &value.set {
             self.sets
@@ -690,11 +928,10 @@ impl Env {
 
     fn join(&self, other: &Env, cap: usize, order: ByteOrder) -> Env {
         let mut bytes = BTreeMap::new();
-        for (k, &(m1, v1)) in &self.bytes {
-            if let Some(&(m2, v2)) = other.bytes.get(k) {
-                let m = m1 & m2 & !(v1 ^ v2);
-                if m != 0 {
-                    bytes.insert(*k, (m, v1 & m));
+        for (k, &a) in &self.bytes {
+            if let Some(&b) = other.bytes.get(k) {
+                if a | b != BYTE_UNKNOWN {
+                    bytes.insert(*k, a | b);
                 }
             }
         }
@@ -725,6 +962,55 @@ impl Env {
     }
 }
 
+/// The bits fixed in the entry state and in every call-return state that do
+/// not have the same value in all of them: what tells those states apart (for
+/// the x87 stack, the TOP field).
+///
+/// When a program point collects more states than
+/// [`KnownBitsConfig::max_disjuncts`], states agreeing on these bits are
+/// joined first, so that each configured alternative keeps its own facts.
+fn partition_bits(config: &KnownBitsConfig) -> Vec<(Varnode, u64)> {
+    let states: Vec<&StateFacts> = std::iter::once(&config.entry)
+        .chain(&config.call_return)
+        .collect();
+    if states.len() < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for fact in states[0] {
+        let mut common = fact.mask;
+        let mut values = Vec::new();
+        for state in &states {
+            let (mask, value) = state
+                .iter()
+                .filter(|f| f.storage == fact.storage)
+                .fold((0u64, 0u64), |(m, v), f| {
+                    (m | f.mask, v | (f.value & f.mask))
+                });
+            common &= mask;
+            values.push(value);
+        }
+        let differing = values.iter().fold(0u64, |acc, v| acc | (v ^ values[0]));
+        let key = common & differing;
+        if key != 0 && !out.iter().any(|(s, _)| *s == fact.storage) {
+            out.push((fact.storage.clone(), key));
+        }
+    }
+    out
+}
+
+/// The value of the partition bits in `env`, `None` per storage where some
+/// of them are unknown.
+fn partition_key(env: &Env, partition: &[(Varnode, u64)], order: ByteOrder) -> Vec<Option<u64>> {
+    partition
+        .iter()
+        .map(|(vn, mask)| {
+            let value = env.read(vn, order)?;
+            (value.mask & mask == *mask).then_some(value.val & mask)
+        })
+        .collect()
+}
+
 /// The states that reach one program point.
 #[derive(Debug, Clone, Default)]
 struct Disjuncts {
@@ -741,19 +1027,36 @@ impl Disjuncts {
     }
 
     /// Add `incoming`; returns whether the represented state set grew.
-    fn absorb(&mut self, incoming: &[Env], limit: usize, cap: usize, order: ByteOrder) -> bool {
-        let mut changed = false;
+    ///
+    /// Past `limit` states, those that agree on the `partition` bits are
+    /// joined; if that is still too many, everything is joined into one state
+    /// from then on.
+    fn absorb(
+        &mut self,
+        incoming: &[Env],
+        limit: usize,
+        cap: usize,
+        order: ByteOrder,
+        partition: &[(Varnode, u64)],
+    ) -> bool {
+        let before = self.envs.clone();
         for env in incoming {
             if self.collapsed {
-                let joined = self.envs[0].join(env, cap, order);
-                if joined != self.envs[0] {
-                    self.envs[0] = joined;
-                    changed = true;
-                }
+                self.envs[0] = self.envs[0].join(env, cap, order);
             } else if !self.envs.contains(env) {
                 self.envs.push(env.clone());
-                changed = true;
             }
+        }
+        if !self.collapsed && self.envs.len() > limit.max(1) && !partition.is_empty() {
+            let mut groups: Vec<(Vec<Option<u64>>, Env)> = Vec::new();
+            for env in self.envs.drain(..) {
+                let key = partition_key(&env, partition, order);
+                match groups.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, joined)) => *joined = joined.join(&env, cap, order),
+                    None => groups.push((key, env)),
+                }
+            }
+            self.envs = groups.into_iter().map(|(_, env)| env).collect();
         }
         if !self.collapsed && self.envs.len() > limit.max(1) {
             let mut iter = self.envs.drain(..);
@@ -761,9 +1064,8 @@ impl Disjuncts {
             let joined = iter.fold(first, |acc, env| acc.join(&env, cap, order));
             self.envs = vec![joined];
             self.collapsed = true;
-            changed = true;
         }
-        changed
+        self.envs != before
     }
 }
 
@@ -775,6 +1077,9 @@ struct BlockPlan {
     /// Per op: the op index (or `ops.len()` for the block end) an
     /// instruction-local forward branch goes to.
     local: Vec<Option<usize>>,
+    /// Per op: for the first op of an internally looping instruction, the
+    /// index just past that instruction's ops.
+    havoc: Vec<Option<usize>>,
     terminator: Option<usize>,
     taken: Option<usize>,
     fall: Option<usize>,
@@ -794,7 +1099,16 @@ fn plan_block(
     let mut local = vec![None; n];
     let mut opaque = false;
     let mut terminator = None;
+    let (havoc, in_havoc) = looping_instructions(block);
+    if in_havoc.last() == Some(&true) {
+        // The block ends inside a looping instruction: its exits are not
+        // enumerated here.
+        opaque = true;
+    }
     for (i, op) in block.ops.iter().enumerate() {
+        if in_havoc[i] {
+            continue;
+        }
         match op.opcode {
             PcodeOpcode::Branch | PcodeOpcode::CBranch => {
                 let Some(target) = op.inputs.first() else {
@@ -842,11 +1156,22 @@ fn plan_block(
         }
     }
 
+    if local
+        .iter()
+        .flatten()
+        .any(|&j| j < n && in_havoc[j] && havoc[j].is_none())
+    {
+        // A branch into the middle of a looping instruction.
+        opaque = true;
+    }
+
     let mut taken = None;
     let fall = layout[idx];
     if let Some(t) = terminator {
         let op = &block.ops[t];
         match op.opcode {
+            // The jump-table targets the decoder records come from a table
+            // scan that can stop early; they are not relied on.
             PcodeOpcode::BranchInd => *reachability_complete = false,
             PcodeOpcode::Branch | PcodeOpcode::CBranch => {
                 taken = op.inputs.first().and_then(|input| {
@@ -863,11 +1188,47 @@ fn plan_block(
     BlockPlan {
         opaque,
         local,
+        havoc,
         terminator,
         taken,
         fall,
         successors: successors.to_vec(),
     }
+}
+
+/// The internally looping instructions of `block`: per op, the end of the
+/// instruction for its first op, and whether the op belongs to one.
+///
+/// An instruction loops when one of its branches goes back to an earlier op
+/// of the same instruction.
+fn looping_instructions(block: &PcodeBasicBlock) -> (Vec<Option<usize>>, Vec<bool>) {
+    let n = block.ops.len();
+    let mut havoc = vec![None; n];
+    let mut in_havoc = vec![false; n];
+    let mut start = 0;
+    while start < n {
+        let address = block.ops[start].address;
+        let end = block.ops[start..]
+            .iter()
+            .position(|o| o.address != address)
+            .map_or(n, |len| start + len);
+        let loops = block.ops[start..end].iter().any(|op| {
+            matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                && op
+                    .inputs
+                    .first()
+                    .and_then(|target| instruction_local_branch_target_seq(op, target))
+                    .is_some_and(|seq| {
+                        seq < op.seq_num && block.ops[start..end].iter().any(|o| o.seq_num == seq)
+                    })
+        });
+        if loops {
+            havoc[start] = Some(end);
+            in_havoc[start..end].fill(true);
+        }
+        start = end;
+    }
+    (havoc, in_havoc)
 }
 
 /// States leaving one block.
@@ -883,7 +1244,8 @@ impl KnownBitsAnalysis {
     /// An analysis with the given configuration.
     #[must_use]
     pub fn new(config: KnownBitsConfig) -> Self {
-        Self { config }
+        let partition = partition_bits(&config);
+        Self { config, partition }
     }
 
     fn state_env(&self, facts: &StateFacts, tracked: &TrackedSpaces) -> Env {
@@ -894,12 +1256,9 @@ impl KnownBitsAnalysis {
             if vn.is_constant || !tracked.contains(vn.space_id) || !(1..=8).contains(&vn.size) {
                 continue;
             }
-            let mut current = env.read(vn, order).unwrap_or(AVal::unknown(vn.size));
-            current.mask |= fact.mask & AVal::width(vn.size);
-            current.val = (current.val & !fact.mask) | (fact.value & fact.mask);
-            current.val &= current.mask;
-            current.set = None;
-            env.write(vn, &current, order);
+            let current = env.read(vn, order).unwrap_or(AVal::unknown(vn.size));
+            let fact = pairs_from_bits(vn.size, fact.mask, fact.value);
+            env.write(vn, &current.refine(fact), order);
         }
         env
     }
@@ -1015,7 +1374,7 @@ impl KnownBitsAnalysis {
                 }
                 let slot = entries[succ].get_or_insert_with(Disjuncts::default);
                 let was_empty = slot.envs.is_empty();
-                let changed = slot.absorb(&states, limit, cap, order) || was_empty;
+                let changed = slot.absorb(&states, limit, cap, order, &self.partition) || was_empty;
                 if changed && !queued[succ] {
                     queued[succ] = true;
                     worklist.push_back(succ);
@@ -1086,7 +1445,7 @@ impl KnownBitsAnalysis {
 
         let merge = |into: &mut Option<Disjuncts>, envs: &[Env]| {
             let slot = into.get_or_insert_with(Disjuncts::default);
-            slot.absorb(envs, limit, cap, order);
+            slot.absorb(envs, limit, cap, order, &self.partition);
         };
 
         for (i, op) in block.ops.iter().enumerate() {
@@ -1103,6 +1462,19 @@ impl KnownBitsAnalysis {
             *visits += state.envs.len();
             if *visits > self.config.max_op_visits {
                 return None;
+            }
+
+            if let Some(end) = plan.havoc[i] {
+                let mut envs = state.envs;
+                for (k, op) in block.ops[i..end].iter().enumerate() {
+                    let fact = &mut facts[i + k];
+                    fact.reached = true;
+                    fact.taken = true;
+                    fact.fallthrough = true;
+                    envs = self.havoc(envs, op, tracked);
+                }
+                merge(&mut pending[end], &envs);
+                continue;
             }
 
             if let Some(target) = plan.local[i] {
@@ -1151,6 +1523,7 @@ impl KnownBitsAnalysis {
                 limit,
                 cap,
                 order,
+                &self.partition,
             );
             current = Some(next);
         }
@@ -1161,6 +1534,29 @@ impl KnownBitsAnalysis {
             exit.fall = state.envs;
         }
         Some((exit, facts))
+    }
+
+    /// `envs` after `op` ran an unknown number of times: whatever it may write
+    /// becomes unknown.
+    fn havoc(&self, envs: Vec<Env>, op: &PcodeOp, tracked: &TrackedSpaces) -> Vec<Env> {
+        match op.opcode {
+            // Ops before it in the loop may run again after it returns, so
+            // even a call's return state is not kept.
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther => {
+                return vec![Env::default()];
+            }
+            PcodeOpcode::Store => return self.transfer(envs, op, tracked, &[]),
+            _ => {}
+        }
+        let Some(out) = &op.output else {
+            return envs;
+        };
+        envs.into_iter()
+            .map(|mut env| {
+                env.erase(out.space_id, out.offset, out.size);
+                env
+            })
+            .collect()
     }
 
     /// Partition `envs` by the condition of the `CBranch` `op`.
