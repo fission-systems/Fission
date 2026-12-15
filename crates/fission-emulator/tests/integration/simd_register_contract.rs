@@ -1571,9 +1571,16 @@ fn x87_empty_register_load_and_extended_store_follow_exception_mask() {
         let ram = emu.state.ram_space();
         emu.state.write_space(ram, DATA, &[0x5a; 10]).unwrap();
         emu.run().unwrap();
-        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), store_status);
+        assert_eq!(
+            emu.read_register_u64("FPUStatusWord").unwrap(),
+            store_status
+        );
         assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
-        let expected = if control & 1 == 1 { indefinite[..10].to_vec() } else { vec![0x5a; 10] };
+        let expected = if control & 1 == 1 {
+            indefinite[..10].to_vec()
+        } else {
+            vec![0x5a; 10]
+        };
         assert_eq!(emu.state.read_space(ram, DATA, 10).unwrap(), expected);
     }
 }
