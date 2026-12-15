@@ -9,9 +9,10 @@
 //! AMD64 `ADDR64`/`ADDR32`/`ADDR32NB`/`REL32`..`REL32_5`, I386
 //! `DIR32`/`DIR32NB`/`REL32`, ARM64 `ADDR64`/`ADDR32`/`ADDR32NB`/`REL32`/
 //! `BRANCH26`/`BRANCH19`/`BRANCH14`/`REL21`/`PAGEBASE_REL21`/
-//! `PAGEOFFSET_12A`/`PAGEOFFSET_12L`. Recorded but left unapplied: `SECTION`
-//! and `SECREL` (they name a section, not an address), ARM (Thumb-2)
-//! relocations, and any record whose symbol does not resolve.
+//! `PAGEOFFSET_12A`/`PAGEOFFSET_12L`, ARM/ARMNT `ADDR32`/`ADDR32NB`/`REL32`.
+//! Recorded but left unapplied: `SECTION` and `SECREL` (they name a section,
+//! not an address), the ARM branch and `MOV32` encodings, and any record whose
+//! symbol does not resolve.
 
 use super::*;
 use crate::loader::types::RelocationEntry;
@@ -187,6 +188,11 @@ fn field_size(machine: u16, kind: u16) -> u8 {
             0x000d => 2, // SECTION
             _ => 4,
         },
+        IMAGE_FILE_MACHINE_ARMNT => match kind {
+            0x0011 => 8, // MOV32T: a movw/movt pair
+            0x000e => 2, // SECTION
+            _ => 4,
+        },
         IMAGE_FILE_MACHINE_I386 => match kind {
             0x000a => 2, // SECTION
             _ => 4,
@@ -290,6 +296,9 @@ fn apply_one(
         IMAGE_FILE_MACHINE_AMD64 => apply_x86(kind, true, bytes, file_offset, place, target),
         IMAGE_FILE_MACHINE_I386 => apply_x86(kind, false, bytes, file_offset, place, target),
         IMAGE_FILE_MACHINE_ARM64 => apply_arm64(kind, bytes, file_offset, place, target),
+        IMAGE_FILE_MACHINE_ARM | IMAGE_FILE_MACHINE_ARMNT => {
+            apply_arm(kind, bytes, file_offset, place, target)
+        }
         _ => None,
     }
 }
@@ -357,6 +366,32 @@ fn apply_x86(
             }
             _ => None,
         }
+    }
+}
+
+/// ARM / ARMNT data relocations. The Thumb-2 `BRANCH24T`, `BRANCH20T`,
+/// `BLX23T` and `MOV32T` encodings (and ARM-mode `BRANCH24`, `MOV32A`) are not
+/// applied.
+fn apply_arm(
+    kind: u16,
+    bytes: &[u8],
+    file_offset: usize,
+    place: u64,
+    target: u64,
+) -> Option<([u8; 8], i64)> {
+    const ADDR32: u16 = 0x0001;
+    const ADDR32NB: u16 = 0x0002;
+    const REL32: u16 = 0x000a;
+    let addend = i64::from(read_i32(bytes, file_offset)?);
+    let sum = i128::from(target) + i128::from(addend);
+    match kind {
+        ADDR32 => Some((data32(sum as u32), addend)),
+        ADDR32NB => Some((
+            data32((sum - i128::from(COFF_OBJECT_IMAGE_BASE)) as u32),
+            addend,
+        )),
+        REL32 => Some((data32((sum - i128::from(place) - 4) as u32), addend)),
+        _ => None,
     }
 }
 

@@ -112,9 +112,20 @@ const ARM64_TABLE: &[(&str, u64, u32, &str)] = &[
     (".pdata", 0x04, 2, ".xdata"),
 ];
 
+const ARMNT_TABLE: &[(&str, u64, u32, &str)] = &[
+    (".text", 0x0a, 0x14, "ext_fn"),
+    (".text", 0x12, 0x11, "g_val"),
+    (".text", 0x1a, 0x11, "ext_data"),
+    (".text", 0x24, 0x11, "local_tab"),
+    (".data", 0x04, 1, "ext_fn"),
+    (".pdata", 0x00, 2, ".text"),
+    (".pdata", 0x04, 2, ".xdata"),
+];
+
 #[test]
 fn every_relocation_record_is_read_for_each_machine() {
     for (file, table) in [
+        ("reloc_armnt.obj", ARMNT_TABLE),
         ("reloc_amd64.obj", AMD64_TABLE),
         ("reloc_i386.obj", I386_TABLE),
         ("reloc_arm64.obj", ARM64_TABLE),
@@ -361,4 +372,24 @@ fn a_truncated_relocation_table_is_read_as_far_as_the_file_goes() {
             assert!(binary.relocations.len() <= AMD64_TABLE.len());
         }
     }
+}
+
+/// A Thumb-2 (`ARMNT`) object was refused as an unknown format. Its code is
+/// Thumb throughout, and its data relocations are applied.
+#[test]
+fn a_thumb2_object_loads_as_thumb_and_its_data_pointer_is_relocated() {
+    let binary = load(fixture("reloc_armnt.obj"));
+    assert_eq!(
+        binary.arch_spec, "ARM:LE:32:v8T",
+        "language of an ARMNT object"
+    );
+    let caller = function_address(&binary, "caller");
+    assert!(binary.decodes_in_low_bit_mode(caller));
+    assert!(!binary.runs_in_low_bit_mode(function_address(&binary, "ext_fn")));
+    let (_, data) = section_bytes(&binary, ".data");
+    assert_eq!(
+        u64::from(u32_at(data, 0x04)),
+        function_address(&binary, "ext_fn"),
+        "ADDR32 in .data"
+    );
 }

@@ -5,7 +5,7 @@ use crate::prelude::*;
 use fission_core::architecture::select_coff_load_spec;
 use fission_core::core_constants::{
     IMAGE_FILE_MACHINE_AMD64, IMAGE_FILE_MACHINE_ARM, IMAGE_FILE_MACHINE_ARM64,
-    IMAGE_FILE_MACHINE_I386,
+    IMAGE_FILE_MACHINE_ARMNT, IMAGE_FILE_MACHINE_I386,
 };
 
 mod relocations;
@@ -113,6 +113,7 @@ impl CoffLoader {
             IMAGE_FILE_MACHINE_AMD64
                 | IMAGE_FILE_MACHINE_I386
                 | IMAGE_FILE_MACHINE_ARM
+                | IMAGE_FILE_MACHINE_ARMNT
                 | IMAGE_FILE_MACHINE_ARM64
         ) {
             return false;
@@ -200,6 +201,18 @@ impl CoffLoader {
             patch.apply(patched);
         }
 
+        // ARMNT is Thumb-2 only: every function entry decodes in the low-bit
+        // mode, though a COFF symbol value carries no mode bit.
+        let low_bit_mode_starts: Vec<u64> = if header.machine == IMAGE_FILE_MACHINE_ARMNT {
+            functions
+                .iter()
+                .filter(|function| !function.is_import)
+                .map(|function| function.address)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         LoadedBinaryBuilder::new(path, data)
             .format("COFF Object")
             .architecture(architecture)
@@ -210,6 +223,7 @@ impl CoffLoader {
             .add_sections(section_infos)
             .add_functions(functions)
             .add_relocations(relocs)
+            .low_bit_mode_starts(low_bit_mode_starts)
             .cfg_label_leaders(cfg_label_leaders)
             .build()
     }
