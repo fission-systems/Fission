@@ -8,8 +8,8 @@ Reads the JSON that `fission_cli decomp <bin> --all --benchmark` writes
   parallelism, failures;
 - per-function `decomp_sec`: mean, P50/P95/P99 (nearest rank) and max;
 - the disjoint phases from each function's `preview_build_stats` (`build`,
-  `structuring`, `normalize`, `render`; the raw durations nest, see
-  docs/architecture/PHASES.md#timing-coverage), summed and at P95;
+  `structuring`, `normalize`, `render`; the raw durations nest:
+  `build_duration_ms` contains structuring and normalize), summed and at P95;
 - the normalize passes that took the most time, summed over functions.
 
 With `--before OLD.json` it compares two runs. Latency percentiles are taken
