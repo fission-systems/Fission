@@ -1266,13 +1266,13 @@ mod tests {
         command.arg("-c").arg(&script);
         let output = output_with_timeout(&mut command, Duration::from_millis(200)).unwrap();
         assert!(output.is_none(), "expected a timeout, got {output:?}");
-        let pid_text = std::fs::read_to_string(&pid_path).unwrap_or_else(|error| {
-            panic!("pid file {}: {error}", pid_path.display())
-        });
+        let pid_text = std::fs::read_to_string(&pid_path)
+            .unwrap_or_else(|error| panic!("pid file {}: {error}", pid_path.display()));
         let _ = std::fs::remove_file(&pid_path);
-        let pid: libc::pid_t = pid_text.trim().parse().unwrap_or_else(|_| {
-            panic!("pid file contents were not a pid: {pid_text:?}")
-        });
+        let pid: libc::pid_t = pid_text
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("pid file contents were not a pid: {pid_text:?}"));
         // SAFETY: waitpid on a known child pid with WNOHANG; ECHILD means we
         // already reaped it in output_until.
         let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
