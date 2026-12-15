@@ -276,7 +276,34 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
     // Words after a `--`, which must come last: the guest's own argv.
     let mut guest_argv: Vec<String> = Vec::new();
     let mut argv = match tool {
-        "info" => vec!["info".to_string(), args.binary()?],
+        "info" => {
+            let detections = args.flag("detections")?;
+            let identity = args.flag("identity")?;
+            let imports = args.flag("imports")?;
+            let exports = args.flag("exports")?;
+            if imports && exports {
+                return Err(invalid("give at most one of `imports` or `exports`"));
+            }
+            if (imports || exports) && (detections || identity) {
+                return Err(invalid(
+                    "`detections` and `identity` apply to binary info, not `imports` or `exports`",
+                ));
+            }
+            let mut argv = vec!["info".to_string(), args.binary()?];
+            if detections {
+                argv.push("--detections".to_string());
+            }
+            if identity {
+                argv.push("--identity".to_string());
+            }
+            if imports {
+                argv.push("--imports".to_string());
+            }
+            if exports {
+                argv.push("--exports".to_string());
+            }
+            argv
+        }
         "list_functions" => vec!["list".to_string(), args.binary()?],
         "decompile" => {
             let mut argv = vec!["decomp".to_string(), args.binary()?];
@@ -289,6 +316,7 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
                     ));
                 }
             }
+            push_string(&mut argv, &args, "lang", "lang")?;
             if let Some(timeout) = args.integer("timeout_ms")? {
                 argv.push(flag("timeout-ms", timeout));
             }
@@ -352,16 +380,23 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
         }
         "search" => {
             let mut argv = vec!["search".to_string(), args.binary()?];
+            let crypto = args.flag("crypto")?;
             let given = ["bytes", "text", "value"]
                 .iter()
                 .filter(|key| args.map.get(**key).is_some_and(|value| !value.is_null()))
-                .count();
+                .count()
+                + usize::from(crypto);
             if given != 1 {
-                return Err(invalid("give exactly one of `bytes`, `text` or `value`"));
+                return Err(invalid(
+                    "give exactly one of `bytes`, `text`, `value` or `crypto: true`",
+                ));
             }
             push_string(&mut argv, &args, "bytes", "bytes")?;
             push_string(&mut argv, &args, "text", "text")?;
             push_string(&mut argv, &args, "value", "value")?;
+            if crypto {
+                argv.push("--crypto".to_string());
+            }
             push_integer(&mut argv, &args, "value_size", "value-size")?;
             push_each(&mut argv, &args, "sections", "section")?;
             push_integer(&mut argv, &args, "limit", "limit")?;

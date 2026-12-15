@@ -207,11 +207,24 @@ fn tool_children_never_inherit_host_file_env_vars() {
 /// One call per tool that sets every argument it accepts.
 fn full_calls() -> Vec<(&'static str, Map<String, Value>)> {
     vec![
-        ("info", arguments(json!({"binary": "a.out"}))),
+        (
+            "info",
+            arguments(json!({"binary": "a.out", "detections": true, "identity": true})),
+        ),
+        (
+            "info",
+            arguments(json!({"binary": "a.out", "imports": true})),
+        ),
+        (
+            "info",
+            arguments(json!({"binary": "a.out", "exports": true})),
+        ),
         ("list_functions", arguments(json!({"binary": "a.out"}))),
         (
             "decompile",
-            arguments(json!({"binary": "a.out", "address": "0x401000", "timeout_ms": 500})),
+            arguments(
+                json!({"binary": "a.out", "address": "0x401000", "lang": "rust", "timeout_ms": 500}),
+            ),
         ),
         (
             "decompile",
@@ -259,6 +272,10 @@ fn full_calls() -> Vec<(&'static str, Map<String, Value>)> {
         (
             "search",
             arguments(json!({"binary": "a.out", "value": "0x404000", "value_size": 8})),
+        ),
+        (
+            "search",
+            arguments(json!({"binary": "a.out", "crypto": true, "sections": [".rodata"]})),
         ),
         (
             "whatis",
@@ -953,4 +970,50 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
         &Map::new(),
     );
     assert_eq!(skill_completion.values, vec!["decompile"]);
+
+    // New read-only flags validate conflicts and forward cleanly.
+    assert_eq!(
+        tool_argv(
+            "search",
+            &arguments(json!({"binary": "a.out", "crypto": true}))
+        )
+        .unwrap(),
+        ["search", "a.out", "--crypto", "--json"]
+    );
+    assert!(
+        tool_argv(
+            "search",
+            &arguments(json!({"binary": "a.out", "crypto": true, "text": "aes"}))
+        )
+        .is_err()
+    );
+    assert_eq!(
+        tool_argv(
+            "decompile",
+            &arguments(json!({"binary": "a.out", "name": "f", "lang": "go"}))
+        )
+        .unwrap(),
+        ["decomp", "a.out", "--name=f", "--lang=go", "--json"]
+    );
+    assert!(
+        tool_argv(
+            "decompile",
+            &arguments(json!({"binary": "a.out", "name": "f", "lang": "python"}))
+        )
+        .is_err()
+    );
+    assert!(
+        tool_argv(
+            "info",
+            &arguments(json!({"binary": "a.out", "imports": true, "exports": true}))
+        )
+        .is_err()
+    );
+    assert!(
+        tool_argv(
+            "info",
+            &arguments(json!({"binary": "a.out", "imports": true, "detections": true}))
+        )
+        .is_err()
+    );
 }

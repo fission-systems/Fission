@@ -34,10 +34,16 @@ fn build_tool_definitions() -> Vec<Value> {
         json!({
             "name": "info",
             "title": "Binary info",
-            "description": "Format, architecture, language ID, compiler and entry point of a binary. Call it first to check that Fission can load the file.",
+            "description": "Format, architecture, language ID, compiler and entry point of a binary (or its `imports` / `exports` lists). Add `detections` for packer/compiler rules and `identity` for entropy/overlay/header provenance.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "binary": binary },
+                "properties": {
+                    "binary": binary,
+                    "detections": { "type": "boolean", "description": "Run section/import/string rules plus Detect It Easy signatures" },
+                    "identity": { "type": "boolean", "description": "Attach structured loader identity report (entropy, overlay, header hints)" },
+                    "imports": { "type": "boolean", "description": "List imported functions instead of summary info" },
+                    "exports": { "type": "boolean", "description": "List exported functions instead of summary info" }
+                },
                 "required": ["binary"],
                 "additionalProperties": false
             },
@@ -58,13 +64,14 @@ fn build_tool_definitions() -> Vec<Value> {
         json!({
             "name": "decompile",
             "title": "Decompile a function",
-            "description": "Decompile one function to C. Give exactly one of `address` (the function's entry) or `name` (exact, as list_functions prints it). The result item has `code`, `variables`, `line_mappings` (printed line to instruction addresses), `globals`, `frame` and `declared_callees`; a failed item has `error` and `fell_back: true`. The C is an estimate: confirm answer-critical details with verify.",
+            "description": "Decompile one function to C (or Go/Rust with `lang`). Give exactly one of `address` (the function's entry) or `name` (exact, as list_functions prints it). The result item has `code`, `variables`, `line_mappings` (printed line to instruction addresses), `globals`, `frame` and `declared_callees`; a failed item has `error` and `fell_back: true`. The output is an estimate: confirm answer-critical details with verify.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "binary": binary,
                     "address": { "type": "string", "description": ADDRESS_DESCRIPTION },
                     "name": { "type": "string", "description": "Exact function name, as list_functions prints it" },
+                    "lang": { "type": "string", "enum": ["c", "go", "rust"], "description": "Output language (default: c)" },
                     "timeout_ms": { "type": "integer", "minimum": 1, "description": "Time limit for this function; a function that hits it fails with function_timeout" }
                 },
                 "required": ["binary"],
@@ -355,8 +362,8 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
         ),
         tool(
             "search",
-            "Search for bytes, text or a value",
-            "Find where a byte pattern, ASCII text or a value occurs: a magic constant, a crypto table, a signature, a pointer to an address you know. Give exactly one of `bytes`, `text` or `value`. `value` matches its little- and big-endian encodings.",
+            "Search for bytes, text, value or crypto constants",
+            "Find where a byte pattern, ASCII text, a value, or known cryptographic constants (`crypto: true`) occur: a magic constant, a crypto table (AES, SHA, MD5, CRC-32, ChaCha, TEA, Base64), a signature, or a pointer to an address you know. Give exactly one of `bytes`, `text`, `value` or `crypto: true`. `value` matches its little- and big-endian encodings.",
             vec![
                 ("binary", b()),
                 (
@@ -367,6 +374,12 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
                 (
                     "value",
                     text_property("A value, hex (0x140004000) or decimal"),
+                ),
+                (
+                    "crypto",
+                    flag_property(
+                        "Scan for known cipher, hash, and checksum constants (AES, SHA-1/256, MD5, CRC-32, ChaCha, TEA, MT19937, Base64)",
+                    ),
                 ),
                 (
                     "value_size",

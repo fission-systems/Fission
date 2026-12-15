@@ -275,6 +275,17 @@ fn resources_prompts_logging_and_progress_work_over_the_wire() {
             "argument": {"name": "name", "value": "ver"}}}),
         json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {
             "name": "info", "arguments": {"binary": FIXTURE}, "task": {"ttl": 30000}}}),
+        call(
+            11,
+            "info",
+            json!({"binary": FIXTURE, "detections": true, "identity": true}),
+        ),
+        call(12, "search", json!({"binary": FIXTURE, "crypto": true})),
+        call(
+            13,
+            "decompile",
+            json!({"binary": FIXTURE, "address": PICK, "lang": "rust"}),
+        ),
     ]);
 
     assert!(
@@ -319,6 +330,21 @@ fn resources_prompts_logging_and_progress_work_over_the_wire() {
         json!(["verify"])
     );
     assert_eq!(replies["10"]["result"]["task"]["status"], "working");
+
+    for id in [11, 12, 13] {
+        let (body, is_error) = envelope(&replies, id);
+        assert!(!is_error, "{id}: {body}");
+    }
+    let (info_rich, _) = envelope(&replies, 11);
+    assert!(info_rich["data"]["identity"].is_object(), "{info_rich}");
+    let (rust_decomp, _) = envelope(&replies, 13);
+    assert!(
+        rust_decomp["data"][0]["code"]
+            .as_str()
+            .unwrap()
+            .contains("fn "),
+        "{rust_decomp}"
+    );
 }
 
 /// The tools added after the first five answer what their commands answer,
