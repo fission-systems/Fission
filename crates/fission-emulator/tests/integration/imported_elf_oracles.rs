@@ -2786,20 +2786,16 @@ fn wave9_sam8_and_scmp_match_oracles() {
         0x8D, 0x02, 0x00, // JP 0x0200
     ];
     let entry = 0x100u64;
-    for language_id in ["SAM8:BE:16:default", "SAM88RCRI:BE:16:default"] {
-        let mut emu = build_raw_emulator_at(&sam8_code, language_id, entry, 128);
-        let outcome = emu.run_until_pc(0x0200).expect(language_id);
-        assert!(
-            matches!(outcome, RunOutcome::Returned),
-            "{language_id}: {outcome:?}"
-        );
-        let rf = emu.state.spaces_layout.by_name["rf"];
-        assert_eq!(
-            emu.state.read_space(rf, 0x04, 1).unwrap(),
-            [152],
-            "{language_id}"
-        );
-    }
+    let mut emu = build_raw_emulator_at(&sam8_code, "SAM8:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("SAM8");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
+    let mut emu = build_raw_emulator_at(&sam8_code, "SAM88RCRI:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("SAM88RCRI");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
 
     // 2. National Semiconductor SC/MP: LDI #19; ADI #19; ADI #38; ADI #76
     //    (=152); JMP relD +0 (next).
