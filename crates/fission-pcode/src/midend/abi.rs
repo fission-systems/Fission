@@ -96,6 +96,7 @@ pub(crate) struct AbiState {
     /// Return-address stack size from .cspec prototype (`extrapop`).
     pub(crate) cspec_extrapop: Option<i64>,
     pub(crate) frame_pointer_established: bool,
+    pub(crate) register_model: Option<std::sync::Arc<crate::midend::cspec::RegisterModel>>,
 }
 
 impl AbiState {
@@ -114,6 +115,7 @@ impl AbiState {
             cspec_stack_arg_base: None,
             cspec_extrapop: None,
             frame_pointer_established: false,
+            register_model: None,
         }
     }
 
@@ -136,6 +138,7 @@ impl AbiState {
             cspec_stack_arg_base,
             cspec_extrapop,
             frame_pointer_established: false,
+            register_model: None,
         }
     }
 
@@ -144,10 +147,21 @@ impl AbiState {
         self
     }
 
+    pub(crate) fn with_register_model(
+        mut self,
+        model: Option<std::sync::Arc<crate::midend::cspec::RegisterModel>>,
+    ) -> Self {
+        self.register_model = model;
+        self
+    }
+
     fn register_namer(&self) -> RegisterNamer {
         let mut namer = register_namer_for_abi(self.abi);
         namer.int_param_offsets = self.effective_param_offsets().to_vec();
         namer.pointer_size = self.pointer_size;
+        if self.register_model.is_some() {
+            namer.model = self.register_model.clone();
+        }
         namer
     }
 
@@ -176,13 +190,27 @@ impl AbiState {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
         {
             return None;
         }
         let offsets = self.effective_param_offsets();
         if is_register_varnode(vn) {
-            return offsets.iter().position(|&off| off == vn.offset);
+            return offsets
+                .iter()
+                .position(|&off| off == vn.offset)
+                .or_else(|| {
+                    (!matches!(
+                        self.abi,
+                        CallingConvention::WindowsX64
+                            | CallingConvention::SystemVAmd64
+                            | CallingConvention::X86_32
+                    ))
+                    .then(|| self.register_namer().integer_param_slot_for_varnode(vn))
+                    .flatten()
+                });
         }
         if vn.space_id == UNIQUE_SPACE_ID
             && let Some(name) = unique_x86_register_name(vn.offset, vn.size)
@@ -200,6 +228,8 @@ impl AbiState {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
         {
             return None;

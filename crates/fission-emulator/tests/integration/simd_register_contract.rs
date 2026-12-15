@@ -882,6 +882,102 @@ fn live_mxcsr_controls_addsd_rounding_and_inexact_status() {
 }
 
 #[test]
+fn mxcsr_daz_reads_a_denormal_source_as_zero_and_raises_no_denormal_flag() {
+    // mulsd xmm0,xmm1 with xmm0 = the smallest denormal, xmm1 = 2.0.
+    let code = [0xf2, 0x0f, 0x59, 0xc1];
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &1u64.to_le_bytes());
+        write_reg(&mut emu, "xmm1", &0x4000000000000000u64.to_le_bytes());
+        emu.run().unwrap();
+        (
+            read_reg(&mut emu, "xmm0", 8),
+            emu.read_register_u64("MXCSR").unwrap(),
+        )
+    };
+    // Without DAZ the denormal is a real operand: 2 * 2^-1074, DE raised.
+    assert_eq!(run(0x1f80), (2u64.to_le_bytes().to_vec(), 0x1f80 | 0x2));
+    // With DAZ it is a zero: the product is 0 and nothing is flagged.
+    assert_eq!(
+        run(0x1f80 | (1 << 6)),
+        (0u64.to_le_bytes().to_vec(), 0x1f80 | (1 << 6))
+    );
+}
+
+#[test]
+fn mxcsr_ftz_flushes_a_tiny_result_to_zero_and_sets_underflow_and_inexact() {
+    // mulsd xmm0,xmm1: 2^-1022 (smallest normal) * 0.5 = 2^-1023, a denormal.
+    let code = [0xf2, 0x0f, 0x59, 0xc1];
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &0x0010000000000000u64.to_le_bytes());
+        write_reg(&mut emu, "xmm1", &0x3fe0000000000000u64.to_le_bytes());
+        emu.run().unwrap();
+        (
+            read_reg(&mut emu, "xmm0", 8),
+            emu.read_register_u64("MXCSR").unwrap(),
+        )
+    };
+    assert_eq!(
+        run(0x1f80),
+        (0x0008000000000000u64.to_le_bytes().to_vec(), 0x1f80)
+    );
+    assert_eq!(
+        run(0x1f80 | (1 << 15)),
+        (
+            0u64.to_le_bytes().to_vec(),
+            0x1f80 | (1 << 15) | 0x10 | 0x20
+        )
+    );
+}
+
+/// DAZ is modelled only for the arithmetic that runs in the FP environment.
+/// The other ops that read an FP source (compares, roundings, the host-math
+/// userops) stop on a denormal source under DAZ instead of answering for
+/// the unflushed value; without DAZ, or with no denormal, they run.
+#[test]
+fn mxcsr_daz_stops_unmodelled_fp_ops_on_a_denormal_source() {
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    let run = |code: &[u8], mxcsr: u64, xmm0: &[u64], xmm1: &[u64]| {
+        let mut emu = x64_machine(code, 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &qwords(xmm0));
+        write_reg(&mut emu, "xmm1", &qwords(xmm1));
+        emu.run().is_ok()
+    };
+    const DAZ: u64 = 1 << 6;
+    let one = 0x3ff0000000000000u64;
+    // ucomisd xmm0,xmm1: p-code compares.
+    let ucomisd = [0x66, 0x0f, 0x2e, 0xc1];
+    assert!(run(&ucomisd, 0x1f80, &[1, 0], &[0, 0]));
+    assert!(!run(&ucomisd, 0x1f80 | DAZ, &[1, 0], &[0, 0]));
+    assert!(run(&ucomisd, 0x1f80 | DAZ, &[one, 0], &[0, 0]));
+    // minpd xmm0,xmm1: a host-math userop; the denormal is in the upper lane.
+    let minpd = [0x66, 0x0f, 0x5d, 0xc1];
+    assert!(run(&minpd, 0x1f80, &[one, 1], &[one, one]));
+    assert!(!run(&minpd, 0x1f80 | DAZ, &[one, 1], &[one, one]));
+    assert!(run(&minpd, 0x1f80 | DAZ, &[one, one], &[one, one]));
+}
+
+/// FTZ is refused on host-math userops whose result can be tiny.
+#[test]
+fn mxcsr_ftz_stops_a_host_math_divide() {
+    let qwords = |v: &[u64]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>();
+    // divpd xmm0,xmm1
+    let run = |mxcsr: u64| {
+        let mut emu = x64_machine(&[0x66, 0x0f, 0x5e, 0xc1], 1);
+        emu.write_register_u64("MXCSR", mxcsr).unwrap();
+        write_reg(&mut emu, "xmm0", &qwords(&[0x3ff0000000000000; 2]));
+        write_reg(&mut emu, "xmm1", &qwords(&[0x4000000000000000; 2]));
+        emu.run().is_ok()
+    };
+    assert!(run(0x1f80));
+    assert!(!run(0x1f80 | (1 << 15)));
+}
+
+#[test]
 fn live_fpcr_controls_fadd_and_preserves_fpsr_sticky_state() {
     // fadd d0,d0,d1; same halfway case, Arm's upward encoding differs.
     let mut emu = aarch64_machine(&0x1e612800u32.to_le_bytes(), 1);

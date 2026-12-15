@@ -818,8 +818,16 @@ fn refine_fact(current: &TypeFact, candidate: &TypeFact, pointer_bits: u32) -> O
         return None;
     }
     let stronger_evidence = candidate.strength > current.strength;
+    // Equal evidence for a truth value and an integer of the same width means
+    // the binding carries both kinds of value (`al = x == 0` on one path,
+    // `al = (uchar)p` on another). The integer holds both; `bool` truncates
+    // the other definition to 0/1, so it is never the more specific choice.
     let more_specific = candidate.strength == current.strength
-        && type_specificity(&candidate.ty) > type_specificity(&current.ty);
+        && match (&current.ty, &candidate.ty) {
+            (NirType::Bool, NirType::Int { .. }) => true,
+            (NirType::Int { .. }, NirType::Bool) => false,
+            _ => type_specificity(&candidate.ty) > type_specificity(&current.ty),
+        };
     (stronger_evidence || more_specific).then(|| TypeFact {
         ty: candidate.ty.clone(),
         strength: candidate.strength,
@@ -1237,6 +1245,53 @@ mod tests {
             body,
             is_64bit: true,
             ..Default::default()
+        }
+    }
+
+    /// musl `memchr`: the low lane of the scan pointer is also where
+    /// `setz al` leaves a truth value. Both definitions are equal evidence;
+    /// whichever the solver saw first, the lane stays a byte, because a `bool`
+    /// declaration truncated the pointer's low byte to 0 or 1.
+    #[test]
+    fn a_binding_defined_as_both_a_truth_value_and_a_byte_stays_a_byte() {
+        let byte = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let word = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let truth = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("lane".into()),
+            rhs: PreHirExpr::Binary {
+                op: PreHirBinaryOp::Eq,
+                lhs: Box::new(PreHirExpr::Var("x".into())),
+                rhs: Box::new(PreHirExpr::Const(0, word.clone())),
+                ty: NirType::Bool,
+            },
+        };
+        let low_byte = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("lane".into()),
+            rhs: PreHirExpr::Cast {
+                ty: byte.clone(),
+                expr: Box::new(PreHirExpr::Var("x".into())),
+            },
+        };
+        for body in [vec![truth.clone(), low_byte.clone()], vec![low_byte, truth]] {
+            let mut func = function(
+                vec![],
+                vec![
+                    binding("x", word.clone(), NirBindingOrigin::Temp),
+                    binding("lane", byte.clone(), NirBindingOrigin::Temp),
+                ],
+                body,
+            );
+            apply_type_flow_pass(&mut func);
+            let lane = func.locals.iter().find(|b| b.name == "lane").unwrap();
+            assert_eq!(lane.ty, byte, "{:?}", func.body);
         }
     }
 

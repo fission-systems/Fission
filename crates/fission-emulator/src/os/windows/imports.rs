@@ -93,6 +93,16 @@ pub struct ImportTable {
 }
 
 impl ImportTable {
+    /// An empty table for a process of this width, as `patch_iat` would leave
+    /// it before any import is added.
+    pub fn for_process(is_64bit: bool) -> Self {
+        Self {
+            base: if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 },
+            ptr_size: if is_64bit { 8 } else { 4 },
+            ..Self::default()
+        }
+    }
+
     /// A rough count of the heap the trampoline table holds.
     pub fn approx_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
