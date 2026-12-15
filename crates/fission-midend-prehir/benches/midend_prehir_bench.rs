@@ -200,7 +200,7 @@ fn make_function(body: Vec<PreHirStmt>) -> PreHirFunction {
 }
 
 fn touch_first_expr(func: &mut PreHirFunction) -> bool {
-    if let Some(PreHirStmt::Assign { rhs, .. }) = func.body.last_mut() {
+    if let Some(PreHirStmt::Assign { .. }) = func.body.last_mut() {
         false
     } else if let Some(PreHirStmt::Return(Some(expr), _)) = func.body.last_mut() {
         *expr = PreHirExpr::Var("normalized".to_string());
