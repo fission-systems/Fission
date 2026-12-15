@@ -10,7 +10,7 @@
 //!      render
 //!        ├── layer        dual-surface contracts
 //!        ├── printer      C print (Nir / Hir profiles)
-//!        ├── presentation HIR-only tree polish
+//!        ├── (fission-presentation crate) HIR-only tree polish
 //!        ├── lang         output language: C printer or a neutral walk + emitter
 //!        └── pipeline     single-surface render orchestration
 //! ```
@@ -55,7 +55,8 @@ mod layer;
 mod layered;
 /// Facade re-exports for layered print + global recovery (see `pipeline.rs`).
 mod pipeline;
-mod presentation;
+#[cfg(test)]
+mod presentation_tests;
 mod printer;
 mod variables;
 
@@ -67,7 +68,6 @@ use layered::referenced_global_decls;
 #[cfg(test)]
 pub(crate) use pipeline::render_layered_pseudocode;
 pub(crate) use pipeline::{recover_global_symbol_accesses, render_hir_function_with_global_decls};
-pub(crate) use presentation::apply_hir_presentation;
 use printer::has_unknown_arity_declaration;
 pub use printer::{
     INFERRED_PROTOTYPE_MARKER, aggregate_type_name, is_aggregate_type_name, print_inferred_extern,
