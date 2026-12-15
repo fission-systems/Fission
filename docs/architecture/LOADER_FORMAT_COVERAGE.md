@@ -32,10 +32,13 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | Unix a.out (`formats/aout.rs`) | OMAGIC/NMAGIC/ZMAGIC, LE or BE | **no**: header parsed, then `LoadSpecNotFound` | | | | | | | |
 | ELF core dump | `\x7fELF`, `ET_CORE` | yes, as plain ELF | `PT_LOAD` | | | | 0 | | notes (`NT_PRSTATUS`, `NT_FILE`) ignored; by code reading, no test |
 | Unix `ar` (`.a`, `.rlib`, MSVC `.lib`) (`containers/archive.rs`) | `!<arch>\n` | one member at a time: CLI `--member NAME[@N]`; `info` on the archive lists members; the pipeline still refuses the whole archive with `ContainerRequiresExtraction(UnixArchive)` | per member | per member | per member | per member | | | GNU, BSD and COFF naming; short imports identified, not loaded. GNU thin archives: `ContainerRequiresExtraction(ThinArchive)`. Added after the baseline (#1542) |
-| ZIP, gzip, xz, 7z, RAR, CAB, OLE CFB | magics (`containers/`) | no: `ContainerRequiresExtraction(..)` | | | | | | | |
-| Ghidra families (GZF, dyld cache, PEF, SOM, OMF) | magics | no: `UnsupportedLoaderFamily(..)` | | | | | | | |
+| ZIP, gzip, CAB (`containers/{zip,gzip,cab,members,inflate}.rs`) | magics | one member at a time, as for `ar`: CLI `--member NAME[@N]` (gzip: optional); `info` lists members with `format` `ZIP archive` / `gzip file` / `cabinet` | per member | per member | per member | per member | | | DEFLATE in safe Rust, capped at the header's size and 512 MiB; CRC-32 / CAB block checksums checked. CAB: stored and MSZIP only; LZX, Quantum and cabinet sets listed and refused |
+| xz, 7z, RAR, OLE CFB | magics (`containers/`) | no: `ContainerRequiresExtraction(..)` | | | | | | | |
+| Ghidra families (GZF, dyld cache, PEF, SOM) | magics | no: `UnsupportedLoaderFamily(..)` | | | | | | | |
+| OMF-86 object (`formats/omf.rs`) | `THEADR`/`LHEADR` record | yes | per segment | `PUBDEF` | `FIXUPP` applied | `EXTDEF` | | | checked on NASM `-f obj` output against its listing and ndisasm |
 | UF2 (`formats/uf2.rs`) | three block magics in the first 512 bytes | with an explicit language; without one, `LoadSpecNotFound` naming the family IDs | one per contiguous run | | | | none (UF2 has no start address) | | added after the baseline (was "unknown"). `NOT_MAIN_FLASH` blocks skipped; file containers refused; families that disagree about an address refused |
-| JVM `.class`, Android DEX, WebAssembly module/component | class-file version where a universal header has its count; `dex\n`; `\0asm` | no: `UnsupportedLoaderFamily(JavaLoader / DexLoader / WebAssemblyLoader)` (#1575) | | | | | | | was "Not a Mach-O binary" (class) and "unknown binary format" |
+| JVM `.class`, Android DEX (`formats/{java_class,dex}.rs`) | class-file version where a universal header has its count; `dex\n` | yes: each method's code is one function in a `.code` section | `.code` | methods | constant-pool / index operands named in `relocation_symbols` | | | | the SLEIGH `cpool` operation is not answered by the loader; checked against javap (1,430 JDK 21 classes) and dexdump (6,962 methods) |
+| WebAssembly component | `\0asm`, layer 1 | its core modules are members (`moduleN`, `componentK/moduleN`), loaded as ordinary Wasm with `--member` | per module | | | | | | offsets and sizes checked against `wasm-tools objdump` |
 | anything else (XBE, LE/LX, ...) | none | no: `UnsupportedFormat: unknown binary format` | | | | | | | |
 
 An unsupported input always fails closed with a typed message
@@ -102,10 +105,9 @@ Still refused, and what each needs before it can be added honestly:
 | Input | Why it is still refused | What a real implementation needs |
 |---|---|---|
 | dyld shared cache | one image is a Mach-O whose segments live at cache mappings; modern caches are split across `.01`, `.02`... and `.symbols` files | a real cache to test against (none can be built off Apple's toolchain), then a member-style `--image` selector |
-| JVM `.class`, Android DEX | the SLEIGH JVM and Dalvik specs need a loader-provided constant pool the runtime has no hook for | an ADR for the pool contract; parsing the class file alone would hand the lifter operands it cannot resolve |
-| ZIP, gzip, xz, 7z, RAR, CAB, OLE CFB | members are not an `ar` member: `--member` and the `info` JSON listing are archive-typed | a decision on the container-member CLI/JSON contract (`docs/schemas`), then an inflate in safe Rust (no new dependency) |
-| Wasm component | a component wraps core modules; a member selector is the same open contract as ZIP | the same member contract; each core module already loads through `WasmLoader` |
-| GZF, PEF, SOM, OMF | no sample and no tool in reach to produce one; named by Ghidra's loader list only | samples, then a per-format parser |
+| JVM / Dalvik constant pool | the class and DEX loaders map the code and name each pool operand, but the SLEIGH `cpool` operation still has no loader-provided answer | an ADR for the pool contract |
+| xz, 7z, RAR, OLE CFB; CAB LZX/Quantum | each needs its own decompressor | a safe-Rust decoder per format, behind the same member contract ZIP and gzip use |
+| GZF, PEF, SOM | no sample and no tool in reach to produce one; named by Ghidra's loader list only | samples, then a per-format parser |
 
 Dropped: Xbox XBE, LE/LX and NE (narrow audience; NE and LE also need 16-bit
 segmented addressing), Mach-O kexts as a separate item (they take the Mach-O path;

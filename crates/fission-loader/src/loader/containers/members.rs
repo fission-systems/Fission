@@ -139,7 +139,10 @@ fn expand(bytes: &[u8], entry: &Entry) -> Result<Vec<u8>> {
         }
         How::Deflate { len, crc } => {
             let input = stored_bytes(bytes, entry, *len)?;
-            let (out, used) = inflate(input, MAX_INFLATED_BYTES)?;
+            // The header states the expanded size; a stream that runs past it
+            // is refused there, so a small member cannot grow toward the
+            // global cap before the size check below sees it.
+            let (out, used) = inflate(input, entry.size.min(MAX_INFLATED_BYTES))?;
             if used != input.len() {
                 return Err(err!(
                     loader,
@@ -257,5 +260,54 @@ pub fn extract_container_member(
             "UnsupportedFormat: container member `{}` holds no code to load",
             member.name
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A raw DEFLATE stream of one final stored block holding `data`.
+    fn stored_deflate(data: &[u8]) -> Vec<u8> {
+        let len = data.len() as u16;
+        let mut out = vec![0b001];
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    #[test]
+    fn a_deflate_member_stops_expanding_at_its_declared_size() {
+        let bytes = stored_deflate(&[0x41; 4096]);
+        let entry = Entry {
+            name: "m".to_string(),
+            offset: 0,
+            size: 8,
+            how: How::Deflate {
+                len: bytes.len(),
+                crc: None,
+            },
+        };
+        let error = expand(&bytes, &entry).expect_err("expands past its header size");
+        assert!(
+            error.to_string().contains("expands past 8 bytes"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_deflate_member_of_its_declared_size_expands() {
+        let bytes = stored_deflate(b"payload!");
+        let entry = Entry {
+            name: "m".to_string(),
+            offset: 0,
+            size: 8,
+            how: How::Deflate {
+                len: bytes.len(),
+                crc: None,
+            },
+        };
+        assert_eq!(expand(&bytes, &entry).expect("expands"), b"payload!");
     }
 }

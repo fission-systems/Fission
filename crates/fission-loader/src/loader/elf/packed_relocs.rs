@@ -42,12 +42,13 @@ pub(super) trait PackedShdr: Clone {
     fn is_nobits(&self) -> bool {
         self.kind() == SHT_NOBITS
     }
-    /// An `SHT_RELA` header for `size` bytes at `offset`, linked as `like`.
-    fn synthetic_rela(like: &Self, offset: u64, size: u64) -> Self;
+    /// An `SHT_RELA` header (or `SHT_REL` when `rel`) for `size` bytes at
+    /// `offset`, linked as `like`.
+    fn synthetic(like: &Self, offset: u64, size: u64, rel: bool) -> Self;
 }
 
 macro_rules! impl_packed_shdr {
-    ($ty:ty, $word:expr, $entsize:expr) => {
+    ($ty:ty, $word:expr, $rela_entsize:expr, $rel_entsize:expr) => {
         impl PackedShdr for $ty {
             const WORD: usize = $word;
             fn kind(&self) -> u32 {
@@ -65,19 +66,19 @@ macro_rules! impl_packed_shdr {
             fn flags(&self) -> u64 {
                 u64::from(self.sh_flags)
             }
-            fn synthetic_rela(like: &Self, offset: u64, size: u64) -> Self {
+            fn synthetic(like: &Self, offset: u64, size: u64, rel: bool) -> Self {
                 let mut header = like.clone();
-                header.sh_type = SHT_RELA;
+                header.sh_type = if rel { SHT_REL } else { SHT_RELA };
                 header.sh_offset = offset as _;
                 header.sh_size = size as _;
-                header.sh_entsize = $entsize;
+                header.sh_entsize = if rel { $rel_entsize } else { $rela_entsize };
                 header
             }
         }
     };
 }
-impl_packed_shdr!(Elf64Shdr, 8, 24);
-impl_packed_shdr!(Elf32Shdr, 4, 12);
+impl_packed_shdr!(Elf64Shdr, 8, 24, 16);
+impl_packed_shdr!(Elf32Shdr, 4, 12, 8);
 
 /// One relocation, in the image's own `r_info` encoding.
 struct Record {
@@ -218,9 +219,11 @@ fn pointer_at<S: PackedShdr>(data: &[u8], shdrs: &[S], va: u64, endian: Endian) 
         s.flags() & SHF_ALLOC != 0
             && !s.is_nobits()
             && s.addr() <= va
-            && va - s.addr() + S::WORD as u64 <= s.size()
+            && (va - s.addr())
+                .checked_add(S::WORD as u64)
+                .is_some_and(|end| end <= s.size())
     })?;
-    let at = usize::try_from(section.offset() + (va - section.addr())).ok()?;
+    let at = usize::try_from(section.offset().checked_add(va - section.addr())?).ok()?;
     let raw = data.get(at..at.checked_add(S::WORD)?)?;
     Some(match (S::WORD, endian) {
         (8, Endian::Little) => i64::from_le_bytes(raw.try_into().ok()?),
@@ -277,7 +280,9 @@ fn decode_relr<S: PackedShdr>(
     out
 }
 
-fn write_record<S: PackedShdr>(out: &mut Vec<u8>, record: &Record, endian: Endian) {
+/// Write one record as an `Elf_Rela`, or as an `Elf_Rel` (no addend) when
+/// `rel`.
+fn write_record<S: PackedShdr>(out: &mut Vec<u8>, record: &Record, endian: Endian, rel: bool) {
     macro_rules! put {
         ($value:expr, $ty:ty) => {
             out.extend_from_slice(&match endian {
@@ -289,11 +294,15 @@ fn write_record<S: PackedShdr>(out: &mut Vec<u8>, record: &Record, endian: Endia
     if S::WORD == 8 {
         put!(record.offset, u64);
         put!(record.info, u64);
-        put!(record.addend, i64);
+        if !rel {
+            put!(record.addend, i64);
+        }
     } else {
         put!(record.offset as u32, u32);
         put!(record.info as u32, u32);
-        put!(record.addend as i32, i32);
+        if !rel {
+            put!(record.addend as i32, i32);
+        }
     }
 }
 
@@ -332,12 +341,84 @@ pub(super) fn expand<S: PackedShdr>(
             continue;
         }
         total += records.len();
+        // `SHT_ANDROID_REL` holds `REL` records: the addend of each is the
+        // value already at the site. Expanding them as `SHT_REL` keeps that
+        // meaning for every reader; written as `RELA`, they would claim an
+        // explicit addend of 0 instead.
+        let rel = shdr.kind() == SHT_ANDROID_REL;
         let offset = out_data.len() as u64;
         for record in &records {
-            write_record::<S>(&mut out_data, record, endian);
+            write_record::<S>(&mut out_data, record, endian, rel);
         }
         let size = out_data.len() as u64 - offset;
-        out_shdrs.push(S::synthetic_rela(shdr, offset, size));
+        out_shdrs.push(S::synthetic(shdr, offset, size, rel));
     }
     (total > 0).then_some((out_data, out_shdrs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shdr(sh_type: u32, sh_offset: u32, sh_size: u32) -> Elf32Shdr {
+        Elf32Shdr {
+            sh_name: 0,
+            sh_type,
+            sh_flags: 0,
+            sh_addr: 0,
+            sh_offset,
+            sh_size,
+            sh_link: 0,
+            sh_info: 0,
+            sh_addralign: 4,
+            sh_entsize: 0,
+        }
+    }
+
+    /// An `SHT_ANDROID_REL` stream of two `R_ARM_RELATIVE` records (one
+    /// group sharing info and offset delta) expands to an `SHT_REL` section,
+    /// so readers take each addend from the site as they do for an ordinary
+    /// `REL`, not an explicit 0 from a `RELA` entry.
+    #[test]
+    fn android_packed_rel_expands_to_rel_records() {
+        let mut data = b"APS2".to_vec();
+        // total 2, initial offset 0x1000, group of 2 by info and delta,
+        // delta 4, info 23 (R_ARM_RELATIVE).
+        data.extend_from_slice(&[0x02, 0x80, 0x20, 0x02, 0x03, 0x04, 0x17]);
+        let shdrs = [shdr(0, 0, 0), shdr(SHT_ANDROID_REL, 0, data.len() as u32)];
+        let (out, out_shdrs) =
+            expand(&data, &shdrs, Endian::Little, 40).expect("packed relocations expand");
+        let synthetic = out_shdrs.last().expect("synthetic header");
+        assert_eq!(out_shdrs.len(), 3);
+        assert_eq!(synthetic.sh_type, SHT_REL);
+        assert_eq!(synthetic.sh_entsize, 8);
+        assert_eq!(synthetic.sh_size, 16);
+        let start = synthetic.sh_offset as usize;
+        let words: Vec<u32> = out[start..start + 16]
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+        assert_eq!(words, [0x1004, 23, 0x1008, 23]);
+    }
+
+    /// The `RELA` flavor keeps its explicit addends.
+    #[test]
+    fn android_packed_rela_expands_to_rela_records() {
+        let mut data = b"APS2".to_vec();
+        // total 1, initial offset 0x1000, group of 1 by info and delta with
+        // a group addend of 8 (flags 1|2|4|8), delta 4, info 23.
+        data.extend_from_slice(&[0x01, 0x80, 0x20, 0x01, 0x0f, 0x04, 0x17, 0x08]);
+        let shdrs = [shdr(0, 0, 0), shdr(SHT_ANDROID_RELA, 0, data.len() as u32)];
+        let (out, out_shdrs) =
+            expand(&data, &shdrs, Endian::Little, 40).expect("packed relocations expand");
+        let synthetic = out_shdrs.last().expect("synthetic header");
+        assert_eq!(synthetic.sh_type, SHT_RELA);
+        assert_eq!(synthetic.sh_entsize, 12);
+        let start = synthetic.sh_offset as usize;
+        let words: Vec<u32> = out[start..start + 12]
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+        assert_eq!(words, [0x1004, 23, 8]);
+    }
 }
