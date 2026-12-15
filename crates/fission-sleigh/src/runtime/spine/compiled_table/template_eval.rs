@@ -1978,6 +1978,7 @@ mod tests {
             sla_uniqmask: u64::MAX,
             sla_alignment: 1,
             sla_context_flow_mask: Vec::new(),
+            sla_register_names: Vec::new(),
             userops: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }

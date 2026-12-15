@@ -106,6 +106,7 @@ pub fn compile_frontend(
         sla_uniqmask: 0,
         sla_alignment: 1,
         sla_context_flow_mask: Vec::new(),
+        sla_register_names: Vec::new(),
         userops: std::sync::Arc::new(BTreeMap::new()),
         fast_spaces: Default::default(),
     })
@@ -258,6 +259,26 @@ pub fn build_frontend_from_sla_native_model(
         .zip(noflow_override.mask().words().iter())
         .map(|(&f, &nf)| f & !nf)
         .collect();
+    compiled.sla_register_names = {
+        let mut names: Vec<(u64, u64, u32, std::sync::Arc<str>)> = library
+            .register_map
+            .iter()
+            .filter(|(_, varnode)| varnode.space.index == library.register_space_index)
+            .map(|(name, varnode)| {
+                (
+                    varnode.space.index,
+                    varnode.offset,
+                    varnode.size,
+                    std::sync::Arc::from(name.as_str()),
+                )
+            })
+            .collect();
+        names.sort();
+        names.dedup_by(|later, earlier| {
+            (later.0, later.1, later.2) == (earlier.0, earlier.1, earlier.2)
+        });
+        names
+    };
     compiled.userops = std::sync::Arc::new(library.userops.clone());
     // Once a packaged .sla library is available, runtime execution must be
     // driven by that constructor identity domain only.

@@ -1923,6 +1923,35 @@ fn dalvik_base_lifts_nop_from_spec_template() {
     }
 }
 
+/// A Dalvik register operand computes its offset (`reg = (n * 4) + 0x1000;
+/// export *[register]:4 reg`) and displays that number. The listing names the
+/// register, as the exported varnode does in Ghidra and as `dexdump` writes it.
+///
+/// Oracle: `dexdump -d` of `hello_038.dex` for the methods `add` (`add-int/2addr
+/// v0, v1`, `return v0`) and `loop`, whose bytes are used here.
+#[test]
+fn dalvik_register_operands_display_their_register_names() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("Dalvik:LE:32:DEX_Oreo").expect("Dalvik frontend");
+    for (bytes, text) in [
+        (&[0xb0u8, 0x10][..], "add_int_2addr v0,v1"),
+        (&[0x0f, 0x00][..], "return v0"),
+        (&[0x01, 0x01][..], "move v1,v0"),
+        (&[0x12, 0x22][..], "const_4 v2,0x2"),
+        (&[0xb0, 0x21][..], "add_int_2addr v1,v2"),
+        (&[0xd8, 0x00, 0x00, 0x01][..], "add_int_lit8 v0,v0,0x1"),
+    ] {
+        let (decoded, _, _, _) = frontend
+            .decode_instruction_and_lift_with_context_override(bytes, 0x1000, None)
+            .unwrap_or_else(|e| panic!("{bytes:02x?}: {e:#}"));
+        assert_eq!(
+            format!("{} {}", decoded.mnemonic, decoded.operands_text),
+            text,
+            "{bytes:02x?}"
+        );
+    }
+}
+
 // ── eBPF (LE/BE) ─────────────────────────────────────────────────────
 #[test]
 fn ebpf_lifts_mov_from_spec_template() {
