@@ -2560,6 +2560,65 @@ fn unsigned_above_branch_after_destructive_sub_reads_the_input() {
     );
 }
 
+/// `mov eax, edi; mov [g], rax; sub rax, 3; ja 0x2000`: the 64-bit
+/// subtraction reads a register written as a zero-extended 32-bit value.
+///
+/// The builder may keep that register in the 32-bit carrier and read it
+/// through a widening view (`(unsigned long long)xVar0`). The jump still tests
+/// the input of the subtraction, so the comparison must still be restated as
+/// `difference + 3`, not read the difference.
+#[test]
+fn unsigned_above_branch_after_destructive_sub_of_a_zero_extended_input_reads_the_input() {
+    let mut pcode = destructive_sub_flag_branch_pcode(|flags| {
+        let (or, not) = (branch_temp(0x100), branch_temp(0x110));
+        vec![
+            (
+                PcodeOpcode::BoolOr,
+                Some(or.clone()),
+                vec![flags.cf.clone(), flags.zf.clone()],
+            ),
+            (PcodeOpcode::BoolNegate, Some(not.clone()), vec![or]),
+            (
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x2000, 8), not],
+            ),
+        ]
+    });
+    // Replace `rax = rdi` with SLEIGH `mov eax, edi`: `eax = edi; rax = zext(eax)`.
+    let entry = &mut pcode.blocks[0].ops;
+    let rax = entry[0].output.clone().expect("rax");
+    let narrow = |vn: &Varnode| Varnode {
+        size: 4,
+        ..vn.clone()
+    };
+    let (eax, edi) = (narrow(&rax), narrow(&entry[0].inputs[0]));
+    entry[0] = PcodeOp {
+        seq_num: 0,
+        opcode: PcodeOpcode::Copy,
+        address: 0x1000,
+        output: Some(eax.clone()),
+        inputs: vec![edi],
+        asm_mnemonic: None,
+    };
+    entry.insert(
+        1,
+        PcodeOp {
+            seq_num: 1,
+            opcode: PcodeOpcode::IntZExt,
+            address: 0x1000,
+            output: Some(rax),
+            inputs: vec![eax],
+            asm_mnemonic: None,
+        },
+    );
+    for (seq_num, op) in entry.iter_mut().enumerate() {
+        op.seq_num = seq_num as u32;
+    }
+    let code = render_destructive_sub_flag_branch(&pcode);
+    assert!(code.contains(" + 3) <= 3)"), "{code}");
+}
+
 #[test]
 fn unsigned_below_branch_after_destructive_sub_reads_the_input() {
     // `jb`: CF

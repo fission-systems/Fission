@@ -133,6 +133,8 @@ and logged here.
 | 2026-12-06 | `x86/x86`, `x86/x86-64` | MXCSR rounding and integer indefinite for VEX `VCVT*` (`avx.sinc`) and MMX `CVT*PI` (`ia.sinc`) (#1396); control: unchanged source reproduced both pinned digests first | #1631 |
 | 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
 | 2026-12-07 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | PowerPC `fctid[z]`/`fctiw[z]` select the saturating result and a NaN's most negative value instead of a raw `FLOAT_TRUNC` | #1996 |
+| 2026-12-07 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Fused single-rounding `NEON_fpmuladd`/`NEON_fpmulsub` for scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` and vector/by-element `FMLA`/`FMLS` (`AARCH64neon.sinc`, `AARCH64instructions.sinc`); control: unchanged source reproduced all 381 digests first | #1072 |
+| 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -253,6 +255,17 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   bit `0x0200` before widening) and are quieted; a quiet `addend` combined with an `inf * 0`
   product returns the default NaN (`#1397`, Apple M4 native differential).
   Re-apply with `scripts/sleigh/apply_aarch64_fpmuladd_nans3.py`.
+- `AARCH64/AARCH64neon.sinc` and `AARCH64/AARCH64instructions.sinc` (and the three `AARCH64*`
+  digests in `compiled.sha256`): scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` (H, S, D; 12
+  constructors) and vector/by-element `FMLA`/`FMLS` (scalar H/S/D and `.4H`/`.8H`/`.2S`/`.4S`/
+  `.2D`; 26 constructors) evaluate fused single-rounding `NEON_fpmuladd` / `NEON_fpmulsub`
+  userops instead of two-rounding `f*` + `f+`/`f-` (#1072; evidence: Apple M4 Pro native
+  differential). Scalar `FMA` preserves its `FPNeg` and `FPProcessNaNs3` wrappers;
+  `NEON_fpmuladd`/`NEON_fpmulsub` apply `FPNeg` (when negating `op1`), `FPProcessNaNs3`, and
+  single-rounding IEEE-754 `mul_add` per lane. The vector rewrite also replaces upstream's
+  wrong 32-bit lane widths on `.4H`/`.8H` `FMLA`/`FMLS` with `2:1` half-precision lanes and
+  fixes vector `.2D` `FMLS` reading `Rd` instead of `Rm` as the second factor. Re-apply with
+  `scripts/sleigh/apply_aarch64_fpmuladd_fused.py`.
 - `AARCH64/AARCH64neon.sinc` (and the three compiled `AARCH64*.sla`): the scalar
   `FMAX`/`FMIN`/`FMAXNM`/`FMINNM` (H, S, D) follow FPMax/FPMin/FPMaxNum/FPMinNum. Upstream
   copied Rn into Rd before comparing, so with Rd = Rm (`fmax d0, d1, d0`) the result was
@@ -310,6 +323,15 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `XCHG m32, r32` zero-extends the register into 64 bits (`check_Reg32_dest`), as every
   32-bit register write does in 64-bit mode (#1060). Re-apply with
   `scripts/sleigh/apply_x86_xadd_xchg_memory_forms.py`.
+- `x86/ia.sinc` (both x86 entry streams): x87 non-faulting stack operations maintain
+  the physical Tag Word using `(TOP + logical_index) & 7`; logical ST views rotate
+  when TOP changes without discarding physical register bytes. Push and pop change
+  the physical slot tag, FFREE uses its encoded index, result writers classify
+  canonical ext80 payloads, and comparison preserves sticky status and TOP.
+  The existing 28-byte FLDENV layout rotates the views to the restored TOP;
+  FRSTOR loads logical ST values and synchronizes C0–C3. Re-apply with
+  `scripts/sleigh/apply_x86_x87_stack_state.py`. This is not full stack-fault
+  delivery, MMX aliasing, or coverage of alternate environment layouts.
 - `x86/ia.sinc` (and the compiled `x86.sla`, `x86-64.sla`): `0x90` is a NOP, and `F3 90`
   PAUSE, only when REX.B is 0; with REX.B it is `xchg r8d, eax` (`90+rd`), and REX.W/R/X
   alone no longer turn it into a 32-bit `xchg eax, eax` that clears RAX[63:32] (#1059). A

@@ -854,6 +854,12 @@ fn run_with_functions(
         );
     }
     let batch_accounting = batch_report.accounting;
+    if cli.decomp_all && !effective_json && batch_accounting.timed_out > 0 {
+        eprintln!(
+            "[*] decomp --all completed with {} of {} functions timed out",
+            batch_accounting.timed_out, batch_accounting.accepted
+        );
+    }
     let results = batch_report.results;
     // Match the contract's row-error policy, but let the supervisor consume
     // its own child's complete JSON and classify all_items_failed itself.
