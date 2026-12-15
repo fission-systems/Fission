@@ -3549,6 +3549,85 @@ fn wave17_cortus_epiphany_ft32_and_fr_match_oracles() {
     assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
 }
 
+#[test]
+fn wave18_a29k_nova_and_topsm_match_oracles() {
+    // 1. AMD Am29000 (big- and little-endian): CONST gr96/#10, CONST gr97/#32,
+    //    ADD gr96,gr96,gr97, CONST gr97/#5, SUB, CONST gr97/#3, XOR,
+    //    CONST gr97/#114, ADD, JMP absolute 0x0140 with a NOP delay slot.
+    let a29k_words: [u32; 11] = [
+        0x0300600A, // const gr96,#10
+        0x03006120, // const gr97,#32
+        0x14606061, // add gr96,gr96,gr97
+        0x03006105, // const gr97,#5
+        0x24606061, // sub gr96,gr96,gr97
+        0x03006103, // const gr97,#3
+        0x94606061, // xor gr96,gr96,gr97
+        0x03006172, // const gr97,#114
+        0x14606061, // add gr96,gr96,gr97
+        0xA1000050, // jmp 0x0140
+        0x70400101, // nop (delay slot)
+    ];
+    let entry = 0x100u64;
+    let mut be_code = Vec::new();
+    for w in a29k_words {
+        be_code.extend_from_slice(&w.to_be_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&be_code, "a29k:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("a29k BE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("gr96").unwrap(), 152);
+    let mut le_code = Vec::new();
+    for w in a29k_words {
+        le_code.extend_from_slice(&w.to_le_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&le_code, "a29k:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("a29k LE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("gr96").unwrap(), 152);
+
+    // 2. Data General Nova (word-addressed, big-endian): ADD AC1,AC0;
+    //    SUB AC2,AC0; ADD AC3,AC0; JMP +0x1D to word 0x0120. Initial ACs:
+    //    10, 32, 5, 115 -> 42 -> 37 -> 152.
+    let nova_code: [u8; 8] = [
+        0xA6, 0x00, // add AC1,AC0
+        0xC5, 0x00, // sub AC2,AC0
+        0xE6, 0x00, // add AC3,AC0
+        0x01, 0x1D, // jmp 0x0120 (inst_start + 0x1D)
+    ];
+    let entry = 0x200u64;
+    let mut emu = build_raw_emulator_at(&nova_code, "Nova:BE:16:default", entry, 128);
+    emu.write_register_u64("AC0", 10).unwrap();
+    emu.write_register_u64("AC1", 32).unwrap();
+    emu.write_register_u64("AC2", 5).unwrap();
+    emu.write_register_u64("AC3", 115).unwrap();
+    let outcome = emu.run_until_pc(0x0240).expect("Nova");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("AC0").unwrap(), 152);
+
+    // 3. Skeleton Processor (TopSM, word-addressed, little-endian):
+    //    LLI/ADD/SUB/XOR/ADD on r0/r1 then JMP imm10 to word 0x0120.
+    let topsm_words: [u16; 10] = [
+        0xC0A0, // lli #10,r0
+        0xC201, // lli #32,r1
+        0x1410, // add r1,r0
+        0xC051, // lli #5,r1
+        0x1810, // sub r1,r0
+        0xC031, // lli #3,r1
+        0x0810, // xor r1,r0
+        0xC721, // lli #114,r1
+        0x1410, // add r1,r0
+        0x6120, // jmp word 0x0120
+    ];
+    let mut code = Vec::new();
+    for w in topsm_words {
+        code.extend_from_slice(&w.to_le_bytes());
+    }
+    let mut emu = build_raw_emulator_at(&code, "topsm:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0240).expect("TopSM");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

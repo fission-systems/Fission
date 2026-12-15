@@ -1,5 +1,4 @@
 # Imported from coleleavitt/unlace; compiler parity is not semantic validation.
-A29K
 ADSP218x
 ARC
 C7x
@@ -23,7 +22,6 @@ MeP
 ND100
 NFP
 NS32000
-Nova
 PDP11
 PIC16F153xx
 PXF
@@ -44,7 +42,6 @@ TMS320C3x
 TMS320C54x
 TMS34010
 TeakLite
-TopSM
 V60
 V8Ignition
 Visium

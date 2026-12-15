@@ -81,7 +81,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## A29K
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `a29k_be`, `a29k_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/A29K`
 - Licence texts: `LICENSE`, `A29K/LICENSE`
 - NOTICE section: yes
@@ -748,7 +749,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Nova
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `nova` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Nova`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1282,7 +1284,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TopSM
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `topsm` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TopSM`
 - Licence texts: `LICENSE`, `TopSM/LICENSE`
 - NOTICE section: yes

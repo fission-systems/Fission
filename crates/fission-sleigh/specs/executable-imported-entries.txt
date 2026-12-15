@@ -12,6 +12,8 @@
 78K0/78k0                 # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
 78K0/78k0s                # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
 8008/8008                    # wave7_sm83_v810_cdp1802_8008_4004_match_oracles
+A29K/a29k_be               # wave18_a29k_nova_and_topsm_match_oracles
+A29K/a29k_le               # wave18_a29k_nova_and_topsm_match_oracles
 AMDGPU/amdgcn_gfx10          # wave3_pe_ebc_and_elf_architectures_match_oracles
 AMDGPU/amdgcn_gfx10_w64      # wave4_amdgpu_and_csky_variants_match_llvm_and_specs
 AMDGPU/amdgcn_gfx11          # wave4_amdgpu_and_csky_variants_match_llvm_and_specs
@@ -93,6 +95,7 @@ Moxie/moxie_le             # wave8_moxie_match_oracles
 N64RSP/rsp                   # wave7_v30mz_and_n64rsp_match_unicorn_oracles
 NiosII/nios2_be              # wave4_promoted_variants_and_mmix_match_oracles
 NiosII/nios2_le              # microblaze_be32_and_nios2_le32_match_qemu
+Nova/nova                  # wave18_a29k_nova_and_topsm_match_oracles
 PDK/PMC884                   # wave6_rabbit_and_pdk_match_oracles
 PDK/PMS132                   # wave6_rabbit_and_pdk_match_oracles
 PDK/PMS134                   # wave6_rabbit_and_pdk_match_oracles
@@ -146,6 +149,7 @@ TLCS900H/tlcs900h           # wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles
 TMS320C1x/tms320c1x             # wave15_tms320c1x_tlcs870_and_propeller_match_oracles
 TMS320C1x/tms320c1x_le          # wave15_tms320c1x_tlcs870_and_propeller_match_oracles
 TMS9900/tms9900              # wave8_tms9900_match_oracle
+TopSM/topsm                 # wave18_a29k_nova_and_topsm_match_oracles
 Uxn/uxn                      # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 V810/v810                    # wave7_sm83_v810_cdp1802_8008_4004_match_oracles
 VAX/vax                      # vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles

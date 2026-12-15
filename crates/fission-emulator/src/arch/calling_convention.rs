@@ -2510,6 +2510,71 @@ impl CallingConvention for FrCc {
     }
 }
 
+/// AMD 29K calling convention (`a29k.cspec`).
+pub struct A29kCc;
+impl CallingConvention for A29kCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "gr96", "gr97", "gr98", "gr99", "gr100", "gr101", "gr102", "gr103", "gr104", "gr105",
+            "gr106", "gr107", "gr108", "gr109", "gr110", "gr111", "gr112", "gr113", "gr114",
+            "gr115", "gr116", "gr117", "gr118", "gr119", "gr120", "gr121", "gr122", "gr123",
+            "gr124", "ipa", "ipb", "ipc", "q", "V", "N", "Z", "C", "DF",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "gr96"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        8 + n as u64 * 4
+    }
+}
+
+/// Data General Nova assembler convention (`nova.cspec`).
+pub struct NovaCc;
+impl CallingConvention for NovaCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["AC0", "AC1", "AC2", "AC3", "C"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["AC0", "AC1", "AC2"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "AC0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("AC3")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Skeleton Processor (TopSM) convention (`topsm.cspec`).
+pub struct TopSmCc;
+impl CallingConvention for TopSmCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2614,7 +2679,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 98] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 101] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2713,6 +2778,9 @@ mod killed_by_call_tests {
             (&EpiphanyCc, &[]),
             (&Ft32Cc, &[]),
             (&FrCc, &[]),
+            (&A29kCc, &[]),
+            (&NovaCc, &[]),
+            (&TopSmCc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -3072,6 +3140,10 @@ mod cspec_parity_tests {
             (ArchInfo::epiphany(), "epiphany:LE:32:default"),
             (ArchInfo::ft32(), "ft32:LE:32:default"),
             (ArchInfo::fr(), "FR:BE:32:default"),
+            (ArchInfo::a29k(true), "a29k:BE:32:default"),
+            (ArchInfo::a29k(false), "a29k:LE:32:default"),
+            (ArchInfo::nova(), "Nova:BE:16:default"),
+            (ArchInfo::topsm(), "topsm:LE:16:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

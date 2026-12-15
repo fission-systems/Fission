@@ -1937,6 +1937,83 @@ impl ArchInfo {
         }
     }
 
+    /// AMD Am29000 (29K) 32-bit RISC core.
+    pub fn a29k(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "a29k:BE:32:default"
+            } else {
+                "a29k:LE:32:default"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "gr1",
+            gp_regs: &[
+                "gr0", "gr1", "gr2", "gr3", "gr4", "gr5", "gr6", "gr7", "gr8", "gr9", "gr10",
+                "gr11", "gr12", "gr13", "gr14", "gr15", "gr16", "gr17", "gr18", "gr19", "gr20",
+                "gr21", "gr22", "gr23", "gr24", "gr25", "gr26", "gr27", "gr28", "gr29", "gr30",
+                "gr31", "gr32", "gr33", "gr34", "gr35", "gr36", "gr37", "gr38", "gr39", "gr40",
+                "gr41", "gr42", "gr43", "gr44", "gr45", "gr46", "gr47", "gr48", "gr49", "gr50",
+                "gr51", "gr52", "gr53", "gr54", "gr55", "gr56", "gr57", "gr58", "gr59", "gr60",
+                "gr61", "gr62", "gr63", "gr64", "gr65", "gr66", "gr67", "gr68", "gr69", "gr70",
+                "gr71", "gr72", "gr73", "gr74", "gr75", "gr76", "gr77", "gr78", "gr79", "gr80",
+                "gr81", "gr82", "gr83", "gr84", "gr85", "gr86", "gr87", "gr88", "gr89", "gr90",
+                "gr91", "gr92", "gr93", "gr94", "gr95", "gr96", "gr97", "gr98", "gr99", "gr100",
+                "gr101", "gr102", "gr103", "gr104", "gr105", "gr106", "gr107", "gr108", "gr109",
+                "gr110", "gr111", "gr112", "gr113", "gr114", "gr115", "gr116", "gr117", "gr118",
+                "gr119", "gr120", "gr121", "gr122", "gr123", "gr124", "gr125", "gr126", "gr127",
+                "ipa", "ipb", "ipc", "q", "V", "N", "Z", "C", "DF", "pc",
+            ],
+            cc: Box::new(A29kCc),
+        }
+    }
+
+    /// Data General Nova (1200/800/2/3/4) 16-bit minicomputer.
+    pub fn nova() -> Self {
+        Self {
+            name: "Nova:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["AC0", "AC1", "AC2", "AC3", "SP", "FP", "PC", "C", "ION"],
+            cc: Box::new(NovaCc),
+        }
+    }
+
+    /// Skeleton Processor (TopSM) 16-bit core.
+    pub fn topsm() -> Self {
+        Self {
+            name: "topsm:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "pc", "sp", "flag",
+            ],
+            cc: Box::new(TopSmCc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2663,6 +2740,10 @@ impl ArchInfo {
             s if s.starts_with("epiphany:LE:32") => ArchInfo::epiphany(),
             s if s.starts_with("ft32:LE:32") => ArchInfo::ft32(),
             s if s.starts_with("FR:BE:32") => ArchInfo::fr(),
+            s if s.starts_with("a29k:BE:32") => ArchInfo::a29k(true),
+            s if s.starts_with("a29k:LE:32") => ArchInfo::a29k(false),
+            s if s.starts_with("Nova:BE:16") => ArchInfo::nova(),
+            s if s.starts_with("topsm:LE:16") => ArchInfo::topsm(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
