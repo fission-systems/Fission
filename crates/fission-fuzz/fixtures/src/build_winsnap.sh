@@ -9,7 +9,7 @@
 # winsnap_fixture.snap: that DLL laid out as the snapshot the harness restores
 # (examples/mksnap.rs); the entry RVA is `parse`'s, from `objdump -d`.
 #
-# Run-time DLL loading (tests/winsnap_dynamic.rs), all freestanding too:
+# Run-time DLL loading (tests/integration/winsnap_dynamic.rs), all freestanding too:
 #   winsnap_host.exe  the anchor process; the test puts it in the snapshot
 #   winsnap_rt.dll    a runtime DLL that is in the snapshot too
 #   winsnap_plug.dll  loaded by the host with LoadLibraryA: not in the

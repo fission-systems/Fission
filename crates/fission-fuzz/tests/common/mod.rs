@@ -1,6 +1,6 @@
 //! A Windows process the tests can snapshot, built from the PE fixtures in
-//! `testdata/` (source: `testdata/src/winsnap_*.c`, rebuilt by
-//! `testdata/src/build_winsnap.sh`).
+//! `fixtures/` (source: `fixtures/src/winsnap_*.c`, rebuilt by
+//! `fixtures/src/build_winsnap.sh`).
 //!
 //! The "process" is what a loader would leave behind: the host executable
 //! and a runtime DLL mapped at their link-time bases (so no relocation is
@@ -25,7 +25,7 @@ pub const INPUT_PATH: &str = "C:\\fix\\in.bin";
 
 pub fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name)
 }
 

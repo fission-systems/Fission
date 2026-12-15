@@ -1,6 +1,6 @@
 //! The Windows snapshot harness, on a fixture built from source in this
-//! crate: `testdata/src/winsnap_fixture.c`, rebuilt by
-//! `testdata/src/build_winsnap.sh` into a 32-bit DLL and the snapshot of that
+//! crate: `fixtures/src/winsnap_fixture.c`, rebuilt by
+//! `fixtures/src/build_winsnap.sh` into a 32-bit DLL and the snapshot of that
 //! DLL laid out as the Windows loader would. Nothing here is a third-party
 //! binary, and nothing is run on the host.
 //!
@@ -22,7 +22,7 @@ const PARSE_RVA: u32 = 0x102a;
 
 fn testdata(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name)
 }
 
@@ -50,7 +50,7 @@ fn the_committed_snapshot_is_the_committed_dll_laid_out() {
     .unwrap();
     assert!(
         rebuilt == std::fs::read(testdata("winsnap_fixture.snap")).unwrap(),
-        "winsnap_fixture.snap is stale: run testdata/src/build_winsnap.sh"
+        "winsnap_fixture.snap is stale: run fixtures/src/build_winsnap.sh"
     );
 }
 

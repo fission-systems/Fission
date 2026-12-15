@@ -1,19 +1,17 @@
 //! Starting the snapshot harness from a user-mode minidump instead of the
 //! capture tool's private `FSNP` file.
 //!
-//! The dump is written here by `support::minidump` from the same fixture
+//! The dump is written here by `common::minidump` from the same fixture
 //! process the dynamic-loading tests use, in the layouts the real tools
 //! produce (`.dump /ma` writes a `Memory64List`; `MiniDumpWriteDump` can write
 //! a `MemoryList`, with or without a `MemoryInfoList`). The container offsets
 //! those writers share were checked against a real Crashpad dump; the x86
 //! `CONTEXT` offsets are `winnt.h`'s.
 
-mod support;
-
+use crate::common::*;
 use fission_fuzz::harness::{ExecStatus, FuzzTarget};
 use fission_fuzz::minidump::{MinidumpOptions, snapshot_from_minidump};
 use fission_fuzz::winsnap::{SnapImage, WinSnapHarness, WinSnapOptions};
-use support::*;
 
 const PLUGIN: &str = "winsnap_plug.dll";
 
