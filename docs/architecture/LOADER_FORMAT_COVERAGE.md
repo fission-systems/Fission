@@ -19,10 +19,10 @@ relocations into `RelocationsDb`, **Imp** imports/exports, **Ent** entry point,
 | Format | Detection | Loads? | Sec | Sym | Rel | Imp | Ent | Dbg | Notes |
 |---|---|---|---|---|---|---|---|---|---|
 | PE32 / PE32+ (`pe/`) | `MZ` + `PE\0\0` at `e_lfanew` | yes | yes | yes (COFF table, exports) | base relocs | IAT, delay-load, exports, forwarded exports (loader symbols, #1557) | yes | PDB sidecar, CodeView | Rich header, SEH/LSDA, MinGW pseudo-relocs, CRT entry; .NET ReadyToRun images for non-Windows hosts (`Machine` ^ OS) load as their native machine (#1557) |
-| ELF 32/64, LE/BE (`elf/`) | `\x7fELF` | yes | sections, or `PT_LOAD` when there are none | `.symtab`/`.dynsym`, versions | REL/RELA, ET_REL patching | PLT/GOT imports (PLT stubs decoded on x86/x86-64 only); a stub for a symbol the object defines is a `plt_thunk` to it (#1566) | yes | DWARF, `.gnu_debuglink`/build-id companions, eh_frame/LSDA | ET_REL (`.o`, `.ko`) maps sections at synthetic bases |
+| ELF 32/64, LE/BE (`elf/`) | `\x7fELF` | yes | sections, or `PT_LOAD` when there are none | `.symtab`/`.dynsym`, versions | REL/RELA, Android-packed (`APS2`) and RELR expanded to RELA (`elf/packed_relocs.rs`), ET_REL patching | PLT/GOT imports (`.plt` entries decoded on x86, x86-64, AArch64, ARM and RISC-V, `elf/plt.rs`); a stub for a symbol the object defines is a `plt_thunk` to it (#1566) | yes | DWARF, `.gnu_debuglink`/build-id companions, eh_frame/LSDA | ET_REL (`.o`, `.ko`) maps sections at synthetic bases |
 | Mach-O 32/64 (`macho/`) | thin magics | yes | yes | yes | yes | indirect symbols (stubs, lazy/non-lazy pointers) | `LC_MAIN`/`LC_UNIXTHREAD` | DWARF | ObjC/Swift analyzers; no filetype gate, so kexts take the generic path (not verified on a real kext) |
 | Universal (fat) Mach-O | `FAT_MAGIC`/`FAT_CIGAM` | yes, one slice | per slice | per slice | | | | | CLI `--arch` picks the slice; a universal static library is an archive per slice, read with `--member` (#1542) |
-| COFF object (`coff/`) | i386/AMD64/ARM/ARM64 machine + sane header | yes | yes | yes | **no** (`IMAGE_RELOCATION` not read) | externals | none | no | bigobj (`0000 FFFF` header) is not detected; short import objects are identified inside archives |
+| COFF object (`coff/`) | i386/AMD64/ARM/ARMNT/ARM64 machine + sane header; bigobj (`0000 FFFF`) | yes | yes | yes | yes: `IMAGE_RELOCATION` read, recorded, and applied for AMD64, I386, ARM64 and ARM/ARMNT data kinds (`coff/relocations.rs`); `SECTION`/`SECREL`, ARM branch and `MOV32` encodings are recorded, not applied | externals get slots after the last section | none | no | Thumb-2 (ARMNT) objects load as `ARM:LE:32:v8T` with every function a Thumb entry; short import objects are identified inside archives. Measured on clang objects for four targets (`docs/validation/loader-coverage-2026-12-15.md`) |
 | UEFI TE (`formats/te.rs`) | `VZ` | yes | yes | header types | base relocs | | yes | | |
 | Raw image (`formats/raw.rs`) | never detected | with CLI `--base` + `--language` | one section | entry only | | | `--entry` | | |
 | Intel HEX (`formats/hex.rs`) | `:` + hex digits | with an explicit language (CLI `--language`); without one, `LoadSpecNotFound` | one per contiguous run | entry only | | | start record (type 03/05) when it lands on a record | | baseline: never loaded, although the 1.0 matrix listed it as best effort. Loaded data is the decoded image (`formats/sparse.rs`) |
@@ -70,8 +70,10 @@ first within a rank.
    names, the MSVC/GNU symbol-index members) and load a chosen member through
    the existing ELF/COFF object loaders; short import objects in `.lib`s are
    identified, not loaded. **Done** (#1542).
-4. **COFF object relocations.** `IMAGE_RELOCATION` records are ignored, so a
-   `.obj`'s calls to externals have no targets. Same depth as ELF ET_REL.
+4. **COFF object relocations.** `IMAGE_RELOCATION` records were ignored, so a
+   `.obj`'s calls to externals had no targets. Same depth as ELF ET_REL.
+   **Done** (AMD64, I386, ARM64 and ARM data kinds applied; Thumb-2 branch and
+   `MOV32T` encodings recorded only).
 5. **ELF core dumps.** Already map; read `NT_PRSTATUS` (registers at the
    fault) and `NT_FILE` (which file each mapping came from) into typed facts.
 6. **MZ (16-bit real mode x86) and a.out.** Parsed already; need a load spec
@@ -91,6 +93,19 @@ Measured on real files (2026-12-02, see the support matrix), the inputs still
 not read, most frequent first: dyld shared caches; PLT stubs on non-x86 ELF
 (unnamed); COFF object relocations (item 4); .NET IL-only assemblies; PE images
 with no entry point reporting the image base as one.
+
+Since then (2026-12-15, `docs/validation/loader-coverage-2026-12-15.md`):
+non-x86 PLT entries for AArch64, ARM and RISC-V, COFF object relocations and
+bigobj, Thumb-2 COFF objects and Android-packed/RELR ELF relocations are read.
+Still refused, and what each needs before it can be added honestly:
+
+| Input | Why it is still refused | What a real implementation needs |
+|---|---|---|
+| dyld shared cache | one image is a Mach-O whose segments live at cache mappings; modern caches are split across `.01`, `.02`... and `.symbols` files | a real cache to test against (none can be built off Apple's toolchain), then a member-style `--image` selector |
+| JVM `.class`, Android DEX | the SLEIGH JVM and Dalvik specs need a loader-provided constant pool the runtime has no hook for | an ADR for the pool contract; parsing the class file alone would hand the lifter operands it cannot resolve |
+| ZIP, gzip, xz, 7z, RAR, CAB, OLE CFB | members are not an `ar` member: `--member` and the `info` JSON listing are archive-typed | a decision on the container-member CLI/JSON contract (`docs/schemas`), then an inflate in safe Rust (no new dependency) |
+| Wasm component | a component wraps core modules; a member selector is the same open contract as ZIP | the same member contract; each core module already loads through `WasmLoader` |
+| GZF, PEF, SOM, OMF | no sample and no tool in reach to produce one; named by Ghidra's loader list only | samples, then a per-format parser |
 
 Dropped: Xbox XBE, LE/LX and NE (narrow audience; NE and LE also need 16-bit
 segmented addressing), Mach-O kexts as a separate item (they already take the
