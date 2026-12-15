@@ -659,7 +659,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Moxie
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `moxie_be`, `moxie_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Moxie`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot

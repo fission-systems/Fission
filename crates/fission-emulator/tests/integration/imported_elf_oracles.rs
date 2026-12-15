@@ -2711,6 +2711,64 @@ fn wave8_tms9900_match_oracle() {
     assert_eq!(emu.read_register_u64("R0").unwrap(), 152);
 }
 
+#[test]
+fn wave8_moxie_match_oracles() {
+    // Moxie: LDI r0,10; LDI r1,32; ADD r0,r1 (=42); LDI r2,5; SUB r0,r2
+    // (=37); LDI r3,3; XOR r0,r3 (=38); LDI r4,2; ASHL r0,r4 (=152);
+    // JMPA 0x0200.
+    for (big_endian, language_id) in [
+        (true, "moxie:BE:32:default"),
+        (false, "moxie:LE:32:default"),
+    ] {
+        let mut code = Vec::new();
+        let push16 = |code: &mut Vec<u8>, v: u16| {
+            code.extend_from_slice(&if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            });
+        };
+        let push32 = |code: &mut Vec<u8>, v: u32| {
+            code.extend_from_slice(&if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            });
+        };
+        // Register fields index the attach table [fp sp r0 r1 r2 r3 ...],
+        // so r0..r4 are encoded as 2..6.
+        let ldi = |code: &mut Vec<u8>, reg: u16, imm: u32| {
+            push16(code, 0x0100 | (reg << 4));
+            push32(code, imm);
+        };
+        ldi(&mut code, 2, 10); // r0
+        ldi(&mut code, 3, 32); // r1
+        push16(&mut code, 0x0523); // ADD r0, r1
+        ldi(&mut code, 4, 5); // r2
+        push16(&mut code, 0x2924); // SUB r0, r2
+        ldi(&mut code, 5, 3); // r3
+        push16(&mut code, 0x2E25); // XOR r0, r3
+        ldi(&mut code, 6, 2); // r4
+        push16(&mut code, 0x2826); // ASHL r0, r4
+        push16(&mut code, 0x1A00); // JMPA target
+        push32(&mut code, 0x0200);
+        let entry = 0x100u64;
+        let mut emu = build_raw_emulator_at(&code, language_id, entry, 128);
+        let outcome = emu.run_until_pc(0x0200).expect(language_id);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{language_id}: {outcome:?}"
+        );
+        for (reg, want) in [("r0", 152), ("r1", 32), ("r2", 5), ("r3", 3), ("r4", 2)] {
+            assert_eq!(
+                emu.read_register_u64(reg).unwrap(),
+                want,
+                "{language_id} {reg}"
+            );
+        }
+    }
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

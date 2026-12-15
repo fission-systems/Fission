@@ -1131,6 +1131,34 @@ impl ArchInfo {
         }
     }
 
+    /// Moxie 32-bit RISC (`moxie_be` / `moxie_le`).
+    pub fn moxie(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "moxie:BE:32:default"
+            } else {
+                "moxie:LE:32:default"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "fp", "sp", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10",
+                "r11", "r12", "r13",
+            ],
+            cc: Box::new(MoxieCc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -1794,6 +1822,8 @@ impl ArchInfo {
             s if s.starts_with("S1C88:LE:16") => ArchInfo::s1c88(),
             s if s.starts_with("2650:BE:16") => ArchInfo::s2650(),
             s if s.starts_with("TMS9900:BE:16") => ArchInfo::tms9900(),
+            s if s.starts_with("moxie:BE:32") => ArchInfo::moxie(true),
+            s if s.starts_with("moxie:LE:32") => ArchInfo::moxie(false),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

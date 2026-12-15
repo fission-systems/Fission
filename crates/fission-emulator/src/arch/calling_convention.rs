@@ -1790,6 +1790,26 @@ impl CallingConvention for Tms9900Cc {
     }
 }
 
+/// Moxie `__stdcall` convention (`moxie.cspec`).
+pub struct MoxieCc;
+impl CallingConvention for MoxieCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r12", "r13"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        12 + n as u64 * 4
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -1894,7 +1914,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 64] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 65] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -1959,6 +1979,7 @@ mod killed_by_call_tests {
             (&S1c88Cc, &[]),
             (&S2650Cc, &[]),
             (&Tms9900Cc, &[]),
+            (&MoxieCc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2200,6 +2221,8 @@ mod cspec_parity_tests {
             (ArchInfo::s1c88(), "S1C88:LE:16:default"),
             (ArchInfo::s2650(), "2650:BE:16:default"),
             (ArchInfo::tms9900(), "TMS9900:BE:16:default"),
+            (ArchInfo::moxie(true), "moxie:BE:32:default"),
+            (ArchInfo::moxie(false), "moxie:LE:32:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

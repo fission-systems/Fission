@@ -71,6 +71,8 @@ MicroBlaze/microblaze_be32   # microblaze_be32_and_nios2_le32_match_qemu, microb
 MicroBlaze/microblaze_be64   # wave5_alpha_nt_vms_and_microblaze64_match_oracles
 MicroBlaze/microblaze_le32   # wave4_promoted_variants_and_mmix_match_oracles
 MicroBlaze/microblaze_le64   # wave5_alpha_nt_vms_and_microblaze64_match_oracles
+Moxie/moxie_be             # wave8_moxie_match_oracles
+Moxie/moxie_le             # wave8_moxie_match_oracles
 N64RSP/rsp                   # wave7_v30mz_and_n64rsp_match_unicorn_oracles
 NiosII/nios2_be              # wave4_promoted_variants_and_mmix_match_oracles
 NiosII/nios2_le              # microblaze_be32_and_nios2_le32_match_qemu
