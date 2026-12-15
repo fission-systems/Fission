@@ -101,8 +101,6 @@ Defects and limits found on the way, not fixed here:
   have no readiness gate, so the pipeline runs and produces nonsense. The
   loader maps the code and names the operands; the SLEIGH `cpool` operation is
   still unanswered.
-- The lifter decodes `x86:LE:16:Real Mode` as 32-bit even for a raw image, so an
-  OMF-86 16-bit object disassembles wrongly (the bytes and fixups are right).
 - OMF libraries (`LIB`), `COMDEF`, OMF-51 and OMF-166 are not read.
 - 7z members in a folder larger than 512 MiB, multi-volume cabinets, encrypted
   7z, 7z BZip2/PPMd/BCJ2/ARM filters, xz other than LZMA2 (+ x86), concatenated

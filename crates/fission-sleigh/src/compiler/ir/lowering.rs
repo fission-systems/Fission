@@ -222,6 +222,34 @@ pub fn default_context_from_sla_and_pspec(
     infer_default_context_from_pspec(entry_spec, processor_spec, &field_info)
 }
 
+/// Default context of one language variant, from its own `.pspec`, resolved
+/// against a built frontend's context fields.
+///
+/// Several `.ldefs` languages share one `.slaspec` and differ only in their
+/// processor spec (x86 32-bit, 16-bit protected and Real Mode are one
+/// `x86.sla`), so the entry's frontend carries a single default context. A
+/// variant whose `.pspec` is not the entry's gets its own, from this.
+pub fn default_context_from_layout_and_pspec(
+    entry_spec: &Path,
+    processor_spec: &Path,
+    context_fields: &[CompiledContextField],
+) -> Result<PackedContextOverride> {
+    let field_info: BTreeMap<String, FieldBitRange> = context_fields
+        .iter()
+        .map(|field| {
+            (
+                field.name.clone(),
+                FieldBitRange {
+                    bit_offset: field.bit_offset,
+                    bit_width: field.bit_width,
+                    kind: FieldKind::Context,
+                },
+            )
+        })
+        .collect();
+    infer_default_context_from_pspec(entry_spec, Some(processor_spec), &field_info)
+}
+
 pub fn build_frontend_from_sla_native_model(
     compiled: &mut CompiledFrontend,
     library: &CompiledSlaTemplateLibrary,
