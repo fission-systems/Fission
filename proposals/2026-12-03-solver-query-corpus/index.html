@@ -1854,7 +1854,7 @@ tuning on it risks optimising shapes Fission never asks for.</p>
 </span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="nv">FISSION_SOLVER_RECORD</span><span class="o">=</span>corpus/verify-sort<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span>target/release/fission_cli<span class="w"> </span>verify<span class="w"> </span>/usr/bin/sort<span class="w"> </span>--all<span class="w"> </span>--tier<span class="w"> </span>symbolic<span class="w"> </span>--check-paths<span class="w"> </span>&gt;<span class="w"> </span>sort.jsonl
 </span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="nv">FISSION_SOLVER_RECORD</span><span class="o">=</span>corpus/fixture-quotient<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">  </span>target/release/fission_cli<span class="w"> </span>quotient<span class="w"> </span>crates/fission-quotient/testdata/quotient_fixture.elf<span class="w"> </span>--name<span class="w"> </span>auth_step<span class="w"> </span>--json
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">  </span>target/release/fission_cli<span class="w"> </span>quotient<span class="w"> </span>crates/fission-quotient/fixtures/quotient_fixture.elf<span class="w"> </span>--name<span class="w"> </span>auth_step<span class="w"> </span>--json
 </span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>python3<span class="w"> </span>scripts/quality/solver_corpus.py<span class="w"> </span>measure<span class="w"> </span>corpus<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a><span class="w">  </span>--runner<span class="w"> </span>target/release/examples/solve_smt2<span class="w"> </span>--z3<span class="w"> </span><span class="s2">"</span><span class="k">$(</span><span class="nb">command</span><span class="w"> </span>-v<span class="w"> </span>z3<span class="k">)</span><span class="s2">"</span><span class="w"> </span>--timeout<span class="w"> </span><span class="m">60</span><span class="w"> </span>--out<span class="w"> </span>results.jsonl
 </span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>python3<span class="w"> </span>scripts/quality/solver_corpus.py<span class="w"> </span>summary<span class="w"> </span>results.jsonl
@@ -1885,7 +1885,7 @@ tuning on it risks optimising shapes Fission never asks for.</p>
 </tr>
 <tr>
 <td><code>quotient</code>, fixture</td>
-<td>the 24 <code>*_step</code> functions of <code>crates/fission-quotient/testdata/quotient_fixture.elf</code></td>
+<td>the 24 <code>*_step</code> functions of <code>crates/fission-quotient/fixtures/quotient_fixture.elf</code></td>
 <td>2,243</td>
 </tr>
 <tr>
