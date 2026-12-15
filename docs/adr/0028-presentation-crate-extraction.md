@@ -1,6 +1,6 @@
 # ADR 0028: HIR presentation is its own crate, `fission-presentation`
 
-**Status:** Proposed  
+**Status:** Accepted, 2026-12-15 (owner accepted in #2441)  
 **Last verified:** 2026-12-15, against `origin/main` at `d6a823a45`  
 **Amends:** [ADR 0011](0011-hir-presentation-contract.md) (where presentation
 lives; the contract itself is unchanged)  
