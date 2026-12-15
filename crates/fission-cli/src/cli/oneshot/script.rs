@@ -33,6 +33,9 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             emulator,
             record_interval,
             timeout_ms,
+            max_ops,
+            max_output_bytes,
+            max_findings,
         } => {
             anyhow::ensure!(
                 binary.exists(),
@@ -75,11 +78,21 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             // much longer than reading its inventory -- the default budget is
             // half a second and an emulated run blows through it.
             let mut limits = ScriptLimits::default();
-            if let Some(ms) = timeout_ms {
-                limits.max_runtime_ms = ms;
-            } else if emulator {
+            if emulator {
                 limits.max_runtime_ms = 30_000;
                 limits.max_operations = 100_000_000;
+            }
+            if let Some(ms) = timeout_ms {
+                limits.max_runtime_ms = ms;
+            }
+            if let Some(ops) = max_ops {
+                limits.max_operations = ops;
+            }
+            if let Some(bytes) = max_output_bytes {
+                limits.max_output_bytes = bytes;
+            }
+            if let Some(findings) = max_findings {
+                limits.max_findings = findings;
             }
 
             let result = fission_script::run_script_with(
