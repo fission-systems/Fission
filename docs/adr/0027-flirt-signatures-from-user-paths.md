@@ -52,8 +52,9 @@ sets, whose licences differ.
   call that carries them is a relative one. A wrong name propagates: a callee
   named wrongly confirms a caller that says the same wrong thing. The exact
   name match and the one-answer-or-none rule are what limit that.
-- `identify` does not report FLIRT yet, and neither does single-function
-  `decomp --addr` (it skips signature scans for FID too).
+- `identify` reports FLIRT in a separate `flirt` block (additive JSON, only
+  when a `.sig` was read), so the FID counters keep meaning FID. Single-function
+  `decomp --addr` does not use FLIRT (it skips signature scans for FID too).
 - Follow-ups, each its own decision: references by absolute address, `call [mem]`
   and import names; non-x86 processors (the processor
   field's numbering has to be established first); a `flirt build` writer that

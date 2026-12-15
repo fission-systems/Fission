@@ -8,6 +8,6 @@ pub mod cache;
 pub mod facts;
 
 pub use facts::{
-    FactProvenance, FactStore, FunctionFacts, NameFact, ProgramPublicationDiagnostics, TypeFact,
-    log_type_diag,
+    FactProvenance, FactStore, FlirtIdentification, FlirtScan, FunctionFacts, NameFact,
+    ProgramPublicationDiagnostics, TypeFact, log_type_diag,
 };

@@ -3,7 +3,8 @@
 use anyhow::{Context, Result, bail};
 use fission_decompiler::fid::{FidIdentifier, load_fid_databases};
 use fission_loader::loader::LoadedBinary;
-use serde_json::json;
+use fission_static::analysis::decomp::facts::{FactStore, FlirtIdentification, FlirtScan};
+use serde_json::{Value, json};
 use std::io::Write;
 
 use crate::cli::args::OneShotArgs;
@@ -21,6 +22,18 @@ fn report_no_fid_databases() {
     crate::cli::contract::emit_child_warning(NO_FID_DATABASES_CODE, &message);
 }
 
+/// One FLIRT match as `identify` prints it.
+fn flirt_row(m: &FlirtIdentification, binary: &LoadedBinary) -> Value {
+    json!({
+        "address": format!("0x{:x}", m.address),
+        "fission_name": binary.function_at_exact(m.address).map(|f| f.name.clone()),
+        "name": m.name,
+        "library": m.library,
+        "module_length": m.module_length,
+        "module_offset": m.module_offset,
+    })
+}
+
 pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<()> {
     let databases = load_fid_databases(binary);
     let Some(identifier) = FidIdentifier::new(binary, &databases) else {
@@ -28,9 +41,15 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
             "FID identification is not available for this binary (no register model or SLEIGH frontend for its language)"
         );
     };
+    // IDA FLIRT `.sig` files the user supplied. Nothing is searched, and the
+    // output keeps its earlier shape, unless there is at least one.
+    let flirt = FactStore::flirt_scan(binary);
+    let flirt_searched = flirt.databases > 0;
+
     // Only once identification is possible does "no database" matter: it is
-    // the reason a zero-match result below carries no information.
-    if databases.is_empty() {
+    // the reason a zero-match result below carries no information. A FLIRT
+    // file that was searched is a database, so the warning would be untrue.
+    if databases.is_empty() && !flirt_searched {
         report_no_fid_databases();
     }
 
@@ -38,8 +57,13 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
 
     if let Some(address) = cli.identify_function {
         let result = identifier.identify(address);
+        let flirt_here: Vec<&FlirtIdentification> = flirt
+            .matches
+            .iter()
+            .filter(|m| m.address == address)
+            .collect();
         if cli.json {
-            let payload = match &result {
+            let mut payload = match &result {
                 Some(m) => json!({
                     "address": format!("0x{:x}", address),
                     "matched": true,
@@ -69,6 +93,18 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
                     }),
                 },
             };
+            if flirt_searched {
+                payload["flirt"] = match flirt_here.first() {
+                    Some(m) => json!({
+                        "matched": true,
+                        "name": m.name,
+                        "library": m.library,
+                        "module_length": m.module_length,
+                        "module_offset": m.module_offset,
+                    }),
+                    None => json!({ "matched": false }),
+                };
+            }
             let text = serde_json::to_string_pretty(&payload).context("serialize identify JSON")?;
             println!("{}", text);
             return Ok(());
@@ -96,6 +132,17 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
                 None => writeln!(stdout, "0x{:012x}  no match (could not be hashed)", address)
                     .context("write identify no-match")?,
             },
+        }
+        if flirt_searched {
+            match flirt_here.first() {
+                Some(m) => writeln!(
+                    stdout,
+                    "0x{:012x}  flirt: {}  ({})  module_length={}  module_offset={}",
+                    address, m.name, m.library, m.module_length, m.module_offset
+                ),
+                None => writeln!(stdout, "0x{:012x}  flirt: no match", address),
+            }
+            .context("write identify flirt")?;
         }
         return Ok(());
     }
@@ -128,11 +175,14 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
                 })
             })
             .collect();
-        let payload = json!({
+        let mut payload = json!({
             "functions_considered": attempted,
             "functions_matched": matches.len(),
             "matches": nodes,
         });
+        if flirt_searched {
+            payload["flirt"] = flirt_json(&flirt, binary);
+        }
         let text = serde_json::to_string_pretty(&payload).context("serialize identify JSON")?;
         println!("{}", text);
         return Ok(());
@@ -153,6 +203,35 @@ pub(super) fn run_identify(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<(
         )
         .context("write identify match")?;
     }
+    if flirt_searched {
+        writeln!(
+            stdout,
+            "flirt: signature_files={} functions_matched={}",
+            flirt.databases,
+            flirt.matches.len()
+        )
+        .context("write flirt header")?;
+        for m in &flirt.matches {
+            let fission_name = binary
+                .function_at_exact(m.address)
+                .map_or("", |f| f.name.as_str());
+            writeln!(
+                stdout,
+                "  0x{:012x}  {}  ->  {} ({})  module_length={}  module_offset={}",
+                m.address, fission_name, m.name, m.library, m.module_length, m.module_offset
+            )
+            .context("write flirt match")?;
+        }
+    }
 
     Ok(())
+}
+
+/// The `flirt` object of the whole-binary JSON.
+fn flirt_json(flirt: &FlirtScan, binary: &LoadedBinary) -> Value {
+    json!({
+        "signature_files": flirt.databases,
+        "functions_matched": flirt.matches.len(),
+        "matches": flirt.matches.iter().map(|m| flirt_row(m, binary)).collect::<Vec<_>>(),
+    })
 }
