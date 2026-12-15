@@ -13,6 +13,7 @@ pub mod lsda;
 pub mod schema;
 use schema::*;
 
+mod plt;
 mod relocation_patches;
 use relocation_patches::{
     ExternalSlots, apply_u32_relocation_patches, apply_u64_relocation_patches,
@@ -1505,19 +1506,14 @@ fn decode_plt_stub_got_slot(stub_addr: u64, stub_bytes: &[u8], rip_relative: boo
 /// `close`, `pause` all called through `.plt.sec` stubs, none resolved to a
 /// name; every one of the 106 dynamic imports fell back to `sub_<addr>`.
 ///
-/// x86/x86-64 only (matches this codebase's existing FID-matching gate);
-/// other architectures' PLT stub encodings differ and aren't decoded here.
+/// Decoded for x86, x86-64, AArch64, ARM and RISC-V (`plt.rs`); other machines'
+/// PLT encodings are not decoded and keep their unnamed stubs.
 fn resolve_elf_plt_stub_imports(
     full_data: &[u8],
     sections: &[SectionInfo],
     machine: u16,
     iat_symbols: &HashMap<u64, String>,
 ) -> Vec<FunctionInfo> {
-    let rip_relative = match machine {
-        m if m == EM_X86_64 => true,
-        m if m == EM_386 => false,
-        _ => return Vec::new(),
-    };
     let mut out = Vec::new();
     for section in sections {
         if !section.is_executable || !matches!(section.name.as_str(), ".plt" | ".plt.sec") {
@@ -1528,29 +1524,23 @@ fn resolve_elf_plt_stub_imports(
         let Some(section_bytes) = full_data.get(start..end) else {
             continue;
         };
-        const STUB_SIZE: usize = 16;
-        let mut offset = 0usize;
-        while offset + STUB_SIZE <= section_bytes.len() {
-            let stub_addr = section.virtual_address.wrapping_add(offset as u64);
-            let stub_bytes = &section_bytes[offset..offset + STUB_SIZE];
-            if let Some(got_addr) = decode_plt_stub_got_slot(stub_addr, stub_bytes, rip_relative)
-                && let Some(name) = iat_symbols.get(&got_addr)
-            {
-                out.push(FunctionInfo {
-                    name: name.clone(),
-                    address: stub_addr,
-                    size: STUB_SIZE as u64,
-                    is_export: false,
-                    is_import: true,
-                    origin: Some("elf-plt-stub".to_string()),
-                    kind: Some("import_thunk".to_string()),
-                    source_section: Some(section.name.clone()),
-                    external_library: None,
-                    is_thunk_like: true,
-                    thunk_target: None,
-                });
-            }
-            offset += STUB_SIZE;
+        for entry in plt::decode_entries(machine, section.virtual_address, section_bytes) {
+            let Some(name) = iat_symbols.get(&entry.got_slot) else {
+                continue;
+            };
+            out.push(FunctionInfo {
+                name: name.clone(),
+                address: entry.address,
+                size: entry.size,
+                is_export: false,
+                is_import: true,
+                origin: Some("elf-plt-stub".to_string()),
+                kind: Some("import_thunk".to_string()),
+                source_section: Some(section.name.clone()),
+                external_library: None,
+                is_thunk_like: true,
+                thunk_target: None,
+            });
         }
     }
     out
