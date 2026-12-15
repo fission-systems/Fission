@@ -850,3 +850,26 @@ fn decompile_results_drop_only_the_telemetry_fields() {
         assert!(FissionTools.dropped_item_fields(tool).is_empty(), "{tool}");
     }
 }
+
+#[test]
+fn sandbox_and_decompile_timeout_ms_extend_per_call_timeout() {
+    if std::env::var_os("FISSION_MCP_CALL_TIMEOUT_SECS").is_some() {
+        return;
+    }
+    assert_eq!(
+        FissionTools.call_timeout("sandbox", &arguments(json!({"timeout_ms": 200_000}))),
+        Some(Duration::from_millis(205_000))
+    );
+    assert_eq!(
+        FissionTools.call_timeout("sandbox", &arguments(json!({"timeout_ms": 5_000}))),
+        Some(Duration::from_secs(DEFAULT_CALL_TIMEOUT_SECS))
+    );
+    assert_eq!(
+        FissionTools.call_timeout("sandbox", &arguments(json!({"timeout_ms": 9_999_999}))),
+        Some(Duration::from_millis(MAX_SANDBOX_TIMEOUT_MS) + Duration::from_secs(5))
+    );
+    assert_eq!(
+        FissionTools.call_timeout("info", &arguments(json!({"timeout_ms": 200_000}))),
+        None
+    );
+}

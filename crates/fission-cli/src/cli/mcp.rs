@@ -642,6 +642,19 @@ impl ToolRunner for FissionTools {
         tool_argv(tool, arguments)
     }
 
+    fn call_timeout(&self, tool: &str, arguments: &Map<String, Value>) -> Option<Duration> {
+        if std::env::var_os("FISSION_MCP_CALL_TIMEOUT_SECS").is_some() {
+            return None;
+        }
+        if !matches!(tool, "sandbox" | "decompile") {
+            return None;
+        }
+        let timeout_ms = arguments.get("timeout_ms").and_then(Value::as_u64)?;
+        let capped_ms = timeout_ms.min(MAX_SANDBOX_TIMEOUT_MS);
+        let with_grace = Duration::from_millis(capped_ms).saturating_add(Duration::from_secs(5));
+        Some(with_grace.max(Duration::from_secs(DEFAULT_CALL_TIMEOUT_SECS)))
+    }
+
     fn removed_env_vars(&self) -> &'static [&'static str] {
         HOST_FILE_ENV_VARS
     }
