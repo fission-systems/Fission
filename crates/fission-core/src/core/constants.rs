@@ -106,14 +106,23 @@ pub const DOTNET_METADATA_SIGNATURE: u32 = 0x424A5342;
 pub const CLI_HEADER_SIZE: usize = 72;
 
 // .NET metadata table IDs
+/// .NET Module metadata table ID.
 pub const TABLE_MODULE: u8 = 0x00;
+/// .NET TypeRef metadata table ID.
 pub const TABLE_TYPEREF: u8 = 0x01;
+/// .NET TypeDef metadata table ID.
 pub const TABLE_TYPEDEF: u8 = 0x02;
+/// .NET Field metadata table ID.
 pub const TABLE_FIELD: u8 = 0x04;
+/// .NET MethodDef metadata table ID.
 pub const TABLE_METHODDEF: u8 = 0x06;
+/// .NET Param metadata table ID.
 pub const TABLE_PARAM: u8 = 0x08;
+/// .NET MemberRef metadata table ID.
 pub const TABLE_MEMBERREF: u8 = 0x0A;
+/// .NET Assembly metadata table ID.
 pub const TABLE_ASSEMBLY: u8 = 0x20;
+/// .NET AssemblyRef metadata table ID.
 pub const TABLE_ASSEMBLYREF: u8 = 0x23;
 
 /// Total number of possible .NET metadata tables
