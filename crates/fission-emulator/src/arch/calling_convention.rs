@@ -2420,6 +2420,96 @@ impl CallingConvention for S12zCc {
     }
 }
 
+/// Cortus APS3 assembly convention (`aps3.cspec`).
+pub struct CortusCc;
+impl CallingConvention for CortusCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5", "r6", "r7", "r15"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r15")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Adapteva Epiphany assembly convention (`epiphany.cspec`).
+pub struct EpiphanyCc;
+impl CallingConvention for EpiphanyCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r2", "r3", "ip", "lr", "r16", "r17", "r18", "r19", "r20", "r21", "r22",
+            "r23", "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r31", "r44", "r45", "r46",
+            "r47", "r48", "r49", "r50", "r51", "r52", "r53", "r54", "r55", "r56", "r57", "r58",
+            "r59", "r60", "r61", "r62", "r63",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// FTDI FT32 assembly convention (`ft32.cspec`).
+pub struct Ft32Cc;
+impl CallingConvention for Ft32Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r28",
+            "cc",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// Fujitsu FR family convention (`fr.cspec`).
+pub struct FrCc;
+impl CallingConvention for FrCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r12", "r13", "rp", "mdh", "mdl",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r4"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("rp")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2524,7 +2614,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 94] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 98] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -2619,6 +2709,10 @@ mod killed_by_call_tests {
             (&XaCc, &[]),
             (&SuperFxCc, &[]),
             (&S12zCc, &[]),
+            (&CortusCc, &[]),
+            (&EpiphanyCc, &[]),
+            (&Ft32Cc, &[]),
+            (&FrCc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2974,6 +3068,10 @@ mod cspec_parity_tests {
             (ArchInfo::xa("XA:LE:24:page0"), "XA:LE:24:page0"),
             (ArchInfo::superfx(), "SuperFX:LE:24:default"),
             (ArchInfo::s12z(), "S12Z:BE:24:default"),
+            (ArchInfo::cortus(), "Cortus:LE:32:APS3"),
+            (ArchInfo::epiphany(), "epiphany:LE:32:default"),
+            (ArchInfo::ft32(), "ft32:LE:32:default"),
+            (ArchInfo::fr(), "FR:BE:32:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

@@ -3475,6 +3475,80 @@ fn wave16_h8500_xa_superfx_and_s12z_match_oracles() {
     assert_eq!(emu.read_register_u64("D2").unwrap(), 152);
 }
 
+#[test]
+fn wave17_cortus_epiphany_ft32_and_fr_match_oracles() {
+    let entry = 0x100u64;
+
+    // 1. Cortus APS3: MOV r2,#10; ADD r2,#32; SUB r2,#5; XOR r2,#3;
+    //    ADD r2,#0x72; BRA relS. The 16-bit opcode word precedes each
+    //    16-bit immediate; BRA at 0x0114 has reloc = inst_start + 2*simm8.
+    let cortus_code: [u8; 22] = [
+        0x0C, 0x20, 0x0A, 0x00, // mov r2,#10
+        0x2C, 0x20, 0x20, 0x00, // add r2,#32
+        0x3C, 0x20, 0x05, 0x00, // sub r2,#5
+        0x7C, 0x20, 0x03, 0x00, // xor r2,#3
+        0x2C, 0x20, 0x72, 0x00, // add r2,#0x72
+        0xF2, 0x16, // bra +0x2C -> 0x0140
+    ];
+    let mut emu = build_raw_emulator_at(&cortus_code, "Cortus:LE:32:APS3", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("Cortus");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 152);
+
+    // 2. Adapteva Epiphany: 16-bit MOV/ADD/SUB/EOR register/immediate forms
+    //    on r0/r1, then b.s REL8 (target = inst_start + simm8*2).
+    let epiphany_code: [u8; 20] = [
+        0x43, 0x01, // mov r0,#10
+        0x03, 0x24, // mov r1,#32
+        0x9A, 0x00, // add r0,r0,r1
+        0xA3, 0x20, // mov r1,#5
+        0xBA, 0x00, // sub r0,r0,r1
+        0x63, 0x20, // mov r1,#3
+        0x8A, 0x00, // eor r0,r0,r1
+        0x43, 0x2E, // mov r1,#114
+        0x9A, 0x00, // add r0,r0,r1
+        0xE0, 0x17, // b.s +0x17 -> 0x0140
+    ];
+    let mut emu = build_raw_emulator_at(&epiphany_code, "epiphany:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("Epiphany");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+
+    // 3. FTDI FT32: LDI/ADD/SUB/XOR long immediate forms with rimm10,
+    //    then JMP (pa<<2 target). JMP word 0x00300050 reaches 0x0140.
+    let ft32_code: [u8; 24] = [
+        0x0A, 0x00, 0x00, 0x60, // ldk.l r0,#10
+        0x00, 0x42, 0x00, 0x44, // add.l r0,r0,#32
+        0x52, 0x40, 0x00, 0x44, // sub.l r0,r0,#5
+        0x36, 0x40, 0x00, 0x44, // xor.l r0,r0,#3
+        0x20, 0x47, 0x00, 0x44, // add.l r0,r0,#0x72
+        0x50, 0x00, 0x30, 0x00, // jmp 0x0140
+    ];
+    let mut emu = build_raw_emulator_at(&ft32_code, "ft32:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("FT32");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+
+    // 4. Fujitsu FR: big-endian 16-bit LDI:8 and register ADD/SUB/EOR,
+    //    then BRA rel9 (target = inst_start + 2 + s8*2).
+    let fr_code: [u8; 20] = [
+        0xC0, 0xA0, // ldi:8 #10,r0
+        0xC2, 0x01, // ldi:8 #32,r1
+        0xA6, 0x10, // add r1,r0
+        0xC0, 0x51, // ldi:8 #5,r1
+        0xAC, 0x10, // sub r1,r0
+        0xC0, 0x31, // ldi:8 #3,r1
+        0x9A, 0x10, // eor r1,r0
+        0xC7, 0x21, // ldi:8 #114,r1
+        0xA6, 0x10, // add r1,r0
+        0xE0, 0x16, // bra +0x16 -> 0x0140
+    ];
+    let mut emu = build_raw_emulator_at(&fr_code, "FR:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("FR");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

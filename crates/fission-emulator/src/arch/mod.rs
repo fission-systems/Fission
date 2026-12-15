@@ -1848,6 +1848,95 @@ impl ArchInfo {
         }
     }
 
+    /// Cortus APS3 32-bit RISC core.
+    pub fn cortus() -> Self {
+        Self {
+            name: "Cortus:LE:32:APS3",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "r1",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "rtt", "psr", "pc", "ZF", "NF", "CF", "VF",
+            ],
+            cc: Box::new(CortusCc),
+        }
+    }
+
+    /// Adapteva Epiphany (E16/E64) 32-bit core.
+    pub fn epiphany() -> Self {
+        Self {
+            name: "epiphany:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "fp", "ip",
+                "sp", "lr", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24",
+                "r25", "r26", "r27", "r28", "r29", "r30", "r31", "r32", "r33", "r34", "r35", "r36",
+                "r37", "r38", "r39", "r40", "r41", "r42", "r43", "r44", "r45", "r46", "r47", "r48",
+                "r49", "r50", "r51", "r52", "r53", "r54", "r55", "r56", "r57", "r58", "r59", "r60",
+                "r61", "r62", "r63", "pc", "AZ", "AN", "AC", "AV", "BZ", "BN", "LC", "LS", "LE",
+            ],
+            cc: Box::new(EpiphanyCc),
+        }
+    }
+
+    /// FTDI FT32 (FT900 family) 32-bit core.
+    pub fn ft32() -> Self {
+        Self {
+            name: "ft32:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24",
+                "r25", "r26", "r27", "r28", "fp", "cc", "sp", "pc", "fz", "fc", "fo", "fs", "fge",
+                "fgt", "fa",
+            ],
+            cc: Box::new(Ft32Cc),
+        }
+    }
+
+    /// Fujitsu FR family (FR30/FR60/FR80) 32-bit core.
+    pub fn fr() -> Self {
+        Self {
+            name: "FR:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "r15",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "tbr", "rp", "ssp", "usp", "mdh", "mdl", "rs6", "rs7", "rs8",
+                "rs9", "rs10", "rs11", "rs12", "rs13", "rs14", "rs15", "pc", "ps", "md", "N", "Z",
+                "V", "C", "D0", "D1", "cr0", "cr1", "cr2", "cr3", "cr4", "cr5", "cr6", "cr7",
+                "cr8", "cr9", "cr10", "cr11", "cr12", "cr13", "cr14", "cr15",
+            ],
+            cc: Box::new(FrCc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -2570,6 +2659,10 @@ impl ArchInfo {
             s if s.starts_with("XA:LE:24") => ArchInfo::xa("XA:LE:24:default"),
             s if s.starts_with("SuperFX:LE:24") => ArchInfo::superfx(),
             s if s.starts_with("S12Z:BE:24") => ArchInfo::s12z(),
+            s if s.starts_with("Cortus:LE:32") => ArchInfo::cortus(),
+            s if s.starts_with("epiphany:LE:32") => ArchInfo::epiphany(),
+            s if s.starts_with("ft32:LE:32") => ArchInfo::ft32(),
+            s if s.starts_with("FR:BE:32") => ArchInfo::fr(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

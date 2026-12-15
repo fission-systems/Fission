@@ -5,14 +5,10 @@ ARC
 C7x
 CIL
 Clipper
-Cortus
 DSP56000
 DSP56300
 ESRL
-Epiphany
-FR
 FRV
-FT32
 IQ2000
 JavaCard
 JieLi

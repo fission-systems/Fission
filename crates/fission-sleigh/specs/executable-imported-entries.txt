@@ -49,12 +49,16 @@ CSKY/csky_le                 # wave3_pe_ebc_and_elf_architectures_match_oracles
 CSKY/csky_v1_be              # wave3_pe_ebc_and_elf_architectures_match_oracles
 CSKY/csky_v1_le              # wave4_amdgpu_and_csky_variants_match_llvm_and_specs
 CellSPU/spu                  # wave3_pe_ebc_and_elf_architectures_match_oracles
+Cortus/aps3                  # wave17_cortus_epiphany_ft32_and_fr_match_oracles
 EBC/EBC                      # wave3_pe_ebc_and_elf_architectures_match_oracles
 EBC/EBC32                    # wave4_promoted_variants_and_mmix_match_oracles
 EVM/evm                      # wave5_lm32_evm_65816_and_m6800_match_oracles
 EmotionEngine/r5900          # sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles (MIPS-I subset only)
+Epiphany/epiphany              # wave17_cortus_epiphany_ft32_and_fr_match_oracles
 F2MC16/F2MC                 # wave13_f2mc16_m7700_m7900_and_st9_match_oracles
 F8/F8                       # wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles
+FR/fr                    # wave17_cortus_epiphany_ft32_and_fr_match_oracles
+FT32/ft32                  # wave17_cortus_epiphany_ft32_and_fr_match_oracles
 H8500/h8500_max             # wave16_h8500_xa_superfx_and_s12z_match_oracles
 H8500/h8500_min             # wave16_h8500_xa_superfx_and_s12z_match_oracles
 HuC6280/huc6280             # wave11_huc6280_st7_melps740_stm8_match_oracles

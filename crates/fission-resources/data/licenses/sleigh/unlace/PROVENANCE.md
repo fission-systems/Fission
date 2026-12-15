@@ -216,7 +216,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Cortus
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `aps3` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Cortus`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -290,7 +291,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Epiphany
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `epiphany` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Epiphany`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -356,7 +358,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## FR
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `fr` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/FR`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -380,7 +383,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## FT32
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `ft32` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/FT32`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot

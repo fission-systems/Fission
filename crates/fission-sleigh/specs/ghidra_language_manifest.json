@@ -2989,7 +2989,7 @@
         "aps3.ldefs",
         "aps3.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3759,7 +3759,7 @@
         "epiphany.ldefs",
         "epiphany.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3827,7 +3827,7 @@
         "fr.ldefs",
         "fr.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3865,7 +3865,7 @@
         "ft32.ldefs",
         "ft32.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
