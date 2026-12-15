@@ -39,8 +39,8 @@ cargo nextest run -p fission-project
 ```
 
 Unit tests sit beside the code in `src/lib.rs`, `src/history.rs` and
-`src/storage.rs`. `tests/boundary/` (`main.rs` plus one module per concern) holds the boundary
-tests:
+`src/storage.rs`. `tests/boundary/` holds the boundary tests, one test binary
+(`main.rs`) with a module per concern:
 
 - `deserialization_hardening`: oversized files, deeply nested or duplicate-key
   JSON, invalid schema fields and an invalid project refused without touching
