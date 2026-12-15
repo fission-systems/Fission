@@ -10,3 +10,7 @@ readme = "../../README.md"
 keywords = ["fission", "signatures"]
 categories = ["development-tools"]
 build = "build.rs"
+
+[[bench]]
+name = "resources_bench"
+harness = false

@@ -30,3 +30,7 @@ libc = "0.2"
 [dev-dependencies]
 fission-cspec = { path = "../fission-cspec" }
 fission-sleigh-specs = { path = "../fission-sleigh/specs" }
+
+[[bench]]
+name = "emulator_bench"
+harness = false

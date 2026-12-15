@@ -15,3 +15,7 @@ name = "fission_crypto"
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "crypto_bench"
+harness = false
