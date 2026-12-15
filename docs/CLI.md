@@ -2237,18 +2237,21 @@ server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revision
 
 Every `binary` argument is a path. Addresses are hex virtual addresses (`0x401230`).
 `--json` is always appended, so the last column is the command line a call becomes.
+Every tool declares an `outputSchema`. When the command prints its JSON envelope,
+the result carries that envelope as `structuredContent` next to the text content,
+and `isError` is set when the envelope's `ok` is false.
 
 | Tool | Arguments | Runs | Guards |
 |---|---|---|---|
-| `info` | `binary` | `info <binary> --json` | read-only |
+| `info` | `binary`, optional `detections`, `identity`, or one of `imports` / `exports` | `info <binary> --json` | read-only; `imports`/`exports` cannot be combined with `detections`/`identity` |
 | `list_functions` | `binary` | `list <binary> --json` | read-only |
-| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms` | `decomp <binary> --addr/--name ... --json` | read-only |
+| `decompile` | `binary`, one of `address` / `name`, optional `timeout_ms`, `lang` (`c` / `go` / `rust`) | `decomp <binary> --addr/--name ... --json` | read-only |
 | `xrefs` | `binary`, `to` and/or `function` | `xrefs <binary> --to/--function ... --json` | read-only |
 | `verify` | `binary`, `address`, optional `tier`, `runs`, `seed` | `verify <binary> --addr ... --json` | read-only; ground truth runs in the emulator |
 | `disassemble` | `binary`, `address`, optional `function`, `count` | `disasm` | `count` at most 2000 |
 | `read_bytes` | `binary`, `address`, optional `count` | `hex` | `count` at most 65536 |
 | `strings` | `binary`, optional `min_len`, `contains`, `sections`, `xrefs`, `context` | `strings` | `min_len` defaults to 8; the command has no result limit |
-| `search` | `binary`, one of `bytes` / `text` / `value`, optional `value_size`, `sections`, `limit`, `xrefs` | `search` | `limit` at most 10000 |
+| `search` | `binary`, exactly one of `bytes` / `text` / `value` / `crypto`, optional `value_size`, `sections`, `limit`, `xrefs` | `search` | `limit` at most 10000 |
 | `whatis` | `binary`, `address` | `whatis` | read-only |
 | `types` | `binary`, optional `source`, `name` | `types` | read-only |
 | `callgraph` | `binary`, optional `function` | `callgraph` | read-only |
