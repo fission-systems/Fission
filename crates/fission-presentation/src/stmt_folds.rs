@@ -9,7 +9,9 @@ pub(super) fn flatten_redundant_blocks(stmts: &mut Vec<HirStmt>) -> bool {
     for stmt in std::mem::take(stmts) {
         match stmt {
             HirStmt::Block(mut body) => {
-                changed |= flatten_redundant_blocks(&mut body);
+                // Recurse for its effect only: unwrapping this block below
+                // sets `changed` regardless of what the recursion reports.
+                flatten_redundant_blocks(&mut body);
                 // Unwrap brace-only wrappers into the parent sequence for HIR.
                 out.extend(body);
                 changed = true;

@@ -1,5 +1,5 @@
 use super::apply_semantic_naming;
-use crate::midend::{
+use fission_midend_core::ir::{
     HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, NirBinding, NirBindingOrigin, NirType,
 };
 
