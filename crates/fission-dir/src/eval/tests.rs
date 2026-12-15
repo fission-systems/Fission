@@ -360,3 +360,59 @@ fn store_target_handles_field_access_lvalue() {
     let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
     assert_eq!(val, Some(99));
 }
+
+fn wide_store_body(bits: u32) -> (Vec<NirBinding>, Vec<HirStmt>) {
+    let ty = NirType::Int {
+        bits,
+        signed: false,
+    };
+    let locals = vec![NirBinding {
+        name: "p".to_string(),
+        ty: NirType::Ptr(Box::new(ty.clone())),
+        surface_type_name: None,
+        origin: None,
+        initializer: Some(HirExpr::Const(
+            0x3000,
+            NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        )),
+    }];
+    let body = vec![
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Deref {
+                ptr: Box::new(HirExpr::Var("p".to_string())),
+                ty: ty.clone(),
+            },
+            rhs: HirExpr::Const(0, ty),
+        },
+        HirStmt::Return(Some(u32_const(0)), Default::default()),
+    ];
+    (locals, body)
+}
+
+#[test]
+fn a_store_wider_than_sixty_four_bits_is_refused_not_truncated() {
+    // `*(unsigned __int128 *)p = 0` would write only the low eight bytes of
+    // its sixteen, and the machine's full-width store would then compare as a
+    // divergence in the upper eight. The interpreter holds one `i64` per
+    // value, so it has to decline.
+    let (locals, body) = wide_store_body(128);
+    let err = interpret_hir(&body, &[], &locals, &[])
+        .expect_err("a 128-bit store has no representation in this tier");
+    assert!(
+        err.to_string().contains("128-bit store"),
+        "the refusal should name the width: {err}"
+    );
+}
+
+#[test]
+fn a_sixty_four_bit_store_is_still_interpreted() {
+    let (locals, body) = wide_store_body(64);
+    assert_eq!(
+        interpret_hir(&body, &[], &locals, &[]).expect("interpret"),
+        Some(0)
+    );
+}

@@ -125,6 +125,12 @@ macro_rules! define_interp {
                     } else {
                         addr
                     };
+                    // A value here is one `i64`: a wider load would return only
+                    // its low eight bytes as if that were the whole value.
+                    anyhow::ensure!(
+                        bits <= 64,
+                        "interp: {bits}-bit load exceeds the 64-bit scalar value"
+                    );
                     let n = bytes_for(bits);
                     // The typed tier reports a read footprint; one that wraps
                     // the address space has no meaningful footprint. The
@@ -273,6 +279,19 @@ macro_rules! define_interp {
                     } else {
                         ty
                     })
+                }
+
+                /// A store of `ty` writes `bytes_for(width)` bytes of one `i64`,
+                /// so anything wider than 64 bits would leave its upper bytes
+                /// unwritten and compare as a divergence from the machine's
+                /// full-width store. Refuse it instead.
+                fn ensure_storable(&self, ty: &NirType) -> Result<()> {
+                    let bits = self.width(ty);
+                    anyhow::ensure!(
+                        bits <= 64,
+                        "interp: {bits}-bit store exceeds the 64-bit scalar value"
+                    );
+                    Ok(())
                 }
 
                 fn normalize(&self, raw: Value, ty: &NirType) -> Value {
@@ -977,6 +996,7 @@ macro_rules! define_interp {
                         // Stores go to memory; only a plain variable falls
                         // through to the environment below.
                         if let Some((addr, ty)) = eval_store_target(lhs, env)? {
+                            env.ensure_storable(ty)?;
                             let v = eval_as(rhs, ty, env)?;
                             env.mem.borrow_mut().write(addr, env.width(ty), v);
                             return Ok(Flow::Normal);
@@ -1001,6 +1021,9 @@ macro_rules! define_interp {
                         // few names every iteration, and cloning the name
                         // and its type there was most of a statement's cost.
                         if let Some(ty) = env.types.get(name.as_str()) {
+                            if env.global(name).is_some() || env.local_address(name).is_some() {
+                                env.ensure_storable(ty)?;
+                            }
                             let v = eval_as(rhs, ty, env)?;
                             let bits = env.width(ty);
                             if let Some(addr) = env.global(name) {
@@ -1014,6 +1037,9 @@ macro_rules! define_interp {
                             Ok(ty) => ty.clone(),
                             Err(_) => infer_ty(rhs, env)?.clone(),
                         };
+                        if env.global(name).is_some() {
+                            env.ensure_storable(&ty)?;
+                        }
                         let v = eval_as(rhs, &ty, env)?;
                         if let Some(addr) = env.global(name) {
                             env.mem.borrow_mut().write(addr, env.width(&ty), v);
