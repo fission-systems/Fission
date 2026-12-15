@@ -8111,6 +8111,565 @@ fn a_stack_pointer_read_past_entry_is_offset_upward() {
     assert_eq!(read, entry_relative("rsp", -8, 8));
 }
 
+#[test]
+fn join_block_untouched_param_read_before_return_write_stays_param() {
+    let r2 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x10,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let r2l = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x14,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let r3l = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x1c,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let r14 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x70,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond = varnode(0x100);
+    let sum = varnode(0x104);
+    let make_op = |seq_num: u32,
+                   addr: u64,
+                   opcode: PcodeOpcode,
+                   output: Option<Varnode>,
+                   inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address: addr,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let pcode = pcode_function(vec![
+        crate::pcode::PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![1, 2],
+            ops: vec![
+                make_op(
+                    0,
+                    0x1000,
+                    PcodeOpcode::IntSLessEqual,
+                    Some(cond.clone()),
+                    vec![r2l.clone(), r3l.clone()],
+                ),
+                make_op(
+                    1,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x100c, 8), cond],
+                ),
+            ],
+        },
+        crate::pcode::PcodeBasicBlock {
+            index: 1,
+            start_address: 0x1006,
+            successors: vec![2],
+            ops: vec![make_op(
+                2,
+                0x1006,
+                PcodeOpcode::Int2Comp,
+                Some(r3l.clone()),
+                vec![r3l.clone()],
+            )],
+        },
+        crate::pcode::PcodeBasicBlock {
+            index: 2,
+            start_address: 0x100c,
+            successors: vec![],
+            ops: vec![
+                make_op(
+                    3,
+                    0x100c,
+                    PcodeOpcode::IntAdd,
+                    Some(sum.clone()),
+                    vec![r3l, r2l.clone()],
+                ),
+                make_op(4, 0x100e, PcodeOpcode::IntSExt, Some(r2), vec![sum]),
+                make_op(5, 0x1012, PcodeOpcode::Return, None, vec![r14]),
+            ],
+        },
+    ]);
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::Generic;
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.language_id = Some("s390x:BE:64:default".to_string());
+    options.compiler_spec_id = Some("default".to_string());
+    options.cspec_param_offsets = Some(vec![0x10, 0x18, 0x20, 0x28, 0x30]);
+    let s390x_model = crate::midend::cspec::register_model_for_language("s390x:BE:64:default")
+        .expect("s390x register model");
+    options.sla_register_map = Some(s390x_model.to_offset_map().into_iter().collect());
+
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let mut visiting = HashSet::default();
+    let expr = builder
+        .with_lowering_site(
+            LoweringSite {
+                block_idx: 2,
+                op_idx: 0,
+            },
+            |b| b.lower_varnode(&r2l, &mut visiting),
+        )
+        .expect("lower r2l in join block");
+    assert_eq!(expr, PreHirExpr::Var("param_1".to_string()));
+}
+
+#[test]
+fn s390x_cmov_pick_false_arm_preserves_join_addition() {
+    let r2 = register(0x10, 8);
+    let r2l = register(0x14, 4);
+    let r3l = register(0x1c, 4);
+    let r14 = register(0x70, 8);
+    let sized_unique = |off: u64, size: u32| Varnode {
+        space_id: UNIQUE_SPACE_ID,
+        offset: off,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond = sized_unique(0x100, 1);
+    let u2 = sized_unique(0x38700, 4);
+    let u3 = sized_unique(0x38900, 4);
+    let u38c = sized_unique(0x38c00, 1);
+    let u38d = sized_unique(0x38d00, 1);
+    let u38f = sized_unique(0x38f00, 1);
+    let u390 = sized_unique(0x39000, 1);
+    let u8_vn = sized_unique(0xf600, 4);
+    let u9_vn = sized_unique(0xf700, 4);
+    let i10 = sized_unique(0xf900, 4);
+    let ue = sized_unique(0xe00, 1);
+    let uf = sized_unique(0xf00, 1);
+    let u11 = sized_unique(0x1100, 1);
+    let u12 = sized_unique(0x1200, 1);
+    let u14 = sized_unique(0x1400, 1);
+    let u15 = sized_unique(0x1500, 1);
+    let cc0 = register(0x220, 1);
+    let cc1 = register(0x221, 1);
+    let cc2 = register(0x222, 1);
+    let cc3 = register(0x223, 1);
+    let cca = register(0x224, 1);
+    let ccb = register(0x225, 1);
+    let make_op = |seq_num: u32,
+                   addr: u64,
+                   opcode: PcodeOpcode,
+                   output: Option<Varnode>,
+                   inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address: addr,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let pcode = pcode_function(vec![
+        crate::pcode::PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1001270,
+            successors: vec![1, 2],
+            ops: vec![
+                make_op(
+                    0,
+                    0x1001270,
+                    PcodeOpcode::IntSLessEqual,
+                    Some(cond.clone()),
+                    vec![r2l.clone(), r3l.clone()],
+                ),
+                make_op(
+                    1,
+                    0x1001270,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![Varnode::constant(0x1001278, 8), cond],
+                ),
+            ],
+        },
+        crate::pcode::PcodeBasicBlock {
+            index: 1,
+            start_address: 0x1001276,
+            successors: vec![2],
+            ops: vec![
+                make_op(
+                    2,
+                    0x1001276,
+                    PcodeOpcode::Copy,
+                    Some(u2.clone()),
+                    vec![r3l.clone()],
+                ),
+                make_op(
+                    3,
+                    0x1001276,
+                    PcodeOpcode::Int2Comp,
+                    Some(u3.clone()),
+                    vec![u2.clone()],
+                ),
+                make_op(
+                    4,
+                    0x1001276,
+                    PcodeOpcode::IntSBorrow,
+                    Some(cc3.clone()),
+                    vec![Varnode::constant(0, 4), u2],
+                ),
+                make_op(
+                    5,
+                    0x1001276,
+                    PcodeOpcode::IntEqual,
+                    Some(cc0.clone()),
+                    vec![u3.clone(), Varnode::constant(0, 4)],
+                ),
+                make_op(
+                    6,
+                    0x1001276,
+                    PcodeOpcode::IntSLess,
+                    Some(u38c.clone()),
+                    vec![u3.clone(), Varnode::constant(0, 4)],
+                ),
+                make_op(
+                    7,
+                    0x1001276,
+                    PcodeOpcode::BoolNegate,
+                    Some(u38d.clone()),
+                    vec![cc3.clone()],
+                ),
+                make_op(
+                    8,
+                    0x1001276,
+                    PcodeOpcode::BoolAnd,
+                    Some(cc1.clone()),
+                    vec![u38c, u38d],
+                ),
+                make_op(
+                    9,
+                    0x1001276,
+                    PcodeOpcode::IntSLess,
+                    Some(u38f.clone()),
+                    vec![Varnode::constant(0, 4), u3.clone()],
+                ),
+                make_op(
+                    10,
+                    0x1001276,
+                    PcodeOpcode::BoolNegate,
+                    Some(u390.clone()),
+                    vec![cc3.clone()],
+                ),
+                make_op(
+                    11,
+                    0x1001276,
+                    PcodeOpcode::BoolAnd,
+                    Some(cc2.clone()),
+                    vec![u38f, u390],
+                ),
+                make_op(
+                    12,
+                    0x1001276,
+                    PcodeOpcode::BoolOr,
+                    Some(cca.clone()),
+                    vec![cc2.clone(), cc3.clone()],
+                ),
+                make_op(
+                    13,
+                    0x1001276,
+                    PcodeOpcode::BoolOr,
+                    Some(ccb.clone()),
+                    vec![cc1.clone(), cc3.clone()],
+                ),
+                make_op(
+                    14,
+                    0x1001276,
+                    PcodeOpcode::Copy,
+                    Some(r3l.clone()),
+                    vec![u3],
+                ),
+            ],
+        },
+        crate::pcode::PcodeBasicBlock {
+            index: 2,
+            start_address: 0x1001278,
+            successors: vec![],
+            ops: vec![
+                make_op(
+                    15,
+                    0x1001278,
+                    PcodeOpcode::Copy,
+                    Some(u8_vn.clone()),
+                    vec![r3l.clone()],
+                ),
+                make_op(
+                    16,
+                    0x1001278,
+                    PcodeOpcode::Copy,
+                    Some(u9_vn.clone()),
+                    vec![r2l],
+                ),
+                make_op(
+                    17,
+                    0x1001278,
+                    PcodeOpcode::IntAdd,
+                    Some(i10.clone()),
+                    vec![u8_vn.clone(), u9_vn.clone()],
+                ),
+                make_op(
+                    18,
+                    0x1001278,
+                    PcodeOpcode::IntSCarry,
+                    Some(cc3.clone()),
+                    vec![u8_vn, u9_vn],
+                ),
+                make_op(
+                    19,
+                    0x1001278,
+                    PcodeOpcode::IntEqual,
+                    Some(ue.clone()),
+                    vec![i10.clone(), Varnode::constant(0, 4)],
+                ),
+                make_op(
+                    20,
+                    0x1001278,
+                    PcodeOpcode::BoolNegate,
+                    Some(uf.clone()),
+                    vec![cc3.clone()],
+                ),
+                make_op(21, 0x1001278, PcodeOpcode::BoolAnd, Some(cc0), vec![ue, uf]),
+                make_op(
+                    22,
+                    0x1001278,
+                    PcodeOpcode::IntSLess,
+                    Some(u11.clone()),
+                    vec![i10.clone(), Varnode::constant(0, 4)],
+                ),
+                make_op(
+                    23,
+                    0x1001278,
+                    PcodeOpcode::BoolNegate,
+                    Some(u12.clone()),
+                    vec![cc3.clone()],
+                ),
+                make_op(
+                    24,
+                    0x1001278,
+                    PcodeOpcode::BoolAnd,
+                    Some(cc1.clone()),
+                    vec![u11, u12],
+                ),
+                make_op(
+                    25,
+                    0x1001278,
+                    PcodeOpcode::IntSLess,
+                    Some(u14.clone()),
+                    vec![Varnode::constant(0, 4), i10.clone()],
+                ),
+                make_op(
+                    26,
+                    0x1001278,
+                    PcodeOpcode::BoolNegate,
+                    Some(u15.clone()),
+                    vec![cc3.clone()],
+                ),
+                make_op(
+                    27,
+                    0x1001278,
+                    PcodeOpcode::BoolAnd,
+                    Some(cc2.clone()),
+                    vec![u14, u15],
+                ),
+                make_op(
+                    28,
+                    0x1001278,
+                    PcodeOpcode::BoolOr,
+                    Some(cca),
+                    vec![cc2, cc3.clone()],
+                ),
+                make_op(
+                    29,
+                    0x1001278,
+                    PcodeOpcode::BoolOr,
+                    Some(ccb),
+                    vec![cc1, cc3],
+                ),
+                make_op(
+                    30,
+                    0x1001278,
+                    PcodeOpcode::Copy,
+                    Some(r3l.clone()),
+                    vec![i10],
+                ),
+                make_op(31, 0x100127a, PcodeOpcode::IntSExt, Some(r2), vec![r3l]),
+                make_op(32, 0x100127e, PcodeOpcode::Return, None, vec![r14]),
+            ],
+        },
+    ]);
+    let mut options = test_options();
+    options.pe_x64_only = false;
+    options.format = "ELF".to_string();
+    options.image_base = 0x100_0000;
+    options.sections = vec![(0x100_1000, 0x100_2000)];
+    options.calling_convention = CallingConvention::Generic;
+    options.is_64bit = true;
+    options.is_big_endian = true;
+    options.pointer_size = 8;
+    options.language_id = Some("s390x:BE:64:default".to_string());
+    options.compiler_spec_id = Some("default".to_string());
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+
+    let mechanical = crate::midend::orchestrate::render_mechanical_preview(
+        &pcode,
+        "cmov_pick",
+        0x1001270,
+        &options,
+    )
+    .expect("render mechanical cmov_pick");
+    let code =
+        render_mlil_preview(&pcode, "cmov_pick", 0x1001270, &options).expect("render cmov_pick");
+    assert!(
+        !code.contains("return -param_2;"),
+        "false arm must not skip join addition (+ param_1):\nMECHANICAL:\n{}\nCODE:\n{}",
+        mechanical,
+        code
+    );
+}
+
+#[test]
+fn spliced_partial_register_preserves_big_and_little_endian_writes() {
+    // 1) Big-Endian (s390x): Copy r1l (0xc, 4) <- r3l (0x1c, 4), then read r1 (0x8, 8) in IntRight
+    let r1 = register(0x8, 8);
+    let r1l = register(0xc, 4);
+    let r3l = register(0x1c, 4);
+    let tmp = varnode(0x100);
+    let be_pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(r1l), vec![r3l]),
+            op(
+                1,
+                PcodeOpcode::IntRight,
+                Some(tmp),
+                vec![r1.clone(), constant_sized(0, 4)],
+            ),
+        ],
+    )]);
+    let mut be_options = test_options();
+    be_options.pe_x64_only = false;
+    be_options.calling_convention = CallingConvention::Generic;
+    be_options.is_64bit = true;
+    be_options.is_big_endian = true;
+    be_options.pointer_size = 8;
+    be_options.language_id = Some("s390x:BE:64:default".to_string());
+    be_options.compiler_spec_id = Some("default".to_string());
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut be_options);
+
+    let mut be_builder = PreviewBuilder::new(&be_pcode, &be_options, None);
+    let be_expr = be_builder
+        .with_lowering_site(
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 1,
+            },
+            |b| b.lower_varnode(&r1, &mut HashSet::default()),
+        )
+        .expect("splice BE partial register write");
+    assert_eq!(
+        be_expr,
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs: Box::new(PreHirExpr::Var("r1".to_string())),
+                rhs: Box::new(PreHirExpr::Const(
+                    0xffff_ffff_0000_0000_u64 as i64,
+                    type_from_size(8, false)
+                )),
+                ty: type_from_size(8, false),
+            }),
+            rhs: Box::new(PreHirExpr::Cast {
+                ty: type_from_size(8, false),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: type_from_size(4, false),
+                    expr: Box::new(PreHirExpr::Var("param_2".to_string())),
+                }),
+            }),
+            ty: type_from_size(8, false),
+        }
+    );
+
+    // 2) Little-Endian: Copy ah (0x1, 1) <- dil (0x38, 1), then read rax (0x0, 8) preserving untouched bytes
+    let rax = register(0x0, 8);
+    let ah = register(0x1, 1);
+    let dil = register(0x38, 1);
+    let le_tmp = varnode(0x200);
+    let le_pcode = pcode_function(vec![block_at(
+        0x2000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Copy, Some(ah), vec![dil]),
+            op(
+                1,
+                PcodeOpcode::IntAdd,
+                Some(le_tmp),
+                vec![rax.clone(), constant_sized(1, 8)],
+            ),
+        ],
+    )]);
+    let mut le_options = test_options();
+    le_options.pe_x64_only = false;
+    le_options.calling_convention = CallingConvention::SystemVAmd64;
+    le_options.cspec_param_offsets = Some(vec![0x38]);
+    let mut le_builder = PreviewBuilder::new(&le_pcode, &le_options, None);
+    let le_expr = le_builder
+        .with_lowering_site(
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 1,
+            },
+            |b| b.lower_varnode(&rax, &mut HashSet::default()),
+        )
+        .expect("splice LE partial register write");
+    assert_eq!(
+        le_expr,
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs: Box::new(PreHirExpr::Var("rax".to_string())),
+                rhs: Box::new(PreHirExpr::Const(
+                    0xffff_ffff_ffff_00ff_u64 as i64,
+                    type_from_size(8, false)
+                )),
+                ty: type_from_size(8, false),
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(PreHirExpr::Cast {
+                    ty: type_from_size(8, false),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: type_from_size(1, false),
+                        expr: Box::new(PreHirExpr::Var("param_1".to_string())),
+                    }),
+                }),
+                rhs: Box::new(PreHirExpr::Const(8, type_from_size(8, false))),
+                ty: type_from_size(8, false),
+            }),
+            ty: type_from_size(8, false),
+        }
+    );
+}
+
 /// `test edi, 0xf; je L; add rdi, rdx; L: mov rax, [rdi]`. The `edi` read cuts
 /// `rdi` into a low and an upper lane; the upper lane's entry value is not an
 /// ABI parameter slot of its own, so it used to be left out of the register

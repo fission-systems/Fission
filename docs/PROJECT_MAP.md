@@ -63,6 +63,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 ## Where to read next
 
 - Contributor rules: [`AGENTS.md`](https://github.com/fission-systems/Fission/blob/main/AGENTS.md), [`CONTRIBUTING.md`](https://github.com/fission-systems/Fission/blob/main/CONTRIBUTING.md)
+- Writing and changing SLEIGH specs: [`docs/SLEIGH_SPECS.md`](SLEIGH_SPECS.md)
 - Third-party provenance: [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md)
 - Release gates (conservative L0–L3): [`docs/CI_RELEASE_GATES.md`](CI_RELEASE_GATES.md)
 - Release expectations: [`docs/RELEASE.md`](RELEASE.md), [`docs/VERSIONING.md`](VERSIONING.md)

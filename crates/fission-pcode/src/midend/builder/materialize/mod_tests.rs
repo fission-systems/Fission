@@ -8942,3 +8942,80 @@ fn call_cmov_zext_preserves_call_result_and_unsigned_widening() {
         "64-bit cmov override of a signed-retyped 32-bit IntZExt source must zero-extend via (unsigned long long)(uint):\n{code}"
     );
 }
+
+#[test]
+fn prove_definition_reaches_return_follows_cbranch_past_return_artifact() {
+    let v0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 4);
+    let a0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+    let a1 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x14, 4);
+    let ra = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x7c, 4);
+    let cond = crate::midend::builder::materialize::test_support::varnode(0x100);
+    let make_op = |seq_num: u32,
+                   address: u64,
+                   opcode: PcodeOpcode,
+                   output: Option<Varnode>,
+                   inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let pcode = pcode_function(vec![block(vec![
+        make_op(
+            0,
+            0x1000,
+            PcodeOpcode::IntSLess,
+            Some(cond.clone()),
+            vec![a0.clone(), a1.clone()],
+        ),
+        make_op(
+            1,
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(v0.clone()),
+            vec![a0, Varnode::constant(3, 4)],
+        ),
+        make_op(
+            2,
+            0x1004,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4), ra.clone()],
+        ),
+        make_op(
+            3,
+            0x1008,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(2, 4), cond],
+        ),
+        make_op(4, 0x1008, PcodeOpcode::Copy, Some(v0.clone()), vec![a1]),
+        make_op(5, 0x1004, PcodeOpcode::Return, None, vec![ra]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::Mips32;
+    options.is_64bit = false;
+    options.pointer_size = 4;
+    options.pe_x64_only = false;
+    options.format = "ELF32".to_string();
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let proof = builder.prove_definition_reaches_return(0, 1, &v0);
+    assert!(
+        proof.is_some(),
+        "definition before a return artifact CallOther and intra-block CBranch should still reach Return"
+    );
+
+    let rendered = render_mlil_preview(&pcode, "pick_like", 0x1000, &options)
+        .expect("render mips32 pick_like");
+    assert!(
+        rendered.contains("+ 3"),
+        "pre-cmov default addition must survive normalization:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("uVar"),
+        "both cmov arms must share the return binding without leaving an unassigned temp:\n{rendered}"
+    );
+}

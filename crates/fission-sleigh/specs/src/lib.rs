@@ -534,13 +534,17 @@ mod tests {
     /// does not promote its siblings.
     #[test]
     fn an_untested_sibling_of_a_promoted_entry_stays_compile_only() {
-        assert!(is_executable_entry("SH", "sh3_le"));
-        assert!(!is_executable_entry("SH", "sh3"));
+        assert!(is_executable_entry("Alpha", "21264UNIX"));
+        assert!(is_executable_entry("Alpha", "21264NT"));
         assert!(is_promoted_imported_language("21264:LE:64:unix"));
-        assert!(!is_promoted_imported_language("21264:LE:64:nt"));
-        assert!(!is_promoted_imported_language("MicroBlaze:BE:64:default"));
+        assert!(is_promoted_imported_language("21264:LE:64:nt"));
+        assert!(is_promoted_imported_language("MicroBlaze:BE:64:default"));
         assert!(is_promoted_imported_processor("MicroBlaze"));
-        assert!(!is_promoted_imported_processor("MMIX"));
+        assert!(is_promoted_imported_processor("MMIX"));
+        assert!(is_promoted_imported_processor("LM32"));
+        assert!(is_promoted_imported_processor("MN103"));
+        assert!(!is_promoted_imported_processor("STM8"));
+        assert!(!is_promoted_imported_language("ARC:LE:32:ARCv2"));
         // Not imported: the policy does not touch it.
         assert!(is_executable_entry("x86", "x86-64"));
     }

@@ -1012,6 +1012,622 @@ impl CallingConvention for SpuCc {
     }
 }
 
+/// RISC-V 64-bit LP64 ABI (`riscv64.cspec`)
+/// Integer args: a0–a7; return values in a0/a1; link register in ra.
+/// Integer convention only (soft-float, the `riscv64.cspec` subset): the
+/// LP64D floating-point arguments and returns in fa0–fa7 are not modeled,
+/// and the ft*/fa* registers are not listed as killed by a call.
+pub struct Riscv64Cc;
+impl CallingConvention for Riscv64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t3", "t4",
+            "t5", "t6",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// RISC-V 32-bit ILP32 ABI (`riscv32.cspec`)
+/// Integer args: a0–a7; return values in a0/a1; link register in ra.
+/// Integer convention only (soft-float, the `riscv32.cspec` subset): the
+/// ILP32D/ILP32F floating-point arguments and returns in fa0–fa7 are not
+/// modeled, and the ft*/fa* registers are not listed as killed by a call.
+pub struct Riscv32Cc;
+impl CallingConvention for Riscv32Cc {
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        match endian {
+            Endianness::Little => Some(["a0", "a1"]),
+            Endianness::Big => Some(["a1", "a0"]),
+        }
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t3", "t4",
+            "t5", "t6",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// MIPS64 N64 ABI (`mips64le.cspec` / `mips64be.cspec`)
+/// Integer args: a0–a3, t0–t3 (GPR 4..11); return values in v0/v1; link in ra.
+pub struct Mips64Cc;
+impl CallingConvention for Mips64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
+            "t7", "t8", "t9", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "v0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// LoongArch 64-bit LP64 ABI (`lp64d.cspec`)
+/// Integer args: a0–a7; return value in a0; link register in ra.
+pub struct LoongArch64Cc;
+impl CallingConvention for LoongArch64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "a0", "a1", "a2", "a3",
+            "a4", "a5", "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// DEC Alpha Windows NT ABI (`alphant.cspec`)
+pub struct AlphaNtCc;
+impl CallingConvention for AlphaNtCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "v0", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11", "t12",
+            "a0", "a1", "a2", "a3", "a4", "a5", "at", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "v0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// DEC Alpha OpenVMS ABI (`alphavms.cspec`)
+pub struct AlphaVmsCc;
+impl CallingConvention for AlphaVmsCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "R0", "R1", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24", "AI", "RA",
+            "PV", "R28",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R16", "R17", "R18", "R19", "R20", "R21"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("RA")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// LatticeMico32 ELF ABI (`lm32.cspec`)
+pub struct Lm32Cc;
+impl CallingConvention for Lm32Cc {
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        // lm32.cspec: 64-bit result joins piece1=r1, piece2=r2; the high piece
+        // is first on little-endian, so the low word is r2 there and r1 on BE.
+        Some(match endian {
+            Endianness::Little => ["r2", "r1"],
+            Endianness::Big => ["r1", "r2"],
+        })
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r1"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// Ethereum Virtual Machine Cancun (`evm.cspec`)
+pub struct EvmCc;
+impl CallingConvention for EvmCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["RV"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RV"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 32
+    }
+}
+
+/// WDC 65816 (`65816.cspec`)
+pub struct W65816Cc;
+impl CallingConvention for W65816Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        1 + n as u64 * 2
+    }
+}
+
+/// Motorola M6800 / M6801 / HD6301 / MC68HC11 (`mc6800.cspec`)
+pub struct M6800Cc;
+impl CallingConvention for M6800Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "X"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "X"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Panasonic / Matsushita MN10300 (`mn103.cspec`)
+pub struct Mn103Cc;
+impl CallingConvention for Mn103Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // mn103.cspec: 64-bit result in d1:d0 (piece1=D1 high, piece2=D0 low).
+        Some(["D0", "D1"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "D0", "D1", "A0", "A1", "MDR", "ZF", "NF", "CF", "VF", "R0", "R1", "R2", "R3",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["D0", "D1"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "D0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        12 + n as u64 * 4
+    }
+}
+
+/// Telink TC32 (`tc32.cspec`)
+pub struct Tc32Cc;
+impl CallingConvention for Tc32Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // tc32.cspec: 64-bit result joins piece1=r1 (high), piece2=r0 (low).
+        Some(["r0", "r1"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        // tc32.cspec kills r0-r3 and ip; lr is the link register and is not
+        // listed unaffected, so it is caller-visible scratch too.
+        &["r0", "r1", "r2", "r3", "ip", "lr"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Broadcom VideoCore IV (`vc4.cspec`)
+pub struct VideoCore4Cc;
+impl CallingConvention for VideoCore4Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // vc4.cspec: 64-bit result joins piece1=r1 (high), piece2=r0 (low).
+        Some(["r0", "r1"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "sr"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Intel i860 XR/XP (`i860.cspec`)
+pub struct I860Cc;
+impl CallingConvention for I860Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // i860.cspec: 64-bit integer result joins piece1=r17 (high), piece2=r16 (low).
+        Some(["r16", "r17"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26",
+            "r27", "r28", "r29", "r30", "r31",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[
+            "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27",
+        ]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r16"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r1")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Rabbit 2000/3000/4000/6000 (`rabbit.cspec`)
+pub struct RabbitCc;
+impl CallingConvention for RabbitCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["AF", "BC", "DE", "HL", "IY"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["HL"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "HL"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Padauk PDK microcontroller (`pdk13.cspec`)
+pub struct PdkCc;
+impl CallingConvention for PdkCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// CPython 3.12 bytecode (`cpython.cspec`)
+pub struct CPythonCc;
+impl CallingConvention for CPythonCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "RV", "fast0", "fast1", "fast2", "fast3", "fast4", "fast5", "fast6", "fast7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[
+            "fast0", "fast1", "fast2", "fast3", "fast4", "fast5", "fast6", "fast7",
+        ]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RV"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// Lua 5.1-5.4 VM bytecode (`lua.cspec`)
+pub struct LuaCc;
+impl CallingConvention for LuaCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["RV", "CR", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RV"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("LR")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// NEC V30MZ (WonderSwan) hand-written register convention (`__wsasm`).
+pub struct V30mzCc;
+impl CallingConvention for V30mzCc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // v30mz.cspec: 32-bit returns join DX:AX (piece1=DX high, piece2=AX low).
+        Some(["AX", "DX"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["AX", "BX", "CX", "DX", "SI", "DI", "ES", "BP"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["AX", "BX", "CX", "DX", "SI", "DI", "ES", "BP"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "AX"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Nintendo 64 RSP scalar convention (`rsp.cspec`).
+pub struct RspCc;
+impl CallingConvention for RspCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+            "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
+            "r26", "r27", "r28", "r30", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r4"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r1"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// CHIP-8 interpreter bytecode convention (`chip8.cspec`).
+pub struct Chip8Cc;
+impl CallingConvention for Chip8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "V0", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "VA", "VB", "VC", "VD",
+            "VE", "VF",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["V0", "V1", "V2", "V3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "V0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Sharp SM83 (Game Boy CPU) bare-metal convention (`sm83.cspec`).
+pub struct Sm83Cc;
+impl CallingConvention for Sm83Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "HL", "BC", "DE"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "HL", "BC", "DE"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64
+    }
+}
+
+/// NEC V810 (`v810.cspec`).
+pub struct V810Cc;
+impl CallingConvention for V810Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // v810.cspec: 64-bit return joins r11:r10 (piece1=r11 high, piece2=r10 low).
+        Some(["r10", "r11"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17",
+            "r18", "r19", "r30",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r6", "r7", "r8", "r9"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r10"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lp")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        16 + n as u64 * 4
+    }
+}
+
+/// RCA CDP1802 bare-metal convention (`1802.cspec`).
+pub struct Cdp1802Cc;
+impl CallingConvention for Cdp1802Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "D", "DF", "Q", "T", "P", "R0", "R1", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "RA",
+            "RB", "RC", "RD", "RE", "RF",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "D"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Intel 8080-style convention for the Intel 8008 (`8008.cspec`).
+pub struct Intel8008Cc;
+impl CallingConvention for Intel8008Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "A", "B", "C", "D", "E", "H", "L", "S_flag", "Z_flag", "P_flag", "CY_flag",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "C", "D", "E"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Intel 4004/4040 bare-metal convention (`4004.cspec`).
+pub struct Intel4004Cc;
+impl CallingConvention for Intel4004Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "CY", "SRC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -1116,7 +1732,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 31] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 57] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -1148,6 +1764,32 @@ mod killed_by_call_tests {
             (&PruCc, &[]),
             (&M32rCc, &[]),
             (&SpuCc, &[]),
+            (&Riscv64Cc, &[]),
+            (&Riscv32Cc, &[]),
+            (&Mips64Cc, &[]),
+            (&LoongArch64Cc, &[]),
+            (&AlphaNtCc, &[]),
+            (&AlphaVmsCc, &[]),
+            (&Lm32Cc, &[]),
+            (&EvmCc, &[]),
+            (&W65816Cc, &[]),
+            (&M6800Cc, &[]),
+            (&Mn103Cc, &[]),
+            (&Tc32Cc, &[]),
+            (&VideoCore4Cc, &[]),
+            (&I860Cc, &[]),
+            (&RabbitCc, &[]),
+            (&PdkCc, &[]),
+            (&CPythonCc, &[]),
+            (&LuaCc, &[]),
+            (&V30mzCc, &[]),
+            (&RspCc, &[]),
+            (&Chip8Cc, &[]),
+            (&Sm83Cc, &[]),
+            (&V810Cc, &[]),
+            (&Cdp1802Cc, &[]),
+            (&Intel8008Cc, &[]),
+            (&Intel4004Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -1195,12 +1837,29 @@ mod wide_return_tests {
         assert_eq!(MipsO32Cc.wide_return_regs(Big), Some(["v1", "v0"]));
         assert_eq!(PpcElfCc.wide_return_regs(Big), Some(["r4", "r3"]));
         assert_eq!(PpcElfCc.wide_return_regs(Little), None);
+        assert_eq!(Riscv32Cc.wide_return_regs(Little), Some(["a0", "a1"]));
+        assert_eq!(Riscv32Cc.wide_return_regs(Big), Some(["a1", "a0"]));
+        assert_eq!(Riscv64Cc.wide_return_regs(Little), None);
+        assert_eq!(Lm32Cc.wide_return_regs(Little), Some(["r2", "r1"]));
+        assert_eq!(Lm32Cc.wide_return_regs(Big), Some(["r1", "r2"]));
+        assert_eq!(Mn103Cc.wide_return_regs(Little), Some(["D0", "D1"]));
+        assert_eq!(Tc32Cc.wide_return_regs(Little), Some(["r0", "r1"]));
+        assert_eq!(VideoCore4Cc.wide_return_regs(Little), Some(["r0", "r1"]));
+        assert_eq!(I860Cc.wide_return_regs(Little), Some(["r16", "r17"]));
+        assert_eq!(V30mzCc.wide_return_regs(Little), Some(["AX", "DX"]));
+        assert_eq!(V810Cc.wide_return_regs(Little), Some(["r10", "r11"]));
     }
 
     /// A 64-bit target returns the whole value in one register; it has no pair.
     #[test]
     fn a_64_bit_convention_has_no_pair() {
-        for cc in [&Win64Cc as &dyn CallingConvention, &SysV64Cc, &Aarch64Cc] {
+        for cc in [
+            &Win64Cc as &dyn CallingConvention,
+            &SysV64Cc,
+            &Aarch64Cc,
+            &Mips64Cc,
+            &LoongArch64Cc,
+        ] {
             assert_eq!(cc.wide_return_regs(Endianness::Little), None);
         }
     }
@@ -1218,6 +1877,14 @@ mod wide_return_tests {
             ArchInfo::mips32be(),
             ArchInfo::mips32le(),
             ArchInfo::ppc32(),
+            ArchInfo::riscv32(),
+            ArchInfo::lm32(true),
+            ArchInfo::lm32(false),
+            ArchInfo::mn103("mn10300:LE:32:default"),
+            ArchInfo::tc32(),
+            ArchInfo::videocore4(),
+            ArchInfo::i860("i860:LE:32:XP"),
+            ArchInfo::v810(),
         ] {
             assert_eq!(arch.pointer_size, 4, "{}", arch.name);
             assert!(
@@ -1237,10 +1904,168 @@ mod wide_return_tests {
             (&Arm32Cc, Endianness::Little),
             (&MipsO32Cc, Endianness::Big),
             (&PpcElfCc, Endianness::Big),
+            (&Riscv32Cc, Endianness::Little),
+            (&Lm32Cc, Endianness::Little),
+            (&Mn103Cc, Endianness::Little),
+            (&Tc32Cc, Endianness::Little),
+            (&VideoCore4Cc, Endianness::Little),
+            (&I860Cc, Endianness::Little),
+            (&V810Cc, Endianness::Little),
         ] {
             let killed = cc.killed_by_call();
             for reg in cc.wide_return_regs(endian).expect("a pair") {
                 assert!(killed.contains(&reg), "{reg} missing from {killed:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cspec_parity_tests {
+    use crate::arch::ArchInfo;
+
+    fn cspec_doc(language_id: &str) -> fission_cspec::CspecDocument {
+        let root = fission_cspec::apply::sleigh_languages_root();
+        for compiler in ["default", "gcc", "d64"] {
+            if let Some(path) =
+                fission_cspec::loader::cspec_path_for_pair(&root, language_id, compiler)
+                && path.exists()
+            {
+                return fission_cspec::CspecDocument::parse_file(&path)
+                    .unwrap_or_else(|| panic!("parse cspec {path:?} for {language_id}"));
+            }
+        }
+        panic!("no cspec for {language_id} under {root:?}");
+    }
+
+    fn integer_inputs(proto: &fission_cspec::CspecPrototype) -> Vec<String> {
+        proto
+            .input
+            .iter()
+            .filter_map(|p| match p {
+                fission_cspec::CspecPentry::Register {
+                    name,
+                    metatype,
+                    storage,
+                    ..
+                } if metatype.as_deref() != Some("float") && storage.is_none() => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn output_registers(proto: &fission_cspec::CspecPrototype) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in &proto.output {
+            match p {
+                fission_cspec::CspecPentry::Register { name, .. } => out.push(name.clone()),
+                fission_cspec::CspecPentry::OutputJoin { register_names } => {
+                    out.extend(register_names.iter().cloned());
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The trait tables in this file are hand-written; every register a
+    /// convention names must be one the `.cspec` default prototype passes or
+    /// returns, and must be present in the emulator's `gp_regs` inventory.
+    #[test]
+    fn convention_tables_match_checked_in_cspecs_and_arch_inventories() {
+        let cases: Vec<(ArchInfo, &str)> = vec![
+            (ArchInfo::riscv32(), "RISCV:LE:32:default"),
+            (ArchInfo::riscv64(), "RISCV:LE:64:default"),
+            (ArchInfo::mips64be(), "MIPS:BE:64:default"),
+            (ArchInfo::mips64le(), "MIPS:LE:64:default"),
+            (ArchInfo::loongarch64(), "Loongarch:LE:64:lp64d"),
+            (ArchInfo::alpha_nt(), "21264:LE:64:nt"),
+            (ArchInfo::alpha_vms(), "21264:LE:64:vms"),
+            (ArchInfo::lm32(false), "lm32:LE:32:default"),
+            (ArchInfo::lm32(true), "lm32:BE:32:default"),
+            (ArchInfo::evm(), "EVM:BE:32:Cancun"),
+            (ArchInfo::w65816(), "65816:LE:16:default"),
+            (
+                ArchInfo::m6800("MC6800:BE:16:default"),
+                "MC6800:BE:16:default",
+            ),
+            (
+                ArchInfo::mn103("mn10300:LE:32:default"),
+                "mn10300:LE:32:default",
+            ),
+            (ArchInfo::tc32(), "TC32:LE:32:default"),
+            (ArchInfo::videocore4(), "vc4:LE:32:default"),
+            (ArchInfo::i860("i860:LE:32:XP"), "i860:LE:32:XP"),
+            (ArchInfo::i860("i860:LE:32:XR"), "i860:LE:32:XR"),
+            (
+                ArchInfo::rabbit("Rabbit2000:LE:16:default"),
+                "Rabbit2000:LE:16:default",
+            ),
+            (ArchInfo::pdk("pdk13:LE:16:default"), "pdk13:LE:16:default"),
+            (ArchInfo::cpython312(), "CPython:LE:32:3.12"),
+            (ArchInfo::lua("Lua:LE:32:5.4"), "Lua:LE:32:5.4"),
+            (ArchInfo::v30mz(), "V30MZ:LE:16:default"),
+            (ArchInfo::n64rsp(), "RSP:BE:32:default"),
+            (ArchInfo::chip8("CHIP8:BE:16:VIP"), "CHIP8:BE:16:VIP"),
+            (ArchInfo::chip8("CHIP8:BE:16:SCHIP"), "CHIP8:BE:16:SCHIP"),
+            (ArchInfo::sm83(), "SM83:LE:16:default"),
+            (ArchInfo::v810(), "V810:LE:32:default"),
+            (
+                ArchInfo::cdp1802("CDP1802:BE:16:default"),
+                "CDP1802:BE:16:default",
+            ),
+            (ArchInfo::intel8008(), "8008:LE:16:default"),
+            (ArchInfo::intel4004(), "4004:LE:16:default"),
+        ];
+        for (arch, language_id) in cases {
+            let doc = cspec_doc(language_id);
+            let proto = doc.default_proto.as_ref().expect("default prototype");
+            let expected_inputs = integer_inputs(proto);
+            assert_eq!(
+                arch.cc.arg_regs(),
+                expected_inputs
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                "{language_id}: arg_regs disagree with .cspec input"
+            );
+            let outputs = output_registers(proto);
+            if !outputs.is_empty() {
+                assert!(
+                    outputs
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(arch.cc.return_reg())),
+                    "{language_id}: return_reg {} not in .cspec outputs {outputs:?}",
+                    arch.cc.return_reg()
+                );
+            } else {
+                // 65816/65816.cspec declares `type="unknown"` with empty input/output.
+                assert_eq!(arch.cc.arg_regs(), &[] as &[&str], "{language_id}");
+            }
+            // Every argument/return/killed register is in the arch inventory
+            // (apart from the stack pointer and return address, which ArchInfo
+            // names separately).
+            let inventory: Vec<String> = arch
+                .gp_regs
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .chain([arch.sp_reg.to_ascii_lowercase()])
+                .collect();
+            let mut named: Vec<&str> = Vec::new();
+            named.extend(arch.cc.arg_regs());
+            named.push(arch.cc.return_reg());
+            named.extend(arch.cc.killed_by_call());
+            if let Some(reg) = arch.cc.return_addr_reg() {
+                named.push(reg);
+            }
+            for reg in named {
+                assert!(
+                    inventory.contains(&reg.to_ascii_lowercase()),
+                    "{language_id}: convention register `{reg}` missing from ArchInfo gp_regs"
+                );
             }
         }
     }

@@ -285,7 +285,12 @@ impl<'a> PreviewBuilder<'a> {
         if !self.options.is_64bit
             && !matches!(
                 self.options.calling_convention,
-                CallingConvention::Arm32 | CallingConvention::PowerPc32 | CallingConvention::Mips32
+                CallingConvention::Arm32
+                    | CallingConvention::PowerPc32
+                    | CallingConvention::LoongArch32
+                    | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
         {
             return None;
@@ -1672,6 +1677,16 @@ impl<'a> PreviewBuilder<'a> {
                 CallingConvention::Mips64 => match ptr.offset {
                     0xe8 => Some((StackBase::Rsp, 0)),
                     0xf0 => Some((StackBase::Rbp, 0)),
+                    _ => None,
+                },
+                CallingConvention::RiscV32 => match ptr.offset {
+                    0x2008 => Some((StackBase::Rsp, 0)),
+                    0x2020 => Some((StackBase::Rbp, 0)),
+                    _ => None,
+                },
+                CallingConvention::RiscV64 => match ptr.offset {
+                    0x2010 => Some((StackBase::Rsp, 0)),
+                    0x2040 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::AArch64 => match ptr.offset {
