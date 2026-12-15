@@ -1,12 +1,18 @@
-//! HIR presentation pass — readability-only tree polish before HIR print.
+//! HIR presentation owner — readability-only tree polish before HIR print.
 //!
-//! Contract: [`docs/adr/0011-hir-presentation-contract.md`] and `render/AGENTS.md`.
+//! Contract: [ADR 0011](../../../docs/adr/0011-hir-presentation-contract.md)
+//! and this crate's `AGENTS.md`. Extracted from `fission-pcode/src/render/presentation`
+//! (ADR 0028); the printer stays in `fission-pcode::render` and calls
+//! [`apply_hir_presentation_with_globals`] on a clone of the structured tree.
 //!
 //! - Clone-only: NIR print uses the pre-presentation tree.
 //! - Preserve evaluation count/order for calls and loads (no double-eval inlines).
 //! - Structural invariants only — no function/address/binary special cases.
 //! - Semantic recovery stays in normalize/structuring.
 //! - Post-pass structural firewall ([`invariants`]): on violation, restore pre-polish tree.
+//! - Depends on `fission-midend-core` only: no printer, no normalize/structuring.
+
+#![forbid(unsafe_code)]
 
 mod alias_propagation;
 mod cleanup;
@@ -25,21 +31,19 @@ mod switch_recovery;
 mod tests;
 mod var_rewrite;
 
-use super::{
-    HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp, NirBinding,
-    NirBindingOrigin, NirType,
-};
 use alias_propagation::propagate_pure_var_aliases;
 use cleanup::{
     drop_unused_presentation_locals, eliminate_pure_dead_assigns, simplify_presentation_casts,
 };
 use condition_normalization::{
-    body_is_effectively_empty, canonicalize_conditions_in_expr,
-    canonicalize_presentation_conditions, expr_result_type, fold_redundant_select_return_join,
-    single_return_expr, single_var_assign,
+    body_is_effectively_empty, canonicalize_presentation_conditions, expr_result_type,
+    fold_redundant_select_return_join, single_return_expr, single_var_assign,
 };
 use counts::*;
 use fission_midend_core::ir::HirSwitchCase;
+use fission_midend_core::ir::{
+    HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, HirUnaryOp, NirBindingOrigin, NirType,
+};
 use inline::*;
 use invariants::check_hir_presentation_invariants;
 use loop_folds::*;
@@ -53,7 +57,7 @@ use var_rewrite::*;
 ///
 /// On structural invariant failure (use-without-def, call/load inflation, empty
 /// if shells), restores the pre-polish tree so broken presentation never ships.
-pub(crate) fn apply_hir_presentation(func: &mut HirFunction) {
+pub fn apply_hir_presentation(func: &mut HirFunction) {
     apply_hir_presentation_with_globals(func, &HashSet::new());
 }
 
@@ -64,10 +68,7 @@ pub(crate) fn apply_hir_presentation(func: &mut HirFunction) {
 /// of a global -- writing one is the observable effect, whether or not this
 /// function reads it again -- so without the set it silently deleted stores
 /// like `max_flush_loops = rax;` from the emitted C.
-pub(crate) fn apply_hir_presentation_with_globals(
-    func: &mut HirFunction,
-    globals: &HashSet<String>,
-) {
+pub fn apply_hir_presentation_with_globals(func: &mut HirFunction, globals: &HashSet<String>) {
     let before = func.clone();
     apply_hir_presentation_passes(func, globals);
     if let Err(_violations) = check_hir_presentation_invariants(&before, func, globals) {
