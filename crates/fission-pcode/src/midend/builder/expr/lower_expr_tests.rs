@@ -598,6 +598,61 @@ fn scalar_ssa_piece_reassembly_preserves_adjacent_partial_register_definitions()
     );
 }
 
+/// `xorps xmm0,xmm0` lifts to four 4-byte `IntXor lane,lane`; the 16-byte read
+/// that follows has four definitions and none covers it.
+fn xmm_lane_ops(first_seq: u32, clear_lane: impl Fn(u32) -> bool) -> Vec<PcodeOp> {
+    (0..4u32)
+        .map(|lane| {
+            let reg = register(0x1200 + u64::from(lane) * 4, 4);
+            if clear_lane(lane) {
+                op(
+                    first_seq + lane,
+                    PcodeOpcode::IntXor,
+                    Some(reg.clone()),
+                    vec![reg.clone(), reg],
+                )
+            } else {
+                op(
+                    first_seq + lane,
+                    PcodeOpcode::Copy,
+                    Some(reg),
+                    vec![register(0x20 + u64::from(lane) * 4, 4)],
+                )
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn scalar_ssa_piece_reassembly_folds_cleared_xmm_lanes_to_zero() {
+    let mut ops = xmm_lane_ops(0, |_| true);
+    ops.push(op(4, PcodeOpcode::Return, None, vec![register(0x1200, 16)]));
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+
+    let code = render_mlil_preview(&pcode, "xmm_zero_lanes", 0x1000, &test_options())
+        .expect("render a 16-byte read of four cleared lanes");
+
+    assert!(
+        code.lines().any(|line| line.trim() == "return 0;"),
+        "a 16-byte read of four `xor lane,lane` lanes is zero:\n{code}"
+    );
+}
+
+#[test]
+fn scalar_ssa_piece_reassembly_keeps_xmm_read_when_a_lane_is_not_cleared() {
+    let mut ops = xmm_lane_ops(0, |lane| lane != 3);
+    ops.push(op(4, PcodeOpcode::Return, None, vec![register(0x1200, 16)]));
+    let pcode = pcode_function(vec![block_at(0x1000, 0, ops)]);
+
+    let code = render_mlil_preview(&pcode, "xmm_partial_zero_lanes", 0x1000, &test_options())
+        .expect("render a 16-byte read with one live lane");
+
+    assert!(
+        !code.lines().any(|line| line.trim() == "return 0;"),
+        "a lane copied from another register must keep the read from folding to zero:\n{code}"
+    );
+}
+
 #[test]
 fn scalar_ssa_piece_reassembly_zero_extends_signed_narrow_pieces() {
     let low = register(0x1200, 4);
