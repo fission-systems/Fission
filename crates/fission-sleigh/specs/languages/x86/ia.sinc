@@ -2251,10 +2251,7 @@ macro fsettag(index, value) {
     local sig:8 = value[0,64];
     local valid:1 = (exp != 0) && (exp != 0x7fff) && ((sig >> 63) != 0);
     local zero:1 = (exp == 0) && (sig == 0);
-    # valid -> 0, zero -> 1, special -> 2. Written as a product so the tag of
-    # a stored value is visibly never 3 (empty): valid and zero exclude
-    # each other, which a non-relational analysis cannot see in 2 - 2v - z.
-    local tag:2 = zext(!valid) * (2 - zext(zero));
+    local tag:2 = zext(!valid) * (2 - zext(zero)); # 0 valid, 1 zero, 2 special: visibly never 3 (empty)
     fsettagraw(index, tag);
 }
 
