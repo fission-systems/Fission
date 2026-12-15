@@ -78,6 +78,7 @@ pub(super) fn propagate_pure_var_aliases(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fission_midend_core::ir::NirBinding;
 
     fn int32() -> NirType {
         NirType::Int {

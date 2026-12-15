@@ -421,7 +421,7 @@ fn span_within_bound(span: &[PreHirStmt]) -> bool {
 /// because other predecessors may still target it.
 ///
 /// This mirrors the recovery the HIR presentation layer already performs
-/// (`render/presentation/mod.rs`, `if_is_single_goto`). Doing it here means
+/// (`fission-presentation/src/lib.rs`, `if_is_single_goto`). Doing it here means
 /// NIR -- which has no such layer -- gets the same shape, and the two owners
 /// agree instead of the earlier PreHIR pass pre-empting the better HIR one
 /// with a weaker single-jump inversion.

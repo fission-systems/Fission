@@ -361,13 +361,14 @@ fn fp_return_written_unread(function: &PcodeFunction, returns: &[RegisterRange])
                     continue;
                 };
                 let mut resolved = false;
-                for op in current.ops[..end].iter().rev() {
+                for (op_idx, op) in current.ops[..end].iter().enumerate().rev() {
                     if is_call(op) {
                         resolved = true;
                         break;
                     }
-                    let reads =
-                        !is_zero_idiom(op) && op.inputs.iter().any(|input| overlaps(input, range));
+                    let reads = !is_zero_idiom(op)
+                        && op.inputs.iter().any(|input| overlaps(input, range))
+                        && !written_earlier_by_same_instruction(&current.ops[..op_idx], op, range);
                     let writes = op
                         .output
                         .as_ref()
@@ -395,6 +396,31 @@ fn fp_return_written_unread(function: &PcodeFunction, returns: &[RegisterRange])
         }
     }
     first_site
+}
+
+/// Whether the instruction `op` belongs to wrote `range` in an op before it.
+///
+/// A read of a value the same instruction has just written is that
+/// instruction's own bookkeeping, not the function consuming the value: the
+/// x87 physical-stack model's push writes `ST0` and then reads it back to
+/// classify the tag-word entry. Only a later instruction's read makes the
+/// register scratch. Ops of one instruction share its address and sit
+/// together in one block.
+fn written_earlier_by_same_instruction(
+    before: &[fission_pcode_ir::PcodeOp],
+    op: &fission_pcode_ir::PcodeOp,
+    range: &RegisterRange,
+) -> bool {
+    before
+        .iter()
+        .rev()
+        .take_while(|earlier| earlier.address == op.address)
+        .any(|earlier| {
+            earlier
+                .output
+                .as_ref()
+                .is_some_and(|output| overlaps(output, range))
+        })
 }
 
 #[cfg(test)]
@@ -538,6 +564,37 @@ mod fp_boundary_tests {
             ret(0x4004),
         ]);
         assert_eq!(fp_boundary_operation(&function, &abi()), Some(0x4000));
+    }
+
+    /// The x87 physical-stack push `ST0 = pushed; fsettag(0, ST0)` reads the
+    /// value back inside the same instruction to classify its tag. That is
+    /// not the function consuming it: the loaded value is still the result.
+    /// A read by a later instruction still makes the register scratch.
+    #[test]
+    fn a_read_inside_the_writing_instruction_does_not_consume_the_result() {
+        const ST0: RegisterRange = (REG, 0x1106, 10);
+        let st0 = || reg(ST0.1, 10);
+        let tag_value = reg(0x9000, 2);
+        let pushed_then_classified = one_block(vec![
+            op(0x4000, PcodeOpcode::Load, Some(st0()), vec![ram()]),
+            op(
+                0x4000,
+                PcodeOpcode::SubPiece,
+                Some(tag_value.clone()),
+                vec![st0(), reg(0, 4)],
+            ),
+            ret(0x4006),
+        ]);
+        assert_eq!(
+            fp_return_written_unread(&pushed_then_classified, &[ST0]),
+            Some(0x4000)
+        );
+
+        let mut stored_later = pushed_then_classified.clone();
+        stored_later.blocks[0]
+            .ops
+            .insert(2, op(0x4002, PcodeOpcode::Store, None, vec![ram(), st0()]));
+        assert_eq!(fp_return_written_unread(&stored_later, &[ST0]), None);
     }
 
     /// A read after a call reads what the callee left, not an argument; and
