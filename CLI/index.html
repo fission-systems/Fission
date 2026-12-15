@@ -4707,7 +4707,10 @@ Schema: <code>fission_cli schema skill</code>
 server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
 2024-11-05 to 2025-11-25. It exits when stdin closes.</p>
 <p>Every <code>binary</code> argument is a path. Addresses are hex virtual addresses (<code>0x401230</code>).
-<code>--json</code> is always appended, so the last column is the command line a call becomes.</p>
+<code>--json</code> is always appended, so the last column is the command line a call becomes.
+Every tool declares an <code>outputSchema</code>. When the command prints its JSON envelope,
+the result carries that envelope as <code>structuredContent</code> next to the text content,
+and <code>isError</code> is set when the envelope's <code>ok</code> is false.</p>
 <table>
 <thead>
 <tr>
@@ -4720,9 +4723,9 @@ server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revision
 <tbody>
 <tr>
 <td><code>info</code></td>
-<td><code>binary</code></td>
+<td><code>binary</code>, optional <code>detections</code>, <code>identity</code>, or one of <code>imports</code> / <code>exports</code></td>
 <td><code>info &lt;binary&gt; --json</code></td>
-<td>read-only</td>
+<td>read-only; <code>imports</code>/<code>exports</code> cannot be combined with <code>detections</code>/<code>identity</code></td>
 </tr>
 <tr>
 <td><code>list_functions</code></td>
@@ -4732,7 +4735,7 @@ server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revision
 </tr>
 <tr>
 <td><code>decompile</code></td>
-<td><code>binary</code>, one of <code>address</code> / <code>name</code>, optional <code>timeout_ms</code></td>
+<td><code>binary</code>, one of <code>address</code> / <code>name</code>, optional <code>timeout_ms</code>, <code>lang</code> (<code>c</code> / <code>go</code> / <code>rust</code>)</td>
 <td><code>decomp &lt;binary&gt; --addr/--name ... --json</code></td>
 <td>read-only</td>
 </tr>
@@ -4768,7 +4771,7 @@ server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revision
 </tr>
 <tr>
 <td><code>search</code></td>
-<td><code>binary</code>, one of <code>bytes</code> / <code>text</code> / <code>value</code>, optional <code>value_size</code>, <code>sections</code>, <code>limit</code>, <code>xrefs</code></td>
+<td><code>binary</code>, exactly one of <code>bytes</code> / <code>text</code> / <code>value</code> / <code>crypto</code>, optional <code>value_size</code>, <code>sections</code>, <code>limit</code>, <code>xrefs</code></td>
 <td><code>search</code></td>
 <td><code>limit</code> at most 10000</td>
 </tr>
