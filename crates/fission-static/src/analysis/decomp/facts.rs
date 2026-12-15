@@ -917,7 +917,8 @@ impl FactStore {
     /// Only x86 and x86-64 programs are matched. A function is named when
     /// exactly one module agrees on its first byte and the module fits in the
     /// function's extent (`fission_signatures::FlirtDatabaseSet::name_function`);
-    /// modules that need referenced functions resolved never match yet.
+    /// a module that needs referenced functions resolved matches once each
+    /// `call`/`jmp rel32` at a reference lands on a function already named so.
     fn ingest_flirt_matches(&mut self, binary: &LoadedBinary) {
         let arch = binary.arch_spec.to_lowercase();
         if !(arch.contains("x86") || arch.contains("x64") || arch.contains("amd64")) {
@@ -949,37 +950,69 @@ impl FactStore {
 
         use rayon::prelude::*;
         let entries = crate::analysis::distinct_code_entries(binary);
-        let named: Vec<(u64, fission_signatures::FlirtNaming)> = entries
-            .par_iter()
-            .filter_map(|&index| {
-                let func = &binary.functions[index];
-                if func.is_export || self.pdb_functions.contains_key(&func.address) {
-                    return None;
-                }
-                // Only a function nothing has named: the loader's own
-                // address-made name does not count, any symbol does.
-                if !func.name_is_generic() || !self.name_facts_are_all_generic(func) {
-                    return None;
-                }
-                let extent = function_max_bytes(binary, func.address, 4096);
-                let code = binary.view_bytes(func.address, 4096)?;
-                let naming = set.name_function(code, extent)?;
-                Some((func.address, naming))
-            })
-            .collect();
-        for (address, naming) in named {
-            // The module's other names label functions the binary already has,
-            // when nothing has named them.
-            for (offset, name) in &naming.also {
-                let inner = address + u64::from(*offset);
-                let unnamed = binary.function_at_exact(inner).is_some_and(|func| {
-                    func.name_is_generic() && self.name_facts_are_all_generic(func)
-                });
-                if unnamed {
-                    self.replace_generic_name_facts(inner, name.clone());
-                }
+        // A module told apart from its siblings only by what it calls can be
+        // confirmed once those callees are named, so naming runs in rounds: each
+        // round sees the names the previous ones gave. It stops when a round
+        // names nothing, or after `FLIRT_MAX_ROUNDS` (a call chain deeper than
+        // that is left for a later run rather than looped on).
+        const FLIRT_MAX_ROUNDS: usize = 8;
+        for _round in 0..FLIRT_MAX_ROUNDS {
+            let known: HashMap<u64, String> = binary
+                .functions
+                .iter()
+                .filter_map(|func| {
+                    self.resolved_name(func.address)
+                        .map(|name| (func.address, name.to_string()))
+                })
+                .collect();
+            let named: Vec<(u64, fission_signatures::FlirtNaming)> = entries
+                .par_iter()
+                .filter_map(|&index| {
+                    let func = &binary.functions[index];
+                    if func.is_export || self.pdb_functions.contains_key(&func.address) {
+                        return None;
+                    }
+                    // Only a function nothing has named: the loader's own
+                    // address-made name does not count, any symbol does.
+                    if !func.name_is_generic() || !self.name_facts_are_all_generic(func) {
+                        return None;
+                    }
+                    let extent = function_max_bytes(binary, func.address, 4096);
+                    let code = binary.view_bytes(func.address, 4096)?;
+                    // A reference holds when the `call`/`jmp rel32` at its offset
+                    // lands on a function already named exactly as the module says.
+                    let reference_ok = |reference: &fission_signatures::flirt::FlirtReference| {
+                        !reference.negative_offset
+                            && fission_signatures::flirt::x86_rel32_target(
+                                code,
+                                func.address,
+                                reference.offset,
+                            )
+                            .and_then(|target| known.get(&target))
+                            .is_some_and(|name| *name == reference.name)
+                    };
+                    let naming = set.name_function_with(code, extent, &reference_ok)?;
+                    Some((func.address, naming))
+                })
+                .collect();
+            tracing::debug!(round = _round, named = named.len(), "FLIRT naming round");
+            if named.is_empty() {
+                break;
             }
-            self.replace_generic_name_facts(address, naming.name);
+            for (address, naming) in named {
+                // The module's other names label functions the binary already
+                // has, when nothing has named them.
+                for (offset, name) in &naming.also {
+                    let inner = address + u64::from(*offset);
+                    let unnamed = binary.function_at_exact(inner).is_some_and(|func| {
+                        func.name_is_generic() && self.name_facts_are_all_generic(func)
+                    });
+                    if unnamed {
+                        self.replace_generic_name_facts(inner, name.clone());
+                    }
+                }
+                self.replace_generic_name_facts(address, naming.name);
+            }
         }
     }
 
@@ -1481,9 +1514,10 @@ mod tests {
         assert!(parsed_any, "none of {paths:?} opened successfully");
     }
 
-    /// A version-9 `.sig` with one module: the fixed prefix `55 48 89 e5`,
-    /// no CRC span, `length` bytes long, naming its first byte `name`.
-    fn flirt_sig_for_prologue(name: &str, length: u8) -> Vec<u8> {
+    /// A version-9 `.sig` with one module: a fixed `prefix`, no CRC span,
+    /// `length` bytes long, naming its first byte `name` and needing each
+    /// `(offset, name)` of `references`.
+    fn flirt_sig(prefix: &[u8], name: &str, length: u8, references: &[(u8, &str)]) -> Vec<u8> {
         let mut out = b"IDASGN".to_vec();
         out.extend([9, 0]); // version, x86
         out.extend(7u32.to_le_bytes());
@@ -1494,11 +1528,25 @@ mod tests {
         out.extend(1u32.to_le_bytes());
         out.extend(32u16.to_le_bytes());
         out.extend(b"test");
-        out.extend([1, 4, 0, 0x55, 0x48, 0x89, 0xe5]); // one node: length 4, no variable bytes
+        out.extend([1, prefix.len() as u8, 0]); // one node, no variable bytes
+        out.extend(prefix);
         out.extend([0, 0, 0, 0, length, 0]); // leaf: crc_len 0, crc 0, module length, name offset 0
         out.extend(name.as_bytes());
-        out.push(0); // no more names, tails, references or modules
+        if references.is_empty() {
+            out.push(0); // no more names, tails, references or modules
+        } else {
+            out.push(0x04); // references follow
+            out.push(references.len() as u8);
+            for (offset, callee) in references {
+                out.extend([*offset, callee.len() as u8]);
+                out.extend(callee.as_bytes());
+            }
+        }
         out
+    }
+
+    fn flirt_sig_for_prologue(name: &str, length: u8) -> Vec<u8> {
+        flirt_sig(&[0x55, 0x48, 0x89, 0xe5], name, length, &[])
     }
 
     fn flirt_test_binary(arch: &str, name: &str, size: u64, is_64bit: bool) -> LoadedBinary {
@@ -1589,6 +1637,126 @@ mod tests {
         let mut store = FactStore::from_binary_without_signature_matches(&binary);
         store.ingest_flirt_matches_from(&binary, &[path]);
         assert_ne!(store.resolved_name(0x401100), Some("_too_long"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A caller at 0x401100 (`push rbp; mov rbp,rsp; <call_opcode> rel32; pop rbp; ret`)
+    /// and a callee at 0x401200 (`xor eax,eax; ret`).
+    fn flirt_call_binary(call_opcode: u8, target: u64) -> LoadedBinary {
+        let mut bytes = vec![0xCCu8; 0x1000];
+        let rel32 = (target as i64 - (0x401100 + 9)) as i32;
+        let mut caller = vec![0x55, 0x48, 0x89, 0xe5, call_opcode];
+        caller.extend(rel32.to_le_bytes());
+        caller.extend([0x5d, 0xc3]);
+        bytes[0x100..0x100 + caller.len()].copy_from_slice(&caller);
+        bytes[0x200..0x203].copy_from_slice(&[0x31, 0xc0, 0xc3]);
+        let mut binary =
+            LoadedBinaryBuilder::new("flirt_call.bin".to_string(), DataBuffer::Heap(bytes))
+                .format("ELF")
+                .image_base(0x400000)
+                .entry_point(0x401100)
+                .arch_spec("x86:LE:64:default")
+                .is_64bit(true)
+                .add_section(SectionInfo {
+                    name: ".text".to_string(),
+                    virtual_address: 0x401000,
+                    virtual_size: 0x1000,
+                    file_offset: 0,
+                    file_size: 0x1000,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .build()
+                .expect("synthetic binary");
+        binary.functions = vec![
+            FunctionInfo {
+                address: 0x401100,
+                name: "sub_401100".to_string(),
+                size: caller.len() as u64,
+                ..Default::default()
+            },
+            FunctionInfo {
+                address: 0x401200,
+                name: "sub_401200".to_string(),
+                size: 3,
+                ..Default::default()
+            },
+        ];
+        binary.rebuild_function_indices();
+        binary
+    }
+
+    /// Both modules in one directory: `_callee` (`31 c0 c3`) and `_caller`
+    /// (`55 48 89 e5`) needing a reference at offset 5 named `wanted`.
+    fn flirt_call_sigs(wanted: &str) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+        let (dir, callee) = flirt_sig_file(&flirt_sig(&[0x31, 0xc0, 0xc3], "_callee", 3, &[]));
+        let caller = dir.join("caller.sig");
+        std::fs::write(
+            &caller,
+            flirt_sig(&[0x55, 0x48, 0x89, 0xe5], "_caller", 11, &[(5, wanted)]),
+        )
+        .unwrap();
+        (dir, vec![callee, caller])
+    }
+
+    fn flirt_names(
+        binary: &LoadedBinary,
+        paths: &[std::path::PathBuf],
+    ) -> (Option<String>, Option<String>) {
+        let mut store = FactStore::from_binary_without_signature_matches(binary);
+        store.ingest_flirt_matches_from(binary, paths);
+        (
+            store.resolved_name(0x401100).map(str::to_string),
+            store.resolved_name(0x401200).map(str::to_string),
+        )
+    }
+
+    #[test]
+    fn flirt_resolves_a_reference_once_the_callee_is_named() {
+        let binary = flirt_call_binary(0xe8, 0x401200);
+        let (dir, paths) = flirt_call_sigs("_callee");
+        // The caller can only be named in the second round, from the callee's name.
+        assert_eq!(
+            flirt_names(&binary, &paths),
+            (Some("_caller".to_string()), Some("_callee".to_string()))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn flirt_leaves_a_caller_unnamed_when_its_reference_does_not_hold() {
+        let (dir, paths) = flirt_call_sigs("_callee");
+        // The call lands on a function nothing named.
+        let elsewhere = flirt_call_binary(0xe8, 0x401300);
+        assert_eq!(
+            flirt_names(&elsewhere, &paths).0.as_deref(),
+            Some("sub_401100")
+        );
+        // The operand is not preceded by a call or jmp opcode.
+        let not_a_call = flirt_call_binary(0x90, 0x401200);
+        assert_eq!(
+            flirt_names(&not_a_call, &paths).0.as_deref(),
+            Some("sub_401100")
+        );
+        let _ = std::fs::remove_dir_all(dir);
+
+        // The module wants a different callee than the one called.
+        let binary = flirt_call_binary(0xe8, 0x401200);
+        let (dir, paths) = flirt_call_sigs("_other");
+        assert_eq!(
+            flirt_names(&binary, &paths).0.as_deref(),
+            Some("sub_401100")
+        );
+        assert_eq!(flirt_names(&binary, &paths).1.as_deref(), Some("_callee"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn flirt_follows_a_jmp_rel32_thunk_the_same_way() {
+        let binary = flirt_call_binary(0xe9, 0x401200);
+        let (dir, paths) = flirt_call_sigs("_callee");
+        assert_eq!(flirt_names(&binary, &paths).0.as_deref(), Some("_caller"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -581,8 +581,9 @@ struct CliArgs {
     #[arg(long = "resource-root", global = true, value_name = "DIR")]
     resource_root: Option<PathBuf>,
 
-    /// Add a directory of FID signature databases (`*.fn.fpk` packs or `*.fidbf`),
-    /// searched after the bundled ones. Repeatable. Also read from
+    /// Add a directory of FID signature databases (`*.fn.fpk` packs or `*.fidbf`)
+    /// and IDA FLIRT signature files (`*.sig`), searched after the bundled ones.
+    /// Repeatable. Also read from
     /// FISSION_SIGNATURE_PATH (a platform path list). A directory that does not
     /// exist is an error, not a silent no-op.
     #[arg(long = "signature-path", global = true, value_name = "DIR")]

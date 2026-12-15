@@ -581,3 +581,45 @@ fn open_all_filters_by_processor_and_reports_unreadable_files() {
     assert_eq!(for_x86.errors[0].0, bad);
     assert!(FlirtDatabaseSet::open_all(&paths, false).databases.len() == 1);
 }
+
+#[test]
+fn rel32_target_follows_call_and_jmp_and_nothing_else() {
+    // call +0x10 at offset 4 (opcode), operand at 5: target = start + 5 + 4 + 0x10.
+    let mut code = vec![0x90; 4];
+    code.push(0xe8);
+    code.extend(0x10i32.to_le_bytes());
+    assert_eq!(x86_rel32_target(&code, 0x1000, 5), Some(0x1000 + 9 + 0x10));
+    // A backwards jmp.
+    let mut code = vec![0xe9];
+    code.extend((-0x20i32).to_le_bytes());
+    assert_eq!(x86_rel32_target(&code, 0x2000, 1), Some(0x2000 + 5 - 0x20));
+    // Not a call or jmp before the operand.
+    let mut code = vec![0x8b];
+    code.extend(0x10i32.to_le_bytes());
+    assert_eq!(x86_rel32_target(&code, 0x1000, 1), None);
+    // Operand cut short, offset 0 (no opcode byte), offset past the end.
+    assert_eq!(x86_rel32_target(&[0xe8, 1, 2, 3], 0, 1), None);
+    assert_eq!(x86_rel32_target(&[0xe8, 1, 2, 3, 4], 0, 0), None);
+    assert_eq!(x86_rel32_target(&[0xe8], 0, u32::MAX), None);
+}
+
+#[test]
+fn naming_with_references_asks_the_resolver_and_without_one_refuses() {
+    let mut m = module(0, 0, "_caller");
+    m.length = 10;
+    m.refs = vec![(5, "_callee")];
+    let f = file(9, false, "lib", tree(vec![node(&PROLOGUE, leaf(9, &[m]))]));
+    let set = set_of(vec![f]);
+    let code = [0x55, 0x89, 0xe5, 0];
+    assert_eq!(set.name_function(&code, 100), None);
+    assert_eq!(
+        set.name_function_with(&code, 100, &|r| r.name == "_callee")
+            .unwrap()
+            .name,
+        "_caller"
+    );
+    assert_eq!(
+        set.name_function_with(&code, 100, &|r| r.name == "_other"),
+        None
+    );
+}

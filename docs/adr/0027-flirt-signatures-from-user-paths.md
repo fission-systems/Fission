@@ -33,20 +33,29 @@ sets, whose licences differ.
    the module is longer than the function. Absent is cheaper than wrong:
    measured on a real MSVC binary the prefix alone matches look-alike stubs.
 4. **Fail visibly.** An unreadable `.sig` is a `warn`, not a silent skip.
-5. **x86 and x86-64 only**, and **no referenced-function resolution** in this
-   decision. A module that needs references never matches.
+5. **x86 and x86-64 only.**
+6. **References are confirmed against names, in rounds.** A module that names
+   referenced functions matches only if, at each reference's offset, an x86
+   `call rel32` or `jmp rel32` (opcode `E8`/`E9` just before the operand) lands
+   on a function that already has exactly that name. Naming repeats, each round
+   seeing the names the previous one gave, until a round names nothing or after
+   eight rounds. Any other way of referencing a function is unresolved, and the
+   module then does not match.
 
 ## Consequences
 
 - No new licensing surface: the data stays the user's.
 - `resources status` gains `signature_paths[].flirt_signatures` (additive; the
   schema in `docs/schemas/cli-resources-data.v1.schema.json` is updated).
-- Recall is bounded by (5): in the three FLARE files used to check the parser,
-  31% to 42% of modules carry references.
+- Recall is bounded by (6): in the three FLARE files used to check the parser,
+  31% to 42% of modules carry references, and those are named only when the
+  call that carries them is a relative one. A wrong name propagates: a callee
+  named wrongly confirms a caller that says the same wrong thing. The exact
+  name match and the one-answer-or-none rule are what limit that.
 - `identify` does not report FLIRT yet, and neither does single-function
   `decomp --addr` (it skips signature scans for FID too).
-- Follow-ups, each its own decision: reference resolution after a first pass
-  (x86 `call rel32` targets already named); non-x86 processors (the processor
+- Follow-ups, each its own decision: references by absolute address, `call [mem]`
+  and import names; non-x86 processors (the processor
   field's numbering has to be established first); a `flirt build` writer that
   makes a `.sig` from the user's own libraries, as `fid build` does for FID.
 
@@ -62,3 +71,15 @@ sets, whose licences differ.
   description (no Hex-Rays file is committed), so they prove the parser agrees
   with that description, not with IDA; the real-file runs above are the
   independent check.
+- References: on the static-CRT launchers `t64.exe`, `t32.exe` and `w64.exe` that
+  `pip` vendors (`pip/_vendor/distlib`), with the three FLARE files, the first
+  round names 192, 168 and 188 functions and the rounds that confirm references
+  add 9, 16 and 9 (`t32.exe`: 15 then 1). The functions they add are CRT
+  entry points such as `_wfopen_s`, `fread`, `_snwprintf_s`, `_lseek`, `_exit`,
+  which fits a launcher that opens and reads files. On Pillow's `_imaging`,
+  `_imagingft` and `_webp` extension modules, which link the CRT dynamically,
+  no function matches a reference-needing module at all, so the rounds add
+  nothing there. Reference-needing candidates the rounds left unnamed were,
+  as designed, ones that reference by absolute address, ones whose callee no
+  signature names, and ones where two modules claim the same call target under
+  different names.

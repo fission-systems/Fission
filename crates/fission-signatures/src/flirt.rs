@@ -642,6 +642,26 @@ impl FlirtDatabase {
     }
 }
 
+/// Where the x86 `call rel32` / `jmp rel32` whose 4-byte operand starts
+/// `offset` bytes into `code` lands, for a function whose first byte is at
+/// `start`. `None` unless the byte before the operand is `E8` or `E9` and the
+/// operand is inside `code`: every other way to reference a function (an
+/// absolute address, a `call [mem]`) is left unresolved.
+pub fn x86_rel32_target(code: &[u8], start: u64, offset: u32) -> Option<u64> {
+    let operand_at = offset as usize;
+    let opcode = *code.get(operand_at.checked_sub(1)?)?;
+    if opcode != 0xe8 && opcode != 0xe9 {
+        return None;
+    }
+    let operand = code.get(operand_at..operand_at.checked_add(4)?)?;
+    let displacement = i32::from_le_bytes(operand.try_into().ok()?);
+    Some(
+        start
+            .wrapping_add(u64::from(offset) + 4)
+            .wrapping_add(displacement as i64 as u64),
+    )
+}
+
 /// The name a set of `.sig` files gives one function, and why it is trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlirtNaming {
@@ -697,16 +717,30 @@ impl FlirtDatabaseSet {
     /// short CRC leave room for look-alikes, so a module is accepted only if
     /// - it fits in `extent`,
     /// - its CRC and tail bytes match (see [`FlirtDatabase::identify`]),
-    /// - it has no unresolved references (none are resolved here), and
+    /// - it has no references (a module that needs them is considered by
+    ///   [`Self::name_function_with`]), and
     /// - every module that survives agrees on one name for the first byte.
     ///
     /// Two modules that disagree, a name the signature maker marked as an
     /// unresolved collision, and the placeholder name `?` yield `None`: an
     /// absent name is cheaper than a wrong one.
     pub fn name_function(&self, code: &[u8], extent: usize) -> Option<FlirtNaming> {
+        self.name_function_with(code, extent, &|_| false)
+    }
+
+    /// [`Self::name_function`] where a module that names referenced functions
+    /// matches only if `reference_ok` confirms each one. The caller knows what
+    /// the function's bytes call and what those targets are named; this crate
+    /// does not.
+    pub fn name_function_with(
+        &self,
+        code: &[u8],
+        extent: usize,
+        reference_ok: &dyn Fn(&FlirtReference) -> bool,
+    ) -> Option<FlirtNaming> {
         let mut chosen: Option<FlirtNaming> = None;
         for db in &self.databases {
-            for found in db.identify_unreferenced(code) {
+            for found in db.identify(code, reference_ok) {
                 let module = found.module;
                 if module.length as usize > extent {
                     continue;
