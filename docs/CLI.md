@@ -882,8 +882,9 @@ alternating between samples). A direct `jmp` out of the function is a tail
 call and is stubbed the same way, then returns. A call statically proven not
 to return ends both runs there; stores made before it are still compared. A
 callee's own effects -- an out-parameter it would have written -- are absent
-on both sides. What a stub rewrites follows the arguments the printed call passes, on
-both sides: an argument register the call does not use is not offered to it. Globals are the ones the pseudocode declares, read and written
+on both sides. What a stub rewrites follows the arguments the printed call
+passes, on both sides: an argument register the call does not use is not
+offered to it. Globals are the ones the pseudocode declares, read and written
 at their declared width in the program image. Writable zero-initialized image
 memory (`.bss`, up to 256 KiB) starts as zeros in even-numbered runs and as
 the run's synthetic bytes in odd-numbered ones: a program has usually written
