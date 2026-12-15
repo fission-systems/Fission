@@ -950,6 +950,32 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
+    /// A store before the terminator writes the primary return register's
+    /// *value* to memory (`mov [g], rax`): the register then holds something
+    /// the function stored, not necessarily what it returns. Using the
+    /// register as the store's address (`mov [rax], cl`) says nothing of the
+    /// kind -- `mov rax, rdi; ...; mov [rax], cl; ret` is the shape of a
+    /// `memcpy` that returns its destination.
+    fn side_effect_stores_primary_return_register_value_before(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> bool {
+        let ret_regs = self.register_namer().primary_return_registers();
+        if ret_regs.is_empty() {
+            return false;
+        }
+        block.ops.iter().take(term_idx).any(|op| {
+            matches!(op.opcode, PcodeOpcode::Store)
+                && op.inputs.iter().skip(2).any(|input| {
+                    ret_regs.iter().any(|ret_reg| {
+                        self.varnode_aliases_value(ret_reg, input)
+                            || self.varnode_aliases_value(input, ret_reg)
+                    })
+                })
+        })
+    }
+
     fn side_effect_consumes_exact_primary_return_register_before(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -1376,7 +1402,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if self.uses_primary_return_registers()
-            && !self.side_effect_consumes_primary_return_register_before(block, term_idx)
+            && !self.side_effect_stores_primary_return_register_value_before(block, term_idx)
             && self
                 .predecessors
                 .get(idx)
@@ -1421,7 +1447,7 @@ impl<'a> PreviewBuilder<'a> {
         // does_not_synthesize_live_return`-class).
         if self.uses_primary_return_registers()
             && self.function_has_primary_return_def()
-            && !self.side_effect_consumes_primary_return_register_before(block, term_idx)
+            && !self.side_effect_stores_primary_return_register_value_before(block, term_idx)
             && let Some(expr) = self.live_primary_return_register_expr(block, term_idx)?
         {
             if preview_builder_diag_enabled() {
