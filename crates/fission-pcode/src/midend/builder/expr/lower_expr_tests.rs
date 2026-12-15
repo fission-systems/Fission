@@ -8124,3 +8124,73 @@ fn a_stack_pointer_read_past_entry_is_offset_upward() {
     );
     assert_eq!(read, entry_relative("rsp", -8, 8));
 }
+
+/// `test edi, 0xf; je L; add rdi, rdx; L: mov rax, [rdi]`. The `edi` read cuts
+/// `rdi` into a low and an upper lane; the upper lane's entry value is not an
+/// ABI parameter slot of its own, so it used to be left out of the register
+/// join at `L`, which then read `rdi` as the parameter and lost the add that
+/// only one path performs (the shape of a memset tail that aligns a pointer).
+#[test]
+fn a_register_redefined_on_one_path_keeps_the_definition_at_the_join() {
+    let rdi = register(0x38, 8);
+    let rdx = register(0x10, 8);
+    let rax = register(0x00, 8);
+    let masked = unique_sized(0x9000, 4);
+    let zf = unique_sized(0x9100, 1);
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntAnd,
+                    Some(masked.clone()),
+                    vec![register(0x38, 4), constant_sized(0xf, 4)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::IntEqual,
+                    Some(zf.clone()),
+                    vec![masked, constant_sized(0, 4)],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant_sized(0x1020, 8), zf],
+                ),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![op(
+                3,
+                PcodeOpcode::IntAdd,
+                Some(rdi.clone()),
+                vec![rdi.clone(), rdx],
+            )],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                op(4, PcodeOpcode::Load, Some(rax), vec![constant(3), rdi]),
+                op(5, PcodeOpcode::Return, None, vec![]),
+            ],
+        ),
+    ];
+    blocks[0].successors = vec![1, 2];
+    blocks[1].successors = vec![2];
+    let pcode = pcode_function(blocks);
+
+    let code = render_mlil_preview(&pcode, "one_path_add", 0x1000, &sysv_x64_test_options())
+        .expect("render a register redefined on one path");
+
+    let body = &code[code.find('{').expect("a function body")..];
+    assert!(
+        body.contains("param_3"),
+        "the added `rdx` is read on the path that performs the add:\n{code}"
+    );
+}
