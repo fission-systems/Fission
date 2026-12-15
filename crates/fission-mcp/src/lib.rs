@@ -842,6 +842,10 @@ fn output_until(
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn()?;
+    // Windows: put the child in a kill-on-close Job Object so grandchildren
+    // die with it. Failure falls back to killing only the direct child.
+    #[cfg(windows)]
+    let job = job::Job::contain(&child).ok();
     // Both pipes are drained while the child runs: either could fill up and
     // block it.
     let stdout = child.stdout.take().expect("piped stdout");
@@ -873,6 +877,9 @@ fn output_until(
         thread::sleep(remaining.min(CHILD_POLL_INTERVAL));
     };
     if !matches!(status, Ok(Some(_))) {
+        #[cfg(windows)]
+        kill_tree(&mut child, job.as_ref());
+        #[cfg(not(windows))]
         kill_tree(&mut child);
         // Reap the direct child; it may also have exited on its own between
         // try_wait and the kill. Readers still running are not joined: a pipe
@@ -889,14 +896,14 @@ fn output_until(
     }))
 }
 
-/// Stop the child and, on Unix, every process in its group.
+/// Stop the child and every process in its group / Job Object.
 ///
-/// Private on purpose: it signals the child's process-group id, which is only
-/// the child's own group while the child is not yet reaped. After `wait` or a
-/// successful `try_wait` the pid may belong to an unrelated process, so the
-/// only caller, [`output_with_timeout`], calls it before it reaps.
+/// Private on purpose: on Unix it signals the child's process-group id, which
+/// is only the child's own group while the child is not yet reaped. After
+/// `wait` or a successful `try_wait` the pid may belong to an unrelated
+/// process, so the only caller, [`output_until`], calls it before it reaps.
+#[cfg(unix)]
 fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
         // SAFETY: killpg only sends a signal; the group is the one the child
         // was spawned into (process_group(0) in output_with_timeout), so it
@@ -904,6 +911,14 @@ fn kill_tree(child: &mut std::process::Child) {
         unsafe {
             libc::killpg(group, libc::SIGKILL);
         }
+    }
+    let _ = child.kill();
+}
+
+#[cfg(windows)]
+fn kill_tree(child: &mut std::process::Child, job: Option<&job::Job>) {
+    if let Some(job) = job {
+        job.terminate();
     }
     let _ = child.kill();
 }
