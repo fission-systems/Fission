@@ -2,12 +2,24 @@
 
 use fission_mcp::DEFAULT_CALL_TIMEOUT_SECS;
 use serde_json::{Map, Value, json};
+use std::sync::OnceLock;
 
 pub(super) const ADDRESS_DESCRIPTION: &str = "Hex virtual address, e.g. 0x401230";
+
+/// Cached tool table so `tool_argv`, `read_resource`, and `complete` do not
+/// rebuild all 27 JSON definitions on every call.
+pub(super) fn tool_definitions_cached() -> &'static [Value] {
+    static CACHE: OnceLock<Vec<Value>> = OnceLock::new();
+    CACHE.get_or_init(build_tool_definitions)
+}
 
 /// The tools, as `tools/list` returns them. The properties of each
 /// `inputSchema` are also the only argument keys `tool_argv` accepts.
 pub(super) fn tool_definitions() -> Vec<Value> {
+    tool_definitions_cached().to_vec()
+}
+
+fn build_tool_definitions() -> Vec<Value> {
     let binary = json!({
         "type": "string",
         "description": "Path to the binary (ELF, PE or Mach-O), absolute or relative to the server's working directory"

@@ -24,6 +24,7 @@ use fission_mcp::{
 };
 use serde_json::{Map, Value};
 use std::ffi::OsString;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// Shown to the agent at connection time. The full guide is `fission_cli skill`.
@@ -244,7 +245,7 @@ fn push_each(
 
 /// The command line (after `--contract v1`) for one tool call.
 fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, ArgvError> {
-    let definitions = tool_definitions();
+    let definitions = tool_definitions_cached();
     let definition = definitions
         .iter()
         .find(|definition| definition["name"] == tool)
@@ -695,13 +696,13 @@ impl ToolRunner for FissionTools {
 
     fn read_resource(&self, uri: &str) -> Result<Vec<ResourceContents>, ResourceError> {
         if let Some(name) = uri.strip_prefix("fission://tool/") {
-            let Some(tool) = tool_definitions()
-                .into_iter()
+            let Some(tool) = tool_definitions_cached()
+                .iter()
                 .find(|t| t["name"].as_str() == Some(name))
             else {
                 return Err(ResourceError::NotFound(uri.to_string()));
             };
-            let body = serde_json::to_string_pretty(&tool)
+            let body = serde_json::to_string_pretty(tool)
                 .map_err(|e| ResourceError::Internal(e.to_string()))?;
             return Ok(vec![ResourceContents::text(
                 uri,
@@ -896,13 +897,16 @@ impl ToolRunner for FissionTools {
     ) -> CompletionResult {
         let candidates: Vec<String> = match (reference, argument.name.as_str()) {
             (CompletionRef::Resource { uri }, "name") if uri == "fission://tool/{name}" => {
-                tool_definitions()
-                    .into_iter()
+                tool_definitions_cached()
+                    .iter()
                     .filter_map(|t| t["name"].as_str().map(str::to_string))
                     .collect()
             }
             (CompletionRef::Resource { uri }, "section") if uri == "fission://skill/{section}" => {
-                skill_sections().into_iter().map(|(slug, _)| slug).collect()
+                skill_sections()
+                    .iter()
+                    .map(|(slug, _)| slug.clone())
+                    .collect()
             }
             (CompletionRef::Prompt { name }, "sinks") if name == "find_vuln_leads" => [
                 "system:0",
@@ -948,35 +952,38 @@ fn slugify_heading(heading: &str) -> String {
     slug
 }
 
-fn skill_sections() -> Vec<(String, String)> {
-    let mut sections = Vec::new();
-    let mut current_slug: Option<String> = None;
-    let mut current_body = String::new();
-    for line in crate::cli::skill::SKILL_MD.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
-            if let Some(slug) = current_slug.take() {
-                sections.push((slug, current_body.trim_end().to_string()));
-                current_body.clear();
+fn skill_sections() -> &'static [(String, String)] {
+    static SECTIONS: OnceLock<Vec<(String, String)>> = OnceLock::new();
+    SECTIONS.get_or_init(|| {
+        let mut sections = Vec::new();
+        let mut current_slug: Option<String> = None;
+        let mut current_body = String::new();
+        for line in crate::cli::skill::SKILL_MD.lines() {
+            if let Some(heading) = line.strip_prefix("## ") {
+                if let Some(slug) = current_slug.take() {
+                    sections.push((slug, current_body.trim_end().to_string()));
+                    current_body.clear();
+                }
+                current_slug = Some(slugify_heading(heading));
+                current_body.push_str(line);
+                current_body.push('\n');
+            } else if current_slug.is_some() {
+                current_body.push_str(line);
+                current_body.push('\n');
             }
-            current_slug = Some(slugify_heading(heading));
-            current_body.push_str(line);
-            current_body.push('\n');
-        } else if current_slug.is_some() {
-            current_body.push_str(line);
-            current_body.push('\n');
         }
-    }
-    if let Some(slug) = current_slug {
-        sections.push((slug, current_body.trim_end().to_string()));
-    }
-    sections
+        if let Some(slug) = current_slug {
+            sections.push((slug, current_body.trim_end().to_string()));
+        }
+        sections
+    })
 }
 
-fn find_skill_section(slug: &str) -> Option<String> {
+fn find_skill_section(slug: &str) -> Option<&'static str> {
     skill_sections()
-        .into_iter()
+        .iter()
         .find(|(candidate, _)| candidate == slug)
-        .map(|(_, body)| body)
+        .map(|(_, body)| body.as_str())
 }
 
 fn server_info() -> ServerInfo {

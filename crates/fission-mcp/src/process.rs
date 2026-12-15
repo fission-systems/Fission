@@ -3,8 +3,12 @@
 use crate::{CHILD_POLL_INTERVAL, MAX_CHILD_OUTPUT_BYTES};
 use std::io::{self, Read};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+const INITIAL_PIPE_CAPACITY: usize = 8 * 1024;
+const EXIT_REAP_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 /// Result of running a supervised child process.
 #[derive(Debug)]
@@ -20,8 +24,39 @@ pub(crate) enum ReadError {
     TooLarge { limit: usize },
 }
 
+struct PipeSignal {
+    finished_readers: Mutex<usize>,
+    changed: Condvar,
+}
+
+impl PipeSignal {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            finished_readers: Mutex::new(0),
+            changed: Condvar::new(),
+        })
+    }
+
+    fn mark_finished(&self) {
+        let mut count = self
+            .finished_readers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *count += 1;
+        self.changed.notify_one();
+    }
+}
+
+struct FinishOnDrop(Arc<PipeSignal>);
+
+impl Drop for FinishOnDrop {
+    fn drop(&mut self) {
+        self.0.mark_finished();
+    }
+}
+
 pub(crate) fn read_output(pipe: impl Read, limit: usize) -> Result<Vec<u8>, ReadError> {
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(INITIAL_PIPE_CAPACITY.min(limit));
     pipe.take((limit + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(ReadError::Io)?;
@@ -29,6 +64,17 @@ pub(crate) fn read_output(pipe: impl Read, limit: usize) -> Result<Vec<u8>, Read
         return Err(ReadError::TooLarge { limit });
     }
     Ok(bytes)
+}
+
+fn spawn_reader(
+    pipe: impl Read + Send + 'static,
+    limit: usize,
+    signal: Arc<PipeSignal>,
+) -> JoinHandle<Result<Vec<u8>, ReadError>> {
+    thread::spawn(move || {
+        let _notify = FinishOnDrop(signal);
+        read_output(pipe, limit)
+    })
 }
 
 /// Take a reader's result once it has finished; leave it running otherwise.
@@ -96,11 +142,13 @@ pub(crate) fn output_until_with_limit(
     std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn()?;
     // Both pipes are drained while the child runs: either could fill up and
-    // block it.
+    // block it. Readers signal `PipeSignal` on EOF or error so fast children
+    // wake immediately without sleeping the full poll interval.
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let mut stdout_reader = Some(thread::spawn(move || read_output(stdout, output_limit)));
-    let mut stderr_reader = Some(thread::spawn(move || read_output(stderr, output_limit)));
+    let signal = PipeSignal::new();
+    let mut stdout_reader = Some(spawn_reader(stdout, output_limit, Arc::clone(&signal)));
+    let mut stderr_reader = Some(spawn_reader(stderr, output_limit, Arc::clone(&signal)));
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let result = loop {
@@ -112,7 +160,8 @@ pub(crate) fn output_until_with_limit(
         // A descendant can still own the pipes after the direct child exits.
         // Reap only once both readers finish, so the deadline still applies
         // and the process-group id cannot be reused before the kill.
-        if stdout_reader.is_none() && stderr_reader.is_none() {
+        let both_closed = stdout_reader.is_none() && stderr_reader.is_none();
+        if both_closed {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
                 Ok(None) => {}
@@ -126,7 +175,21 @@ pub(crate) fn output_until_with_limit(
         if remaining.is_zero() {
             break Err(ChildOutcomeOrIo::Outcome(ChildOutcome::TimedOut));
         }
-        thread::sleep(remaining.min(CHILD_POLL_INTERVAL));
+        if both_closed {
+            thread::sleep(remaining.min(EXIT_REAP_POLL_INTERVAL));
+        } else {
+            let collected =
+                usize::from(stdout_reader.is_none()) + usize::from(stderr_reader.is_none());
+            let guard = signal
+                .finished_readers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard == collected {
+                let _ = signal
+                    .changed
+                    .wait_timeout(guard, remaining.min(CHILD_POLL_INTERVAL));
+            }
+        }
     };
     match result {
         Ok(status) => Ok(ChildOutcome::Exited(Output {

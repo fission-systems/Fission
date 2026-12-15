@@ -22,6 +22,27 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const LOG_LEVEL_UNSET: u8 = u8::MAX;
 const MAX_TRACKED_TASKS: usize = 256;
 const TASK_POLL_INTERVAL_MS: u64 = 100;
+const MAX_RETAINED_WRITE_BUF_BYTES: usize = 256 * 1024;
+
+struct OutputSink<W> {
+    writer: W,
+    buf: Vec<u8>,
+}
+
+impl<W> OutputSink<W> {
+    fn new(writer: W) -> Self {
+        Self {
+            writer,
+            buf: Vec::with_capacity(4096),
+        }
+    }
+}
+
+struct CachedLists {
+    resources: Vec<Value>,
+    templates: Vec<Value>,
+    prompts: Vec<Value>,
+}
 
 /// A tools/resource/prompt/task MCP server whose tool calls run as child processes.
 pub struct Server<R> {
@@ -231,7 +252,7 @@ fn utc_now_rfc3339() -> String {
 
 /// What the reading thread, the workers and the queue timer share.
 struct Session<W> {
-    out: Mutex<W>,
+    out: Mutex<OutputSink<W>>,
     /// Set once writing to `out` fails (e.g. client closed the pipe), so
     /// remaining queued jobs are dropped instead of spawning doomed children.
     output_closed: AtomicBool,
@@ -352,7 +373,7 @@ impl<W: Write> Drop for AdmittedGuard<'_, W> {
 #[cfg(test)]
 pub(crate) fn verify_admitted_guard_cleans_up_on_panic() {
     let session = Session {
-        out: Mutex::new(Vec::<u8>::new()),
+        out: Mutex::new(OutputSink::new(Vec::<u8>::new())),
         output_closed: AtomicBool::new(false),
         min_log_level: AtomicU8::new(LOG_LEVEL_UNSET),
         queue: Mutex::new(Queue::default()),
@@ -569,12 +590,27 @@ impl<R: ToolRunner> Server<R> {
     ) -> Result<()> {
         let limits = limits.normalized();
         let capabilities = self.capabilities();
+        let cached = CachedLists {
+            resources: self
+                .runner
+                .resources()
+                .iter()
+                .map(|r| r.to_json())
+                .collect(),
+            templates: self
+                .runner
+                .resource_templates()
+                .iter()
+                .map(|t| t.to_json())
+                .collect(),
+            prompts: self.runner.prompts().iter().map(|p| p.to_json()).collect(),
+        };
         let protocol = Protocol {
             info: self.info.clone(),
             tools: self.runner.tools(),
         };
         let session = Session {
-            out: Mutex::new(output),
+            out: Mutex::new(OutputSink::new(output)),
             output_closed: AtomicBool::new(false),
             min_log_level: AtomicU8::new(LOG_LEVEL_UNSET),
             queue: Mutex::new(Queue::default()),
@@ -592,7 +628,14 @@ impl<R: ToolRunner> Server<R> {
             }
             thread::Builder::new()
                 .spawn_scoped(scope, move || expire_queued(session, limits.queue_wait))?;
-            let read = self.read_requests(&protocol, capabilities, &limits, &mut input, session);
+            let read = self.read_requests(
+                &protocol,
+                capabilities,
+                &cached,
+                &limits,
+                &mut input,
+                session,
+            );
             // Close the queue even if reading failed, so the scope can end:
             // workers answer what is queued, then stop.
             lock_unpoisoned(&session.queue).closed = true;
@@ -605,6 +648,7 @@ impl<R: ToolRunner> Server<R> {
         &self,
         protocol: &Protocol,
         capabilities: ServerCapabilities,
+        cached: &CachedLists,
         limits: &ServerLimits,
         input: &mut impl BufRead,
         session: &Session<W>,
@@ -638,37 +682,28 @@ impl<R: ToolRunner> Server<R> {
                     }
                 }
                 Action::ListResources { id, cursor } => {
-                    let resources: Vec<Value> = self
-                        .runner
-                        .resources()
-                        .iter()
-                        .map(|r| r.to_json())
-                        .collect();
-                    let reply = match paginate(&resources, cursor.as_deref(), limits.page_size) {
-                        Ok((page, Some(next))) => {
-                            success(id, json!({ "resources": page, "nextCursor": next }))
-                        }
-                        Ok((page, None)) => success(id, json!({ "resources": page })),
-                        Err(msg) => failure(id, -32602, msg),
-                    };
+                    let reply =
+                        match paginate(&cached.resources, cursor.as_deref(), limits.page_size) {
+                            Ok((page, Some(next))) => {
+                                success(id, json!({ "resources": page, "nextCursor": next }))
+                            }
+                            Ok((page, None)) => success(id, json!({ "resources": page })),
+                            Err(msg) => failure(id, -32602, msg),
+                        };
                     if !session.reply(&reply) {
                         break;
                     }
                 }
                 Action::ListResourceTemplates { id, cursor } => {
-                    let templates: Vec<Value> = self
-                        .runner
-                        .resource_templates()
-                        .iter()
-                        .map(|t| t.to_json())
-                        .collect();
-                    let reply = match paginate(&templates, cursor.as_deref(), limits.page_size) {
-                        Ok((page, Some(next))) => {
-                            success(id, json!({ "resourceTemplates": page, "nextCursor": next }))
-                        }
-                        Ok((page, None)) => success(id, json!({ "resourceTemplates": page })),
-                        Err(msg) => failure(id, -32602, msg),
-                    };
+                    let reply =
+                        match paginate(&cached.templates, cursor.as_deref(), limits.page_size) {
+                            Ok((page, Some(next))) => success(
+                                id,
+                                json!({ "resourceTemplates": page, "nextCursor": next }),
+                            ),
+                            Ok((page, None)) => success(id, json!({ "resourceTemplates": page })),
+                            Err(msg) => failure(id, -32602, msg),
+                        };
                     if !session.reply(&reply) {
                         break;
                     }
@@ -689,9 +724,8 @@ impl<R: ToolRunner> Server<R> {
                     }
                 }
                 Action::ListPrompts { id, cursor } => {
-                    let prompts: Vec<Value> =
-                        self.runner.prompts().iter().map(|p| p.to_json()).collect();
-                    let reply = match paginate(&prompts, cursor.as_deref(), limits.page_size) {
+                    let reply = match paginate(&cached.prompts, cursor.as_deref(), limits.page_size)
+                    {
                         Ok((page, Some(next))) => {
                             success(id, json!({ "prompts": page, "nextCursor": next }))
                         }
@@ -1043,11 +1077,17 @@ fn expire_queued<W: Write>(session: &Session<W>, queue_wait: Duration) {
     }
 }
 
-fn write_message(out: &Mutex<impl Write>, message: &Value) -> Result<()> {
-    let mut line = serde_json::to_string(message)?;
-    line.push('\n');
-    let mut out = lock_unpoisoned(out);
-    out.write_all(line.as_bytes())?;
-    out.flush()?;
+fn write_message<W: Write>(out: &Mutex<OutputSink<W>>, message: &Value) -> Result<()> {
+    let mut sink = lock_unpoisoned(out);
+    let OutputSink { writer, buf } = &mut *sink;
+    buf.clear();
+    serde_json::to_writer(&mut *buf, message)?;
+    buf.push(b'\n');
+    let write_res = writer.write_all(buf).and_then(|()| writer.flush());
+    if buf.capacity() > MAX_RETAINED_WRITE_BUF_BYTES {
+        buf.clear();
+        buf.shrink_to(MAX_RETAINED_WRITE_BUF_BYTES);
+    }
+    write_res?;
     Ok(())
 }
