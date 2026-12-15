@@ -133,16 +133,22 @@ def parse_function(code: str) -> dict:
         if not m:
             continue
         name = m.group("name")
-        if INFERRED_MARKER in stripped or (
-            i > 0 and INFERRED_MARKER in lines[i - 1]
-        ):
+        if INFERRED_MARKER in stripped:
             status = "inferred"
         elif unknown_block:
             status = "unknown_arity"
         else:
             status = "library"
         externs.append({"name": name, "status": status})
-    return {"params": params, "externs": externs}
+    # The unknown-arity block prints the same declaration twice (C23 `(...)`
+    # and C17 `()`); one declaration per name.
+    unique, seen = [], set()
+    for ext in externs:
+        if ext["name"] in seen:
+            continue
+        seen.add(ext["name"])
+        unique.append(ext)
+    return {"params": params, "externs": unique}
 
 
 def classify_library(cli: Path, name: str, cache: dict[str, bool]) -> bool:
@@ -223,6 +229,21 @@ int check(char* param_1, unsigned long long param_2, void * p)
     assert parsed["params"] == ["char* param_1", "unsigned long long param_2", "void * p"], parsed
     by_name = {e["name"]: e["status"] for e in parsed["externs"]}
     assert by_name == {"open": "library", "read": "inferred", "strlen": "unknown_arity"}, by_name
+    # an extern on the line right after an inferred one is not itself inferred,
+    # and the unknown-arity block's two lines count once
+    trailing = """
+extern void * mmap(unsigned long long); /* inferred from calls */
+extern int printf(const char* __format, ...);
+/* inferred return type; parameters unknown */
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ > 201710L
+extern unsigned long long free(...);
+#else
+extern unsigned long long free();
+#endif
+int f(void) { return 0; }
+"""
+    got = {e["name"]: e["status"] for e in parse_function(trailing)["externs"]}
+    assert got == {"mmap": "inferred", "printf": "library", "free": "unknown_arity"}, got
     assert split_params("void") == []
     assert split_params("") == []
     assert split_params("char ** argv, int argc") == ["char ** argv", "int argc"]

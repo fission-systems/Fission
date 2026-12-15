@@ -129,8 +129,10 @@ python3 scripts/quality/c_type_quality.py --self-test     # parser/classifier co
 The baseline recorded on #2415 (2026-12-15, `origin/main` 4ec90d08f) is:
 116 functions over 9 fixtures, compile-ok 62/116 = 0.534, int/pointer
 diagnostics in 29 functions (90 total), pointer parameters 45/172 = 0.262,
-and of 30 libc declarations 2 were the library's prototype, 18 inferred and 10
-unknown-arity (library share 0.067).
+and of 25 libc declarations 17 were the library's prototype, 3 inferred and 5
+unknown-arity (library share 0.68) — the library ones are the variadic names
+(`syscall`, `printf`), the others (`strlen`, `malloc`, `mmap`, `puts`, `free`,
+`round`, `__isnan`) are not.
 
 It is a measurement, not a gate: fixtures are in-repo testdata (no corpus),
 and numbers move with the CLI build; compare two runs of the same build.
