@@ -489,3 +489,32 @@ fn store_target_handles_field_access_lvalue() {
     let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
     assert_eq!(val, Some(99));
 }
+
+/// The guard reads the type's width, not its kind: a typed-tier store of an
+/// 80-bit `long double` is refused as too wide for one scalar value before
+/// anything tries to convert it, the same as a 128-bit integer (#2424).
+#[test]
+fn a_wide_non_integer_store_is_refused_by_its_width() {
+    use fission_midend_core::ir::HirFunction;
+    let long_double = NirType::Float { bits: 80 };
+    let function = HirFunction {
+        return_type: NirType::Int {
+            bits: 32,
+            signed: false,
+        },
+        body: vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Const(0x1000, PTR_U64)),
+                    ty: long_double,
+                },
+                rhs: u32_const(0),
+            },
+            HirStmt::Return(Some(u32_const(0)), Default::default()),
+        ],
+        ..Default::default()
+    };
+    let err = hir::run_typed_scalar(&function, &[], &World::default()).unwrap_err();
+    assert!(err.to_string().contains("wider than 64 bits"), "{err}");
+}

@@ -218,10 +218,12 @@ macro_rules! define_interp {
             /// on made a body that stored a 128-bit value look like it
             /// disagreed with a machine that wrote all sixteen (#1964): an
             /// answer, and a wrong one. It is refused instead, the same
-            /// "cannot check this" as an unmodeled operation.
+            /// "cannot check this" as an unmodeled operation. The test is the
+            /// type's width, not its kind, so a wide float or vector store
+            /// that reaches here is refused the same way (#2424).
             fn ensure_fits_a_value(ty: &NirType) -> Result<()> {
-                if let NirType::Int { bits: 65.., .. } = ty {
-                    bail!("interp: integer wider than 64 bits ({ty:?}) has no scalar representation");
+                if width_of(ty) > 64 {
+                    bail!("interp: a value wider than 64 bits ({ty:?}) has no scalar representation");
                 }
                 Ok(())
             }
