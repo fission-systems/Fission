@@ -6564,3 +6564,76 @@ fn x86_64_two_call_results_through_rax_print_as_two_variables() {
         "each read names its own value:\n{code}"
     );
 }
+
+/// x87 stack rotation in the physical-stack model (`FINCSTP`/`FNINIT`'s
+/// `fsettop` loop): `tmp = ST0; ST0 = ST1; ST1 = tmp`, then `RET`. `ST0` is
+/// the x86-32 float return register, but `<incidentalcopy>` says a COPY into
+/// it is not output evidence, and `body` gives the x87 registers no value of
+/// their own unless `loaded` loads one into `ST1` first.
+fn x87_rotation_then_ret(loaded: bool) -> (PcodeFunction, MlilPreviewOptions) {
+    let mut options = preview_options_for(CallingConvention::X86_32);
+    options.cspec_float_return_offset = Some(0x1100);
+    options.pspec_incidental_copy_registers = (0..8).map(|i| format!("ST{i}")).collect();
+    let st0 = reg(0x1100, 10);
+    let st1 = reg(0x1110, 10);
+    let tmp = uniq(0x900, 10);
+    let mut ops = Vec::new();
+    if loaded {
+        ops.push((
+            PcodeOpcode::Load,
+            Some(st1.clone()),
+            vec![cst(3, 4), uniq(0x500, 4)],
+        ));
+    }
+    ops.push((PcodeOpcode::Copy, Some(tmp.clone()), vec![st0.clone()]));
+    ops.push((PcodeOpcode::Copy, Some(st0.clone()), vec![st1.clone()]));
+    ops.push((PcodeOpcode::Copy, Some(st1), vec![tmp]));
+    // `RET` as Rust-Sleigh lifts it: the target is the popped return address.
+    let esp = reg(0x10, 4);
+    let target = uniq(0x7f000, 4);
+    ops.push((
+        PcodeOpcode::Load,
+        Some(target.clone()),
+        vec![cst(3, 4), esp.clone()],
+    ));
+    ops.push((PcodeOpcode::IntAdd, Some(esp.clone()), vec![esp, cst(4, 4)]));
+    ops.push((PcodeOpcode::Return, None, vec![target]));
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x401000,
+            successors: vec![],
+            ops: ops
+                .into_iter()
+                .enumerate()
+                .map(|(seq, (opcode, output, inputs))| PcodeOp {
+                    seq_num: seq as u32,
+                    opcode,
+                    address: 0x401000 + seq as u64,
+                    output,
+                    inputs,
+                    asm_mnemonic: None,
+                })
+                .collect(),
+        }],
+    };
+    (func, options)
+}
+
+#[test]
+fn x87_stack_rotation_alone_is_not_a_float_return_value() {
+    let (func, options) = x87_rotation_then_ret(false);
+    let code = render_mlil_preview(&func, "fpreset_like", 0x401000, &options)
+        .expect("x87 rotation preview");
+    assert!(!code.contains("return st"), "{code}");
+    assert!(code.contains("void fpreset_like"), "{code}");
+}
+
+#[test]
+fn x87_rotation_of_a_loaded_value_still_returns_it() {
+    let (func, options) = x87_rotation_then_ret(true);
+    let code = render_mlil_preview(&func, "loads_then_rotates", 0x401000, &options)
+        .expect("x87 loaded rotation preview");
+    assert!(!code.contains("void loads_then_rotates"), "{code}");
+    assert!(code.contains("return "), "{code}");
+}
