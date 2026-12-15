@@ -31,6 +31,7 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
             script,
             json,
             emulator,
+            record_interval,
             timeout_ms,
         } => {
             anyhow::ensure!(
@@ -86,7 +87,10 @@ pub fn execute_script(invocation: ScriptInvocation) -> Result<()> {
                 &source,
                 &script.display().to_string(),
                 limits,
-                fission_script::ScriptOptions { machine: emulator },
+                fission_script::ScriptOptions {
+                    machine: emulator,
+                    record_interval,
+                },
             );
 
             if json {
