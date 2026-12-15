@@ -120,3 +120,6 @@ disabled-strategies = ["quick-install", "compile"]
 
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-fmt = "zip"
+
+[lints]
+workspace = true

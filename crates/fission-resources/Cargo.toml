@@ -10,3 +10,6 @@ readme = "../../README.md"
 keywords = ["fission", "signatures"]
 categories = ["development-tools"]
 build = "build.rs"
+
+[lints]
+workspace = true

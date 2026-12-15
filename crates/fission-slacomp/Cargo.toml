@@ -16,3 +16,6 @@ path = "src/bin/fission_slacomp.rs"
 [dev-dependencies]
 flate2 = "1.1"
 fission-util = { path = "../fission-util" }
+
+[lints]
+workspace = true

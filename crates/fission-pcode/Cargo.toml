@@ -31,5 +31,5 @@ indexmap = "2"
 # (ssa_emission observable-use reachability tests). Tests only.
 fission-sleigh = { path = "../fission-sleigh" }
 
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+[lints]
+workspace = true

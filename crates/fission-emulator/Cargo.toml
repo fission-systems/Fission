@@ -29,3 +29,6 @@ libc = "0.2"
 
 [dev-dependencies]
 fission-sleigh-specs = { path = "../fission-sleigh/specs" }
+
+[lints]
+workspace = true

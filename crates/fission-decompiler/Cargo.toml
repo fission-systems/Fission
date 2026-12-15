@@ -52,3 +52,6 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 fission-loader = { path = "../fission-loader" }
+
+[lints]
+workspace = true

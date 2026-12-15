@@ -46,6 +46,9 @@ members = [
 # docs/BUILD_PERFORMANCE.md has the measurements behind each setting.
 
 # Opt-in policy: crates inherit this with [lints] workspace = true.
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
+
 [workspace.lints.clippy]
 correctness = "deny"
 suspicious = "warn"

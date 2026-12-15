@@ -26,3 +26,6 @@ rkyv = { version = "0.8", features = ["bytecheck"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 [dev-dependencies]
+
+[lints]
+workspace = true
