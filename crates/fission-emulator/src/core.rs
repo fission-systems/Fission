@@ -2830,8 +2830,8 @@ impl Emulator {
     }
 
     /// Run from here to step `end`, the way the recording ran, and collect
-    /// every write to a watched range at a step before `before` into `hits`,
-    /// in order. Watch and breakpoint stops are resumed, not reported; no
+    /// every write to a watched range that `keep` accepts into `hits`, in
+    /// order. Watch and breakpoint stops are resumed, not reported; no
     /// snapshot is recorded. Stops short of `end` (an exit, an unimplemented
     /// call, an interrupt) are an error: the replay did not cover the window.
     ///
@@ -2841,7 +2841,7 @@ impl Emulator {
     pub(crate) fn replay_collecting_writes(
         &mut self,
         end: u64,
-        before: u64,
+        keep: impl Fn(&WatchHit) -> bool,
         hits: &mut Vec<WatchHit>,
     ) -> Result<()> {
         let saved_max = self.max_inst;
@@ -2858,7 +2858,7 @@ impl Emulator {
             };
             if let Some(hit) = self.watch_hit.take()
                 && hit.write
-                && hit.step < before
+                && keep(&hit)
             {
                 hits.push(hit);
             }

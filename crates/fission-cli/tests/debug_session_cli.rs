@@ -905,13 +905,52 @@ fn recorded_dyn_puts_session(commands: &[String]) -> (bool, serde_json::Value) {
     (output.status.success(), report)
 }
 
-/// Stopped on the PLT stub `main` calls, the stack pointer holds the return
-/// address the call pushed. One step further (the stub's jump, which writes
-/// no memory), watching that slot and reverse-continuing lands on the call:
-/// the write is the call's own, and the machine is where the call left it.
-/// (From the stub's first instruction itself there is nothing to go back to:
-/// the call is the instruction that produced the current step, and
-/// reverse-continue looks strictly before it.)
+/// Stopped at a breakpoint on the PLT stub `main` calls, the stack pointer
+/// holds the return address the call just pushed. Watching that slot and
+/// reverse-continuing answers the call: the write is the one the last
+/// executed instruction made, at the current step, so the machine stays at
+/// the stub's first instruction.
+#[test]
+fn debug_session_reverse_continue_from_the_callee_entry_names_the_call() {
+    let (_, site, target) = dyn_puts_main_and_call();
+    let stop = || vec![format!("bp 0x{target:x}"), "continue".to_string()];
+    let (ok, report) = recorded_dyn_puts_session(&[stop(), vec!["regs".into()]].concat());
+    assert!(ok, "{report:#}");
+    let rsp = hex(report["results"][2]["registers"]["rsp"]
+        .as_str()
+        .expect("rsp"));
+    let stopped = report["results"][1]["step"].as_u64().expect("step");
+
+    let (ok, report) = recorded_dyn_puts_session(
+        &[
+            stop(),
+            vec![
+                format!("read 0x{rsp:x} -s 8"),
+                format!("mem-bp 0x{rsp:x} -s 8 -k write"),
+                "reverse-continue".into(),
+            ],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{report:#}");
+    let result = &report["results"][4];
+    assert_eq!(result["status"], "ok", "{report:#}");
+    assert_eq!(
+        result["outcome"], "hit",
+        "the slot holds a return address: {report:#}"
+    );
+    let hit = &result["hit"];
+    assert_eq!(hit["address"], format!("0x{rsp:x}"), "{report:#}");
+    assert_eq!(hit["pc"], format!("0x{site:x}"), "not the call: {report:#}");
+    assert!(hit["procedure"].is_null(), "{report:#}");
+    assert_eq!(hit["step"], stopped, "{report:#}");
+    assert_eq!(result["step"], stopped);
+    assert_eq!(result["pc"], format!("0x{target:x}"), "{report:#}");
+}
+
+/// One step past the PLT stub's entry (its jump writes no memory), the same
+/// watch and reverse-continue land on the call's step: the machine is where
+/// the call left it.
 #[test]
 fn debug_session_reverse_continue_on_fixture() {
     let (_, site, target) = dyn_puts_main_and_call();
