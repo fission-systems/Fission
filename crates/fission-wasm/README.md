@@ -112,6 +112,14 @@ undoes it.
 
 `emu.create` launches the bytes as they are at that moment, patches included.
 
+The session is strict about libc: a call to a library function the emulator
+has no stub for stops the run with `stop` = `unimplemented:<name>` and an
+`unimplemented_call` event whose `address` is the guest `call` instruction. It
+does not return 0, and `emu.continue` stops there again. `emu.reverse_continue`
+and the watchpoint ops are described, with their answers, under "Inspecting an
+emulator session" in `docs/CLI.md`. x86-64 Linux is the tested configuration;
+other architectures and PE guests are experimental.
+
 ### Patch ops
 
 `fission_cli patch --addr <a> --bytes <hex>|--nop <n>` checks a patch and
@@ -240,6 +248,9 @@ every path lookup the module makes, and fails on any of these:
 
 - One loaded program, its project and patches, and one emulator session per
   instance. `load` replaces all of them. Run more instances for more programs.
+- The emulator session has no wall-clock limit unless `emu.continue` is given a
+  `budget`, and `emu.reverse_continue` re-executes at most 100,000,000
+  instructions by default. `emu.read_mem` answers at most 1 MiB.
 - No analysis-database sidecar read from beside the binary: the module has no
   path. The project comes and goes as text (`db.import`, `db.export`). FID
   signature packs are not embedded.
@@ -316,7 +327,10 @@ without a wasm toolchain:
   analysis ops answer with the CLI's payloads, `verify` answers with the
   object `fission_cli verify --addr --json` prints, and an emulator session
   runs `sum_bytes(buf, 5)` with a breakpoint, a step, a step back and
-  memory and register reads. Bad requests, failed loads and run budgets are
+  memory and register reads; the debugger ops (`emu.backtrace`, `emu.output`,
+  `emu.maps`, watchpoints, `emu.reverse_continue`, `emu.read_mem` with
+  `partial`) are compared with what `fission_cli debug --emulator session`
+  prints (the comparison lives in `fission-cli`'s tests). Bad requests, failed loads and run budgets are
   error answers, not panics.
 - `tests/boundary.rs`: a `load` whose embedded resource fails the CLI's
   resource check answers with an error. It is its own test binary because

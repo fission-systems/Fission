@@ -688,7 +688,8 @@ breakpoints; `continue` or step that thread first.
 With `--emulator`, `stop` is one of `stepped`, `breakpoint:0x<addr>`,
 `watchpoint:0x<addr>`, `returned` (the function under `run-until`/`step-out`
 returned), `exited`, `signal:<signo>`, `halted`, `instruction-budget`,
-`symbolic-gate`, `no-more-code` and `interrupted`. `signal:<signo>` means a
+`symbolic-gate`, `no-more-code`, `interrupted` and `unimplemented:<name>` (see
+"Library calls with no stub" below). `signal:<signo>` means a
 fault the guest did not handle killed it, as the kernel would (`signal:11` for
 an unmapped access): it did not exit and has no exit code, even where the
 process-exit event carries `exit_code` 0. `instruction-budget` is the
@@ -743,7 +744,9 @@ on its standard input. An empty file is an immediate end-of-file; without
 `--stdin` the program's standard input is empty. `--stdin` is refused on a
 native backend and `--stdin -` is refused everywhere (a session reads its own
 commands from standard input). `debug init --emulator --stdin FILE PATH` takes
-the same flag, placed before `PATH`.
+the same flag, placed before `PATH`: everything after `PATH` is the program's
+own arguments, so `debug init --emulator PATH --stdin FILE` passes `--stdin` and
+`FILE` to the guest as arguments and gives it no standard input.
 
 ### Stepping back (emulator sessions)
 
@@ -762,6 +765,63 @@ because a seek restores the nearest snapshot and re-executes from there.
 Changing the machine by hand (`set-reg`, `write`) discards what was recorded
 after the current step, so a later `seek` forward executes the changed machine
 instead of replaying the old run. `--record-interval` must be at least 1.
+
+Seeking replays recorded history up to the furthest step the session has
+executed to. Breakpoints and watchpoints do not stop that replay, so a seek
+across one reaches its target. Past that step the machine runs new code and
+stops as `continue` does, at a breakpoint, a watchpoint or the end of the
+program.
+
+### Library calls with no stub (emulator sessions)
+
+A debug session runs the program with strict libc emulation. A call to a
+library function the emulator has no stub for does not return a made-up 0: the
+session stops with `stop` = `unimplemented:<name>` and queues an
+`unimplemented_call` event (`name`, `address`). `address` is the guest `call`
+instruction that made the call, not the PLT stub it went through. Continuing
+stops again at the same call. Other uses of the emulator (`sandbox`, `verify`,
+scripts) keep their own policy.
+
+### Inspecting an emulator session
+
+These session commands answer JSON like the rest of `debug session` (the
+`fission-wasm` module's `emu.*` ops print the same objects). They are refused
+as stand-alone `debug` subcommands, because an emulated machine lives only
+inside one session. x86-64 is the tested architecture; other ISAs are
+experimental.
+
+| Command | Answers |
+|---|---|
+| `backtrace` | `{ action, total, frames }`. `frames` is the call stack, innermost first, at most 256 entries, each with `index`, `callee`, `call_site`, `return_address`, `symbol` (a symbol that starts exactly at `callee`, else `null`), `procedure` (the emulator's own stub when the callee is one, else `null`) and `origin` (`call` or `start`). `total` is the real depth, so a deep recursion reads as deep. The emulator holds at most 131,072 frames; `total` also counts the older frames it dropped past that bound, and a stack that lost frames is not exact |
+| `output` | `{ action, stdout, stderr }`, each `{ text, hex, bytes }`: the bytes the program has written up to the current step. `text` is lossy UTF-8 and `hex` is exact |
+| `maps` | `{ action, mappings }`, sorted by `start`, each `{ start, end, perms, anon }` with `perms` as `r`/`w`/`x` or `-` |
+| `read ADDR --size N [--partial]` | `{ action, address, size, bytes }`. With `--partial` an unmapped byte is `??` in `bytes` and `unmapped` lists the `[start, end)` ranges; without it an unmapped byte is an error. A `--size` over 1 MiB (1,048,576) is refused before anything is read |
+| `mem-bp ADDR [--size N] [--kind read\|write\|access]` | Arms a watchpoint (`--size` defaults to 1, `--kind` to `access`). A write made by a libc stub counts, and the stop names it: the `watchpoint_hit` event carries `procedure` (for example `strcpy`), `null` for the guest's own store. `--kind execute` is refused; use `bp` |
+| `rm-mem-bp ADDR` | Removes the watchpoint at `ADDR` |
+| `reverse-continue` | Runs backwards to the last write to a watched range (needs `--record` and a write watchpoint) |
+
+`reverse-continue` searches strictly before the current step, for writes only;
+reads do not count. Its answer is `{ action, pc, step, stop, outcome, hit,
+first_step }`:
+
+- `outcome` `hit`: `hit` is `{ address, size, value, pc, step, procedure }`
+  and the machine is at that write, as a forward watch stop leaves it. When a
+  libc stub wrote, the machine instead stands on the guest `call` that entered
+  the stub, before the call runs and before the stub's frame exists (a stub
+  runs inside one step), and `procedure` names the stub. The call is looked
+  for in the 64 steps before the write; if none is there the machine stays at
+  the write's step and `pc` differs from `hit.pc`. Running the command again
+  walks back to the write before.
+- `outcome` `no_write`: nothing in the whole recording wrote the range; the
+  machine is back where it started.
+- `outcome` `history_truncated`: nothing in the recording wrote it, but the
+  recording starts at `first_step` (older snapshots were evicted), so an
+  earlier write is not ruled out; the machine is back where it started.
+
+The search re-executes at most 100,000,000 instructions of the recording. A
+search that needs more is an error naming the budget, and the machine stays
+where it was. It also works after the program has exited or crashed. Without
+`--record`, or with no write watchpoint armed, it fails and says so.
 
 A session restores the breakpoints and watchpoints saved with `db bp` /
 `db watch` from the database the global `--db` names (default: beside the
