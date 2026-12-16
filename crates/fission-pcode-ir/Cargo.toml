@@ -16,7 +16,7 @@ serde_json = "1.0"
 rustc-hash = "2.1"
 
 [[bench]]
-name = "pcode_ir_bench"
+name = "throughput"
 harness = false
 
 [lints]

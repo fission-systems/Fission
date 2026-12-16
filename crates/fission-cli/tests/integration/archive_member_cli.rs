@@ -1,6 +1,6 @@
 //! `ar` archives: `info` lists the members, `--member` loads one of them for
 //! every command, and nothing else guesses. Fixtures are built by
-//! `crates/fission-loader/testdata/build_archives.sh`.
+//! `crates/fission-loader/fixtures/build_archives.sh`.
 use serde_json::Value;
 use std::process::{Command, Output};
 
@@ -12,8 +12,8 @@ fn run(args: &[&str]) -> Output {
         .expect("run fission_cli")
 }
 
-const GNU: &str = "crates/fission-loader/testdata/archive_gnu_elf.a";
-const IMPORT_LIB: &str = "crates/fission-loader/testdata/archive_import.lib";
+const GNU: &str = "crates/fission-loader/fixtures/archive_gnu_elf.a";
+const IMPORT_LIB: &str = "crates/fission-loader/fixtures/archive_import.lib";
 
 /// stderr with the error report's line wrapping undone.
 fn stderr(out: &Output) -> String {
@@ -85,7 +85,7 @@ fn member_errors_name_the_way_out() {
 
     let not_archive = run(&[
         "info",
-        "crates/fission-loader/testdata/x64_reloc_object.o",
+        "crates/fission-loader/fixtures/x64_reloc_object.o",
         "--member",
         "a.o",
         "--no-db",

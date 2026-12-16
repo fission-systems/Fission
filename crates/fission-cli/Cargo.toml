@@ -122,7 +122,7 @@ disabled-strategies = ["quick-install", "compile"]
 pkg-fmt = "zip"
 
 [[bench]]
-name = "cli_bench"
+name = "throughput"
 harness = false
 
 [lints]

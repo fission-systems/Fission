@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Function signature database for Fission"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["signatures", "windows-api", "msvc"]
 categories = ["development-tools"]
 
@@ -24,7 +24,7 @@ tracing = "0.1"
 [dev-dependencies]
 
 [[bench]]
-name = "signatures_bench"
+name = "throughput"
 harness = false
 
 [lints]

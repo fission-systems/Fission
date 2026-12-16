@@ -24,5 +24,5 @@ libc = "0.2"
 workspace = true
 
 [[bench]]
-name = "mcp_bench"
+name = "throughput"
 harness = false

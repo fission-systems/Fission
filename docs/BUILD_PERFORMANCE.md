@@ -83,7 +83,8 @@ What did not move into the shared binary, and why:
 - installs a global allocator or a panic hook, which would apply to every
   test in the binary: fission-dynamic's `invariants` (formerly
   `forensic_provenance_memory`), the loader's three
-  `*_malformed_headers` sweeps (`support/mutation.rs`);
+  `*_malformed_headers` sweeps (now one binary, `boundary`, with
+  `boundary/mutation.rs`);
 - sets a process-wide environment variable it documents no other test reads:
   `linux_guest_abi` (`FISSION_LIB_PATH`).
 

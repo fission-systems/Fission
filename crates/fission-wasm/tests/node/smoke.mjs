@@ -10,7 +10,7 @@
 // filesystem call the module makes: none may reach for a resource or a
 // cache (those are compiled in or kept in memory), and none may write.
 //
-// With a third argument (crates/fission-loader/testdata/go_hello_linux_amd64.elf),
+// With a third argument (crates/fission-loader/fixtures/go_hello_linux_amd64.elf),
 // also loads that Go binary: the studio page must offer its functions, which
 // carry no `kind`, and a second `verify` of one function must reuse what the
 // first built and answer the same.
