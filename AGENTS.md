@@ -44,7 +44,7 @@ Every workspace crate follows this layout ([ADR 0029](docs/adr/0029-standard-cra
 | ABI / register model | `crates/fission-cspec/` |
 | Semantic verification | `fission_cli verify` (`crates/fission-dir/`); CI gate `scripts/ci/verify_gate.py` with `.github/verify-gate/{manifest,baseline}.txt` |
 | End-to-end semantic fuzzing (Csmith) | `cargo xtask semantic-fuzz` (`xtask/src/semantic_fuzz/`, `docs/SEMANTIC_FUZZ.md`); a bug finder, external to `verify` and not correctness evidence. Its sandboxed host execution is the narrow exception accepted in ADR 0026: Csmith-generated programs and their reconstructions only, never corpus or user binaries |
-| Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); `benchmark/patch_validation_pool/` is go/stop evidence only |
+| Benchmark | FreshBench ([fission-systems/freshbench](https://github.com/fission-systems/freshbench), `docs/BENCHMARK_FRESHBENCH.md`); the FreshBench sample set is go/stop evidence only |
 
 ## Commands
 
@@ -114,7 +114,7 @@ freshbench sweep diff runs/before runs/after
 - Local runs are never official rankings; FreshBench publishes them.
 - Before production code for builder/materialize/normalize/structuring/type/HIR-readability quality work, fill `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md` (ADR 0006): measured row anchor, owner proof, invariant proof, validation matrix.
 - **Fitting the metric**: GED prices node count/degree only, so merging blocks, ternary-izing `if/else`, or duplicating code to avoid joins scores well and can read worse. Test: state why the output is better without mentioning the metric; if you cannot, it is metric-fitting.
-- Act only on shapes repeating in >=3 functions across 2 programs and mixed opt levels. The patch-validation pool is go/stop only, never a tuning target.
+- Act only on shapes repeating in >=3 functions across 2 programs and mixed opt levels. The FreshBench sample set is go/stop only, never a tuning target.
 - **AI overfit firewall** (ADR 0007): when asking another model for help, send only the structural failure pattern, owner evidence, invariant candidates, forbidden shortcuts and validation matrix. Redact function names, addresses, binary paths, row ids, compiler tuples; use `docs/templates/AI_DECOMPILER_REVIEW_PROMPT.md`.
 
 ## Stabilization workflow (#1293)

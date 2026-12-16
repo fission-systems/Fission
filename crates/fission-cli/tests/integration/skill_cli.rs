@@ -11,11 +11,8 @@ fn skill_prints_the_guide_in_the_repository() {
         .expect("run fission_cli skill");
     assert_eq!(output.status.code(), Some(0));
 
-    let on_disk = std::fs::read_to_string(format!(
-        "{}/../../skills/fission/SKILL.md",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .expect("read skills/fission/SKILL.md");
+    let on_disk = std::fs::read_to_string(format!("{}/SKILL.md", env!("CARGO_MANIFEST_DIR")))
+        .expect("read crates/fission-cli/SKILL.md");
     assert_eq!(String::from_utf8_lossy(&output.stdout), on_disk);
     assert!(on_disk.starts_with("---\nname: fission-cli\n"));
 }
@@ -30,7 +27,7 @@ fn repo_json(rel: &str) -> serde_json::Value {
 }
 
 /// The Claude Code plugin ships a copy of the guide (a plugin is copied into
-/// the client's cache, so it cannot link to `skills/fission/SKILL.md`). The
+/// the client's cache, so it cannot link to `crates/fission-cli/SKILL.md`). The
 /// copy must be what this binary prints.
 #[test]
 fn the_claude_plugin_skill_is_what_the_binary_prints() {
