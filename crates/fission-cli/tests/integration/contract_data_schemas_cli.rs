@@ -29,8 +29,8 @@ const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
 const PDB_EXE: &str = "crates/fission-loader/testdata/x64_pdb_struct_test.exe";
 const SEH_EXE: &str = "crates/fission-loader/testdata/x64_seh_guarded_test.exe";
 const DYN_ELF: &str = "crates/fission-loader/testdata/x64_dyn_puts.elf";
-const HLE_MISS: &str = "crates/fission-fuzz/testdata/hle_miss_x64.elf";
-const SEGV_GRANT: &str = "crates/fission-causal/testdata/x64_segv_grant.elf";
+const HLE_MISS: &str = "crates/fission-fuzz/fixtures/hle_miss_x64.elf";
+const SEGV_GRANT: &str = "crates/fission-causal/fixtures/x64_segv_grant.elf";
 const FID_DIR: &str = "crates/fission-decompiler/testdata";
 const FID_STRIPPED: &str = "crates/fission-decompiler/testdata/fid_program_stripped.elf";
 const LIST_IMPORTS: &str = "crates/fission-script/examples/list_imports.rhai";
@@ -1057,7 +1057,7 @@ fn fuzz_without_the_feature_has_no_data() {
 #[cfg(feature = "fuzz")]
 #[test]
 fn fuzz() {
-    const PLANTED: &str = "crates/fission-fuzz/testdata/planted_x64.elf";
+    const PLANTED: &str = "crates/fission-fuzz/fixtures/planted_x64.elf";
     let crashed = check(
         "fuzz",
         &[

@@ -14,6 +14,10 @@ use windows::Win32::System::Threading::{
 pub fn enumerate_processes() -> Vec<ProcessInfo> {
     let mut processes = Vec::new();
 
+    // SAFETY: `buf` is a live `Vec<u32>` of `capacity` entries and `cb` is its size in bytes, as
+    // EnumProcesses requires; `bytes_returned` is a live local. Each `handle` is opened by
+    // OpenProcess in this block and closed once, after the two helpers that use it; the only
+    // `continue` taken before that happens when no handle was opened.
     unsafe {
         // Dynamically grow the PID buffer until EnumProcesses has room for all PIDs.
         // The API fills the buffer and sets bytes_returned; if bytes_returned >= cb
@@ -79,6 +83,8 @@ pub fn enumerate_processes() -> Vec<ProcessInfo> {
 fn get_process_name(handle: HANDLE) -> Option<String> {
     let mut name_buf = [0u16; MAX_PATH as usize];
 
+    // SAFETY: `name_buf` is a live `[u16; MAX_PATH]`, and the slice passed bounds what
+    // GetModuleBaseNameW may write. `handle` is owned by the caller and open for the call.
     unsafe {
         let len = GetModuleBaseNameW(handle, None, &mut name_buf);
 
@@ -100,6 +106,10 @@ fn get_process_exe_path(handle: HANDLE) -> Option<String> {
     let mut path_buf = [0u16; MAX_PATH as usize * 2];
     let mut size = path_buf.len() as u32;
 
+    // SAFETY: `path_buf` is live and `size` starts as its length in `u16`s;
+    // QueryFullProcessImageNameW writes at most that many and sets `size` to the count written.
+    // `path_buf[..size]` is read only when the call succeeded. `handle` is owned by the caller and
+    // open for the call.
     unsafe {
         if QueryFullProcessImageNameW(
             handle,
@@ -133,6 +143,8 @@ impl WindowsDebugger {
         self.state.system_breakpoint_consumed = false;
         self.wow64_loader_breakpoint_pending = false;
 
+        // SAFETY: takes a plain process id and no pointers. A failure is reported and the state is
+        // reset to `Detached`.
         if let Err(error) = unsafe { DebugActiveProcess(pid) } {
             self.state.status = DebugStatus::Detached;
             return Err(FissionError::debug(format!(
@@ -147,6 +159,8 @@ impl WindowsDebugger {
 
         // Open process handle immediately
         if let Err(error) = self.ensure_process_handle() {
+            // SAFETY: takes a plain process id; it undoes the DebugActiveProcess that succeeded
+            // above.
             unsafe {
                 let _ = DebugActiveProcessStop(pid);
             }
@@ -160,6 +174,8 @@ impl WindowsDebugger {
         if let Some(h) = self.process_handle {
             let mut process_machine = IMAGE_FILE_MACHINE(0);
             let mut native_machine = IMAGE_FILE_MACHINE(0);
+            // SAFETY: `h` is the open handle `ensure_process_handle` just stored in
+            // `self.process_handle`; both out-parameters are live locals.
             if unsafe { IsWow64Process2(h, &mut process_machine, Some(&mut native_machine)) }
                 .is_ok()
             {
@@ -218,6 +234,8 @@ impl WindowsDebugger {
             self.continue_pending_debug_event()?;
         }
 
+        // SAFETY: takes a plain process id; `pid` came from `attached_pid`, which is set only after
+        // DebugActiveProcess succeeded.
         unsafe {
             DebugActiveProcessStop(pid).map_err(|e| {
                 FissionError::debug(format!("Failed to detach from process {}: {:?}", pid, e))
@@ -225,6 +243,8 @@ impl WindowsDebugger {
         }
 
         if let Some(h) = self.process_handle.take() {
+            // SAFETY: `h` was taken out of `self.process_handle`, so this is the only close and the
+            // field no longer holds it.
             unsafe {
                 let _ = CloseHandle(h);
             }
@@ -277,13 +297,20 @@ impl WindowsDebugger {
         }
         let mut wide_cmd: Vec<u16> = OsStr::new(&cmd_line).encode_wide().chain(Some(0)).collect();
 
+        // SAFETY: `STARTUPINFOW` is a plain C struct for which all-zero (null pointers, zero flags)
+        // is valid; `cb` is set on the next line, as CreateProcessW requires.
         let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        // SAFETY: `PROCESS_INFORMATION` is a plain C out-struct; all-zero is valid.
         let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
         let creation_flags = windows::Win32::System::Threading::DEBUG_PROCESS
             | windows::Win32::System::Threading::DEBUG_ONLY_THIS_PROCESS;
 
+        // SAFETY: `wide_path` and `wide_cmd` are NUL-terminated (`chain(Some(0))`) and outlive the
+        // call; `wide_cmd` is a mutable buffer we own because CreateProcessW may write to the
+        // command line. `si` and `pi` are live locals, `si.cb` is set, and no handle is inherited
+        // (`false`).
         unsafe {
             CreateProcessW(
                 windows::core::PCWSTR(wide_path.as_ptr()),
@@ -302,10 +329,14 @@ impl WindowsDebugger {
 
         let pid = pi.dwProcessId;
         if let Some(old_handle) = self.process_handle.replace(pi.hProcess) {
+            // SAFETY: `old_handle` was the previous `self.process_handle`, just replaced, so it is
+            // closed once and no longer stored.
             unsafe {
                 let _ = CloseHandle(old_handle);
             }
         }
+        // SAFETY: `pi.hThread` was returned by the successful CreateProcessW and is owned here; it
+        // is closed once and not used again in this function.
         unsafe {
             let _ = CloseHandle(pi.hThread);
         }
@@ -322,6 +353,8 @@ impl WindowsDebugger {
         if let Some(h) = self.process_handle {
             let mut process_machine = IMAGE_FILE_MACHINE(0);
             let mut native_machine = IMAGE_FILE_MACHINE(0);
+            // SAFETY: `h` is the open handle `ensure_process_handle` stored in
+            // `self.process_handle`; both out-parameters are live locals.
             if unsafe { IsWow64Process2(h, &mut process_machine, Some(&mut native_machine)) }
                 .is_ok()
             {
@@ -343,6 +376,9 @@ impl WindowsDebugger {
         let h = self
             .process_handle
             .ok_or_else(|| FissionError::debug("Not attached to any process"))?;
+        // SAFETY: `h` is the open handle held in `self.process_handle` (opened by
+        // `ensure_process_handle`; it is closed only where the field is taken out or replaced:
+        // `detach`, `launch`, `forget_exited_process` and `Drop`). The call takes no pointers.
         unsafe {
             DebugBreakProcess(h)
                 .map_err(|e| FissionError::debug(format!("DebugBreakProcess failed: {:?}", e)))?;
@@ -354,6 +390,9 @@ impl WindowsDebugger {
         let h = self
             .process_handle
             .ok_or_else(|| FissionError::debug("Not attached to any process"))?;
+        // SAFETY: `h` is the open handle held in `self.process_handle` (opened by
+        // `ensure_process_handle`; it is closed only where the field is taken out or replaced:
+        // `detach`, `launch`, `forget_exited_process` and `Drop`). The call takes no pointers.
         unsafe {
             TerminateProcess(h, 1)
                 .map_err(|e| FissionError::debug(format!("TerminateProcess failed: {:?}", e)))?;

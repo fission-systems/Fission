@@ -382,7 +382,7 @@ are deterministic.
   - Following *potential* dependence fixes it: a branch counts if its untaken
     arm could have redefined a used value (relevant slicing).
   - Both taints still miss all four.
-  - `tests/csic_cases.rs::a_check_whose_failing_arm_never_ran_needs_potential_dependence`
+  - `tests/integration.rs::a_check_whose_failing_arm_never_ran_needs_potential_dependence`
     has the positive and negative controls.
 - **Branch outcome** (`branch_len`). Every dynamic method agrees.
 
@@ -663,7 +663,7 @@ Before is the P1 runner re-run on merged main; after is P2's default `Config` (i
 - The estimate assumed every delivered byte would be tried, as the exhaustive sweep does (1 431 oracles on the same cases).
 - In practice the slice ranks 3–8 primary candidates per case, the first input witness ends the search, and only about 5 checkpoints a case need capturing and validating, instead of about 37.
 - No case reached the internal tier. `oracle_executions_internal` is 0 everywhere.
-- `tests/csic_cases.rs::input_first_spends_no_oracles_on_internal_locations_once_an_input_witness_exists` keeps the positive control. With `InternalPolicy::Always`, internal locations are tested and cost oracles, and the explanation is the same.
+- `tests/integration.rs::input_first_spends_no_oracles_on_internal_locations_once_an_input_witness_exists` keeps the positive control. With `InternalPolicy::Always`, internal locations are tested and cost oracles, and the explanation is the same.
 
 **Named variables are mostly libc's in a static binary.**
 - `__libc+16` is a witness in every case that reaches it: corrupting it changes how the program runs. `main_tls` and `__default_stacksize` are not.

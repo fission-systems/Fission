@@ -1,6 +1,6 @@
 # Fission project map
 
-Single-page orientation for directories and crates. **Canonical ownership** for engineering tasks remains [`AGENTS.md`](https://github.com/fission-systems/Fission/blob/main/AGENTS.md) (“Where To Look” table). **System design** remains [`docs/architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md).
+Single-page orientation for directories and crates. **Canonical ownership** for engineering tasks remains [`AGENTS.md`](https://github.com/fission-systems/Fission/blob/main/AGENTS.md) (“Where To Look” table). **System design** remains [`docs/architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md); the decompile path phase by phase is [`docs/architecture/PHASES.md`](architecture/PHASES.md).
 
 ## Workspace crates (`crates/`)
 
@@ -8,10 +8,10 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 
 | Crate path | Role (summary) |
 |------------|----------------|
-| [`crates/fission-util`](../crates/fission-util) | In-house replacements for small external crates: SHA-256, LRU cache, platform directories, hex (leaf; only OS bindings; see [DEPENDENCY_REDUCTION.md](DEPENDENCY_REDUCTION.md)) |
+| [`crates/fission-util`](../crates/fission-util) | In-house replacements for small external crates: SHA-256, BLAKE3, LRU cache, platform directories, temporary directories, hex (leaf; only OS bindings; see [DEPENDENCY_REDUCTION.md](DEPENDENCY_REDUCTION.md)) |
 | [`crates/fission-core`](https://github.com/fission-systems/Fission/tree/main/crates/fission-core) | Shared core types/utilities |
 | [`crates/fission-loader`](https://github.com/fission-systems/Fission/tree/main/crates/fission-loader) | Binary loading, sections, symbols, relocations, virtual types; structured **`loader::identity`** report (entropy/overlay/PE hints + evidence) |
-| [`crates/fission-analysis-protocol`](https://github.com/fission-systems/Fission/tree/main/crates/fission-analysis-protocol) | Result shapes `fission_cli` prints as JSON (`list`, `callgraph`, `disasm`) |
+| [`crates/fission-analysis-protocol`](https://github.com/fission-systems/Fission/tree/main/crates/fission-analysis-protocol) | Result shapes `fission_cli` prints as JSON (`list`, `callgraph`, `disasm`, `evidence explain`) |
 | [`crates/fission-analysis-db`](https://github.com/fission-systems/Fission/tree/main/crates/fission-analysis-db) | Immutable typed program metadata snapshots |
 | [`crates/fission-project`](https://github.com/fission-systems/Fission/tree/main/crates/fission-project) | Persistent analyst decisions, binary identity binding, and edit history for `db` |
 | [`crates/fission-evidence`](../crates/fission-evidence) | Image identity, code location, runtime mapping and evidence contracts (leaf; ADR 0020) |
@@ -24,7 +24,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | `crates/fission-midend-normalize` | Normalize owner (**owns** normalize pipeline source; ADR 0012) |
 | `crates/fission-midend-structuring` | Structuring free-function owners + pcode PreviewBuilder residual (ADR 0012) |
 | `crates/fission-presentation` | HIR presentation owner: readability-only polish of a tree clone before print, plus its structural firewall (ADR 0011, 0028; depends on `fission-midend-core` only) |
-| `crates/fission-dir` | Internal verification tool: checks the printed output against the p-code with the emulator and solver (`verify`, `call`); not an output surface (ADR 0021). The retired DIR-product code (`product`, `native`) awaits removal |
+| `crates/fission-dir` | Internal verification tool: checks the printed output against the p-code with the emulator and solver (`verify`, `call`); not an output surface (ADR 0021). The retired DIR-product native reconstructor and `DirPipeline` were removed (#2380); `product.rs` now holds the verification contract (`PcodeFoundation`, `ValidationVerdict`, `AssuranceReport`) |
 | `crates/fission-quotient` | Experimental WBCQ prototype (RFC #1093): minimal observable state machines of P-code slices, learned against the emulator and certified by the solver; reached only through the experimental `fission_cli quotient` |
 | [`crates/fission-signatures`](https://github.com/fission-systems/Fission/tree/main/crates/fission-signatures) | Signature datasets / lookup |
 | [`crates/fission-static`](https://github.com/fission-systems/Fission/tree/main/crates/fission-static) | Static facts, orchestration helpers, analysis services (`analysis`, `utils`) |
@@ -42,6 +42,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`crates/fission-decompiler`](https://github.com/fission-systems/Fission/tree/main/crates/fission-decompiler) | Decompilation orchestration, Rust-Sleigh bridge, routing/workers |
 | [`crates/fission-sleigh`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh) | Sleigh decode/lift; CFG skeleton. `specs/` is the SLEIGH spec source, crate `fission-sleigh-specs`, compiled into the binary (ADR 0022) |
 | [`crates/fission-slacomp`](https://github.com/fission-systems/Fission/tree/main/crates/fission-slacomp) | SLEIGH compiler (`.slaspec` to `.sla`, `fission_slacomp`); builds each language from `crates/fission-sleigh/specs` on first use, checked against `compiled.sha256` (#1199) |
+| [`crates/fission-sleigh/specs`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh/specs) | Crate `fission-sleigh-specs`: the SLEIGH spec source (`languages/`, manifests, `compiled.sha256`) and the build step that compiles it into `fission_cli` (ADR 0022); see its [README](https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/README.md) |
 
 ## Top-level directories
 
