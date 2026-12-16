@@ -2308,9 +2308,6 @@ mod tests {
             select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 2, 0).expect("sBPF v2 ELF");
         assert_eq!(sbpf_v2.pair.language_id.as_str(), "sBPF:LE:64:v2");
 
-        let not_selected = |selected: ArchitectureSelectionResult, id: &str| {
-            selected.map_or(true, |(_, spec)| spec.pair.language_id.as_str() != id)
-        };
         let (_, ebc64) = select_pe_load_spec(0x0EBC, true, 0).expect("EBC64 PE");
         assert_eq!(ebc64.pair.language_id.as_str(), "EBC:LE:64:default");
         let (_, ebc32) = select_pe_load_spec(0x0EBC, false, 0).expect("EBC32 PE");
