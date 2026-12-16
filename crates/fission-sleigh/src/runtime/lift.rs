@@ -2835,10 +2835,15 @@ impl RuntimeSleighFrontend {
                 let entry = context_overrides.entry(*target_addr).or_default();
                 let old_entry = *entry;
                 entry.merge_commit_word(*word_index, *mask, *value)?;
-                if *entry != old_entry {
-                    if !queue.contains(target_addr) {
-                        queue.push_back(*target_addr);
-                    }
+                if *entry != old_entry
+                    && (decoded.contains_key(target_addr) || queue.contains(target_addr))
+                    && !queue.contains(target_addr)
+                {
+                    // Re-decode only a target control flow already reaches.
+                    // A context commit from an instruction with no fall-through
+                    // (`blink`, `bx lr`, `ret`) names inst_next textually but
+                    // does not make the following bytes reachable.
+                    queue.push_back(*target_addr);
                 }
             }
 
