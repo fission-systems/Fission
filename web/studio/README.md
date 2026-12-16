@@ -52,7 +52,7 @@ one the person picks and the one they download.
 There are no npm packages, no bundler, no CDN and no web fonts: the page names
 IBM Plex Sans and Mono first and falls back to the system faces (and the
 system CJK faces). The published site is these files plus `fission_wasm.wasm`,
-`sample.elf` (`crates/fission-dir/testdata/ground_truth_fixture.elf`) and
+`sample.elf` (`crates/fission-dir/fixtures/ground_truth_fixture.elf`) and
 `sample-go.elf` (`crates/fission-loader/testdata/go_hello_linux_amd64.elf`).
 
 ## Languages
@@ -124,7 +124,7 @@ cargo build --profile quick-release -p fission-wasm --target wasm32-wasip1
 mkdir -p /tmp/studio-site
 cp web/studio/index.html web/studio/*.js /tmp/studio-site/
 cp target/wasm32-wasip1/quick-release/fission_wasm.wasm /tmp/studio-site/
-cp crates/fission-dir/testdata/ground_truth_fixture.elf /tmp/studio-site/sample.elf
+cp crates/fission-dir/fixtures/ground_truth_fixture.elf /tmp/studio-site/sample.elf
 cp crates/fission-loader/testdata/go_hello_linux_amd64.elf /tmp/studio-site/sample-go.elf
 python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/studio-site
 node --test web/studio/*.test.mjs

@@ -6,7 +6,7 @@
 //! `address_not_executable` entry in the envelope's `warnings`. An address in
 //! an executable section says nothing, and an unmapped one stays a failure.
 //!
-//! The fixture is `crates/fission-dir/testdata/ground_truth_fixture.elf`
+//! The fixture is `crates/fission-dir/fixtures/ground_truth_fixture.elf`
 //! (x86-64, static, not PIE). Its sections, as `info --sections` reads them:
 //! `.comment` (not allocated, so mapped at 0 with no permissions -- the row
 //! the issue reports as "the ELF header" at 0x1 in a PIE), `.rodata` at
@@ -21,7 +21,7 @@ const CODE: &str = "address_not_executable";
 
 fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-dir/testdata/ground_truth_fixture.elf")
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf")
         .to_string_lossy()
         .into_owned()
 }

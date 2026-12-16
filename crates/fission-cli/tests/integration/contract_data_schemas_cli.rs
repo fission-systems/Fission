@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const A64: &str = "crates/fission-sleigh/testdata/a64_csel_select.so";
-const GROUND_TRUTH: &str = "crates/fission-dir/testdata/ground_truth_fixture.elf";
+const GROUND_TRUTH: &str = "crates/fission-dir/fixtures/ground_truth_fixture.elf";
 const CONCOLIC: &str = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf";
 const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
 const PDB_EXE: &str = "crates/fission-loader/testdata/x64_pdb_struct_test.exe";

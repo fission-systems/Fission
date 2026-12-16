@@ -9,7 +9,7 @@ use std::process::Command;
 
 const GROUND_TRUTH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-dir/testdata/ground_truth_fixture.elf"
+    "/../fission-dir/fixtures/ground_truth_fixture.elf"
 );
 
 /// `pick(b, x)` is `b ? x : -x` (see `ground_truth_fixture.c`): two return

@@ -1,6 +1,6 @@
 //! A call's stub rewrites the memory its arguments point at. The machine and
 //! the printed code must hand it the same arguments
-//! (`testdata/stub_arity_fixture.c`).
+//! (`fixtures/stub_arity_fixture.c`).
 //!
 //! `store_then_call(a, b)` stores a byte through `b`, then calls `sink(a)`.
 //! `rsi` still holds `b` at the call. The machine cannot say that `sink` takes
@@ -18,7 +18,7 @@ use std::path::PathBuf;
 const RUNS: usize = 64;
 
 fn check_edited(edit: impl FnOnce(&mut HirFunction)) -> VerifyOutcome {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/stub_arity_x64_o2.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/stub_arity_x64_o2.elf");
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let inner = binary.inner();
     let address = inner.functions[*inner
