@@ -57,12 +57,56 @@ pub struct CallFrame {
 /// limit. 131,072 frames is about 8 MiB.
 pub const MAX_CALL_STACK_FRAMES: usize = 1 << 17;
 
+/// Buckets in [`ReturnFilter`]: a power of two.
+const RETURN_FILTER_BUCKETS: usize = 256;
+
+/// How many live frames return to an address in each hash bucket: a counting
+/// filter over the frames' return addresses.
+///
+/// Every taken branch asks the call stack whether it is a return, and nearly
+/// all of them (loop back-edges, `if`s) go nowhere near a return address.
+/// An empty bucket answers "no frame returns there" with one multiply and one
+/// load, before the stack pointer is read; a non-empty one may be a
+/// collision, and the frames decide. It is a pure function of the frames, so
+/// it changes no answer.
+#[derive(Clone, PartialEq, Eq)]
+struct ReturnFilter([u32; RETURN_FILTER_BUCKETS]);
+
+impl ReturnFilter {
+    fn bucket(address: u64) -> usize {
+        // Fibonacci hashing: the top bits of the product mix every input bit.
+        (address.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize & (RETURN_FILTER_BUCKETS - 1)
+    }
+
+    fn add(&mut self, address: u64) {
+        self.0[Self::bucket(address)] += 1;
+    }
+
+    fn remove(&mut self, address: u64) {
+        self.0[Self::bucket(address)] -= 1;
+    }
+
+    fn may_contain(&self, address: u64) -> bool {
+        self.0[Self::bucket(address)] != 0
+    }
+}
+
+impl std::fmt::Debug for ReturnFilter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Derived from the frames, which are printed beside it.
+        f.write_str("ReturnFilter")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CallStack {
     frames: Vec<CallFrame>,
     /// Outermost frames discarded at the limit.
     dropped: u64,
     limit: usize,
+    /// The frames' return addresses; kept in step with `frames` by every
+    /// method that adds or removes one.
+    returns: ReturnFilter,
 }
 
 impl Default for CallStack {
@@ -77,7 +121,23 @@ impl CallStack {
             frames: Vec::new(),
             dropped: 0,
             limit: limit.max(1),
+            returns: ReturnFilter([0; RETURN_FILTER_BUCKETS]),
         }
+    }
+
+    /// Whether a transfer to `target` could pop a frame: `false` means no
+    /// live frame returns to `target`, so [`Self::transfer`] would do nothing
+    /// whatever the stack pointer. `true` may be a hash collision.
+    pub(crate) fn may_return_to(&self, target: u64) -> bool {
+        self.returns.may_contain(target)
+    }
+
+    /// Drop every frame from `index` up.
+    fn truncate(&mut self, index: usize) {
+        for frame in &self.frames[index..] {
+            self.returns.remove(frame.return_address);
+        }
+        self.frames.truncate(index);
     }
 
     pub(crate) fn frames(&self) -> &[CallFrame] {
@@ -88,6 +148,7 @@ impl CallStack {
         self.dropped
     }
 
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
@@ -106,9 +167,12 @@ impl CallStack {
     pub(crate) fn push(&mut self, frame: CallFrame) {
         if self.frames.len() >= self.limit {
             let chunk = (self.limit / 8).max(1).min(self.frames.len());
-            self.frames.drain(..chunk);
+            for gone in self.frames.drain(..chunk) {
+                self.returns.remove(gone.return_address);
+            }
             self.dropped = self.dropped.saturating_add(chunk as u64);
         }
+        self.returns.add(frame.return_address);
         self.frames.push(frame);
     }
 
@@ -135,7 +199,7 @@ impl CallStack {
             }
         }
         if let Some(index) = pop_from {
-            self.frames.truncate(index);
+            self.truncate(index);
         }
     }
 
@@ -182,9 +246,11 @@ impl CallStack {
         procedure: Option<String>,
     ) {
         if self.frames.last().is_some_and(|top| sp > top.sp_after_call) {
-            while self.frames.last().is_some_and(|top| sp > top.sp_after_call) {
-                self.frames.pop();
+            let mut keep = self.frames.len();
+            while keep > 0 && sp > self.frames[keep - 1].sp_after_call {
+                keep -= 1;
             }
+            self.truncate(keep);
             self.transfer(target, sp, link_register);
             return;
         }
@@ -224,6 +290,48 @@ mod tests {
             procedure: None,
             origin: FrameOrigin::Call,
         }
+    }
+
+    /// The filter recomputed from the frames alone.
+    fn filter_of(stack: &CallStack) -> ReturnFilter {
+        let mut fresh = ReturnFilter([0; RETURN_FILTER_BUCKETS]);
+        for frame in stack.frames() {
+            fresh.add(frame.return_address);
+        }
+        fresh
+    }
+
+    #[test]
+    fn the_return_filter_stays_in_step_with_the_frames() {
+        let mut stack = CallStack::with_limit(16);
+        for depth in 0..40u64 {
+            stack.push(frame(0x100 + depth, 0x8000 - 8 * depth));
+            assert_eq!(stack.returns, filter_of(&stack), "push past the limit");
+        }
+        // A return pops the top frames.
+        let target = stack.frames()[10].return_address;
+        let sp = stack.frames()[10].sp_after_call + 8;
+        stack.transfer(target, sp, false);
+        assert_eq!(stack.frames().len(), 10);
+        assert_eq!(stack.returns, filter_of(&stack), "transfer");
+        // A stub raising the stack pointer pops before transferring.
+        let sp = stack.frames()[6].sp_after_call + 4;
+        let stub = stack.enter_stub(stack.frames()[9].sp_after_call, "longjmp");
+        stack.stub_jump(stub, 0x9999, sp, Some(0), false, 0x1, None);
+        assert_eq!(stack.frames().len(), 6);
+        assert_eq!(stack.returns, filter_of(&stack), "stub_jump return");
+        // A stub calling for the guest pushes.
+        let top_sp = stack.frames()[5].sp_after_call;
+        let stub = stack.enter_stub(top_sp, "__libc_start_main");
+        stack.stub_jump(stub, 0x5000, top_sp, Some(0xEE), false, 0x1, None);
+        assert_eq!(stack.returns, filter_of(&stack), "stub_jump call");
+        for frame in stack.frames() {
+            assert!(stack.may_return_to(frame.return_address));
+        }
+        stack.transfer(stack.frames()[0].return_address, u64::MAX, false);
+        assert!(stack.is_empty());
+        assert_eq!(stack.returns, filter_of(&stack), "emptied");
+        assert!(!stack.may_return_to(0x100));
     }
 
     #[test]
