@@ -26,6 +26,11 @@ pub const MAX_TAINT_MARKED_BYTES: u64 = 4 << 20;
 /// guest is told `EINTR`.
 pub(crate) const HOST_STDIN_EINTR_RETRIES: usize = 16;
 
+/// Most bytes of host file contents the TTD log keeps. A file that does not
+/// fit is read from the host each time, and a seek that would re-execute that
+/// stretch is refused ([`TtdSeekRefused::HostFilesNotLogged`]).
+pub(crate) const HOST_FILE_LOG_LIMIT: usize = 64 << 20;
+
 /// Why a read from host standard input transferred nothing, and the Linux
 /// `errno` a guest `read(2)` reports for it.
 ///
@@ -148,6 +153,11 @@ pub struct Emulator {
     /// be rewound, so a TTD seek that would replay a read that already
     /// consumed host bytes is refused (see [`Emulator::ttd_seek`]).
     pub(crate) host_stdin_consumed: u64,
+    /// The latest snapshot step at or before which a host file too big for
+    /// the TTD log was read; a seek from a snapshot at or before it is
+    /// refused. Noticed at snapshot and seek time, so it is a bound taken from
+    /// the snapshot before the read, never one after it.
+    host_files_lost_from: Option<u64>,
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
@@ -635,6 +645,7 @@ impl Emulator {
             host_stdin: false,
             host_stdin_reader: None,
             host_stdin_consumed: 0,
+            host_files_lost_from: None,
             host_stdout: true,
             ttd: TTDRecorder::new(),
             ttd_runtime_snapshots: BTreeMap::new(),
@@ -2339,8 +2350,16 @@ impl Emulator {
         if interval > 0 {
             self.ttd.start_recording();
             self.state.tracing_memory = true;
+            self.vfs.record_host_files(HOST_FILE_LOG_LIMIT);
         }
         self
+    }
+
+    /// Note, from the last snapshot taken, that a host file outgrew the log.
+    fn note_host_file_loss(&mut self) {
+        if self.host_files_lost_from.is_none() && self.vfs.host_files_overflowed() {
+            self.host_files_lost_from = Some(self.ttd_last_snapshot_inst);
+        }
     }
 
     /// The registers a TTD snapshot should record, from the language's own
@@ -3139,6 +3158,7 @@ impl Emulator {
         if !self.ttd.is_recording() {
             return;
         }
+        self.note_host_file_loss();
         // A second snapshot at a step that has one would replace it, and the
         // replacement holds only the writes since the first: the ones the
         // first recorded would be lost, and a rewind across them would leave
@@ -3525,6 +3545,18 @@ impl Emulator {
                 target_step,
             }
             .into());
+        }
+        // The replay re-executes whatever the guest asked the host filesystem
+        // from here; the log answers it, unless a file was too big to keep.
+        self.note_host_file_loss();
+        if let Some(lost_from) = self.host_files_lost_from {
+            if snap.step_index <= lost_from {
+                return Err(TtdSeekRefused::HostFilesNotLogged {
+                    step: snap.step_index,
+                    lost_from,
+                }
+                .into());
+            }
         }
         // Host standard input is a stream; bytes the guest took from it after
         // the snapshot are gone, and the replay would read what follows them.
@@ -4663,6 +4695,13 @@ pub enum TtdSeekRefused {
          since that snapshot and a replay cannot read them again"
     )]
     HostStdinConsumed { step: u64, bytes: u64 },
+    /// A host file the guest read was too big for the TTD log, so replaying
+    /// from this snapshot could be told something the first run was not.
+    #[error(
+        "step {step} cannot be restored: a host file read at or after step {lost_from} \
+         was too big for the TTD host-file log, so a replay could be told different contents"
+    )]
+    HostFilesNotLogged { step: u64, lost_from: u64 },
     /// The snapshot names a register this language's map does not have.
     #[error(
         "TTD snapshot at step {step} names register `{register}`, which this \
@@ -5078,6 +5117,54 @@ mod tests {
             emu.stdin_buffer.as_ref().map(Vec::len),
             Some((1 << 20) - 1000)
         );
+    }
+
+    /// A host file too big for the log is read from the host each time, so a
+    /// replay across the read could be told something else: the seek from a
+    /// snapshot at or before it is refused, the machine untouched, while one
+    /// from a snapshot after it is not.
+    #[test]
+    fn a_seek_over_a_host_file_too_big_for_the_log_is_refused_and_moves_nothing() {
+        let dir = std::env::temp_dir().join(format!("fission_ttd_big_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = dir.join("big.bin");
+        std::fs::write(&host, b"0123456789").unwrap();
+
+        let mut emu = fixture_emulator().with_ttd(u64::MAX);
+        // A log that holds 4 bytes: the 10-byte file does not fit.
+        emu.vfs = crate::os::vfs::SimVFS::new();
+        emu.vfs.record_host_files(4);
+        emu.vfs.alias_host("big.bin", &host);
+        emu.record_ttd_snapshot();
+        let before_read = emu.inst_count;
+
+        emu.step_instruction().expect("step");
+        let fd = emu.vfs.open("big.bin", Vec::new());
+        assert_eq!(emu.vfs.file_size(fd), Some(10), "the host file was read");
+        assert!(emu.vfs.host_files_overflowed());
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let after_read = emu.inst_count;
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let (pc, tick) = (emu.pc, emu.tick_count);
+        let at = emu.inst_count;
+
+        let error = emu
+            .ttd_seek(before_read)
+            .expect_err("a replay cannot be told what the first run read");
+        assert!(
+            matches!(
+                error.downcast_ref::<TtdSeekRefused>(),
+                Some(TtdSeekRefused::HostFilesNotLogged { .. })
+            ),
+            "{error:#}"
+        );
+        assert_eq!((emu.inst_count, emu.pc, emu.tick_count), (at, pc, tick));
+
+        // A snapshot taken after the read is restorable.
+        emu.ttd_seek(after_read).expect("seek to after the read");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Host standard input is a stream. Bytes the guest took after a snapshot

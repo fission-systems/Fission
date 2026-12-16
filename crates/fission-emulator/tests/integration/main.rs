@@ -70,6 +70,7 @@ mod taint_through_memory;
 mod threaded_runs;
 mod throughput_bench;
 mod translation_coverage;
+mod ttd_host_files;
 mod ttd_sym_unit;
 mod ttd_travel;
 mod unanswered_dispatch_is_counted;
