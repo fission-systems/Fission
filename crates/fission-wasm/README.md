@@ -101,7 +101,7 @@ session` prints, from the same functions
 | `emu.maps` | none | The guest's memory mappings (`maps`) |
 | `emu.set_watchpoint` / `emu.remove_watchpoint` | `address`, `size`, `kind` (`write` default, `read`, `access`) / `address` | `mem-bp` / `rm-mem-bp`. A write by a libc stub counts, and the hit names the stub as `procedure` |
 | `emu.step_out` | optional `budget` | Runs to the end of the current function (`step-out`), with `continue`'s `budget` |
-| `emu.reverse_continue` | none | Runs backwards to the last write to a watched range (`reverse-continue`): `outcome` is `hit`, `no_write` or `history_truncated`, and a `hit` names the writer. It replays under the backend's own budget, so it takes no `budget` |
+| `emu.reverse_continue` | optional `budget` | Runs backwards to the last write to a watched range (`reverse-continue`): `outcome` is `hit`, `no_write` or `history_truncated`, and a `hit` names the writer. `budget` caps the instructions the search re-executes (default 100,000,000, the CLI's); a search that needs more is an error and the machine stays put |
 | `emu.set_reg` | `name`, `value` | Writes a register (an error if the machine has no register by that name) |
 | `emu.write_mem` | `address`, `bytes` (hex) | Writes memory |
 | `emu.state` | none | Returns status, thread, `pc` and the last stop |

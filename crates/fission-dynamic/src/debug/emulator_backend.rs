@@ -366,6 +366,16 @@ impl EmulatorBackend {
     /// stop stands. Output the replays produce is not reported again: guest
     /// output events only report past the furthest point ever reported.
     pub fn reverse_continue(&mut self) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
+        self.reverse_continue_within(None)
+    }
+
+    /// [`Self::reverse_continue`] re-executing at most `budget` instructions
+    /// (`None`: [`REVERSE_CONTINUE_BUDGET`]). A search that would need more is
+    /// an error naming the budget, and the machine stays where it was.
+    pub fn reverse_continue_within(
+        &mut self,
+        budget: Option<u64>,
+    ) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
         use fission_emulator::reverse::ReverseOutcome;
         if self.ttd_interval == 0 {
             return Err(fission_core::err!(
@@ -379,7 +389,7 @@ impl EmulatorBackend {
             .as_mut()
             .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?;
         let outcome = emu
-            .reverse_continue(Some(REVERSE_CONTINUE_BUDGET))
+            .reverse_continue(Some(budget.unwrap_or(REVERSE_CONTINUE_BUDGET)))
             .map_err(|error| fission_core::err!(debug, "reverse-continue: {error:#}"))?;
         if let ReverseOutcome::Hit(hit) = &outcome {
             self.record_stop(RunOutcome::HitWatchpoint(hit.clone()));

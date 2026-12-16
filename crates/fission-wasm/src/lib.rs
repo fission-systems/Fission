@@ -419,10 +419,13 @@ fn emulator_op(backend: &mut EmulatorBackend, op: &str, request: &Value) -> Resu
         }
         "emu.reverse_continue" => {
             // Not `run_bounded`: the search replays recorded history under
-            // the backend's own instruction budget, and the session's
-            // forward limit (`max_inst`) does not apply to those replays,
-            // so a request `budget` would bound nothing.
-            let outcome = backend.reverse_continue().map_err(fission)?;
+            // its own instruction budget (the session's forward `max_inst`
+            // does not apply), so `budget` goes to the search itself.
+            let budget = match request.get("budget") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(value.as_u64().ok_or("`budget` must be a number")?),
+            };
+            let outcome = backend.reverse_continue_within(budget).map_err(fission)?;
             reverse_continue_json(backend, thread, &outcome).map_err(fission)?
         }
         "emu.set_reg" => {

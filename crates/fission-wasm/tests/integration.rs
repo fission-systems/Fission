@@ -541,6 +541,16 @@ fn compress_crash_reverse_continues_to_strcpy() {
             "address": format!("0x{slot:x}"), "size": 8, "kind": "write",
         })
     );
+    // A budget too small to reach the write is an error that says so, and
+    // the machine stays at the crash; without one the search finds it.
+    let crash = ok(json!({"op": "emu.state"}), &[]);
+    let starved = error(json!({"op": "emu.reverse_continue", "budget": 1}));
+    assert!(starved.contains("budget of 1"), "{starved}");
+    assert_eq!(
+        ok(json!({"op": "emu.state"}), &[])["result"],
+        crash["result"]
+    );
+    assert!(error(json!({"op": "emu.reverse_continue", "budget": "x"})).contains("budget"));
     let found = ok(json!({"op": "emu.reverse_continue"}), &[]);
     let result = &found["result"];
     assert_eq!(result["action"], "reverse_continue", "{found}");
