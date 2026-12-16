@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-16 · **Status:** draft, awaiting owner approval
 **Related:** ADR 0015 (one output surface), ADR 0011 (presentation contract),
-ADR 0021 / 0026 (native-execution limits), `docs/CLI.md` `--lang`,
+ADR 0021 / 0026 (execution-engine limits), `docs/CLI.md` `--lang`,
 `crates/fission-pcode/src/render/lang/` (the C, Go and Rust backends)
 
 ## Intent
@@ -13,8 +13,8 @@ the Python print to serve two uses at once:
 1. **Reading.** Analysts who are more at home in Python get a print of the
    same structured tree they can follow without C's casts and pointer syntax.
 2. **Running.** The printed function runs under a stock CPython 3.10+ and
-   computes what the C print computes, given a memory image and the external
-   symbols it names.
+   computes what the C print computes, given memory contents and the external
+   functions it calls, which the caller supplies.
 
 The owner picked **approach A** (below): exact semantics, with the noise
 Python would otherwise need (masking, signed division, raw memory) hidden
@@ -29,17 +29,22 @@ recovered from a native binary. It does not recover Python source from
 - `fission_cli decomp <bin> --addr <a> --lang python` (and `--all`, `--json`,
   the MCP `decompile` tool's `lang`) prints a Python function.
 - Same tree, same effects: every call, load and store of the C print appears
-  exactly once, in the same order (ADR 0011 / 0015). No re-evaluation, no
-  reordering, no dropped side effect.
+  exactly once **in the printed text**, and runs in the same order (ADR 0011
+  / 0015). No duplicated text, no reordering, no dropped side effect. (This
+  is the existing emitters' contract: Go and Rust keep a `for` update and a
+  `do … while` condition textually once.)
 - Exact integer semantics: every value has the width and signedness the C
   print gives it (`types.rs`), and arithmetic wraps the way two's-complement
   C compiles it; where C is undefined (signed overflow, over-wide shift) the
   p-code result is used, as the Rust backend does.
+- Exact float semantics: `f32` rounds after every operation, IEEE results
+  (inf, NaN) instead of Python exceptions.
 - Readable: masking and conversions appear only where they change a value,
   and through named helpers (`u32(...)`, `s32(...)`, `sdiv(...)`,
   `mem.u32[p]`), never as inline `& 0xffffffff` / `struct.unpack` noise.
-- Output is valid Python (parses with `ast.parse`) for every function the
-  emitter accepts.
+- Output compiles with CPython's `compile()` (not just `ast.parse`) for every
+  function the emitter accepts; a function it cannot print within CPython's
+  limits is refused, not printed broken.
 - Deterministic text, like the other backends.
 
 ## Non-goals
@@ -52,15 +57,25 @@ recovered from a native binary. It does not recover Python source from
   (`common::function_has_vector_types` → `UnsupportedOutputLanguage`).
 - `line_mappings` for Python (C only, as today).
 - `--project` translation units in Python (refused, as for Go and Rust).
+- **Producing the memory image.** v1 does not dump the binary's sections or
+  a stack for the caller; the runtime gives the caller `mem.map(addr, data)`
+  and the print says which addresses it touches. (Call: keeps v1 an output
+  syntax, not an execution harness. A later `fission_cli` export could fill
+  `mem` from the loader.)
 - Running decompiled output inside Fission as correctness evidence. `verify`
   stays the correctness oracle (ADR 0021); the Python print is an output.
+- `DAT_<hex>` naming and hex spelling of address constants. Those two passes
+  (`globals::address_names`, `address_constants`) run only on the C path
+  (`render/layered/global_decls.rs`); Go and Rust print raw addresses, and
+  Python does the same in v1 (`mem.u32[0x104010]`). Porting them to every
+  non-C language is a separate change.
 
 ## Anti-goals (failure even if it "works")
 
 - A Python print that silently differs from the C print in value: an unmasked
   overflow, Python floor division where C truncates, `>>` on a negative value
   where C shifted a logical right, a float kept at double precision where C
-  rounded to `float`.
+  rounded to `float`, a Python exception where C returns inf or NaN.
 - Readability bought by dropping exactness (the rejected approach B mode).
 - Any change to C output. C is the scored surface and stays byte-identical.
 - Any change to the tree, or any import of normalize/structuring from render
@@ -78,9 +93,12 @@ recovered from a native binary. It does not recover Python source from
 - `OutputLanguage` gains `Python` (`crates/fission-midend-core/src/ir/options.rs`:
   enum, `ALL`, `as_str` = `"python"`, parse), and every match on it is
   updated: `render/lang/mod.rs` (`output_language_available`,
-  `render_final_surface`), CLI arg parsing and JSON `code_language`
-  (`crates/fission-cli/src/cli/args/`, `oneshot/rust_decomp/`), the MCP tool
-  schema enum (`crates/fission-cli/src/cli/mcp/tools.rs`), and `docs/CLI.md`.
+  `render_final_surface`, which must now also pass `definitions` to Python),
+  CLI arg parsing and JSON `code_language` (`crates/fission-cli/src/cli/args/`,
+  `oneshot/rust_decomp/`), the compiled-in JSON schema
+  (`docs/schemas/cli-decomp-data.v1.schema.json`, both `code_language`
+  enums), the MCP tool schema enum (`crates/fission-cli/src/cli/mcp/tools.rs`),
+  and `docs/CLI.md`.
 - Targeted-test CI gate: the PR touches `render/`, so it must add tests.
 - Python target: CPython **3.10+** (`match` is used for switches and for the
   state-machine fallback).
@@ -98,11 +116,11 @@ recovered from a native binary. It does not recover Python source from
 ### 1. Shape of the output
 
 ```python
-# Python rendering (fission). Requires the fission runtime; see docs/CLI.md.
+# Python rendering (fission). Requires fission_rt; see docs/CLI.md.
 from fission_rt import *
 
-# extern: puts(s: ptr) -> s32
-# extern: DAT_00104010: u32 @ global
+# extern def puts(s: ptr) -> s32
+# extern DAT_00104010: u32 at 0x104010
 
 def FUN_00101139(param_1: ptr, param_2: s32) -> s32:
     local_14 = u32(mem.u32[param_1 + 8] + 1)
@@ -111,13 +129,20 @@ def FUN_00101139(param_1: ptr, param_2: s32) -> s32:
     return s32(local_14)
 ```
 
-- One header comment line, one import line, then `# extern:` comments for
+- One header comment line, one import line, then `# extern` comments for
   every symbol the function uses but does not define (callees and globals,
   from `Prepared::{callees, globals}`), mirroring Go's `//fission:extern`.
+  A global's address is printed when `definitions` knows it.
+- **How externs are supplied (call):** calls print as bare names (`puts(x)`).
+  Python resolves a module-level name when the call runs, so the caller binds
+  an extern by setting it on the module that holds the printed function
+  (`printed.puts = my_puts`) or by defining it in the same file. (A
+  `fission_rt.bind(...)` would not work: `from fission_rt import *` copies
+  names at import time.) An unbound extern raises `NameError` naming it.
 - Type annotations on parameters and return name the C width/signedness
-  (`u8 … u64`, `s8 … s64`, `f32`, `f64`, `ptr`, `bool`). They are aliases of
-  `int`/`float` in the runtime (documentation only; Python does not enforce
-  them), so a reader sees the C type and the code still runs.
+  (`u8 … u64`, `s8 … s64`, `f32`, `f64`, `f80`, `ptr`, `bool`). They are
+  aliases of `int`/`float` in the runtime (documentation only), so a reader
+  sees the C type and the code still runs.
 - Names: C identifiers are printed as-is unless they collide with a Python
   keyword, a builtin the output uses, or a runtime name; then they get a
   trailing `_` (deterministic, collision-checked within the function).
@@ -145,148 +170,217 @@ The emitter masks lazily, which is both exact and what keeps the print short:
   the shift count is not a constant below the width; a constant in-range
   shift prints as plain `<<` / `>>` on the wrapped operand. An over-wide
   shift gives the p-code result (0, or the sign fill), as in Rust.
-- Constants print in the base the C print uses (hex for addresses and masks
-  via `globals::address_constants`), already in range for their type.
+- Constants print in range for their type.
 
 ### 3. Floats
 
-- `f64` is Python `float`. `f32` results are rounded through `f32(x)`
-  (`struct` pack/unpack) at every point C would round (assignment, argument,
-  store, return, explicit cast), so single precision is not silently widened.
-- x87 80-bit is printed as `f64` with a `# x87 80-bit approximated as f64`
-  comment on the declaration, the same approximation the Rust backend makes
-  (`f64`); this is the one documented inexactness and is listed in
-  `docs/CLI.md`.
+- `f64` is Python `float`.
+- `f32`: every `f32` operation's result is rounded through `f32(x)`
+  (`struct` pack/unpack), as p-code rounds after each operation; not only at
+  assignment. (Readability cost accepted: exactness is the anti-goal.)
+- x87 80-bit: the value is held as a Python `float` (the documented
+  inexactness, in a `# x87 80-bit held as f64` comment and in `docs/CLI.md`),
+  but memory access is exact in size: `mem.f80[p]` decodes **10 bytes** and
+  `mem.f80[p] = v` encodes 10 bytes (`types.rs` sizes `Float{80}` at 10). The
+  Rust backend's 8-byte `f64` access is not copied.
+- Operations Python would raise on go through helpers that return the IEEE /
+  p-code result: `fdiv(a, b)` (division by zero → ±inf / NaN), `ftoi(x,
+  bits, signed)` (NaN / out of range → the p-code result), `fmod(a, b)` (C's
+  `fmod`, not Python's floor-mod `%`). Plain `/` is used only for `f64`
+  divisions whose divisor is a non-zero constant.
 - Bit reinterpretation (int↔float of the same width) goes through
   `f32_from_bits` / `f32_bits` / `f64_from_bits` / `f64_bits`.
 
 ### 4. Memory and pointers
 
-Python has no pointers, so the runtime provides one flat byte-addressed
-memory, `mem`, and pointers are plain `int` addresses (wrapped to the
-pointer width):
+Python has no pointers, so the runtime provides one byte-addressed **sparse,
+page-mapped** memory, `mem` (real virtual addresses like `0x140000000` and
+stack addresses must work, so not one flat `bytearray`). Pointers are plain
+`int` addresses, wrapped to the pointer width.
 
 - Loads and stores name their width and signedness: `mem.u32[p]`,
-  `mem.s16[p + 2] = v`, `mem.f64[p]`, `mem.ptr[p]`. Little-endian unless the
-  function's target is big-endian (the emitter passes the target byte order
-  and pointer width once, in the header: `mem.configure(ptr_bits=64,
-  big_endian=False)` is the runtime's job, the emitter only records it in the
-  header comment).
+  `mem.s16[p + 2] = v`, `mem.f64[p]`, `mem.ptr[p]`. Byte order and pointer
+  width come from the function's target and are written in the header
+  comment; `mem` is configured with them by the caller.
+- **Store order:** Python evaluates the right-hand side of `mem.u32[a] = v`
+  before `a`; the tree and the other emitters evaluate the address first
+  (`rust.rs` `address_of_lvalue` then `expr(rhs)`). When both the address and
+  the value contain a call or a load, the address is bound first
+  (`_a1 = <addr>` then `mem.u32[_a1] = <value>`); otherwise the subscript
+  form prints directly.
 - Pointer arithmetic scales exactly as the C print does (`Scalar::Ptr {
   stride }`): `p + 1` on an `int *` prints `p + 4`.
 - `FieldAccess` and `Index` print as the same address arithmetic plus a
   sized access; the field name stays as a trailing comment
   (`mem.u32[p + 0x10]  # ->len`) so the reader keeps it.
-- `AggregateCopy` is `mem.copy(dst, src, size)`; an aggregate-typed value is
-  `bytes` of its size.
-- Address of a local (`AddressOfLocal`): a local whose address is taken does
-  not live in a Python variable. It gets a frame slot, `local_18 =
-  frame.slot(8)`, and every read/write of it is a sized `mem` access at that
-  address. Locals whose address is never taken stay plain Python variables.
-- Address of a global (`AddressOfGlobal`) is `addr("name")` (the runtime maps
-  a symbol to its address); reading a global is a sized access at that
-  address. String literals print as `cstr(b"...")`, which the runtime places
-  in memory once and returns the address of.
+- Aggregates: an aggregate-typed value is `bytes` of its size.
+  `AggregateCopy` (an expression: `src`, `size`) is `mem.read(src, size)`;
+  when its destination is memory, the store is `mem.write(dst, <bytes>)`.
+- **Locals in memory:** a local lives in a frame slot (`local_18 =
+  frame.slot(8)`) and is accessed through `mem` when its address is taken
+  (`AddressOfLocal`) **or** when it is a non-pointer aggregate that the body
+  accesses by field or index (the case Rust also treats as address-taken,
+  `rust.rs` around the `FieldAccess` / `Index` arms). Every other local is a
+  plain Python variable.
+- Globals: `AddressOfGlobal` is `addr("name")`; the runtime keeps a symbol
+  table the caller fills, pre-seeded with the addresses the header prints
+  from `definitions`. Reading a global is a sized access at that address.
+  String literals print as `cstr(b"...")`, placed in memory once, returning
+  its address.
+- **Indirect calls (call):** a call through a pointer, or of a function's
+  address, prints as `icall(p, arg, ...)`. The runtime maps addresses to
+  Python callables (`register(addr, fn)`, pre-seeded from the externs'
+  addresses when known); an unmapped address raises with the address.
 
 ### 5. Control flow
 
 - Built on `walk::lower`, as Go and Rust are: every `break`/`continue`
   already names its scope; switch cases already record fall-through.
-- `while` / `do … while` (`while True: … if not cond: break`) / `for`
-  (init; `while cond:`; update before every `continue` and at the end of the
-  body, evaluated once per iteration, never duplicated as a second
-  evaluation of the same side effect).
+- `while cond:` as is.
+- **`for (init; cond; update)` with a `continue`** keeps `update` and `cond`
+  textually once with a first-iteration flag:
+  ```python
+  init
+  _first1 = True
+  while True:
+      if not _first1:
+          update
+      _first1 = False
+      if not cond:
+          break
+      body            # continue -> continue
+  ```
+  Without a `continue`, the update simply ends the body.
+- **`do body while (cond)`** with the same flag, so `continue` reaches the
+  condition: `while True:` / `if not _first1 and not cond: break` /
+  `_first1 = False` / body. Without a `continue`: body, then `if not cond:
+  break`.
 - A switch is a `match` on the wrapped scrutinee; `case 1 | 2:` for grouped
   values; `case _:` for default. A switch whose cases fall through is
-  lowered with the same cascade idea as Rust: cases become an if-chain that
-  sets an entry index, then fall-through bodies run in order.
+  lowered with the same cascade idea as Rust: an entry index, then the
+  fall-through bodies in order.
+- **`break` that leaves a switch from the middle of a case** (Python's
+  `break` inside `match` leaves the enclosing loop): the switch is wrapped in
+  a one-shot `while True: … break` so that `break` means "leave the switch",
+  when no `break`/`continue` inside it targets an outer loop. Otherwise the
+  function goes to the state machine.
 - **`break` / `continue` that leave more than the innermost loop**: Python
-  has no labeled loops. The emitter uses a per-scope flag only when the
-  outer exit is a single, structured `break` out of a directly nested loop
-  (`flag = True; break` then `if flag: break` right after the inner loop).
-  Anything more tangled goes to the state machine below.
-- **`goto`**: Python has none. Every function with a `goto` that does not
-  disappear in lowering prints as the `flatten.rs` state machine:
-  `state = 0` / `while True:` / `match state:` with one `case` per basic
-  block, each block's statements in original order, each condition evaluated
-  once where the structured form evaluated it. This is total and duplicates
-  nothing, but reads worse; it is the accepted cost (the owner was told this
-  before picking A).
-- `Select` (`?:`) prints as Python's `a if c else b`, which evaluates only
-  the chosen arm, as C does. `&&` / `||` print as `and` / `or` on boolean
-  values, which short-circuit as C does.
-- A function whose C print has no return value on a path but whose return
-  type is non-void returns the zero of its type with the existing
-  `SYNTHETIC_RETURN_MARKER` idea as a comment (`# fission: no value in C`).
+  has no labeled loops. A single structured exit out of a directly nested
+  loop uses a flag (`_brk1 = True; break` then `if _brk1: break` right after
+  the inner loop). Anything more tangled goes to the state machine.
+- **`goto`**: Python has none. A function with a `goto` that does not
+  disappear in lowering prints as the `flatten.rs` state machine: `_state =
+  0` / `while True:` / `match _state:` with one `case` per basic block, each
+  block's statements in original order, each condition evaluated once. Total,
+  duplicates nothing, reads worse: the cost the owner accepted with A.
+- `Select` (`?:`) prints as `a if c else b` (only the chosen arm runs, as in
+  C). `&&` / `||` print as `and` / `or` on boolean values.
+- A non-void function with a path that returns no value in C returns the
+  zero of its type with a `# fission: no value in C` comment (the existing
+  `SYNTHETIC_RETURN_MARKER` idea).
+- **Variadic functions (call):** a definition with `variadic_fixed_arity`
+  takes `*va` after its fixed parameters; `VaStart` prints `va_list =
+  va_start(va)` (runtime helper). Calls to variadic externs pass their extra
+  arguments positionally, as C does.
 
-### 6. The runtime (`fission_rt`)
+### 6. CPython limits
+
+CPython rejects more than 100 indentation levels and deeply nested
+parentheses at parse time, and more than 20 statically nested blocks at
+`compile()`. The emitter checks its own output's depth; a function over a
+limit is first retried as the state machine (which fixes block depth), and
+if an expression is still too deep it is refused with a **new per-function
+error** (e.g. `PythonLimitExceeded { reason }`), not
+`UnsupportedOutputLanguage`, whose message ("not available in this build")
+would be wrong for one function. The CLI reports it like any failed row.
+
+### 7. The runtime (`fission_rt`)
 
 A single standard-library-only Python module that defines the type aliases,
-`u8…u64`, `s8…s64`, `f32`, bit-reinterpretation helpers, `sdiv`, `smod`,
-`shl`, `shr`, `sar`, `mem` (a growable `bytearray`-backed flat memory with
-typed views), `frame`, `addr`, `cstr`, and `extern` registration (how the
-caller supplies `puts` and friends: plain module-level names, so
-`fission_rt.bind(puts=my_puts)` or defining them in the importing module both
-work).
+`u8…u64`, `s8…s64`, `f32`, `f80` handling, bit-reinterpretation helpers,
+`sdiv`, `smod`, `shl`, `shr`, `sar`, `fdiv`, `ftoi`, `fmod`, `mem` (sparse
+paged memory with typed views, `map`, `read`, `write`), `frame`, `addr` and
+its symbol table, `cstr`, `icall` / `register`, and `va_start`.
 
 - The runtime text is checked into the repo
   (`crates/fission-pcode/src/render/lang/python_rt.py`) and compiled into
   the binary with `include_str!`, so it travels with `fission_cli` (ADR
   0022: one binary, no repo paths at runtime).
-- How a user gets it: **left to the owner; see open question 1.**
+- How a user gets it: **open question 1.**
 
-### 7. Testing
+### 8. Testing
 
 Mechanical evidence only (AGENTS.md): this adds a syntax, not a quality
 claim, so no FreshBench claim is made. C output must not move: a sample-set
 sweep with `--lang c` (default) before/after shows zero output-hash change.
 
 - `python_tests.rs`, in the style of `rust_tests.rs` / `go_tests.rs`:
-  hand-built `HirFunction`s, assert on printed text for each construct —
+  hand-built `HirFunction`s, assert on printed text for each construct:
   every integer width, signed/unsigned div/mod/shift, a wrap chain that
-  wraps once, a comparison that wraps first, `f32` rounding, x87 note,
-  loads/stores of each width, field access, aggregate copy, address-of
-  local (frame slot), address-of global, string literal, every loop kind,
-  break/continue with and without the flag form, fall-through switch,
-  forward/backward goto (state machine), select, keyword-colliding names,
-  vector type refusal, deterministic output (print twice, compare).
+  wraps once, a comparison that wraps first, per-operation `f32` rounding,
+  `fdiv`/`ftoi`/`fmod`, x87 10-byte access, loads/stores of each width,
+  store with effects on both sides (address bound first), field access,
+  aggregate copy, address-taken and aggregate locals (frame slot),
+  address-of global, string literal, indirect call, variadic, every loop
+  kind with and without `continue`, break/continue flag forms, mid-case
+  switch break, fall-through switch, forward/backward goto (state machine),
+  select, keyword-colliding names, depth-limit refusal, vector type refusal,
+  deterministic output.
 - Effect-count invariant, like the other emitters: count calls / loads /
   stores in the tree and in the printed text; they match.
-- **Python-side checks (external input, `fission-core::test_inputs`):** with
-  `python3` present (CI sets `FISSION_REQUIRE_TEST_INPUTS=1`), (a) every
-  printed fixture parses with `ast.parse`; (b) the runtime's helpers are
-  checked against fixed C-semantics tables written in the test (e.g.
-  `sdiv(-7, 2) == -3`, `smod(-7, 2) == -1`, `sar(s32(0x80000000), 40, 32) ==
-  -1`, `u8(256) == 0`, `f32(0.1) != 0.1`); (c) a handful of synthetic
-  fixtures are *executed* against a seeded `mem` and their result compared
-  with a value computed by hand in the test. Only synthetic, in-test inputs
-  run; no decompiled corpus or user binary is ever executed (ADR 0021 /
-  0026).
+- **Python-side checks** (external input via `fission-core::test_inputs`;
+  CI sets `FISSION_REQUIRE_TEST_INPUTS=1`): scope depends on **open question
+  2**. Proposed: (a) every printed fixture passes CPython `compile()` (no
+  execution of the printed code); (b) the runtime's helpers are unit-tested
+  against fixed C-semantics tables (`sdiv(-7, 2) == -3`, `smod(-7, 2) == -1`,
+  `sar(s32(0x80000000), 40, 32) == -1`, `u8(256) == 0`, `f32(0.1) != 0.1`,
+  `fdiv(1.0, 0.0) == inf`, a 10-byte `f80` round trip). The first draft's
+  third tier (executing printed fixtures) is dropped: ADR 0021 permits no
+  external execution engine beyond its two named exceptions.
 - Real-binary smoke (manual, reported in the PR, not a gate): `decomp
   --addr` and `--all --lang python --json` on a couple of binaries; every
-  row either parses with `ast.parse` or is refused with
-  `UnsupportedOutputLanguage` (vector types). The refusal count and the
-  share of functions printed as a state machine are reported, as plain
-  numbers.
+  row either passes `compile()` or is refused with a named reason. The
+  refusal counts and the share of functions printed as a state machine are
+  reported, as plain numbers.
 
 ## Left to the builder
 
 - Internal structure of `python.rs` (how closely it mirrors `rust.rs`'s
   `R` value / emitter split), helper names inside the emitter, and how the
   lazy-wrap state is tracked per expression.
-- Exact runtime implementation details (`mem` growth policy, how `frame`
-  slots are allocated and released, `addr` symbol table layout), as long as
-  the names in §6 and the semantics in §2–§4 hold.
+- Runtime implementation details (page size, `frame` slot allocation and
+  release, symbol table layout), as long as the names in §7 and the
+  semantics in §2–§5 hold.
+- Exact names of the per-function refusal error and of temporaries
+  (`_a1`, `_first1`, `_brk1`, `_state`), as long as they cannot collide with
+  printed names.
 - Which existing Go/Rust test fixtures to port vs write fresh.
 - Commit/PR split (the targeted-test gate applies to each PR that touches
   `render/`).
 
 ## Open questions for the owner
 
-1. **How does a user get `fission_rt`?** The emitted code imports it, so it
-   has to reach the user somehow. Options: (a) inline the runtime at the top
-   of every printed function (self-contained, but ~150 lines of noise per
-   function and per `--all` row); (b) print only `from fission_rt import *`
-   and add a way to write the module out (e.g. a `fission_cli` subcommand or
-   flag); (c) inline it once per *invocation* (once in text output, once as
-   a top-level JSON field in `--json`), with rows carrying only the import.
+1. **How does a user get `fission_rt`?** The emitted code imports it.
+   (a) inline the runtime in every printed function (self-contained; about
+   200 lines per function and per `--all` row; every golden test carries
+   it); (b) print only the import and add a way to write the module out
+   (a `fission_cli` subcommand or flag, plus docs); (c) inline it once per
+   invocation (once in text output; a new top-level field in `--json`,
+   which changes the compiled-in JSON schema and the MCP `decompile`
+   result).
+2. **May tests run CPython at all?** ADR 0021 forbids external execution
+   engines. Tier (a) only compiles the printed code; tier (b) executes the
+   runtime module Fission ships (not decompiled code). Is that acceptable
+   as is, does it need an ADR note, or should the Python-side checks be
+   dropped and the runtime tested only by its text?
+
+## Calls made in this revision (for the owner to check)
+
+Externs bound by setting module names; v1 does not produce the memory image;
+raw addresses instead of `DAT_` names, as Go/Rust; `icall` for indirect
+calls; `*va` / `va_start` for variadics; first-iteration flag for `for` /
+`do … while` with `continue`; one-shot loop for mid-case switch breaks;
+address bound first in stores with effects on both sides; per-operation
+`f32` rounding; IEEE float helpers; 10-byte `f80` access; frame slots for
+aggregate locals accessed by field; per-function refusal for CPython limits;
+execution tier of the tests dropped.
