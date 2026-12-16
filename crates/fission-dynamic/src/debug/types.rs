@@ -174,8 +174,11 @@ pub enum DebugEvent {
         address: u64,
         size: u32,
         write: bool,
-        /// The instruction that made the access.
+        /// The instruction that made the access; for a write an HLE stub
+        /// made, the guest call that entered the stub.
         pc: u64,
+        /// The HLE stub that made the access, `None` for the guest's own code.
+        procedure: Option<String>,
         thread_id: u32,
     },
     /// Exception occurred
@@ -186,6 +189,13 @@ pub enum DebugEvent {
     },
     /// Debug string output from the target process
     OutputString { message: String },
+    /// The program called a library function the emulator has no stub for,
+    /// and the session stopped there rather than make up its result.
+    UnimplementedCall {
+        name: String,
+        /// The guest instruction that transferred control to the import.
+        address: u64,
+    },
 }
 
 /// Hardware breakpoint kind (x86 debug register configuration).
@@ -434,6 +444,7 @@ pub fn stop_reason_for_event(event: &DebugEvent) -> String {
         DebugEvent::SingleStep { .. } => "stepped".into(),
         DebugEvent::Exception { code, .. } => format!("exception:0x{code:08x}"),
         DebugEvent::OutputString { .. } => "output".into(),
+        DebugEvent::UnimplementedCall { name, .. } => format!("unimplemented:{name}"),
     }
 }
 
@@ -563,6 +574,7 @@ mod thread_selection_tests {
                 size: 4,
                 write: true,
                 pc: 0x2000,
+                procedure: None,
                 thread_id: WORKER,
             },
         ];
@@ -645,6 +657,13 @@ mod thread_selection_tests {
                 first_chance: false
             }),
             "exception:0xc0000005"
+        );
+        assert_eq!(
+            stop_reason_for_event(&DebugEvent::UnimplementedCall {
+                name: "fork".into(),
+                address: 0x1000,
+            }),
+            "unimplemented:fork"
         );
     }
 }

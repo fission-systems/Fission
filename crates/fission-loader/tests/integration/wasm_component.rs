@@ -1,4 +1,4 @@
-//! WebAssembly component members. `tests/fixtures/wasm_component/comp.wat` is
+//! WebAssembly component members. `fixtures/wasm_component/comp.wat` is
 //! assembled by `wasm-tools parse`; the oracle for every offset and size is
 //! `wasm-tools objdump comp.wasm` (recorded in the fixture README).
 
@@ -10,10 +10,8 @@ use fission_loader::loader::containers::{
 use std::path::Path;
 
 fn component() -> Vec<u8> {
-    std::fs::read(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasm_component/comp.wasm"),
-    )
-    .expect("read fixture")
+    std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/wasm_component/comp.wasm"))
+        .expect("read fixture")
 }
 
 #[test]

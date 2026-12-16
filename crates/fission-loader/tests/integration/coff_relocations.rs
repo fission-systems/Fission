@@ -2,7 +2,7 @@
 //! relocation database, and applied, so a call or a pointer in the object
 //! names the symbol it refers to.
 //!
-//! `tests/fixtures/coff/reloc_*.obj` are real clang (LLVM) objects, one per
+//! `fixtures/coff/reloc_*.obj` are real clang (LLVM) objects, one per
 //! Windows target. Each expected table below is `llvm-objdump -r` on that file
 //! (section, offset, record type, symbol), an independent reader of the format.
 
@@ -12,7 +12,7 @@ use std::path::Path;
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/coff")
+            .join("fixtures/coff")
             .join(name),
     )
     .expect("read fixture")

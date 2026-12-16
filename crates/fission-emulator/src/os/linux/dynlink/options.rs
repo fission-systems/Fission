@@ -282,7 +282,7 @@ impl PltLazyTable {
         let ptr_size = if self.is_64bit { 8 } else { 4 };
         let bytes =
             crate::pcode::state::encode_u64(target, ptr_size, state.spaces_layout.big_endian);
-        let _ = state.write_space(state.ram_space(), got_va, &bytes[..ptr_size]);
+        let _ = state.write_ram_unwatched(got_va, &bytes[..ptr_size]);
         tracing::info!(
             "plt lazy bind: [{}] {} @ GOT 0x{:X} -> 0x{:X}",
             index,

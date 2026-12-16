@@ -96,4 +96,36 @@
       <register name="ECX"/>
     </likelytrash>
   </prototype>
+  <!-- Fission: a pending unmasked x87 exception (#MF) is delivered by the
+       emulator; the decompiler models no effect for the check. -->
+  <callotherfixup targetop="x87CheckPending">
+    <pcode>
+      <body><![CDATA[
+      ]]></body>
+    </pcode>
+  </callotherfixup>
+  <!-- Fission: the x87 register-stack state the calling convention fixes.
+       The stack is empty (every tag 3, TOP 0) on entry. A call returns
+       with it empty, or holding a return value in ST0, or in ST0 and ST1.
+       The decompiler proves x87 stack-fault checks from these facts. -->
+  <fission_register_state>
+    <entry>
+      <register name="FPUTagWord" mask="0xffff" value="0xffff"/>
+      <register name="FPUStatusWord" mask="0x3800" value="0x0"/>
+    </entry>
+    <callreturn>
+      <state>
+        <register name="FPUTagWord" mask="0xffff" value="0xffff"/>
+        <register name="FPUStatusWord" mask="0x3800" value="0x0"/>
+      </state>
+      <state>
+        <register name="FPUTagWord" mask="0x3fff" value="0x3fff"/>
+        <register name="FPUStatusWord" mask="0x3800" value="0x3800"/>
+      </state>
+      <state>
+        <register name="FPUTagWord" mask="0x0fff" value="0x0fff"/>
+        <register name="FPUStatusWord" mask="0x3800" value="0x3000"/>
+      </state>
+    </callreturn>
+  </fission_register_state>
 </compiler_spec>

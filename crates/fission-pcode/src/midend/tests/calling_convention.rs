@@ -2705,6 +2705,99 @@ fn arm32_address_in_r1_does_not_force_u64_return() {
     );
 }
 
+/// `add r1, r1, r0; add r0, r1, #1; bx lr` is what clang -O2 emits for
+/// `uint64_t f(uint32_t a, uint32_t b) { uint32_t t = a + b; return
+/// ((uint64_t)t << 32) | (t + 1); }`, so a read of r1 after its definition is
+/// no proof that r1 is scratch. The same bytes may be a 32-bit function whose
+/// r1 is dead; only a caller can tell. Printing the pair keeps both halves.
+#[test]
+fn arm32_r1_read_after_def_keeps_u64_return_pair() {
+    let mut options = preview_options_for(CallingConvention::Arm32);
+    options.format = "ELF32".to_string();
+    options.pe_x64_only = false;
+    options.pointer_size = 4;
+    options.is_64bit = false;
+
+    let r0 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x20,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let r1 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x24,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let lr = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x58,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ret_target = uniq(0x2000, 4);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x100040,
+            successors: vec![],
+            ops: vec![
+                // r1 = param_2 + param_1: the high half, also read below.
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x100040,
+                    output: Some(r1.clone()),
+                    inputs: vec![r1.clone(), r0.clone()],
+                    asm_mnemonic: None,
+                },
+                // r0 = r1 + 1.
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x100044,
+                    output: Some(r0),
+                    inputs: vec![r1, cst(1, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntAnd,
+                    address: 0x100048,
+                    output: Some(ret_target.clone()),
+                    inputs: vec![lr, cst(0xffff_fffe, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Call,
+                    address: 0x100048,
+                    output: None,
+                    inputs: vec![ret_target.clone()],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x100048,
+                    output: None,
+                    inputs: vec![ret_target],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+
+    let code =
+        render_mlil_preview(&func, "hi_then_lo", 0x100040, &options).expect("preview render");
+    assert!(code.contains("unsigned long long hi_then_lo"), "{code}");
+    assert!(code.contains("<< 32"), "{code}");
+}
+
 #[test]
 fn arm32_branchind_tail_call_recovers_function_pointer_call() {
     let mut options = preview_options_for(CallingConvention::Arm32);
@@ -6712,4 +6805,71 @@ fn x87_rotation_of_a_loaded_value_still_returns_it() {
         .expect("x87 loaded rotation preview");
     assert!(!code.contains("void loads_then_rotates"), "{code}");
     assert!(code.contains("return "), "{code}");
+}
+
+/// `fld` between the pushes and the call of `printf("%g", x)`: the x87
+/// physical-stack model starts every waiting x87 instruction with the
+/// `x87CheckPending` CALLOTHER. The x86 `.cspec` gives it an empty
+/// `<callotherfixup>` body, so the decompiler drops it; as an opaque op it
+/// ended argument recovery and the call lost every pushed argument.
+#[test]
+fn an_empty_callotherfixup_userop_does_not_end_argument_recovery() {
+    let mut options = preview_options_x86();
+    options.calling_convention = CallingConvention::X86_32;
+    options.userops.insert(7, "x87CheckPending".to_string());
+    options
+        .cspec_callother_noops
+        .insert("x87CheckPending".to_string());
+
+    let op = |seq: u32, opcode, address, inputs, asm: Option<&str>| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address,
+        output: None,
+        inputs,
+        asm_mnemonic: asm.map(str::to_string),
+    };
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x401000,
+            successors: vec![],
+            ops: vec![
+                op(
+                    0,
+                    PcodeOpcode::Store,
+                    0x401000,
+                    vec![cst(3, 8), uniq(0x1000, 4), cst(34, 4)],
+                    Some("mov dword ptr [ESP - 0x4], 0x22"),
+                ),
+                op(
+                    1,
+                    PcodeOpcode::Store,
+                    0x401002,
+                    vec![cst(3, 8), uniq(0x1004, 4), cst(17, 4)],
+                    Some("mov dword ptr [ESP - 0x8], 0x11"),
+                ),
+                op(2, PcodeOpcode::CallOther, 0x401003, vec![cst(7, 4)], None),
+                op(
+                    3,
+                    PcodeOpcode::Store,
+                    0x401004,
+                    vec![cst(3, 8), uniq(0x1008, 4), cst(0x401009, 4)],
+                    Some("mov dword ptr [ESP - 0xc], 0x401009"),
+                ),
+                op(4, PcodeOpcode::Call, 0x401004, vec![cst(0x401100, 4)], None),
+                op(
+                    5,
+                    PcodeOpcode::Return,
+                    0x401009,
+                    vec![cst(0, 4), reg(0x00, 4)],
+                    None,
+                ),
+            ],
+        }],
+    };
+
+    let code = render_mlil_preview(&func, "caller", 0x401000, &options).expect("preview render");
+    assert!(code.contains("sub_401100(17, 34);"), "{code}");
+    assert!(!code.contains("x87CheckPending"), "{code}");
 }

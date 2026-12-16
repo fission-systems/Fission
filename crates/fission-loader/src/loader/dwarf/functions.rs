@@ -514,7 +514,7 @@ mod location_list_tests {
     #[test]
     fn analyze_functions_preserves_unspecified_parameter_marker() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/variadic_subprogram_test.elf");
+            .join("fixtures/variadic_subprogram_test.elf");
         let binary =
             crate::loader::LoadedBinary::from_file(&path).expect("load variadic DWARF fixture");
         let analyzer = DwarfAnalyzer::new(&binary);
@@ -541,7 +541,7 @@ mod location_list_tests {
 mod specification_tests {
     use crate::loader::dwarf::DwarfAnalyzer;
 
-    /// `g++ -O0 -g -fno-pie -no-pie` builds of `testdata/x64_cpp_methods_{a,b}.cpp`.
+    /// `g++ -O0 -g -fno-pie -no-pie` builds of `fixtures/x64_cpp_methods_{a,b}.cpp`.
     /// An out-of-line member function is a declaration inside its class
     /// (name, linkage name, return type) plus a definition at unit level
     /// that carries the code range and parameters and reaches the
@@ -574,11 +574,11 @@ mod specification_tests {
 
     #[test]
     fn out_of_line_methods_are_named_through_their_declaration() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         for needle in ["Base::get", "Derived::sum", "Base::vget"] {
             find(&a, needle);
         }
-        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b.elf");
         for needle in [
             "Shape::area",
             "Named::checksum",
@@ -594,17 +594,17 @@ mod specification_tests {
     fn an_out_of_line_method_takes_its_return_type_from_the_declaration() {
         // The definition DIE has no DW_AT_type; reading it as "no type" made
         // every such method return void.
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let get = find(&a, "Base::get");
         assert_eq!(get.return_type.as_deref(), Some("int"), "{get:?}");
-        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b.elf");
         let area = find(&b, "Shape::area");
         assert_eq!(area.return_type.as_deref(), Some("double"), "{area:?}");
     }
 
     #[test]
     fn out_of_line_methods_keep_the_parameters_the_definition_names() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let sum = find(&a, "Derived::sum");
         let params: Vec<&str> = sum.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(params, ["this", "k"], "{sum:?}");
@@ -616,11 +616,11 @@ mod specification_tests {
     /// twice about the object and nothing about the pointer.
     #[test]
     fn a_const_pointer_keeps_its_qualifier_after_the_star() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let sum = find(&a, "Derived::sum");
         let this = sum.params.iter().find(|p| p.name == "this").expect("this");
         assert_eq!(this.type_name, "const Derived* const", "{sum:?}");
-        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b.elf");
         let area = find(&b, "Shape::area");
         let this = area.params.iter().find(|p| p.name == "this").expect("this");
         // Type names carry no namespace qualification (unchanged here).
@@ -631,7 +631,7 @@ mod specification_tests {
     /// pointer itself, still reads `const T*`.
     #[test]
     fn a_pointer_to_const_is_unchanged() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let used = find(&a, "use(");
         let d = used.params.iter().find(|p| p.name == "d").expect("d");
         assert_eq!(d.type_name, "const Derived*", "{used:?}");
@@ -643,11 +643,11 @@ mod specification_tests {
     /// function with *no* parameters, and a call site then loses its arguments.
     #[test]
     fn parameters_are_read_through_their_abstract_origin() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a_o2.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a_o2.elf");
         let sum = find(&a, "Derived::sum");
         let params: Vec<&str> = sum.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(params, ["this", "k"], "{sum:?}");
-        let b = dwarf_functions("testdata/x64_cpp_methods_b_o2.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b_o2.elf");
         let area = find(&b, "Shape::area");
         let params: Vec<&str> = area.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(params, ["this", "mode"], "{area:?}");
@@ -662,7 +662,7 @@ mod specification_tests {
     /// struct named by its bare tag.
     #[test]
     fn parameters_carry_the_byte_size_of_their_type() {
-        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let b = dwarf_functions("fixtures/x64_cpp_methods_b.elf");
         let mut seen = std::collections::BTreeSet::new();
         for function in &b {
             for param in &function.params {
@@ -689,7 +689,7 @@ mod specification_tests {
             [4, 8],
             "both widths checked"
         );
-        let a = dwarf_functions("testdata/x64_cpp_methods_a_o2.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a_o2.elf");
         let sum = find(&a, "Derived::sum");
         let k = sum.params.iter().find(|p| p.name == "k").expect("k");
         assert_eq!(k.byte_size, Some(4), "{sum:?}");
@@ -698,7 +698,7 @@ mod specification_tests {
     /// The control: a plain function carries its own name and was always found.
     #[test]
     fn a_plain_function_is_unaffected() {
-        let a = dwarf_functions("testdata/x64_cpp_methods_a.elf");
+        let a = dwarf_functions("fixtures/x64_cpp_methods_a.elf");
         let helper = find(&a, "helper");
         let params: Vec<&str> = helper.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(params, ["x", "y"], "{helper:?}");

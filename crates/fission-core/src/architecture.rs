@@ -1237,6 +1237,20 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .collect())
 }
 
+/// Resolve the preferred `compiler_spec_id` declared for `language_id` in the
+/// checked-in `.ldefs` definitions, preferring `"default"`, then `"gcc"`, then
+/// the first declared compiler ID.
+pub fn preferred_compiler_spec_id(language_id: &str) -> Option<String> {
+    let db = opinion_database().ok()?;
+    let lang = db.languages.iter().find(|lang| lang.id == language_id)?;
+    for preferred in ["default", "gcc"] {
+        if let Some(found) = lang.compiler_ids.iter().find(|id| id.as_str() == preferred) {
+            return Some(found.clone());
+        }
+    }
+    lang.compiler_ids.first().cloned()
+}
+
 fn collect_extra_executable_opinion_files(
     specs_root: &Path,
     languages_root: &Path,
@@ -1728,6 +1742,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn preferred_compiler_spec_id_falls_back_from_default_to_gcc() {
+        assert_eq!(
+            preferred_compiler_spec_id("RISCV:LE:64:default").as_deref(),
+            Some("gcc")
+        );
+        assert_eq!(
+            preferred_compiler_spec_id("avr8:LE:16:default").as_deref(),
+            Some("gcc")
+        );
+        assert_eq!(
+            preferred_compiler_spec_id("6502:LE:16:default").as_deref(),
+            Some("default")
+        );
+    }
+
     /// The promoted imported set is data: `MANIFEST.sha256.json` says which
     /// processors came from Unlace, `compile-only-processors.txt` which of
     /// them stay out, and build.rs reads each language's processor from
@@ -1771,48 +1801,143 @@ mod tests {
         assert_eq!(
             promoted,
             [
+                "2650",
                 "4004",
                 "65816",
+                "78K0",
                 "8008",
+                "A29K",
+                "ADSP218x",
                 "AMDGPU",
+                "ARC",
                 "Allegrex",
                 "Alpha",
                 "Blackfin",
+                "C7x",
                 "CDP1802",
                 "CHIP8",
+                "CIL",
                 "CPython",
                 "CSKY",
                 "CellSPU",
+                "Clipper",
+                "Cortus",
+                "DSP56000",
+                "DSP56300",
                 "EBC",
+                "ESRL",
                 "EVM",
                 "EmotionEngine",
+                "Epiphany",
+                "F2MC16",
+                "F8",
+                "FR",
+                "FRV",
+                "FT32",
+                "H8500",
+                "HuC6280",
+                "IQ2000",
+                "JavaCard",
+                "JieLi",
+                "KR1878",
+                "KVX",
+                "KonamiCPU",
                 "LM32",
                 "Lanai",
                 "Lua",
                 "M32R",
                 "M6800",
+                "M740",
+                "M7700",
+                "M7900",
+                "M88000",
+                "MC68HC16",
+                "META",
                 "MMIX",
+                "MN102",
                 "MN103",
+                "MULTOS",
+                "MeP",
                 "MicroBlaze",
+                "Moxie",
                 "N64RSP",
+                "ND100",
+                "NFP",
+                "NS32000",
                 "NiosII",
+                "Nova",
                 "PDK",
+                "PDP11",
+                "PIC16F153xx",
                 "PRU",
+                "PXF",
+                "PicoBlaze",
+                "Propeller",
+                "R32C",
                 "RL78",
+                "ROMP",
                 "RX",
                 "Rabbit",
+                "RadeonF32",
+                "S12Z",
+                "S1C",
+                "S1C6200",
+                "S1C88",
+                "SAM8",
+                "SCMP",
                 "SH",
                 "SH4ALDSP",
+                "SH5",
+                "SHARC",
                 "SM83",
+                "SPC700",
+                "ST20",
+                "ST7",
+                "ST9",
+                "STM8",
+                "Si4440",
+                "StarCore",
+                "SuperFX",
                 "TC32",
+                "TILEGX",
+                "TILEPRO",
+                "TLCS870",
+                "TLCS90",
+                "TLCS900H",
+                "TMS320C1x",
+                "TMS320C24x",
+                "TMS320C2x",
+                "TMS320C3x",
+                "TMS320C54x",
+                "TMS34010",
+                "TMS9900",
+                "TeakLite",
+                "TopSM",
+                "Uxn",
+                "V60",
                 "V810",
+                "V8Ignition",
                 "VAX",
+                "VMU",
                 "VideoCore4",
+                "Visium",
+                "WE32100",
                 "Wasm",
                 "WonderSwan",
+                "XA",
+                "XaviX",
+                "Z380",
+                "Z8",
+                "Z8000",
+                "eZ80",
                 "i860",
+                "nanoMIPS",
                 "s390x",
                 "sBPF",
+                "uPD7725",
+                "uPD7810",
+                "uPD78xx",
+                "unSP",
                 "xCORE",
             ]
         );
@@ -1840,9 +1965,18 @@ mod tests {
                 "21464:LE:64:nt",
                 "21464:LE:64:unix",
                 "21464:LE:64:vms",
+                "2650:BE:16:default",
                 "4004:LE:16:default",
                 "65816:LE:16:default",
+                "68HC16:BE:24:JTEC",
+                "68HC16:BE:24:cpu16",
+                "68HC16:BE:24:default",
+                "78K0:LE:16:default",
+                "78K0S:LE:16:default",
                 "8008:LE:16:default",
+                "8051:BE:24:si4440",
+                "88000:BE:32:default",
+                "ADSP218x:BE:16:default",
                 "AMDGPU:LE:64:GFX10",
                 "AMDGPU:LE:64:GFX10-W64",
                 "AMDGPU:LE:64:GFX11",
@@ -1852,12 +1986,21 @@ mod tests {
                 "AMDGPU:LE:64:GFX9",
                 "AMDGPU:LE:64:GFX90A",
                 "AMDGPU:LE:64:GFX942",
+                "ARC:BE:32:ARCompact",
+                "ARC:BE:32:ARCv2",
+                "ARC:LE:32:ARCompact",
+                "ARC:LE:32:ARCv2",
                 "Allegrex:LE:32:default",
                 "Blackfin:LE:32:default",
+                "C7x:LE:64:C7100",
+                "C7x:LE:64:C7120",
+                "C7x:LE:64:C7504",
+                "C7x:LE:64:C7524",
                 "CDP1802:BE:16:SCRT",
                 "CDP1802:BE:16:default",
                 "CHIP8:BE:16:SCHIP",
                 "CHIP8:BE:16:VIP",
+                "CIL:LE:64:default",
                 "CPython:LE:32:3.12",
                 "CSKY:BE:32:v1",
                 "CSKY:BE:32:v2",
@@ -1865,30 +2008,79 @@ mod tests {
                 "CSKY:LE:32:ck860",
                 "CSKY:LE:32:v1",
                 "CSKY:LE:32:v2",
+                "Cortus:LE:32:APS3",
+                "DSP56000:BE:16:DSP56156",
+                "DSP56000:BE:16:default",
+                "DSP56300:LE:24:default",
+                "DSP56300:LE:24:modulo",
                 "EBC:LE:32:default",
                 "EBC:LE:64:default",
+                "ESR-L:LE:20:default",
                 "EVM:BE:32:Cancun",
+                "F2MC:LE:24:default",
+                "F32:BE:64:default",
+                "F32:LE:64:default",
+                "F8:BE:16:F3850",
+                "F8:BE:16:F3870",
+                "F8:BE:16:MK3870",
+                "F8:BE:16:MK3873",
+                "F8:BE:16:default",
+                "FR:BE:32:default",
+                "FRV:BE:32:default",
+                "H8500:BE:16:minimum",
+                "H8500:BE:24:maximum",
                 "HD6301:BE:16:default",
+                "HuC6280:LE:16:default",
+                "JavaCard:BE:16:3.1",
+                "KCPSM3:BE:24:default",
+                "KCPSM6:BE:24:default",
+                "KONAMI:BE:16:default",
+                "KR1878:LE:16:default",
+                "KVX:LE:64:kv3-1",
+                "KVX:LE:64:kv3-2",
+                "LC8670:LE:8:VMU",
+                "LC8670:LE:8:VMU-dynamic",
                 "Lua:LE:32:5.1",
                 "Lua:LE:32:5.2",
                 "Lua:LE:32:5.3",
                 "Lua:LE:32:5.4",
                 "M32R:BE:32:default",
+                "M7700:LE:24:default",
+                "M7900:LE:24:DPR4",
+                "M7900:LE:24:default",
                 "MC6800:BE:16:default",
                 "MC6801:BE:16:default",
                 "MC68HC11:BE:16:default",
+                "MELPS740:LE:16:default",
+                "MELPS740:LE:16:muldiv",
+                "MELPS740:LE:16:wit",
+                "META:LE:32:default",
                 "MMIX:BE:64:default",
+                "MN102:BE:24:default",
+                "MULTOS:BE:16:MEL",
+                "MeP:BE:32:default",
+                "MeP:LE:32:default",
                 "MicroBlaze:BE:32:default",
                 "MicroBlaze:BE:64:default",
                 "MicroBlaze:LE:32:default",
                 "MicroBlaze:LE:64:default",
+                "ND100:BE:16:default",
+                "NFP:LE:32:ME28",
+                "NS32016:LE:32:NS32532",
+                "NS32016:LE:32:default",
+                "Nova:BE:16:default",
+                "PDP-11:LE:16:default",
+                "PIC-16:LE:16:PIC-16F153xx",
                 "PRU:LE:32:v0",
                 "PRU:LE:32:v1",
                 "PRU:LE:32:v2",
                 "PRU:LE:32:v3",
                 "PRU:LE:32:v4",
+                "PXF:BE:16:NSE-100",
+                "R32C:LE:32:default",
                 "RL78:LE:16:S2",
                 "RL78:LE:16:default",
+                "ROMP:BE:32:default",
                 "RSP:BE:32:default",
                 "RX:LE:32:RXv1",
                 "RX:LE:32:RXv2",
@@ -1897,30 +2089,96 @@ mod tests {
                 "Rabbit3000:LE:16:default",
                 "Rabbit4000:LE:16:default",
                 "Rabbit6000:LE:16:default",
+                "S12Z:BE:24:default",
+                "S1C17:LE:24:default",
+                "S1C33:LE:32:default",
+                "S1C6200:BE:16:default",
+                "S1C88:LE:16:default",
+                "SAM88RCRI:BE:16:default",
+                "SAM8:BE:16:default",
+                "SCMP:LE:16:default",
                 "SH4ALDSP:BE:32:default",
                 "SH4ALDSP:LE:32:default",
+                "SH5:BE:64:SHmedia",
+                "SH5:LE:64:SHmedia",
+                "SHARC:BE:32:214xx",
                 "SM83:LE:16:default",
                 "SPU:BE:32:default",
+                "ST20:LE:32:default",
+                "ST72:BE:16:default",
+                "ST7:BE:16:default",
+                "ST9:BE:16:default",
+                "ST9:BE:24:ST9+",
+                "STM8:BE:16:default",
+                "STM8:BE:24:default",
+                "StarCore:LE:32:SC140",
+                "SuperFX:LE:24:default",
                 "TC32:LE:32:default",
+                "TILEGX:LE:64:default",
+                "TILEPRO:LE:32:default",
+                "TLCS870:LE:16:default",
+                "TLCS870C:LE:16:default",
+                "TLCS900H:LE:32:default",
+                "TLCS90:LE:16:default",
+                "TMS320C1x:BE:16:default",
+                "TMS320C1x:LE:16:default",
+                "TMS320C2x:BE:16:default",
+                "TMS320C2x:LE:16:default",
+                "TMS320C3x:LE:32:default",
+                "TMS320C54x:BE:16:default",
+                "TMS320C5x:BE:16:default",
+                "TMS320C5x:LE:16:default",
+                "TMS320c24x:BE:16:default",
+                "TMS320c24x:LE:16:default",
+                "TMS9900:BE:16:default",
+                "Uxn:BE:16:default",
                 "V30MZ:LE:16:default",
+                "V60:LE:32:default",
                 "V810:LE:32:default",
+                "V8Ignition:LE:32:13.6",
                 "VAX:LE:32:default",
+                "WE32100:BE:32:default",
                 "Wasm:LE:32:default",
+                "XA:LE:24:default",
+                "XA:LE:24:page0",
+                "XaviX:LE:24:default",
+                "Z380:LE:32:default",
+                "Z8001:BE:32:segmented",
+                "Z8002:BE:16:default",
+                "Z8:BE:16:default",
+                "Z8:BE:16:extstack",
+                "a29k:BE:32:default",
+                "a29k:LE:32:default",
+                "clipper:LE:32:default",
+                "eZ80:LE:24:ADL",
+                "eZ80:LE:24:Z80",
+                "epiphany:LE:32:default",
+                "ft32:LE:32:default",
                 "i860:LE:32:XP",
                 "i860:LE:32:XR",
+                "iq2000:BE:32:default",
                 "lanai:BE:32:default",
                 "lm32:BE:32:default",
                 "lm32:LE:32:default",
                 "mn10300:LE:32:am33",
                 "mn10300:LE:32:default",
                 "mn10300:LE:32:mn10300",
+                "moxie:BE:32:default",
+                "moxie:LE:32:default",
+                "nanoMIPS:BE:32:default",
+                "nanoMIPS:LE:32:default",
                 "nios2:BE:32:R1",
                 "nios2:LE:32:R1",
+                "oakdsp:LE:16:default",
+                "oakdsp:LE:16:modulo",
                 "pdk13:LE:16:default",
                 "pmc884:LE:16:default",
                 "pms132:LE:16:default",
                 "pms134:LE:16:default",
                 "pms152:LE:16:default",
+                "propeller2:LE:32:default",
+                "propeller:LE:16:default",
+                "q32s:LE:32:default",
                 "r5900:LE:32:default",
                 "s390x:BE:64:default",
                 "sBPF:LE:64:v1",
@@ -1930,7 +2188,20 @@ mod tests {
                 "sh3:LE:32:default",
                 "sh3e:BE:32:default",
                 "sh3e:LE:32:default",
+                "spc700:LE:16:65816",
+                "spc700:LE:16:default",
+                "teak:LE:16:default",
+                "teak:LE:16:modulo",
+                "tms34010:LE:32:default",
+                "tms34020:LE:32:default",
+                "topsm:LE:16:default",
+                "uPD7725:LE:16:default",
+                "uPD7810:LE:16:default",
+                "uPD96050:LE:16:default",
+                "unsp:LE:16:default",
+                "upd78:LE:16:default",
                 "vc4:LE:32:default",
+                "visium:BE:32:default",
                 "xCORE:LE:32:XS1",
                 "xCORE:LE:32:XS2",
                 "xCORE:LE:32:XS3",
@@ -1938,10 +2209,14 @@ mod tests {
         );
         assert!(is_promoted_imported_language("mn10300:LE:32:default"));
         assert!(is_promoted_imported_language("TC32:LE:32:default"));
-        assert!(!is_promoted_imported_language("ARC:LE:32:ARCv2"));
+        assert!(is_promoted_imported_language("ARC:LE:32:ARCv2"));
         assert!(is_promoted_imported_language("Rabbit2000:LE:16:default"));
         assert!(is_promoted_imported_language("pdk13:LE:16:default"));
-        assert!(!is_promoted_imported_language("STM8:BE:16:default"));
+        assert!(is_promoted_imported_language("nanoMIPS:LE:32:default"));
+        assert!(is_promoted_imported_language("C7x:LE:64:C7120"));
+        assert!(is_promoted_imported_language("propeller2:LE:32:default"));
+        assert!(is_promoted_imported_language("S1C33:LE:32:default"));
+        assert!(is_promoted_imported_language("tms34020:LE:32:default"));
         assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
     }
 
@@ -2084,9 +2359,6 @@ mod tests {
             select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 2, 0).expect("sBPF v2 ELF");
         assert_eq!(sbpf_v2.pair.language_id.as_str(), "sBPF:LE:64:v2");
 
-        let not_selected = |selected: ArchitectureSelectionResult, id: &str| {
-            selected.map_or(true, |(_, spec)| spec.pair.language_id.as_str() != id)
-        };
         let (_, ebc64) = select_pe_load_spec(0x0EBC, true, 0).expect("EBC64 PE");
         assert_eq!(ebc64.pair.language_id.as_str(), "EBC:LE:64:default");
         let (_, ebc32) = select_pe_load_spec(0x0EBC, false, 0).expect("EBC32 PE");
@@ -2112,14 +2384,15 @@ mod tests {
             );
         }
 
-        assert!(not_selected(
-            select_elf_load_spec(EM_ARC_COMPACT, ELFCLASS32, ELFDATA2MSB, 0, 0),
-            "ARC:BE:32:ARCompact"
-        ));
-        assert!(not_selected(
-            select_elf_load_spec(EM_ARC_COMPACT2, ELFCLASS32, ELFDATA2LSB, 0, 0),
-            "ARC:LE:32:ARCv2"
-        ));
+        for (machine, data, expected) in [
+            (EM_ARC_COMPACT, ELFDATA2MSB, "ARC:BE:32:ARCompact"),
+            (EM_ARC_COMPACT, ELFDATA2LSB, "ARC:LE:32:ARCompact"),
+            (EM_ARC_COMPACT2, ELFDATA2MSB, "ARC:BE:32:ARCv2"),
+            (EM_ARC_COMPACT2, ELFDATA2LSB, "ARC:LE:32:ARCv2"),
+        ] {
+            let (_, arc) = select_elf_load_spec(machine, ELFCLASS32, data, 0, 0).expect(expected);
+            assert_eq!(arc.pair.language_id.as_str(), expected);
+        }
 
         for (be, flags, expected) in [
             (false, 0x2000_0000, "CSKY:LE:32:v2"),
@@ -2255,7 +2528,10 @@ mod tests {
         assert!(known.contains("AMDGPU:LE:64:GFX10"));
         assert!(known.contains("AMDGPU:LE:64:GFX11"));
         assert!(known.contains("AMDGPU:LE:64:GFX12"));
-        assert!(!known.contains("ARC:LE:32:ARCv2"));
+        assert!(known.contains("ARC:LE:32:ARCv2"));
+        assert!(known.contains("ARC:BE:32:ARCv2"));
+        assert!(known.contains("ARC:LE:32:ARCompact"));
+        assert!(known.contains("ARC:BE:32:ARCompact"));
         assert!(known.contains("CSKY:LE:32:v1"));
         assert!(known.contains("CSKY:LE:32:v2"));
         assert!(known.contains("CSKY:BE:32:v2"));
@@ -2287,7 +2563,8 @@ mod tests {
         assert!(known.contains("CPython:LE:32:3.12"));
         assert!(known.contains("Lua:LE:32:5.1"));
         assert!(known.contains("Lua:LE:32:5.4"));
-        assert!(!known.contains("CIL:LE:64:default"));
+        assert!(known.contains("nanoMIPS:LE:32:default"));
+        assert!(known.contains("nanoMIPS:BE:32:default"));
         assert!(!known.contains("lua54:LE:32:default"));
         assert!(known.contains("s390x:BE:64:default"));
         assert!(known.contains("RX:LE:32:RXv1"));
@@ -2298,5 +2575,23 @@ mod tests {
         assert!(known.contains("sh3:BE:32:default"));
         assert!(known.contains("sh3e:BE:32:default"));
         assert!(known.contains("sh3e:LE:32:default"));
+        assert!(known.contains("SH5:LE:64:SHmedia"));
+        assert!(known.contains("F32:LE:64:default"));
+        assert!(known.contains("DSP56300:LE:24:modulo"));
+        assert!(known.contains("TMS320C2x:LE:16:default"));
+        assert!(known.contains("TMS320C5x:BE:16:default"));
+        assert!(known.contains("TMS320C5x:LE:16:default"));
+        assert!(known.contains("TMS320c24x:BE:16:default"));
+        assert!(known.contains("teak:LE:16:default"));
+        assert!(known.contains("teak:LE:16:modulo"));
+        assert!(known.contains("C7x:LE:64:C7120"));
+        assert!(known.contains("C7x:LE:64:C7504"));
+        assert!(known.contains("C7x:LE:64:C7524"));
+        assert!(known.contains("DSP56000:BE:16:DSP56156"));
+        assert!(known.contains("KVX:LE:64:kv3-2"));
+        assert!(known.contains("NS32016:LE:32:NS32532"));
+        assert!(known.contains("propeller2:LE:32:default"));
+        assert!(known.contains("S1C33:LE:32:default"));
+        assert!(known.contains("tms34020:LE:32:default"));
     }
 }
