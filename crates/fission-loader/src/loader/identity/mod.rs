@@ -594,6 +594,7 @@ mod tests {
             utils_root: sig.parent().map(std::path::Path::to_path_buf),
             signatures_base: Some(sig.clone()),
             fid_dir: Some(sig.join("fid")),
+            functions_dir: None,
             fidb_java_dir: None,
             gdt_dir: Some(sig.join("typeinfo").join("win32")),
             die_dir: Some(sig.join("die")),

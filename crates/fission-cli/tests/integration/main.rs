@@ -6,9 +6,10 @@
 //! now `<file>::<test>` in the binary `integration`; nextest still runs each
 //! test in a process of its own.
 //!
-//! Kept as binaries of their own: `debug_session_cli`.
-//! Each is run by name (`--test`), installs a global allocator, or changes
-//! the process environment in a way other tests must not share.
+//! Kept as a binary of its own: `compatibility` (`tests/compatibility.rs`,
+//! formerly `debug_session_cli`), the `debug` session on each backend the
+//! host offers. The Windows CI jobs run it by name (`--test`) and build no
+//! other test binary.
 //!
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
@@ -36,6 +37,7 @@ mod elf_local_labels_cli;
 mod emu_wasm_parity_cli;
 mod evidence_cli;
 mod firmware_record_formats_cli;
+mod functiondb_identify_cli;
 mod fuzz_cli;
 mod fuzz_snapshot_cli;
 mod host_file_and_output_safety;

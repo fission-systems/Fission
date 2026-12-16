@@ -151,21 +151,54 @@ Runtime processor folders are checked in for all `38` mirrored Ghidra processors
 Only `x86` is an executable candidate today; the remaining processor modules are
 typed compile-only skeletons until their generated runtime parity gates are implemented.
 
-## Validation
+## Testing
 
-From repository root:
-
-```bash
-cargo check -p fission-sleigh
-cargo test -p fission-sleigh
-cargo run -p fission-sleigh --example generate_sleigh_frontends
-```
-
-When changes may affect decompilation routing behavior:
+From the repository root:
 
 ```bash
-cargo check -p fission-cli
+cargo nextest run -p fission-sleigh           # unit tests in src/ and the `integration` binary
+cargo test --doc -p fission-sleigh            # doctests (nextest does not run them)
+cargo check -p fission-cli                    # when a change can affect decompilation routing
 ```
+
+- Unit tests that need private items stay beside the code in `src/`
+  (`src/runtime/tests.rs`, `src/runtime/*_tests.rs`, `src/compiler/**/tests.rs`).
+- Public-API tests are one binary, `tests/integration/main.rs`, with one module per
+  former test file (`subtable_context_effects`, `word_addressed_branch_targets`,
+  `x86_kuna_parity`, ...). `every_file_is_a_module` fails when a file under
+  `tests/integration/` is not declared.
+- `decode_differential::decoders_agree` (`#[ignore]`) checks the decoder against
+  `llvm-mc` and GNU objdump. The premerge workflow and the nightly
+  `.github/workflows/decode-differential.yml` run it with
+  `--test integration --run-ignored only`.
+
+### Fixtures
+
+`fixtures/` holds small binaries with their C or assembly sources (each source's
+header gives its build line) and `fixtures/unlace_processors/`, the imported
+processor smoke rows (provenance in its `README.md`). They are read by:
+
+- this crate's unit tests (`src/runtime/tests.rs`,
+  `src/runtime/unlace_processor_smoke_tests.rs`);
+- `fission-cli` integration and JSON contract tests (`crates/fission-cli/tests/`),
+  `scripts/ci/check_contract_schemas.py`, and `fission-dir`'s
+  `tests/integration/ground_truth_memory.rs`;
+- the verify gate (`.github/verify-gate/manifest.txt`), the premerge decompiler smoke,
+  and the release, distribution and toolchain-canary smoke workflows (`cd.yml`, `release-tag.yml`,
+  `distribution-smoke.yml`, `toolchain-canary.yml`);
+- `fuzz.yml`, which seeds the `fuzz_sleigh_decode` corpus from them.
+
+Moving or renaming a fixture means updating those readers in the same change.
+
+## Verification obligations (ADR 0029)
+
+| Level | What applies here |
+|---|---|
+| L0 | `cargo fmt --all --check`, `cargo clippy -p fission-sleigh --locked -- -D warnings -A clippy::style -A clippy::complexity`, `cargo check -p fission-sleigh` |
+| L1 | Unit tests in `src/`, the `integration` test binary, doctests, and the examples under `examples/` (built by `cargo check --examples`) |
+| L2 | `benches/sleigh_bench.rs` (`cargo bench --profile quick-release -p fission-sleigh --bench sleigh_bench`) |
+| L3 | `fuzz/` (cargo-fuzz target `fuzz_sleigh_decode`, run by `.github/workflows/fuzz.yml`); the decode differential against `llvm-mc` / objdump. Miri does not run on this crate. |
+| L4 | `fission_cli verify` over the fixtures listed in `.github/verify-gate/manifest.txt`; FreshBench release checks |
 
 ## Notes
 

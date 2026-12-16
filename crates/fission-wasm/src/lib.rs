@@ -711,7 +711,7 @@ mod tests {
     #[test]
     fn a_budget_does_not_lift_the_sessions_own_limit() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-dir/testdata/ground_truth_fixture.elf");
+            .join("../fission-dir/fixtures/ground_truth_fixture.elf");
         let Ok(bytes) = std::fs::read(path) else {
             return;
         };
