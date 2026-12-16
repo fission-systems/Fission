@@ -176,6 +176,11 @@ pub struct Emulator {
     /// there would be a machine no straight run has (`ttd_run_forward_to`
     /// refuses the seek instead).
     ttd_seek_run: bool,
+    /// Set while a seek replays recorded history from a restored snapshot
+    /// (not while a seek with no recorded future runs on from the machine as
+    /// it stands, which executes anew). Breakpoints and watchpoints do not
+    /// stop such a replay: what it passes already ran.
+    ttd_replaying: bool,
     /// Consecutive zero-instruction HLE dispatches a seek tolerates once its
     /// budget is spent (default [`SEEK_SETTLE_DISPATCH_LIMIT`]).
     pub seek_settle_dispatch_limit: u64,
@@ -658,6 +663,7 @@ impl Emulator {
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
             ttd_seek_run: false,
+            ttd_replaying: false,
             seek_settle_dispatch_limit: SEEK_SETTLE_DISPATCH_LIMIT,
             tick_count: 0,
             tsc_reads: 0,
@@ -3194,8 +3200,10 @@ impl Emulator {
     }
 
     /// Run from the current state until `target_step` instructions have
-    /// retired (or the program stops first), recording as the run loop
-    /// always does.
+    /// retired (or the program stops first). With `pause_recording` the run
+    /// replays recorded history: it records no snapshot, and breakpoints and
+    /// watchpoints do not stop it. Without, it executes anew, recording as
+    /// the run loop always does and stopping where a run would.
     fn ttd_run_forward_to(
         &mut self,
         target_step: u64,
@@ -3228,8 +3236,10 @@ impl Emulator {
         self.halt_requested = false;
         self.sym_stop_requested = false;
         self.ttd_seek_run = true;
+        self.ttd_replaying = pause_recording;
         let result = self.resume();
         self.ttd_seek_run = false;
+        self.ttd_replaying = false;
         self.max_inst = saved_max;
         self.ttd_snapshot_interval = saved_ttd_interval;
         if !self.halt_requested {
@@ -3629,9 +3639,11 @@ impl Emulator {
     /// ends the seek at the target with a stub undispatched or a signal
     /// undelivered is [`TtdSeekIncomplete`], not Ok.
     ///
-    /// A watched access the replay passes does not stop it: the replay
-    /// re-executes recorded history, so the write is not a new event. The
-    /// watchpoints stay armed and stop the next run that executes anew.
+    /// A watched access or a breakpoint the replay from a restored snapshot
+    /// passes does not stop it: the replay re-executes recorded history, so
+    /// neither is a new event. Watchpoints and breakpoints stay set and stop
+    /// the next run that executes anew -- including a seek forward with no
+    /// recorded future, which runs on from the machine as it stands.
     ///
     /// A breakpoint, a watchpoint hit or a symbolic-gate stop never ends a
     /// seek with a stub at the target undispatched: the seek settles the
@@ -3676,7 +3688,14 @@ impl Emulator {
                 }
                 .into());
             }
-            return self.ttd_run_forward_to(target_step, false);
+            // Snapshots past the target mean the run from here to it is on
+            // the recorded timeline (a hand change discards the future):
+            // replay it as history. Otherwise it executes anew, recording.
+            let recorded_beyond = self
+                .ttd
+                .snapshots_iter()
+                .any(|s| s.step_index > self.inst_count);
+            return self.ttd_run_forward_to(target_step, recorded_beyond);
         }
         // Preflight: everything that can refuse the seek is checked before
         // the machine is touched, so a refused seek leaves it where it was
@@ -4436,7 +4455,9 @@ impl Emulator {
             // rather than after the first executed instruction, so an
             // iteration that only rewrites the PC (an HLE `JumpTo`) still
             // arms it.
-            if started && !self.seek_is_settling() && self.is_breakpoint(self.pc) {
+            // A seek's replay of recorded history: a breakpoint it passes is
+            // not a stop. Breakpoints stay set for the next run.
+            if started && !self.ttd_replaying && self.is_breakpoint(self.pc) {
                 break RunOutcome::HitBreakpoint(self.pc);
             }
             started = true;
@@ -4577,7 +4598,7 @@ impl Emulator {
                 if let Some(hit) = &self.watch_hit
                     && !settling
                 {
-                    if self.ttd_seek_run {
+                    if self.ttd_replaying {
                         // A seek re-executes recorded history: a watched
                         // write it passes is not a new event to stop for.
                         self.watch_hit = None;
@@ -4633,7 +4654,7 @@ impl Emulator {
             if let Some(hit) = &self.watch_hit
                 && !self.seek_is_settling()
             {
-                if self.ttd_seek_run {
+                if self.ttd_replaying {
                     // Replayed history, as above.
                     self.watch_hit = None;
                 } else {

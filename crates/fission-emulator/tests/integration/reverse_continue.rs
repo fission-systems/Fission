@@ -451,3 +451,46 @@ fn seek_with_a_write_watch_armed_replays_past_watched_writes() {
     };
     assert_eq!(hit.step, hits[forth + 1].step);
 }
+
+/// A seek's replay re-executes recorded history, so a breakpoint it passes
+/// is not a stop: seeking back and forward across one succeeds, the machine
+/// is the straight run's, and the breakpoint still stops the next real run.
+#[test]
+fn seek_with_a_breakpoint_between_snapshot_and_target_succeeds() {
+    let watched = entry_code();
+    let mut emu = launch(INTERVAL);
+    emu.max_inst = Some(3_000);
+    emu.run().expect("record");
+    let snapshots: Vec<u64> = emu.ttd.snapshots_iter().map(|s| s.step_index).collect();
+    // A target well inside the recording and the snapshot its seek replays
+    // from; the breakpoint is the instruction halfway between.
+    let target = 2_000 + INTERVAL / 2;
+    let start = snapshots
+        .iter()
+        .copied()
+        .filter(|&s| s <= target)
+        .max()
+        .expect("a snapshot before the target");
+    assert!(target - start >= 4, "the target sits on a snapshot");
+    let middle = start + (target - start) / 2;
+    let bp = forward_to(middle, watched).pc;
+    emu.max_inst = None;
+    emu.set_breakpoint(bp);
+
+    emu.ttd_seek(target)
+        .expect("seek back across the breakpoint");
+    assert_eq!(machine(&mut emu, watched), forward_to(target, watched));
+    emu.ttd_seek(start).expect("seek back to the snapshot");
+    emu.ttd_seek(target)
+        .expect("seek forward across the breakpoint");
+    assert_eq!(machine(&mut emu, watched), forward_to(target, watched));
+
+    assert!(emu.has_breakpoint(bp), "the seek cleared the breakpoint");
+    emu.ttd_seek(start)
+        .expect("seek back before the breakpoint");
+    assert_eq!(
+        emu.resume().expect("continue"),
+        RunOutcome::HitBreakpoint(bp)
+    );
+    assert!(emu.inst_count <= middle);
+}

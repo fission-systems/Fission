@@ -76,10 +76,26 @@ impl Emulator {
     /// [`ReverseOutcome::Hit`]). Repeating the command walks back one write
     /// at a time.
     ///
+    /// The call is looked for in the [`STUB_CALL_SEARCH_STEPS`] (64) steps
+    /// before the write: the nearest step whose program counter is the call
+    /// site. A call or a PLT jump reaches a stub in one or two steps; if no
+    /// such step is in the window, the machine stays at the write's step and
+    /// the outcome is still the hit, so a caller sees `pc != hit.pc`.
+    ///
     /// `budget` bounds the instructions the replays execute; `None` searches
     /// the whole recording. An error (a refusal, a seek the recording cannot
     /// make, the budget) seeks back to the starting step before it returns.
     pub fn reverse_continue(&mut self, budget: Option<u64>) -> Result<ReverseOutcome> {
+        self.reverse_continue_within(budget, STUB_CALL_SEARCH_STEPS)
+    }
+
+    /// [`Self::reverse_continue`] looking at most `call_search_steps` steps
+    /// before a stub's write for the call that entered the stub.
+    fn reverse_continue_within(
+        &mut self,
+        budget: Option<u64>,
+        call_search_steps: u64,
+    ) -> Result<ReverseOutcome> {
         if !self.watchpoints().iter().any(|w| w.on_write) {
             return Err(ReverseContinueRefused::NoWriteWatch.into());
         }
@@ -110,7 +126,7 @@ impl Emulator {
             && let Ok(Some(hit)) = &found
             && hit.procedure.is_some()
         {
-            landed = self.land_on_call(hit);
+            landed = self.land_on_call(hit, call_search_steps);
         }
         self.replay_quiet = saved_quiet;
         let found = match found.and_then(|found| landed.map(|()| found)) {
@@ -186,11 +202,10 @@ impl Emulator {
     /// Move from a stub's write back to the guest call that entered the stub:
     /// the nearest step before the write whose program counter is the call
     /// site (`hit.pc`). Between the call and the stub there are at most a few
-    /// jumps (a PLT stub), so the search is bounded by
-    /// [`STUB_CALL_SEARCH_STEPS`]; past that the machine stays at the
-    /// write's step.
-    fn land_on_call(&mut self, hit: &WatchHit) -> Result<()> {
-        for back in 1..=STUB_CALL_SEARCH_STEPS {
+    /// jumps (a PLT stub), so the search is bounded by `window` steps; past
+    /// that the machine stays at the write's step.
+    fn land_on_call(&mut self, hit: &WatchHit, window: u64) -> Result<()> {
+        for back in 1..=window {
             let Some(step) = hit.step.checked_sub(back) else {
                 break;
             };
@@ -209,5 +224,82 @@ impl Emulator {
         let result = self.ttd_seek(step);
         self.ttd_snapshot_interval = saved_interval;
         result.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::os::linux::{ProcessArgs, loader};
+    use crate::{MachineState, arch::ArchInfo, os::LinuxEnv};
+    use fission_loader::loader::LoadedBinary;
+    use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+    /// `strcpy@plt` call in the stripped compress fixture's `comprexx`
+    /// (`tests/integration/compress_debug.rs` explains the address). The
+    /// call reaches the stub through a PLT jump: two steps from the call to
+    /// the stub's write.
+    const STRCPY_CALL: u64 = 0x1002f01;
+
+    /// The compress fixture with a 1,500-character name, run to its crash
+    /// with a recording, and a write watch on the return slot `ret` popped.
+    fn crashed_compress() -> Emulator {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/compress_o2_stripped.elf");
+        let binary = LoadedBinary::from_file(&path).unwrap();
+        let mut state = MachineState::new();
+        let image = loader::load_elf_with_args(
+            &mut state,
+            &binary,
+            &ProcessArgs {
+                argv: vec!["compress".into(), "A".repeat(1500)],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let spec = binary.load_spec().unwrap().clone();
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&spec)
+            .unwrap()
+            .remove(0);
+        let arch =
+            ArchInfo::from_language_id(spec.pair.language_id.as_str(), Some(&binary)).unwrap();
+        let mut emu =
+            Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new())).unwrap();
+        emu.set_host_stdout_echo(false);
+        emu.apply_linux_image(image).unwrap();
+        emu = emu.with_ttd(4096);
+        emu.record_ttd_snapshot();
+        emu.max_inst = Some(5_000_000);
+        emu.set_strict_hle(true);
+        emu.run().unwrap();
+        assert_eq!(emu.exit_signal, Some(11));
+        let slot = emu.read_register_u64("RSP").unwrap() - 8;
+        emu.set_watchpoint(slot, 8, false, true);
+        emu
+    }
+
+    /// A look-back window that cannot reach the call: the machine stays at
+    /// the write's step, the outcome still carries the hit, and a caller
+    /// sees the landing is not the call (`pc != hit.pc`).
+    #[test]
+    fn a_call_out_of_the_look_back_window_leaves_the_machine_at_the_write() {
+        let mut emu = crashed_compress();
+        let outcome = emu.reverse_continue_within(None, 1).unwrap();
+        let ReverseOutcome::Hit(hit) = outcome else {
+            panic!("no write found: {outcome:?}");
+        };
+        assert_eq!(hit.procedure.as_deref(), Some("strcpy"));
+        assert_eq!(hit.pc, STRCPY_CALL);
+        assert_eq!(emu.inst_count, hit.step);
+        assert_ne!(emu.pc, hit.pc);
+        assert_eq!(emu.last_watch_hit(), Some(&hit));
+
+        // A window that reaches it lands on the call, two steps back.
+        let mut emu = crashed_compress();
+        let ReverseOutcome::Hit(hit) = emu.reverse_continue_within(None, 2).unwrap() else {
+            panic!("no write found");
+        };
+        assert_eq!(emu.pc, hit.pc);
+        assert_eq!(emu.inst_count, hit.step - 2);
     }
 }
