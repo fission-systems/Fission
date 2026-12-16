@@ -452,7 +452,7 @@ impl<'a> From<ForwardTarget<'a>> for ImportRef<'a> {
 mod tests {
     use super::*;
 
-    /// `testdata/winsnap_plug.dll`, built from `testdata/src/winsnap_plug.c`.
+    /// `fixtures/winsnap_plug.dll`, built from `fixtures/src/winsnap_plug.c`.
     /// The numbers below are from `objdump -p` on that file, not from this
     /// module: 0x7000-byte image linked to 0x1000_0000, `Filter` (ordinal 1)
     /// at RVA 0x1067 and `Second` (ordinal 2) at 0x10e6, an entry point at
@@ -462,7 +462,7 @@ mod tests {
     fn plug() -> Vec<u8> {
         std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/testdata/winsnap_plug.dll"
+            "/fixtures/winsnap_plug.dll"
         ))
         .expect("the fixture is checked in")
     }
@@ -686,7 +686,7 @@ mod tests {
         let host = PeImage::parse(
             std::fs::read(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/testdata/winsnap_host.exe"
+                "/fixtures/winsnap_host.exe"
             ))
             .unwrap(),
         )

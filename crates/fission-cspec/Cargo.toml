@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Calling-convention (cspec), language definition and register model for Fission"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["cspec", "sleigh", "abi", "decompiler"]
 categories = ["development-tools"]
 
@@ -17,3 +17,10 @@ fission-midend-core = { path = "../fission-midend-core" }
 fission-pcode-ir = { path = "../fission-pcode-ir" }
 anyhow = "1.0"
 rustc-hash = "2.1"
+
+[[bench]]
+name = "cspec_bench"
+harness = false
+
+[lints]
+workspace = true
