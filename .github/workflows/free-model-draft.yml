@@ -1,5 +1,7 @@
 name: Free-model draft
 
+# Legacy issue automation: manual-only after free PR review migration.
+
 # An issue labelled `agent:free` gets a draft fix from an OpenCode Zen free
 # model, opened as a draft PR labelled `agent:free-draft`
 # (scripts/ci/free_model_draft.py). It is for simple issues only: typos, docs,
@@ -65,8 +67,6 @@ name: Free-model draft
 #   it ready, which starts CI (`ready_for_review`).
 
 on:
-  issues:
-    types: [labeled]
   workflow_dispatch:
     inputs:
       issue:
