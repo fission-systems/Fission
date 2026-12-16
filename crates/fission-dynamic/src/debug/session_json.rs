@@ -79,6 +79,9 @@ pub fn event_json(event: &DebugEvent) -> Value {
         DebugEvent::OutputString { message } => json!({
             "event": "output", "message": message,
         }),
+        DebugEvent::UnimplementedCall { name, address } => json!({
+            "event": "unimplemented_call", "name": name, "address": format!("0x{address:x}"),
+        }),
     }
 }
 

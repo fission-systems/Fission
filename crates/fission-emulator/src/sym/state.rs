@@ -31,6 +31,12 @@ pub struct GuestRuntimeState {
     /// [`Emulator::scratch_bytes`]'s page and cursor. The page is guest
     /// memory, restored with `machine_state`; the cursor has to match it.
     pub(crate) scratch: Option<(u64, u64)>,
+    /// [`Emulator::errno_address`]'s cell. The cell is guest heap, restored
+    /// with `machine_state`; the address has to match it.
+    pub(crate) errno_cell: Option<u64>,
+    /// The standard-stream block of `LinuxStdio`; guest heap, restored with
+    /// `machine_state`.
+    pub(crate) stdio_block: Option<u64>,
     pub image_info: Option<crate::os::linux::image_info::ImageInfo>,
     pub pe_image_info: Option<crate::os::windows::image_info::PeImageInfo>,
     pub fs_base: u64,
@@ -106,6 +112,8 @@ impl GuestRuntimeState {
             stdin_buffer,
             heap_cursor: emu.heap_cursor,
             scratch: emu.scratch,
+            errno_cell: emu.errno_cell,
+            stdio_block: emu.stdio_block,
             image_info: emu.image_info.clone(),
             pe_image_info: emu.pe_image_info.clone(),
             fs_base: emu.fs_base,
@@ -172,6 +180,8 @@ impl GuestRuntimeState {
             stdin_buffer,
             heap_cursor,
             scratch,
+            errno_cell,
+            stdio_block,
             image_info,
             pe_image_info,
             fs_base,
@@ -209,7 +219,7 @@ impl GuestRuntimeState {
         format!(
             "step={step_index} pc={pc:#x} pc_override={pc_override:x?} \
              vfs.next_fd={} vfs.files={files:?} vfs.seeds={seeds:?} vfs.aliases={aliases:?} \
-             stdin={stdin_buffer:?} heap_cursor={heap_cursor:#x} scratch={scratch:x?} \
+             stdin={stdin_buffer:?} heap_cursor={heap_cursor:#x} scratch={scratch:x?} errno_cell={errno_cell:x?} stdio_block={stdio_block:x?} \
              image={image_info:?} pe_image={pe_image_info:?} fs={fs_base:#x} gs={gs_base:#x} \
              clear_child_tid={clear_child_tid:#x} tid={current_tid} signals={signals:?} \
              last_error={win_last_error} cortex_m={cortex_m:?} ticks={tick_count} tsc={tsc_reads} \
@@ -239,6 +249,8 @@ impl GuestRuntimeState {
         emu.stdin_buffer = self.stdin_buffer.clone();
         emu.heap_cursor = self.heap_cursor;
         emu.scratch = self.scratch;
+        emu.errno_cell = self.errno_cell;
+        emu.stdio_block = self.stdio_block;
         emu.image_info = self.image_info.clone();
         emu.pe_image_info = self.pe_image_info.clone();
         emu.fs_base = self.fs_base;

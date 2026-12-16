@@ -125,7 +125,7 @@ impl EmulatorBackend {
     /// was produced *during* the run, then why the run ended.
     fn record_stop(&mut self, outcome: RunOutcome) {
         use crate::debug::types::DebugEvent;
-        self.last_outcome = Some(outcome);
+        self.last_outcome = Some(outcome.clone());
         self.record_timeline_stop();
         self.drain_guest_output();
         let event = match outcome {
@@ -149,6 +149,10 @@ impl EmulatorBackend {
                     .as_ref()
                     .and_then(|emu| emu.exit_code)
                     .unwrap_or(0),
+            }),
+            RunOutcome::Unimplemented { name, call_site } => Some(DebugEvent::UnimplementedCall {
+                name,
+                address: call_site,
             }),
             RunOutcome::Returned
             | RunOutcome::SymGate
@@ -281,6 +285,10 @@ impl EmulatorBackend {
         // host would corrupt machine-readable CLI output such as interactive
         // JSONL sessions.
         emu.set_host_stdout_echo(false);
+        // A call no stub answers stops the session (`unimplemented:<name>`):
+        // a made-up return value is a state the user would debug as the
+        // program's own.
+        emu.set_strict_hle(true);
         match image {
             Ok(pe) => emu
                 .apply_windows_image(pe)
@@ -449,7 +457,7 @@ impl ExecutionBackend for EmulatorBackend {
         // A guest a signal killed (SIGSEGV for an unhandled fault) did not
         // exit: it has no exit code, and "exited" would read as a normal end.
         let killed_by = self.emulator.as_ref().and_then(|emu| emu.exit_signal);
-        let reason = match self.last_outcome? {
+        let reason = match self.last_outcome.as_ref()? {
             RunOutcome::ProcessExited | RunOutcome::Halted if let Some(signo) = killed_by => {
                 format!("signal:{signo}")
             }
@@ -463,6 +471,7 @@ impl ExecutionBackend for EmulatorBackend {
             RunOutcome::SymGate => "symbolic-gate".into(),
             RunOutcome::LoopExit => "no-more-code".into(),
             RunOutcome::Interrupted => "interrupted".into(),
+            RunOutcome::Unimplemented { name, .. } => format!("unimplemented:{name}"),
         };
         Some(reason)
     }
@@ -567,7 +576,7 @@ impl ExecutionBackend for EmulatorBackend {
             }
             Err(error) => {
                 if let Some(incomplete) = error.downcast_ref::<TtdSeekIncomplete>() {
-                    if let Some(outcome) = incomplete.outcome {
+                    if let Some(outcome) = incomplete.outcome.clone() {
                         self.record_stop(outcome);
                     } else {
                         self.last_outcome = None;
@@ -629,8 +638,9 @@ impl ExecutionBackend for EmulatorBackend {
         } else {
             emu.step_instruction()?
         };
+        let returned = outcome == RunOutcome::Returned;
         self.record_stop(outcome);
-        if outcome == RunOutcome::Returned {
+        if returned {
             // The call came back to its fall-through: the step the caller
             // asked for is complete. `Returned` has no event of its own
             // (`continue` can end with it too), so without this a step over a

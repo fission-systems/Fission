@@ -164,17 +164,24 @@ fn seeking_stops_at_a_breakpoint_and_reports_its_position() {
 fn seeking_after_an_execution_error_reports_the_error_and_position() {
     let mut emu = build(200, 4);
     let _ = emu.run();
-    emu.pc = 0xdead_beef;
+    // Bytes that do not decode in 64-bit mode (`push es`) where the run
+    // stands: the emulator stops on them with an error. (A jump to an
+    // unmapped address no longer is one: a Linux guest gets SIGSEGV for it.)
+    let pc = emu.pc;
+    emu.state
+        .write_ram_unprotected(pc, &[0x06, 0x06])
+        .expect("patch ud2");
+    emu.invalidate_translations(pc, 2);
 
     let error = emu
         .ttd_seek(300)
-        .expect_err("seek reported success after decode failed");
+        .expect_err("seek reported success after an execution error");
     let incomplete = error
         .downcast_ref::<TtdSeekIncomplete>()
         .expect("execution error should be a typed incomplete seek");
     assert_eq!(incomplete.requested_step, 300);
     assert_eq!(incomplete.reached_step, 200);
-    assert_eq!(incomplete.pc, 0xdead_beef);
+    assert_eq!(incomplete.pc, pc);
     assert_eq!(incomplete.outcome, None);
     assert!(incomplete.reason.starts_with("execution failed:"));
 }
