@@ -1,9 +1,11 @@
 name: Setup Utils
-description: "Verify the versioned utils/ tree is present and complete"
+description: "Verify the committed resource sources are present and install the pinned FID packs"
 
-# `utils/` is committed, so a checkout already has it and there is nothing to
-# fetch. Until v0.2.2 this downloaded an `assets-v*` bundle over the checkout,
-# which meant CI ran against a tree no one could inspect from the repository:
+# The resources are committed (crates/fission-sleigh/specs,
+# crates/fission-resources/data), so a checkout already has them and there is
+# nothing to fetch. `utils/` itself is no longer tracked (ADR 0032).
+# Until v0.2.2 this downloaded an `assets-v*` bundle over the checkout, which
+# meant CI ran against a tree no one could inspect from the repository:
 # assets-v3 held 1,048 of 3,468 files, missing signatures/ and die/ entirely,
 # while its own inventory reported 3,468.
 #
@@ -14,16 +16,10 @@ description: "Verify the versioned utils/ tree is present and complete"
 runs:
   using: "composite"
   steps:
-    - name: Verify utils/ tree
+    - name: Verify committed resources
       shell: bash
       run: |
         set -euo pipefail
-        test -d utils || {
-          echo "ERROR: utils/ is missing. It is committed to the repository —"
-          echo "a checkout should have it. Check for a sparse or filtered clone."
-          exit 1
-        }
-
         # Each of these is loaded by a different part of the pipeline, so one
         # missing means a specific capability is silently degraded rather than
         # the tree being wholly absent.
