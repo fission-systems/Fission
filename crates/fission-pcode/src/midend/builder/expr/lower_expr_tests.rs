@@ -8878,3 +8878,30 @@ fn ppc64_entry_registers_resolve_toc_setup_operands() {
         "ELFv1 r2 is the .TOC. address"
     );
 }
+
+#[test]
+fn pspec_tracked_register_resolves_as_constant() {
+    let mut options = test_options();
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let reg_map = options.sla_register_map.as_ref().expect("sla_register_map");
+    let (&(off, size), _) = reg_map
+        .iter()
+        .find(|(_, name)| name.eq_ignore_ascii_case("DF"))
+        .expect("DF register");
+    options.pspec_tracked_context = vec![("DF".to_string(), 0)];
+    let rdi = register(off, size);
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![op(0, PcodeOpcode::Return, None, vec![constant(0)])],
+    )]);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 0,
+    });
+    let expr = builder
+        .lower_varnode(&rdi, &mut HashSet::default())
+        .expect("lower tracked register");
+    assert_eq!(expr, PreHirExpr::Const(0, type_from_size(size, false)));
+}

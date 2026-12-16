@@ -55,6 +55,20 @@ pub struct MachineFlow {
 /// stack adjustment a stub cannot know. A call missing from the list runs its
 /// real callee on one side only, and a call wrongly taken for no-return ends
 /// the run early and hides everything after it -- either can pass a wrong tree.
+/// The decoded instruction that resumes after a call at `next`: `next`
+/// itself normally, or the instruction after a delay slot (MIPS/SPARC) when
+/// the call's delay-slot instruction is folded into the call's p-code and not
+/// listed as its own decoded instruction.
+fn call_continuation(next: u64, instructions: &BTreeSet<u64>) -> Option<u64> {
+    if instructions.contains(&next) {
+        return Some(next);
+    }
+    instructions
+        .range(next.saturating_add(1)..next.saturating_add(9))
+        .next()
+        .copied()
+}
+
 pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
     if !binary.is_64bit && binary.format.to_ascii_uppercase().contains("PE") {
         bail!("32-bit PE: a stubbed __stdcall callee would leave its arguments on the stack");
@@ -125,8 +139,8 @@ pub fn call_sites(binary: &LoadedBinary, address: u64) -> Result<MachineFlow> {
                 let next = insn.address.wrapping_add(insn.length as u64);
                 let continuation = if proven_no_return {
                     None
-                } else if instructions.contains(&next) {
-                    Some(next)
+                } else if let Some(continuation) = call_continuation(next, &instructions) {
+                    Some(continuation)
                 } else {
                     bail!(
                         "call at {:#x}: its continuation was not decoded, and nothing proves \
@@ -657,5 +671,19 @@ mod fp_boundary_tests {
             fp_return_written_unread(&written_then_returned, &[XMM0]),
             Some(0x4020)
         );
+    }
+}
+
+#[cfg(test)]
+mod call_continuation_tests {
+    use super::*;
+
+    #[test]
+    fn delay_slot_call_continuation_resumes_after_the_slot() {
+        let instructions: BTreeSet<u64> = [0x2026c, 0x20274, 0x20278].into_iter().collect();
+        assert_eq!(call_continuation(0x20270, &instructions), Some(0x20274));
+        assert_eq!(call_continuation(0x20274, &instructions), Some(0x20274));
+        let no_continuation: BTreeSet<u64> = [0x2026c].into_iter().collect();
+        assert_eq!(call_continuation(0x20270, &no_continuation), None);
     }
 }

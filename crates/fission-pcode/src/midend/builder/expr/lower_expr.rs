@@ -1129,6 +1129,23 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if def_site.is_none() {
+            // Processor-spec tracked registers are constants over the whole
+            // function when no p-code writes them (SPARC DECOMPILE_MODE=1,
+            // x86 DF=0). Without this the register-window save/restore
+            // templates are emitted as dead `if (!DECOMPILE_MODE)` bodies.
+            if is_register_space_id(vn.space_id)
+                && let Some(name) = self.sla_hw_name(vn.offset, vn.size)
+                && let Some(&(_, value)) = self
+                    .options
+                    .pspec_tracked_context
+                    .iter()
+                    .find(|(tracked, _)| tracked.eq_ignore_ascii_case(&name))
+            {
+                return Ok(PreHirExpr::Const(
+                    value as i64,
+                    type_from_size(vn.size, false),
+                ));
+            }
             // ELFv2 PowerPC64 global entry points receive their own address in
             // r12 and derive the TOC pointer from it (`addis r2,r12,ha`), so an
             // otherwise unread r12 is the function entry constant, not an
