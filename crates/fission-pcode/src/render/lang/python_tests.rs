@@ -568,3 +568,420 @@ fn x87_values_are_annotated() {
         "{code}"
     );
 }
+
+// ---- memory, globals, literals, calls (spec §4) ----
+
+fn ptr_to(ty: NirType) -> NirType {
+    NirType::Ptr(Box::new(ty))
+}
+
+fn u16t() -> NirType {
+    int(16, false)
+}
+
+fn agg(size: u32) -> NirType {
+    NirType::Aggregate {
+        size,
+        fields: vec![],
+    }
+}
+
+fn load(ptr: HirExpr, ty: NirType) -> HirExpr {
+    HirExpr::Load {
+        ptr: Box::new(ptr),
+        ty,
+    }
+}
+
+fn offset(base: HirExpr, by: i64) -> HirExpr {
+    HirExpr::PtrOffset {
+        base: Box::new(base),
+        offset: by,
+    }
+}
+
+fn store(ptr: HirExpr, ty: NirType, rhs: HirExpr) -> HirStmt {
+    HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(ptr),
+            ty,
+        },
+        rhs,
+    }
+}
+
+fn typed_call(target: &str, args: Vec<HirExpr>, ty: NirType) -> HirExpr {
+    HirExpr::Call {
+        origin: None,
+        target: target.into(),
+        args,
+        ty,
+    }
+}
+
+fn expr_stmt(expr: HirExpr) -> HirStmt {
+    HirStmt::Expr(expr, Default::default())
+}
+
+/// `function(body)` with extra locals.
+fn py_locals(locals: Vec<(&str, NirType)>, body: Vec<HirStmt>) -> String {
+    let mut function = function(body);
+    for (index, (name, ty)) in locals.into_iter().enumerate() {
+        function.locals.push(binding(
+            name,
+            ty,
+            NirBindingOrigin::StackOffset(-64 - 16 * index as i64),
+        ));
+    }
+    py_function(&function, &MlilPreviewOptions::default())
+}
+
+#[test]
+fn loads_and_stores_name_their_width() {
+    let code = py(vec![
+        assign("x", load(offset(var("p"), 8), u16t())),
+        store(var("p"), u16t(), var("x")),
+        expr_stmt(load(var("p"), s32())),
+        expr_stmt(load(var("p"), int(64, false))),
+        expr_stmt(load(var("p"), float(64))),
+        expr_stmt(load(var("p"), ptr_to(u16t()))),
+        expr_stmt(load(var("p"), NirType::Bool)),
+        ret(c32(0)),
+    ]);
+    assert!(code.contains("    x = mem.u16[p + 8]\n"), "{code}");
+    assert!(code.contains("    mem.u16[p] = u16(x)\n"), "{code}");
+    for view in ["s32", "u64", "f64", "ptr", "bool"] {
+        assert!(
+            code.contains(&format!("    mem.{view}[p]\n")),
+            "{view}: {code}"
+        );
+    }
+}
+
+#[test]
+fn pointer_arithmetic_scales_by_stride() {
+    let code = py_locals(
+        vec![("q", ptr_to(int(8, false)))],
+        vec![
+            assign("q", bin(HirBinaryOp::Add, var("p"), c32(1), ptr_to(u16t()))),
+            assign(
+                "q",
+                bin(HirBinaryOp::Sub, var("p"), var("n"), ptr_to(u16t())),
+            ),
+            ret(c32(0)),
+        ],
+    );
+    assert!(code.contains("    q = ptr(p + 2)\n"), "{code}");
+    assert!(code.contains("    q = ptr(p - n * 2)\n"), "{code}");
+}
+
+#[test]
+fn store_binds_the_address_first_when_both_sides_have_effects() {
+    let g = || typed_call("g", vec![], ptr_to(u16t()));
+    let code = py(vec![
+        store(g(), u16t(), call("h")),
+        store(var("p"), u16t(), call("h")),
+        store(g(), u16t(), var("x")),
+        store(
+            load(var("p"), ptr_to(u16t())),
+            u16t(),
+            load(var("p"), u16t()),
+        ),
+        ret(c32(0)),
+    ]);
+    assert!(
+        code.contains("    _a1 = g()\n    mem.u16[_a1] = u16(h())\n"),
+        "{code}"
+    );
+    assert!(code.contains("    mem.u16[p] = u16(h())\n"), "{code}");
+    assert!(code.contains("    mem.u16[g()] = u16(x)\n"), "{code}");
+    assert!(
+        code.contains("    _a2 = mem.ptr[p]\n    mem.u16[_a2] = mem.u16[p]\n"),
+        "{code}"
+    );
+}
+
+#[test]
+fn field_and_index_keep_names_as_comments() {
+    let code = py(vec![
+        assign(
+            "u",
+            HirExpr::FieldAccess {
+                base: Box::new(var("p")),
+                field_name: "len".into(),
+                offset: 16,
+                ty: int(32, false),
+            },
+        ),
+        assign(
+            "x",
+            HirExpr::Index {
+                base: Box::new(var("p")),
+                index: Box::new(var("n")),
+                elem_ty: u16t(),
+            },
+        ),
+        ret(c32(0)),
+    ]);
+    assert!(
+        code.contains("    u = mem.u32[p + 16]  # ->len\n"),
+        "{code}"
+    );
+    assert!(code.contains("    x = mem.u16[p + n * 2]\n"), "{code}");
+}
+
+#[test]
+fn aggregate_copy_reads_bytes() {
+    let copy = || HirExpr::AggregateCopy {
+        src: Box::new(var("p")),
+        size: 24,
+    };
+    let code = py_locals(
+        vec![("s", agg(24)), ("q", ptr_to(agg(24)))],
+        vec![
+            assign("s", copy()),
+            store(var("q"), agg(24), copy()),
+            ret(c32(0)),
+        ],
+    );
+    assert!(code.contains("    s: bytes = bytes(24)\n"), "{code}");
+    assert!(code.contains("    s = mem.read(p, 24)\n"), "{code}");
+    assert!(
+        code.contains("    mem.write(q, mem.read(p, 24))\n"),
+        "{code}"
+    );
+}
+
+#[test]
+fn address_taken_locals_live_in_a_frame_slot() {
+    let code = py(vec![
+        expr_stmt(typed_call(
+            "g",
+            vec![HirExpr::AddressOfLocal("x".into())],
+            s32(),
+        )),
+        assign("x", c32(5)),
+        assign("u", add(var("x"), c32(1))),
+        ret(var("x")),
+    ]);
+    assert!(code.contains("    x = frame.slot(4)\n"), "{code}");
+    assert!(!code.contains("x: s32"), "{code}");
+    assert!(code.contains("    u: u64 = 0\n"), "{code}");
+    assert!(code.contains("    g(x)\n"), "{code}");
+    assert!(code.contains("    mem.s32[x] = 5\n"), "{code}");
+    assert!(
+        code.contains("    u = u64(s32(mem.s32[x] + 1))\n"),
+        "{code}"
+    );
+    assert!(code.contains("    return mem.s32[x]\n"), "{code}");
+}
+
+#[test]
+fn aggregate_locals_accessed_by_field_live_in_a_frame_slot() {
+    let field = |name: &str, at: u32| HirExpr::FieldAccess {
+        base: Box::new(var("s")),
+        field_name: name.into(),
+        offset: at,
+        ty: int(32, false),
+    };
+    let code = py_locals(
+        vec![("s", agg(8))],
+        vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::FieldAccess {
+                    base: Box::new(var("s")),
+                    field_name: "b".into(),
+                    offset: 4,
+                    ty: int(32, false),
+                },
+                rhs: c32(7),
+            },
+            assign("u", field("b", 4)),
+            ret(c32(0)),
+        ],
+    );
+    assert!(code.contains("    s = frame.slot(8)\n"), "{code}");
+    assert!(code.contains("    mem.u32[s + 4] = 7  # .b\n"), "{code}");
+    assert!(code.contains("    u = mem.u32[s + 4]  # .b\n"), "{code}");
+}
+
+#[test]
+fn globals_are_listed_defined_and_read_through_their_address() {
+    let mut options = MlilPreviewOptions::default();
+    options.global_names.insert(0x404010, "G".into());
+    let mut function = function(vec![
+        assign("u", var("G")),
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var("G".into()),
+            rhs: c32(3),
+        },
+        assign("q", HirExpr::AddressOfGlobal("G".into())),
+        ret(c32(0)),
+    ]);
+    function.locals.push(binding(
+        "q",
+        ptr_to(int(8, false)),
+        NirBindingOrigin::StackOffset(-24),
+    ));
+    let code = py_function(&function, &options);
+    // The C print's declaration types `G` from the constant stored to it.
+    assert!(code.contains("# extern G: s32\n"), "{code}");
+    assert!(code.contains("define(\"G\", 0x404010)\n"), "{code}");
+    assert!(
+        code.contains("    u = u64(mem.s32[addr(\"G\")])\n"),
+        "{code}"
+    );
+    assert!(code.contains("    mem.s32[addr(\"G\")] = 3\n"), "{code}");
+    assert!(code.contains("    q = addr(\"G\")\n"), "{code}");
+}
+
+#[test]
+fn string_literals_keep_every_byte() {
+    let name = format!("\"{}\"", "a\"\\\u{0}1\u{e9}".escape_default());
+    let code = py(vec![
+        expr_stmt(typed_call(
+            "puts",
+            vec![HirExpr::AddressOfGlobal(name)],
+            s32(),
+        )),
+        ret(c32(0)),
+    ]);
+    assert!(
+        code.contains(r#"    puts(cstr(b"a\"\\\x001\xc3\xa9\x00"))"#),
+        "{code}"
+    );
+}
+
+#[test]
+fn indirect_calls_use_icall() {
+    let code = py(vec![
+        assign(
+            "x",
+            typed_call(
+                fission_midend_core::labels::OPAQUE_INDIRECT_CALL,
+                vec![var("p"), var("n"), load(var("p"), u16t())],
+                s32(),
+            ),
+        ),
+        ret(var("x")),
+    ]);
+    assert!(code.contains("    x = icall(p, n, mem.u16[p])\n"), "{code}");
+}
+
+#[test]
+fn variadic_definitions_take_star_va() {
+    let mut function = function(vec![
+        HirStmt::VaStart {
+            va_list: var("u"),
+            last_named_param: "n".into(),
+        },
+        ret(c32(0)),
+    ]);
+    function.params.truncate(1);
+    function.variadic_fixed_arity = Some(1);
+    let code = py_function(&function, &MlilPreviewOptions::default());
+    assert!(code.contains("\ndef f(n: s32, *va) -> s32:\n"), "{code}");
+    assert!(code.contains("    u = va_start(va)\n"), "{code}");
+}
+
+/// The C print of `function(body)`.
+fn c_print(body: Vec<HirStmt>) -> String {
+    super::render_final_surface(
+        &function(body),
+        &MlilPreviewOptions::default(),
+        None,
+        &std::collections::HashMap::new(),
+    )
+    .expect("C")
+    .0
+}
+
+/// The names of `names` called in `text`, in order.
+fn calls_in_order(text: &str, names: &[&str]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < text.len() {
+        let rest = &text[index..];
+        let hit = names
+            .iter()
+            .filter_map(|name| rest.find(&format!("{name}(")).map(|at| (at, *name)))
+            .min();
+        let Some((at, name)) = hit else {
+            break;
+        };
+        let before = text[..index + at].chars().last();
+        if !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+            found.push(name.to_string());
+        }
+        index += at + name.len() + 1;
+    }
+    found
+}
+
+#[test]
+fn calls_loads_and_stores_keep_their_count_and_order() {
+    let body = vec![
+        assign("x", call("first")),
+        HirStmt::If {
+            origin: Default::default(),
+            cond: var("n"),
+            then_body: vec![store(var("p"), u16t(), call("second"))],
+            else_body: vec![run("third")],
+        },
+        expr_stmt(typed_call("fourth", vec![load(var("p"), u16t())], s32())),
+        ret(add(call("fifth"), load(offset(var("p"), 2), s32()))),
+    ];
+    let names = ["first", "second", "third", "fourth", "fifth"];
+    let c_text = c_print(body.clone());
+    // The function body, below any prototypes.
+    let c_body = &c_text[c_text.rfind("\n{\n").expect("a C body")..];
+    let c_calls = calls_in_order(c_body, &names);
+    assert_eq!(c_calls.len(), 5, "{c_calls:?}");
+    let code = py(body.clone());
+    let definition = &code[code.find("\ndef ").expect("a definition")..];
+    assert_eq!(calls_in_order(definition, &names), c_calls);
+
+    let mut accesses = 0;
+    super::common::for_each_expr_in_function(&function(body.clone()), &mut |expr| {
+        if matches!(expr, HirExpr::Load { .. }) {
+            accesses += 1;
+        }
+    });
+    accesses += body
+        .iter()
+        .flat_map(|stmt| match stmt {
+            HirStmt::If { then_body, .. } => then_body.iter().collect::<Vec<_>>(),
+            other => vec![other],
+        })
+        .filter(|stmt| {
+            matches!(
+                stmt,
+                HirStmt::Assign {
+                    lhs: HirLValue::Deref { .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(definition.matches("mem.").count(), accesses, "{code}");
+}
+
+#[test]
+fn an_address_taken_parameter_moves_to_a_frame_slot() {
+    let code = py(vec![
+        expr_stmt(typed_call(
+            "g",
+            vec![HirExpr::AddressOfLocal("n".into())],
+            s32(),
+        )),
+        ret(var("n")),
+    ]);
+    assert!(
+        code.contains("    _a1 = frame.slot(4)\n    mem.s32[_a1] = n\n    n = _a1\n"),
+        "{code}"
+    );
+    assert!(code.contains("    return mem.s32[n]\n"), "{code}");
+}

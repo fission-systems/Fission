@@ -21,10 +21,12 @@
 use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
 use super::PYTHON_RUNTIME_API;
 use super::common::{self, Prepared};
+use super::common::{decode_string_literal, for_each_expr, for_each_expr_in_function};
 use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
-use super::walk::{Out, Stmt, lower};
-use fission_midend_core::ir::HirBinaryOp;
-use std::collections::{BTreeMap, HashMap};
+use super::walk::{Out, Stmt, for_each_stmt, lower};
+use fission_midend_core::ir::{HirBinaryOp, is_string_literal_name};
+use fission_midend_core::labels::is_transfer_through_pointer;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The marker on a `return` the C function does not have.
 const SYNTHETIC_RETURN_MARKER: &str = "# fission: no value in C";
@@ -110,6 +112,13 @@ struct PyEmitter<'a> {
     options: &'a MlilPreviewOptions,
     out: Out,
     ret: Option<Scalar>,
+    /// Parameters and locals that live in a frame slot: their address is
+    /// taken, or they are aggregates accessed by field or index.
+    in_memory: HashSet<String>,
+    /// Field names read or written on the line being printed.
+    notes: Vec<String>,
+    /// The last `_a<n>` temporary used.
+    temps: usize,
 }
 
 impl<'a> PyEmitter<'a> {
@@ -126,6 +135,9 @@ impl<'a> PyEmitter<'a> {
             options,
             out: Out::default(),
             ret,
+            in_memory: HashSet::new(),
+            notes: Vec::new(),
+            temps: 0,
         }
     }
 
@@ -155,8 +167,31 @@ impl<'a> PyEmitter<'a> {
         }
 
         let lowered = lower(&function.body);
+        self.in_memory = self.memory_resident(&lowered.body);
         self.out.indent();
+        for param in &function.params {
+            if self.in_memory.contains(&param.name) {
+                // The value arrives in a Python variable; move it to a slot.
+                let ty = self.env.scalar(&param.ty);
+                let temp = self.temp();
+                self.out.line(&format!(
+                    "{temp} = frame.slot({})",
+                    self.slot_size(&param.ty)
+                ));
+                let name = ident(&param.name);
+                self.out.line(&store_text(&temp, ty, &name));
+                self.out.line(&format!("{name} = {temp}"));
+            }
+        }
         for local in &function.locals {
+            if self.in_memory.contains(&local.name) {
+                self.out.line(&format!(
+                    "{} = frame.slot({})",
+                    ident(&local.name),
+                    self.slot_size(&local.ty)
+                ));
+                continue;
+            }
             let ty = self.env.scalar(&local.ty);
             let note = if is_x87(&local.ty) { X87_NOTE } else { "" };
             self.out.line(&format!(
@@ -168,11 +203,7 @@ impl<'a> PyEmitter<'a> {
         }
         for local in &function.locals {
             if let Some(initializer) = &local.initializer {
-                let ty = self.env.scalar(&local.ty);
-                let value = self.expr(initializer);
-                let value = self.value_as(value, ty);
-                self.out
-                    .line(&format!("{} = {}", ident(&local.name), value.text));
+                self.assign(&HirLValue::Var(local.name.clone()), initializer);
             }
         }
         self.list(&lowered.body);
@@ -186,9 +217,14 @@ impl<'a> PyEmitter<'a> {
         let body = std::mem::take(&mut self.out).finish();
 
         out.push_str(&self.externs());
-        let params: Vec<String> = function
+        let fixed = function
+            .variadic_fixed_arity
+            .unwrap_or(function.params.len())
+            .min(function.params.len());
+        let mut params: Vec<String> = function
             .params
             .iter()
+            .take(fixed)
             .map(|param| {
                 format!(
                     "{}: {}",
@@ -197,6 +233,9 @@ impl<'a> PyEmitter<'a> {
                 )
             })
             .collect();
+        if function.variadic_fixed_arity.is_some() {
+            params.push("*va".into());
+        }
         let ret_text = self.ret.map(type_name).unwrap_or_else(|| "None".into());
         out.push_str(&format!(
             "\ndef {name}({}) -> {ret_text}:\n",
@@ -264,6 +303,111 @@ impl<'a> PyEmitter<'a> {
         out
     }
 
+    /// The parameters and locals that must live in memory (spec §4): every
+    /// one whose address is taken, and every aggregate accessed by field or
+    /// index.
+    fn memory_resident(&self, body: &[Stmt]) -> HashSet<String> {
+        let function = self.function;
+        let declared: HashSet<&str> = function
+            .params
+            .iter()
+            .chain(&function.locals)
+            .map(|binding| binding.name.as_str())
+            .collect();
+        let is_aggregate = |name: &str| {
+            self.env
+                .var_type(name)
+                .is_some_and(|ty| matches!(self.env.scalar(ty), Scalar::Agg { .. }))
+        };
+        let mut out = HashSet::new();
+        let mut visit = |expr: &HirExpr| match expr {
+            HirExpr::AddressOfLocal(name) if declared.contains(name.as_str()) => {
+                out.insert(name.clone());
+            }
+            HirExpr::FieldAccess { base, .. } | HirExpr::Index { base, .. } => {
+                if let HirExpr::Var(name) = &**base
+                    && declared.contains(name.as_str())
+                    && is_aggregate(name)
+                {
+                    out.insert(name.clone());
+                }
+            }
+            _ => {}
+        };
+        for_each_expr_in_function(function, &mut visit);
+        for_each_stmt(body, &mut |stmt| {
+            if let Stmt::Assign {
+                lhs: HirLValue::FieldAccess { base, .. } | HirLValue::Index { base, .. },
+                ..
+            } = stmt
+            {
+                visit(base);
+            }
+        });
+        out
+    }
+
+    fn slot_size(&self, ty: &NirType) -> u32 {
+        self.env
+            .size_of(ty)
+            .unwrap_or(self.env.pointer_bits / 8)
+            .max(1)
+    }
+
+    /// A fresh `_a<n>` name.
+    fn temp(&mut self) -> String {
+        self.temps += 1;
+        format!("_a{}", self.temps)
+    }
+
+    /// Print a statement line, with the field names it touched as a comment.
+    fn line(&mut self, text: &str) {
+        if self.notes.is_empty() {
+            self.out.line(text);
+        } else {
+            let notes = std::mem::take(&mut self.notes).join(", ");
+            self.out.line(&format!("{text}  # {notes}"));
+        }
+    }
+
+    /// Whether a variable is a global (storage at a defined address).
+    fn is_global(&self, name: &str) -> bool {
+        self.prepared.globals.contains_key(name)
+    }
+
+    /// Whether evaluating `expr` in Python calls something or reads memory,
+    /// so its order against another such expression is observable.
+    fn reads_or_calls(&self, expr: &HirExpr) -> bool {
+        let mut found = false;
+        for_each_expr(expr, &mut |inner| {
+            found |= match inner {
+                HirExpr::Call { .. }
+                | HirExpr::Load { .. }
+                | HirExpr::Index { .. }
+                | HirExpr::FieldAccess { .. }
+                | HirExpr::AggregateCopy { .. } => true,
+                HirExpr::Var(name) => self.in_memory.contains(name) || self.is_global(name),
+                _ => false,
+            };
+        });
+        found
+    }
+
+    /// Whether computing the address an lvalue stores to calls something or
+    /// reads memory (the store itself does not count).
+    fn address_reads_or_calls(&self, lhs: &HirLValue) -> bool {
+        let base_reads = |base: &HirExpr| match base {
+            HirExpr::Var(name) => !self.in_memory.contains(name) && self.is_global(name),
+            other => self.reads_or_calls(other),
+        };
+        match lhs {
+            HirLValue::Var(_) => false,
+            HirLValue::Deref { ptr, .. } => self.reads_or_calls(ptr),
+            HirLValue::Index { base, index, .. } => base_reads(base) || self.reads_or_calls(index),
+            HirLValue::FieldAccess { base, .. } => base_reads(base),
+        }
+    }
+
     // ---- statements ----
 
     fn list(&mut self, stmts: &[Stmt]) {
@@ -288,8 +432,9 @@ impl<'a> PyEmitter<'a> {
             Stmt::Assign { lhs, rhs } => self.assign(lhs, rhs),
             Stmt::Expr(expr) => {
                 let value = self.expr(expr);
-                self.out.line(&value.text);
+                self.line(&value.text);
             }
+            Stmt::VaStart { va_list, .. } => self.va_start(va_list),
             Stmt::Return(value) => self.return_(value.as_ref()),
             Stmt::If {
                 cond,
@@ -301,8 +446,7 @@ impl<'a> PyEmitter<'a> {
             Stmt::StrayJump(what) => self.out.line(&format!(
                 "# fission: the C print has a `{what}` outside any loop or switch here"
             )),
-            Stmt::VaStart { .. }
-            | Stmt::Loop { .. }
+            Stmt::Loop { .. }
             | Stmt::Switch { .. }
             | Stmt::Break(_)
             | Stmt::Continue(_)
@@ -314,7 +458,7 @@ impl<'a> PyEmitter<'a> {
         let cond = self.expr(cond);
         let cond = self.truth(cond);
         let keyword = if chained { "elif" } else { "if" };
-        self.out.line(&format!("{keyword} {}:", cond.text));
+        self.line(&format!("{keyword} {}:", cond.text));
         self.suite(then_body);
         match else_body {
             [] => {}
@@ -333,22 +477,54 @@ impl<'a> PyEmitter<'a> {
     }
 
     fn assign(&mut self, lhs: &HirLValue, rhs: &HirExpr) {
-        match lhs {
-            HirLValue::Var(name) => {
-                let ty = self
-                    .env
-                    .var_type(name)
-                    .map(|ty| self.env.scalar(ty))
-                    .unwrap_or_else(|| self.env.word());
-                let value = self.expr(rhs);
-                let value = self.value_as(value, ty);
-                self.out.line(&format!("{} = {}", ident(name), value.text));
+        if let HirLValue::Var(name) = lhs
+            && !self.in_memory.contains(name)
+            && !self.is_global(name)
+        {
+            let ty = self
+                .env
+                .var_type(name)
+                .map(|ty| self.env.scalar(ty))
+                .unwrap_or_else(|| self.env.word());
+            let value = self.expr(rhs);
+            let value = self.value_as(value, ty);
+            self.line(&format!("{} = {}", ident(name), value.text));
+            return;
+        }
+        // The tree computes the address before the value; Python evaluates
+        // a subscript store's value first, so bind the address when both
+        // sides can observe the order.
+        let bind = self.address_reads_or_calls(lhs) && self.reads_or_calls(rhs);
+        let Some((address, ty)) = self.address_of_lvalue(lhs) else {
+            // A field of a value that is not in memory: C stores into a
+            // temporary copy, which nothing reads.
+            let value = self.expr(rhs);
+            self.line(&value.text);
+            return;
+        };
+        let address = if bind {
+            let temp = self.temp();
+            self.line(&format!("{temp} = {}", address.text));
+            temp
+        } else {
+            address.text
+        };
+        let value = self.expr(rhs);
+        let value = self.value_as(value, ty);
+        let text = store_text(&address, ty, &value.text);
+        self.line(&text);
+    }
+
+    fn va_start(&mut self, va_list: &HirExpr) {
+        match va_list {
+            HirExpr::Var(name) if !self.in_memory.contains(name) && !self.is_global(name) => {
+                self.line(&format!("{} = va_start(va)", ident(name)));
             }
-            _ => {
-                let value = self.expr(rhs);
-                self.out.line(&format!(
-                    "pass  # fission: store not printed yet: {}",
-                    value.text
+            other => {
+                let place = self.expr(other);
+                self.line(&format!(
+                    "va_start(va)  # fission: the va_list is in memory at {}",
+                    place.text
                 ));
             }
         }
@@ -359,17 +535,156 @@ impl<'a> PyEmitter<'a> {
             (Some(value), Some(ret)) => {
                 let value = self.expr(value);
                 let value = self.value_as(value, ret);
-                self.out.line(&format!("return {}", value.text));
+                self.line(&format!("return {}", value.text));
             }
             (None, Some(ret)) => self
                 .out
                 .line(&format!("return {}  {SYNTHETIC_RETURN_MARKER}", zero(ret))),
             (Some(value), None) => {
                 let value = self.expr(value);
-                self.out.line(&value.text);
+                self.line(&value.text);
                 self.out.line("return");
             }
             (None, None) => self.out.line("return"),
+        }
+    }
+
+    // ---- places ----
+
+    /// The address an lvalue stores to, and the stored type; `None` for a
+    /// field or element of an aggregate value that is not in memory.
+    fn address_of_lvalue(&mut self, lhs: &HirLValue) -> Option<(V, Scalar)> {
+        match lhs {
+            HirLValue::Var(name) => {
+                let ty = self
+                    .env
+                    .var_type(name)
+                    .map(|ty| self.env.scalar(ty))
+                    .unwrap_or_else(|| self.env.word());
+                Some((self.var_address(name), ty))
+            }
+            HirLValue::Deref { ptr, ty } => {
+                let ty = self.env.scalar(ty);
+                let ptr = self.expr(ptr);
+                Some((self.conv(ptr, BYTE_PTR), ty))
+            }
+            HirLValue::Index {
+                base,
+                index,
+                elem_ty,
+            } => {
+                let address = self.element_address(base, index, elem_ty)?;
+                Some((address, self.env.scalar(elem_ty)))
+            }
+            HirLValue::FieldAccess {
+                base,
+                field_name,
+                offset,
+                ty,
+            } => {
+                let address = self.field_address(base, field_name, *offset)?;
+                Some((address, self.env.scalar(ty)))
+            }
+        }
+    }
+
+    /// The address of a variable that lives in memory.
+    fn var_address(&self, name: &str) -> V {
+        if self.in_memory.contains(name) {
+            V::atom(ident(name), BYTE_PTR)
+        } else {
+            V::atom(format!("addr({name:?})"), BYTE_PTR)
+        }
+    }
+
+    /// The address of an aggregate-valued expression that names memory.
+    fn place(&mut self, expr: &HirExpr) -> Option<V> {
+        match expr {
+            HirExpr::Var(name) if self.in_memory.contains(name) || self.is_global(name) => {
+                Some(self.var_address(name))
+            }
+            HirExpr::Load { ptr, .. } | HirExpr::AggregateCopy { src: ptr, .. } => {
+                let ptr = self.expr(ptr);
+                Some(self.conv(ptr, BYTE_PTR))
+            }
+            HirExpr::FieldAccess {
+                base,
+                field_name,
+                offset,
+                ..
+            } => self.field_address(base, field_name, *offset),
+            HirExpr::Index {
+                base,
+                index,
+                elem_ty,
+            } => self.element_address(base, index, elem_ty),
+            _ => None,
+        }
+    }
+
+    /// `base + offset`, from a pointer or from an aggregate in memory; the
+    /// field name goes to the line's comment.
+    fn field_address(&mut self, base: &HirExpr, field_name: &str, offset: u32) -> Option<V> {
+        let (pointer, separator) = if self.env.of(base).is_ptr() {
+            let pointer = self.expr(base);
+            (self.conv(pointer, BYTE_PTR), "->")
+        } else {
+            (self.place(base)?, ".")
+        };
+        if !field_name.is_empty() {
+            self.notes.push(format!("{separator}{field_name}"));
+        }
+        Some(add_offset(pointer, i64::from(offset)))
+    }
+
+    /// `base + index * stride`, from a pointer or an array in memory.
+    fn element_address(&mut self, base: &HirExpr, index: &HirExpr, elem_ty: &NirType) -> Option<V> {
+        let stride = self.slot_size(elem_ty);
+        let pointer = if self.env.of(base).is_ptr() {
+            let pointer = self.expr(base);
+            self.conv(pointer, BYTE_PTR)
+        } else {
+            self.place(base)?
+        };
+        let index = self.expr(index);
+        let index = self.conv(index, Scalar::I64);
+        Some(self.step(pointer, index, stride, false))
+    }
+
+    /// `pointer ± count * stride` (the count already an integer).
+    fn step(&mut self, pointer: V, count: V, stride: u32, negate: bool) -> V {
+        if let Some(count) = count.literal {
+            let bytes = count.wrapping_mul(i64::from(stride));
+            return add_offset(pointer, if negate { bytes.wrapping_neg() } else { bytes });
+        }
+        let scaled = if stride == 1 {
+            count
+        } else {
+            V::new(
+                format!("{} * {stride}", count.at(prec::MUL)),
+                count.ty,
+                prec::MUL,
+                false,
+            )
+        };
+        let symbol = if negate { "-" } else { "+" };
+        V::new(
+            format!(
+                "{} {symbol} {}",
+                pointer.at(prec::ADD),
+                scaled.at(prec::ADD + 1)
+            ),
+            BYTE_PTR,
+            prec::ADD,
+            false,
+        )
+    }
+
+    /// A sized read at `address`.
+    fn read_at(&mut self, address: V, ty: Scalar) -> V {
+        match ty {
+            Scalar::Agg { size } => V::atom(format!("mem.read({}, {size})", address.text), ty),
+            _ => V::atom(format!("mem.{}[{}]", view_name(ty), address.text), ty),
         }
     }
 
@@ -377,7 +692,32 @@ impl<'a> PyEmitter<'a> {
 
     fn expr(&mut self, expr: &HirExpr) -> V {
         match expr {
+            // A string literal the global recovery spelled as a name reads
+            // as its address, as in the C print.
+            HirExpr::Var(name) if is_string_literal_name(name) => {
+                self.expr(&HirExpr::AddressOfGlobal(name.clone()))
+            }
+            HirExpr::Var(name) if self.in_memory.contains(name) || self.is_global(name) => {
+                let address = self.var_address(name);
+                self.read_at(address, self.env.of(expr))
+            }
+            // A function named as a value is its address.
+            HirExpr::Var(name)
+                if self.prepared.callees.contains_key(name) || *name == self.function.name =>
+            {
+                V::atom(format!("addr({name:?})"), self.env.of(expr))
+            }
             HirExpr::Var(name) => V::atom(ident(name), self.env.of(expr)),
+            HirExpr::AddressOfLocal(name) if self.in_memory.contains(name) => {
+                V::atom(ident(name), self.env.of(expr))
+            }
+            HirExpr::AddressOfLocal(name) | HirExpr::AddressOfGlobal(name) => {
+                let text = match decode_string_literal(name) {
+                    Some(bytes) => format!("cstr({})", py_bytes(&bytes)),
+                    None => format!("addr({name:?})"),
+                };
+                V::atom(text, self.env.of(expr))
+            }
             HirExpr::Const(value, _) => literal(*value, self.env.of(expr)),
             HirExpr::Cast { ty, expr: inner } => {
                 let value = self.expr(inner);
@@ -413,10 +753,55 @@ impl<'a> PyEmitter<'a> {
                 )
             }
             HirExpr::Call { .. } => self.call(expr),
-            other => V::atom(
-                "None  # fission: not printed yet".into(),
-                self.env.of(other),
-            ),
+            HirExpr::Load { ptr, ty } => {
+                let ty = self.env.scalar(ty);
+                let ptr = self.expr(ptr);
+                let ptr = self.conv(ptr, BYTE_PTR);
+                self.read_at(ptr, ty)
+            }
+            HirExpr::AggregateCopy { src, size } => {
+                let src = self.expr(src);
+                let src = self.conv(src, BYTE_PTR);
+                self.read_at(src, Scalar::Agg { size: *size })
+            }
+            HirExpr::PtrOffset { base, offset } => {
+                let base = self.expr(base);
+                let base = self.conv(base, BYTE_PTR);
+                add_offset(base, *offset)
+            }
+            HirExpr::FieldAccess {
+                base,
+                field_name,
+                offset,
+                ty,
+            } => {
+                let ty = self.env.scalar(ty);
+                match self.field_address(base, field_name, *offset) {
+                    Some(address) => self.read_at(address, ty),
+                    None => {
+                        let value = self.expr(base);
+                        bytes_field(&value, &offset.to_string(), ty, self.options.is_big_endian)
+                    }
+                }
+            }
+            HirExpr::Index {
+                base,
+                index,
+                elem_ty,
+            } => {
+                let ty = self.env.scalar(elem_ty);
+                match self.element_address(base, index, elem_ty) {
+                    Some(address) => self.read_at(address, ty),
+                    None => {
+                        let value = self.expr(base);
+                        let stride = self.slot_size(elem_ty);
+                        let index = self.expr(index);
+                        let index = self.value_as(index, Scalar::I64);
+                        let at = format!("{} * {stride}", index.at(prec::MUL));
+                        bytes_field(&value, &at, ty, self.options.is_big_endian)
+                    }
+                }
+            }
         }
     }
 
@@ -488,10 +873,40 @@ impl<'a> PyEmitter<'a> {
                     true,
                 )
             }
-            Arith::PtrStep { .. } => V::atom(
-                "None  # fission: not printed yet".into(),
-                self.env.binary_type(op, left.ty, right.ty),
-            ),
+            Arith::PtrStep { ptr, ptr_on_left } => {
+                let Scalar::Ptr { stride } = ptr else {
+                    unreachable!("a pointer step steps a pointer")
+                };
+                let negate = op == HirBinaryOp::Sub;
+                if ptr_on_left {
+                    let pointer = self.conv(left, ptr);
+                    let count = self.conv(right, Scalar::I64);
+                    let stepped = self.step(pointer, count, stride, negate);
+                    V { ty: ptr, ..stepped }
+                } else {
+                    // `count + pointer`: keep the operands' order.
+                    let count = self.conv(left, Scalar::I64);
+                    let pointer = self.conv(right, ptr);
+                    let scaled = if let Some(constant) = count.literal {
+                        literal(constant.wrapping_mul(i64::from(stride)), Scalar::I64)
+                    } else if stride == 1 {
+                        count
+                    } else {
+                        V::new(
+                            format!("{} * {stride}", count.at(prec::MUL)),
+                            Scalar::I64,
+                            prec::MUL,
+                            false,
+                        )
+                    };
+                    V::new(
+                        format!("{} + {}", scaled.at(prec::ADD), pointer.at(prec::ADD + 1)),
+                        ptr,
+                        prec::ADD,
+                        false,
+                    )
+                }
+            }
             Arith::Shift { view, value } => self.shift(op, left, right, view, value),
             Arith::Plain(ty) => self.plain(op, left, right, ty),
         }
@@ -661,18 +1076,51 @@ impl<'a> PyEmitter<'a> {
             NirType::Unknown => Scalar::U64,
             other => self.env.scalar(other),
         };
-        let (params, ret) = if *target == self.function.name {
+        if is_transfer_through_pointer(target) && !args.is_empty() {
+            // A call through a pointer has no prototype: C's default argument
+            // promotions decide what each argument is passed as.
+            let callee = self.expr(&args[0]);
+            let callee = self.conv(callee, BYTE_PTR);
+            let mut printed = vec![callee.text];
+            for arg in &args[1..] {
+                let value = self.expr(arg);
+                let passed = default_promotion(value.ty);
+                printed.push(self.value_as(value, passed).text);
+            }
+            return V::atom(format!("icall({})", printed.join(", ")), call_ty);
+        }
+        let (params, ret, variadic) = if *target == self.function.name {
+            let fixed = self
+                .function
+                .variadic_fixed_arity
+                .unwrap_or(self.function.params.len());
             let params = self
                 .function
                 .params
                 .iter()
+                .take(fixed)
                 .map(|param| self.env.scalar(&param.ty))
                 .collect::<Vec<_>>();
-            (params, self.ret)
+            (
+                params,
+                self.ret,
+                self.function.variadic_fixed_arity.is_some(),
+            )
         } else {
             match self.prepared.callees.get(target) {
-                Some(callee) => (callee.params.clone(), Some(callee.ret)),
-                None => (Vec::new(), Some(call_ty)),
+                Some(callee) => {
+                    let fixed = if callee.variadic {
+                        callee.fixed.min(callee.params.len())
+                    } else {
+                        callee.params.len()
+                    };
+                    (
+                        callee.params[..fixed].to_vec(),
+                        Some(callee.ret),
+                        callee.variadic,
+                    )
+                }
+                None => (Vec::new(), Some(call_ty), true),
             }
         };
         let mut printed = Vec::with_capacity(args.len());
@@ -680,6 +1128,10 @@ impl<'a> PyEmitter<'a> {
             let value = self.expr(arg);
             let value = match params.get(index) {
                 Some(param) => self.value_as(value, *param),
+                None if variadic => {
+                    let passed = default_promotion(value.ty);
+                    self.value_as(value, passed)
+                }
                 None => self.exact(value),
             };
             printed.push(value.text);
@@ -895,6 +1347,108 @@ fn type_name(value: Scalar) -> String {
         Scalar::Ptr { .. } => "ptr".into(),
         Scalar::Agg { .. } => "bytes".into(),
     }
+}
+
+/// A pointer to bytes: the type addresses are computed in.
+const BYTE_PTR: Scalar = Scalar::Ptr { stride: 1 };
+
+/// `pointer + offset` in bytes.
+fn add_offset(pointer: V, offset: i64) -> V {
+    if offset == 0 {
+        return pointer;
+    }
+    let (symbol, magnitude) = if offset < 0 {
+        ("-", i128::from(offset).unsigned_abs() as i128)
+    } else {
+        ("+", i128::from(offset))
+    };
+    V::new(
+        format!("{} {symbol} {}", pointer.at(prec::ADD), int_text(magnitude)),
+        BYTE_PTR,
+        prec::ADD,
+        false,
+    )
+}
+
+/// The `mem` view that reads and writes a value of type `ty`.
+fn view_name(ty: Scalar) -> String {
+    match ty {
+        Scalar::Ptr { .. } => "ptr".into(),
+        other => type_name(other),
+    }
+}
+
+/// The statement that stores `value` (already of type `ty`) at `address`.
+fn store_text(address: &str, ty: Scalar, value: &str) -> String {
+    match ty {
+        Scalar::Agg { .. } => format!("mem.write({address}, {value})"),
+        _ => format!("mem.{}[{address}] = {value}", view_name(ty)),
+    }
+}
+
+/// A value of type `ty` read from the bytes of an aggregate value that is
+/// not in memory, at byte offset `at` (a Python expression).
+fn bytes_field(value: &V, at: &str, ty: Scalar, big_endian: bool) -> V {
+    let order = if big_endian { "big" } else { "little" };
+    let bytes = value.at(prec::ATOM);
+    let size = match ty {
+        Scalar::Bool => 1,
+        Scalar::Int { bits, .. } | Scalar::Float { bits } => bits.div_ceil(8),
+        Scalar::Ptr { .. } => 8,
+        Scalar::Agg { size } => size,
+    };
+    let slice = format!("{bytes}[{at}:{at} + {size}]");
+    let unsigned = format!("int.from_bytes({slice}, \"{order}\")");
+    let text = match ty {
+        Scalar::Bool => format!("{bytes}[{at}] != 0"),
+        Scalar::Int { signed, .. } => {
+            format!(
+                "int.from_bytes({slice}, \"{order}\", signed={})",
+                py_bool(signed)
+            )
+        }
+        Scalar::Float { bits: 32 } => format!("f32_from_bits({unsigned})"),
+        Scalar::Float { .. } => format!("f64_from_bits({unsigned})"),
+        Scalar::Ptr { .. } => unsigned,
+        Scalar::Agg { .. } => slice,
+    };
+    let prec = if matches!(ty, Scalar::Bool) {
+        prec::CMP
+    } else {
+        prec::ATOM
+    };
+    V::new(text, ty, prec, true)
+}
+
+/// What C passes a value of this type as to a function without a prototype
+/// for it (or in a variadic tail): narrow integers as `int`, `float` as
+/// `double`.
+fn default_promotion(value: Scalar) -> Scalar {
+    match value {
+        Scalar::Bool => Scalar::I32,
+        Scalar::Int { bits, .. } if bits < 32 => Scalar::I32,
+        Scalar::Float { bits: 32 } => Scalar::Float { bits: 64 },
+        other => other,
+    }
+}
+
+/// A Python bytes literal for `bytes`, which carry their own terminator.
+/// NUL is always `\x00`: Python reads `\0` followed by a digit as octal.
+fn py_bytes(bytes: &[u8]) -> String {
+    let mut out = String::from("b\"");
+    for byte in bytes.iter().copied() {
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\t' => out.push_str("\\t"),
+            b'\r' => out.push_str("\\r"),
+            b' '..=b'~' => out.push(byte as char),
+            other => out.push_str(&format!("\\x{other:02x}")),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The runtime function that wraps a value into range for `value`.
