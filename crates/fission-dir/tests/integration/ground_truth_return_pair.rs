@@ -2,7 +2,7 @@
 //! register pair (edx:eax on x86-32). Ground truth reads the whole return
 //! location, not the primary register alone (issue #1951).
 //!
-//! The fixture is `testdata/return_pair_fixture.c` built for x86-32. Fission
+//! The fixture is `fixtures/return_pair_fixture.c` built for x86-32. Fission
 //! recovers a 32-bit return for both of its 64-bit functions there, so the
 //! decompiled trees are what a lost high half looks like; the control edits
 //! them back to a 64-bit return.
@@ -26,7 +26,7 @@ const U64: NirType = NirType::Int {
 };
 
 fn check(name: &str, edit: impl FnOnce(&mut PreHirHirPair)) -> GroundTruthReport {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/return_pair_x86.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/return_pair_x86.elf");
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let inner = binary.inner();
     let address = inner.functions[*inner.function_name_index.get(name).expect("symbol")].address;

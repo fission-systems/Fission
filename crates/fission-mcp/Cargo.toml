@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Model Context Protocol server core (JSON-RPC on stdio, child-process tool calls) for fission_cli mcp"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["mcp", "json-rpc", "agents"]
 categories = ["development-tools"]
 
@@ -20,6 +20,9 @@ serde_json = "1.0"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[lints]
+workspace = true
+
 [[bench]]
-name = "mcp_bench"
+name = "throughput"
 harness = false

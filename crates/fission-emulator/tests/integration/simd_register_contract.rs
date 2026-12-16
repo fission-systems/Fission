@@ -223,6 +223,9 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
         0xBE,
     ];
     let mut native_ext_out = [0u8; 16];
+    // SAFETY: the asm reads 16 bytes from `in_ext` and writes 16 bytes to `native_ext_out`, both
+    // live 16-byte locals; `v0` is declared clobbered, the stack is untouched (`nostack`), and the
+    // NEON instructions need no privilege.
     unsafe {
         core::arch::asm!(
             "ldr q0, [{inp}]",
@@ -258,6 +261,9 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
         in_v2[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
     }
     let mut native_xtn_out = [0u8; 16];
+    // SAFETY: the asm reads 16 bytes from each of `in_v0`, `in_v1` and `in_v2` and writes 16 bytes
+    // to `native_xtn_out`, all live 16-byte locals; `v0`-`v2` are declared clobbered, and the
+    // saturating narrows may set FPSR.QC, which the default asm options allow.
     unsafe {
         core::arch::asm!(
             "ldr q0, [{v0}]",
@@ -1519,4 +1525,92 @@ fn x87_finit_resets_metadata_without_discarding_physical_data() {
     let one = ((0x3fffu128 << 64) | (1u128 << 63)).to_le_bytes();
     assert_eq!(read_reg(&mut emu, "ST0", 10), [0; 10]);
     assert_eq!(read_reg(&mut emu, "ST1", 10), one[..10]);
+}
+
+#[test]
+fn x87_masked_and_unmasked_stack_overflow_match_native_state() {
+    for (control, status, tags, top) in [(0x037f, 0x3a41, 0x8000, 7), (0x037e, 0x82c1, 0, 0)] {
+        let mut code = vec![];
+        for _ in 0..9 {
+            code.extend([0xd9, 0xe8]); // FLD1
+        }
+        code.extend([0xdf, 0xe0]); // FNSTSW AX is non-waiting.
+        let mut emu = x64_machine(&code, 10);
+        emu.write_register_u64("FPUControlWord", control).unwrap();
+        emu.run().unwrap();
+        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), status);
+        assert_eq!(emu.read_register_u64("AX").unwrap(), status);
+        assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), tags);
+        assert_eq!((status >> 11) & 7, top);
+        assert_eq!(emu.read_register_u64("C1").unwrap(), 1);
+        let expected = if control & 1 == 1 {
+            (0xffffu128 << 64) | 0xc000000000000000
+        } else {
+            (0x3fffu128 << 64) | 0x8000000000000000
+        };
+        assert_eq!(read_reg(&mut emu, "ST0", 10), expected.to_le_bytes()[..10]);
+    }
+}
+
+#[test]
+fn x87_empty_register_load_and_extended_store_follow_exception_mask() {
+    for (control, load_status, load_tags, store_status) in [
+        (0x037f, 0x3841, 0xbfff, 0x0841),
+        (0x037e, 0x80c1, 0xffff, 0x80c1),
+    ] {
+        let indefinite = ((0xffffu128 << 64) | 0xc000000000000000).to_le_bytes();
+        // FLD ST0 with all tags empty.
+        let mut emu = x64_machine(&[0xd9, 0xc0], 1);
+        emu.write_register_u64("FPUControlWord", control).unwrap();
+        emu.run().unwrap();
+        assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), load_status);
+        assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), load_tags);
+        if control & 1 == 1 {
+            assert_eq!(read_reg(&mut emu, "ST0", 10), indefinite[..10]);
+        }
+
+        // FSTP m80 [rax] with empty ST0: masked writes indefinite and pops;
+        // unmasked does not write or pop.
+        let mut emu = x64_machine(&[0xdb, 0x38], 1);
+        emu.write_register_u64("FPUControlWord", control).unwrap();
+        emu.write_register_u64("RAX", DATA).unwrap();
+        let ram = emu.state.ram_space();
+        emu.state.write_space(ram, DATA, &[0x5a; 10]).unwrap();
+        emu.run().unwrap();
+        assert_eq!(
+            emu.read_register_u64("FPUStatusWord").unwrap(),
+            store_status
+        );
+        assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0xffff);
+        let expected = if control & 1 == 1 {
+            indefinite[..10].to_vec()
+        } else {
+            vec![0x5a; 10]
+        };
+        assert_eq!(emu.state.read_space(ram, DATA, 10).unwrap(), expected);
+    }
+}
+
+#[test]
+fn x87_unmasked_stack_fault_is_deferred_until_waiting_instruction() {
+    // FLD ST0 (empty); FNSTSW AX; WAIT. The first two instructions
+    // execute, #MF is reported only when WAIT tests the pending state.
+    let mut emu = x64_machine(&[0xd9, 0xc0, 0xdf, 0xe0, 0x9b], 3);
+    emu.write_register_u64("FPUControlWord", 0x037e).unwrap();
+    let error = emu.run().unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<fission_emulator::GuestTrap>(),
+        Some(&fission_emulator::GuestTrap::X87FloatingPoint {
+            pc: CODE + 4,
+            status: 0x80c1,
+        })
+    );
+    assert_eq!(emu.read_register_u64("AX").unwrap(), 0x80c1);
+
+    // FNCLEX is non-waiting: clear pending state then WAIT succeeds.
+    let mut emu = x64_machine(&[0xd9, 0xc0, 0xdb, 0xe2, 0x9b, 0xd9, 0xe8], 4);
+    emu.write_register_u64("FPUControlWord", 0x037e).unwrap();
+    emu.run().unwrap();
+    assert_eq!(emu.read_register_u64("FPUStatusWord").unwrap(), 0x3800);
+    assert_eq!(emu.read_register_u64("FPUTagWord").unwrap(), 0x3fff);
 }

@@ -390,7 +390,7 @@ mod tests {
 
     fn fixture_binary() -> LoadedBinary {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-loader/testdata/x64_dyn_puts.elf");
+            .join("../fission-loader/fixtures/x64_dyn_puts.elf");
         LoadedBinary::from_file(&path).expect("load x64_dyn_puts.elf fixture")
     }
 

@@ -3,8 +3,8 @@
 //! Design: `docs/proposals/2026-12-04-fission-fuzz.md`. Every guest
 //! instruction runs in `fission-emulator`'s interpreter; nothing fuzzed is
 //! ever executed on the host. The crate depends on the dynamic side only
-//! (emulator, loader, Sleigh); `tests/dependency_boundary.rs` keeps it that
-//! way.
+//! (emulator, loader, Sleigh);
+//! `tests/integration/invariants/dependency_boundary.rs` keeps it that way.
 
 #![forbid(unsafe_code)]
 

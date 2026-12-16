@@ -1178,6 +1178,13 @@ impl Emulator {
                             .map_or(0, |next| next.wrapping_sub(site) as u32);
                         self.notify_indirect(site, site_len, addr, kind);
                     }
+                    if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                        let site = self.current_instruction_pc();
+                        let return_address = self.current_instruction_fallthrough();
+                        self.note_call(site, return_address, addr);
+                    } else {
+                        self.note_transfer(addr);
+                    }
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
                     }
@@ -1252,6 +1259,7 @@ impl Emulator {
                         }
                         idx = rel;
                     } else if let Some(addr) = true_addr {
+                        self.note_transfer(addr);
                         return Ok(InterpExit::Branch(addr));
                     } else {
                         bail!(
@@ -1364,6 +1372,21 @@ impl Emulator {
             }
             .into());
         }
+        if userop_name == "x87CheckPending" {
+            anyhow::ensure!(
+                self.arch.name.starts_with("x86:") && input_vals.is_empty() && output_size == 0,
+                "invalid x87 pending-exception userop"
+            );
+            let status = self.read_register_u64("FPUStatusWord")? as u16;
+            if status & 0x80 != 0 {
+                return Err(GuestTrap::X87FloatingPoint {
+                    pc: self.current_instruction_pc(),
+                    status,
+                }
+                .into());
+            }
+            return Ok(());
+        }
         self.callother_result = 0;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
@@ -1397,6 +1420,11 @@ impl Emulator {
             }
             HleResult::JumpTo(pc) => self.pc_override = Some(pc),
             HleResult::Continue => {}
+            // Only an import dispatch answers this; a syscall or userop that
+            // did would leave the instruction half-run, so it is an error.
+            HleResult::Unimplemented(name) => {
+                anyhow::bail!("no handler for `{name}` in {userop_name}")
+            }
         }
         Ok(())
     }

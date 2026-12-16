@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Ghidra Sleigh compiler/runtime integration for Fission"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["sleigh", "ghidra", "disassembly", "fission"]
 categories = ["development-tools"]
 
@@ -29,3 +29,10 @@ rustc-hash = "2.1"
 [dev-dependencies]
 fission-loader = { path = "../fission-loader" }
 fission-static = { path = "../fission-static" }
+
+[[bench]]
+name = "throughput"
+harness = false
+
+[lints]
+workspace = true

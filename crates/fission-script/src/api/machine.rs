@@ -683,6 +683,11 @@ fn event_map(event: &DebugEvent) -> Map {
             set("event", Dynamic::from("dll_unloaded".to_string()));
             set("base", Dynamic::from(*base_address as i64));
         }
+        DebugEvent::UnimplementedCall { name, address } => {
+            set("event", Dynamic::from("unimplemented_call".to_string()));
+            set("name", Dynamic::from(name.clone()));
+            set("address", Dynamic::from(*address as i64));
+        }
     }
     m
 }

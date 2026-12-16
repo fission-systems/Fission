@@ -465,7 +465,6 @@ pub fn install(
     exe_name: &str,
     imports: &mut ImportTable,
 ) -> Result<()> {
-    let ram = state.ram_space();
     let (ldr_at, peb_at) = if is_64bit {
         (LDR_DATA_64, PEB_ADDR_64)
     } else {
@@ -493,7 +492,7 @@ pub fn install(
             prot::VALID | prot::READ | prot::EXEC,
             false,
         );
-        state.write_space(ram, base, &image)?;
+        state.write_ram_unwatched(base, &image)?;
         modules.push(ModuleEntry {
             base,
             entry_point: 0,
@@ -529,13 +528,9 @@ pub fn install(
     let entries_at = ldr_at + 0x100;
     let strings_at = ldr_at + 0x1000;
 
-    state.write_space(ram, ldr_at, &ldr_len.to_le_bytes())?;
-    state.write_space(ram, ldr_at + 4, &[1])?; // Initialized
-    state.write_space(
-        ram,
-        peb_at + if is_64bit { 0x18 } else { 0x0C },
-        &word(ldr_at),
-    )?;
+    state.write_ram_unwatched(ldr_at, &ldr_len.to_le_bytes())?;
+    state.write_ram_unwatched(ldr_at + 4, &[1])?; // Initialized
+    state.write_ram_unwatched(peb_at + if is_64bit { 0x18 } else { 0x0C }, &word(ldr_at))?;
 
     let mut string_cursor = strings_at;
     for (i, module) in modules.iter().enumerate() {
@@ -543,25 +538,25 @@ pub fn install(
         let mut write_unicode = |state: &mut MachineState, field: u64, text: &str| -> Result<()> {
             let bytes = utf16le(text);
             let at = string_cursor;
-            state.write_space(ram, at, &bytes)?;
+            state.write_ram_unwatched(at, &bytes)?;
             string_cursor += (bytes.len() as u64 + 2 + 7) & !7;
             let mut us = Vec::new();
             us.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
             us.extend_from_slice(&(bytes.len() as u16 + 2).to_le_bytes());
             us.resize(ptr, 0);
             us.extend_from_slice(&word(at));
-            state.write_space(ram, entry + field, &us)
+            state.write_ram_unwatched(entry + field, &us)
         };
         write_unicode(state, full_off, &module.full_name)?;
         write_unicode(state, base_off, &module.base_name)?;
-        state.write_space(ram, entry + dll_base, &word(module.base))?;
-        state.write_space(ram, entry + entry_off, &word(module.entry_point))?;
-        state.write_space(ram, entry + size_off, &(module.size as u32).to_le_bytes())?;
+        state.write_ram_unwatched(entry + dll_base, &word(module.base))?;
+        state.write_ram_unwatched(entry + entry_off, &word(module.entry_point))?;
+        state.write_ram_unwatched(entry + size_off, &(module.size as u32).to_le_bytes())?;
         // LDRP_IMAGE_DLL | LDRP_ENTRY_PROCESSED, as for a loaded DLL; the
         // executable carries only the processed bit.
         let flags: u32 = if i == 0 { 0x0000_4000 } else { 0x0000_4004 };
-        state.write_space(ram, entry + flags_off, &flags.to_le_bytes())?;
-        state.write_space(ram, entry + flags_off + 4, &0xFFFFu16.to_le_bytes())?; // LoadCount
+        state.write_ram_unwatched(entry + flags_off, &flags.to_le_bytes())?;
+        state.write_ram_unwatched(entry + flags_off + 4, &0xFFFFu16.to_le_bytes())?; // LoadCount
     }
 
     // Link every entry into the three lists. The executable is on the load and
@@ -569,12 +564,12 @@ pub fn install(
     let link_list = |state: &mut MachineState, head: u64, members: &[u64]| -> Result<()> {
         let mut prev = head;
         for &member in members {
-            state.write_space(ram, prev, &word(member))?; // prev.Flink
-            state.write_space(ram, member + ptr as u64, &word(prev))?; // member.Blink
+            state.write_ram_unwatched(prev, &word(member))?; // prev.Flink
+            state.write_ram_unwatched(member + ptr as u64, &word(prev))?; // member.Blink
             prev = member;
         }
-        state.write_space(ram, prev, &word(head))?; // last.Flink
-        state.write_space(ram, head + ptr as u64, &word(prev)) // head.Blink
+        state.write_ram_unwatched(prev, &word(head))?; // last.Flink
+        state.write_ram_unwatched(head + ptr as u64, &word(prev)) // head.Blink
     };
     let entry_at = |i: usize| entries_at + i as u64 * entry_stride;
     let load: Vec<u64> = (0..modules.len()).map(entry_at).collect();
