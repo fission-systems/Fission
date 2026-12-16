@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "PreHIR midend substrate: the mutable pre-structuring AST, action pipeline, and value-set analysis used before HIR materialization"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["decompiler", "midend", "ir"]
 categories = ["development-tools"]
 
