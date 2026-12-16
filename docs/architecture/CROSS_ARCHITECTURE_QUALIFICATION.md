@@ -71,19 +71,22 @@ satisfied level requires every lower level to pass as well.
 
 | Level | Capability | Evidence / probe | Pass rule | What it does not prove |
 |---|---|---|---|---|
-| L0 | Registered | Language/entry in `ghidra_language_manifest.json` and a row mapping or recorded skip; `fission-slacomp` and `fission-sleigh-specs` | Spec compiles, digest matches `compiled.sha256`, entry has an explicit row/profile status | Nothing about decoding or semantics |
+| L0 | Registered | Language/entry in `ghidra_language_manifest.json` and a row mapping or recorded skip; `fission-slacomp` and `fission-sleigh-specs`; loader/relocation evidence recorded separately from decode evidence | Spec compiles, digest matches `compiled.sha256`, entry has an explicit row/profile status, and the loader record names the format, mapped entry, relocation outcome, and test/command | Nothing about decoding or semantics; loader/relocation evidence is not inferred from a successful decode |
 | L1 | Decode | `fission_cli disasm --language <id> --base <base> <image> --addr <addr>`; row check (a) decode portion | Every reachable target instruction decodes; no `DecodeNoMatch` or out-of-range probe error | Operands, p-code semantics, or control flow correctness |
 | L2 | Lift | `fission_cli raw-pcode`; row check (a) lift portion | P-code lifts for reachable instructions without unsupported templates; no reachable instruction selects an `unimpl` constructor; flow kind and references agree with the decoded flow | That the p-code is architecturally correct |
 | L3 | Decompile | `fission_cli decomp --json`; row check (b) | For an `executable_candidate`, `ok` with non-empty code; for a compile-only id, refusal as not lift-ready | Semantic equivalence, readability, or presentation quality |
-| L4 | Mechanical fixture execution | `fission_cli call` on a row's `emulate` cases; row check (c) | Every documented case returns the declared value | Independent correctness; this is another project's stated intent and is not an oracle |
-| L5 | Independent behavior oracle | An execution/reference oracle test (for example `imported_elf_oracles.rs`, `QEMU`, `Unicorn`, a reference simulator, or hand-checked ISA manual vectors); promotion line in `executable-imported-entries.txt` | Oracle registers/flags/memory match for the recorded cases; the entry is promoted only with its own oracle line | Decompiler output correctness; L5 is per-entry |
+| L4 | Mechanical fixture execution | `fission_cli call` on a row's `emulate` cases; row check (c) | Every documented case returns the declared value; a row with no `emulate` cases is `na`, never an L4 pass | Independent correctness; this is another project's stated intent and is not an oracle |
+| L5 | Independent behavior oracle | An execution/reference oracle test (for example `imported_elf_oracles.rs`, `QEMU`, `Unicorn`, a reference simulator, or hand-checked ISA manual vectors); promotion line in `executable-imported-entries.txt` | Oracle registers/flags/memory match for the recorded cases; the entry is promoted only with its own oracle line | Decompiler output correctness. L5 is per-entry for the recorded oracle cases; a promotion line does not make every fixture or row in that entry L5-passing |
 | L6 | Decompiler semantic verification | `fission_cli verify --tier concrete`, `--tier ground-truth`, or `--tier symbolic`; record verdict, checked counts/denominators, seed, and tier | The chosen tier reports `Equivalent` with a non-zero checked denominator and no unresolved `Diverged`; report `Inconclusive`/`Unsupported` explicitly instead of counting as pass | Absence of all bugs; the `ground-truth` tier executes machine code in Fission's emulator, so it complements but does not replace L5 |
 | L7 | Matrix qualification | A CAQP matrix report generated from the canonical assets plus L1–L6 probe results | All required cells for the profile reach their target levels; no unresolved `xfail` in the cell; outputs are deterministic; commands, artifacts, and remaining limitations are recorded | A single row, fixture, or profile's result never implies another profile's L7 |
 
 `xfail` is an open failure at its level: it must keep failing until the owner
 fix is landed and the marker is removed. `skip` records why a row is outside
 the matrix and is never counted as coverage. `refused` for a compile-only id
-is the required L3 gate behavior, not a decompilation pass.
+is the required L3 gate behavior, not a decompilation pass. `na` means the
+level has no applicable evidence for that row (for example L4 without an
+`emulate` case); L5 remains `unknown` unless the specific row/case has an
+oracle record, even when the entry is promoted for another oracle case.
 
 ## Combination matrix
 
@@ -97,10 +100,17 @@ A matrix cell is the intersection of the profile and coverage axes:
 - **endianness** and **address width / word size**: from the language id and
   the compiled SLA default space (word-addressed targets need the word size
   recorded separately);
+- **compiler/toolchain**: compiler name and version (and target triple when
+  applicable), or `hand-assembled`/`manual-listing` when no compiler produced
+  the bytes;
+- **binary format**: `raw`, `ELF`, `PE`, `Mach-O`, or another loader format;
 - **optimization level**: `O0`, `O1`, `O2`, `O3`, `Os`, `Oz`, or `na` for
   hand-assembled/raw manual fixtures and source-free images;
 - **fixture provenance**: `manual-listing`, `hand-assembled`, `tool-built`,
-  `compiled-source`, or another recorded source.
+  `compiled-source`, or another recorded source;
+- **loader/relocation record**: format, image base/entry, relocation handling
+  and the independent loader test or command; recorded separately from L1/L2
+  decode evidence.
 
 Each matrix row should have the following logical record (a generator can emit
 one JSON object per row):
@@ -115,22 +125,50 @@ one JSON object per row):
   "address_bits": 32,
   "word_size": 2,
   "abi": "default",
+  "compiler": "hand-assembled",
+  "format": "raw",
   "opt_level": "na",
   "provenance": "manual-listing",
+  "loader": {
+    "evidence": ["raw loader integration test"],
+    "relocations": "na"
+  },
   "row_id": "starcore_call_decompiles",
-  "level": 6,
+  "level": 3,
   "verdict": "pass",
   "evidence": ["rows", "check(a)", "check(b)"],
   "xfail": null,
-  "not_run": []
+  "not_run": ["L4: no emulate case", "L5: no per-case oracle", "L6: verify not run"]
 }
 ```
+
+The example's highest supported level is L3: `rows` plus checks (a) and
+(b) prove decode/lift and decompile-envelope success, not L4–L6. A record
+claiming L6 must include `fission_cli verify` output (tier, verdict, checked
+counts/denominators, seed), and a row claiming L5 must name its oracle case;
+an entry-level propagation line in `executable-imported-entries.txt` does not
+upgrade unrelated rows to L5.
 
 Cell verdicts are `pass`, `fail`, `xfail`, `skip`, `refused`, `na`, or
 `unknown`. A cell is only `pass` at a level when every required row in it passes
 that level and all lower levels. A missing axis value is `unknown`, not pass.
 The report should include totals by profile and by level so a passing row cannot
 be mistaken for a qualified architecture.
+
+## Loader and relocation evidence
+
+Loader behavior is a separate evidence surface from SLEIGH decode/lift. A
+matrix record must name:
+
+- the loaded format (`raw`, `ELF`, `PE`, `Mach-O`, etc.) and image base/entry;
+- the loader test or command that maps the image (for example the loader
+  crate's format tests, an ELF/PE fixture test, or a CLI `info` record);
+- whether relocations were applied, skipped, or not applicable, and the
+  evidence for that outcome.
+
+A successful decode at an address never substitutes for this record: a raw
+image can decode without loader mapping tests, and a relocated ELF can decode
+at the wrong address if relocation/mapping evidence is missing.
 
 ## Intake and promotion workflow
 
@@ -164,7 +202,10 @@ be mistaken for a qualified architecture.
 
 This is an inventory snapshot of the current canonical files, not an L7 claim
 and not a release qualification. The counts are reproducible from `rows.json`,
-`executable-imported-entries.txt`, and the language manifest.
+`executable-imported-entries.txt`, and the language manifest. The static
+`python3 -m caqp report` run records L0 registration plus xfail/skip markers;
+L1–L6 stay `unknown` until the existing checks are executed or evidence is
+supplied, and loader evidence remains explicitly missing until recorded.
 
 Raw-image row inventory (`rows.json`):
 
@@ -205,6 +246,20 @@ fission_cli --language <id> --base <base> disasm <image> --addr <addr>
 fission_cli --language <id> --base <base> raw-pcode <image> --addr <addr>
 fission_cli --language <id> --base <base> decomp <image> --addr <addr> --json
 fission_cli verify <binary> --addr <addr> --tier ground-truth --json
+```
+
+The CAQP automation lives in `scripts/qualification/` and reuses these
+existing checks rather than implementing a second test framework:
+
+```bash
+PYTHONPATH=scripts/qualification python3 -m caqp inventory
+PYTHONPATH=scripts/qualification python3 -m caqp plan
+PYTHONPATH=scripts/qualification python3 -m caqp report \
+  --json /tmp/caqp.json --markdown /tmp/caqp.md
+# optional: execute the existing checks and record their row/entry evidence
+PYTHONPATH=scripts/qualification python3 -m caqp report --execute \
+  --evidence-out /tmp/caqp-evidence.jsonl
+python3 -m unittest discover -s scripts/qualification/tests -p 'test_*.py'
 ```
 
 These are the existing probes; CAQP does not introduce a second semantic
