@@ -792,6 +792,7 @@ mod info_rows_tests {
 /// for `--member` without extracting the archive first.
 pub(super) fn print_archive_info(
     path: &std::path::Path,
+    container: &str,
     members: &[ArchiveMember],
     universal: &[fission_loader::loader::macho::UniversalSlice],
     archive_size: usize,
@@ -836,7 +837,7 @@ pub(super) fn print_archive_info(
             .collect();
         let mut payload = serde_json::json!({
             "path": path.display().to_string(),
-            "format": "ar archive",
+            "format": container,
             "size": archive_size,
             "symbol_index": has_symbol_index,
             "member_counts": {
@@ -864,7 +865,7 @@ pub(super) fn print_archive_info(
         );
     }
     writeln!(stdout, "Path:     {}", path.display())?;
-    writeln!(stdout, "Format:   ar archive ({archive_size} bytes)")?;
+    writeln!(stdout, "Format:   {container} ({archive_size} bytes)")?;
     if !universal.is_empty() {
         let carried: Vec<&str> = universal.iter().map(|slice| slice.arch.as_str()).collect();
         writeln!(stdout, "Universal: {}", carried.join(", "))?;
