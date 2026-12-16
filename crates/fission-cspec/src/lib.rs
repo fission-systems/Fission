@@ -37,6 +37,7 @@ pub(crate) type HashSet<K> = std::collections::HashSet<K, rustc_hash::FxBuildHas
 use std::path::Path;
 
 pub mod apply;
+pub mod cpool_tags;
 pub mod dwarf_regs;
 pub mod ldefs;
 pub mod loader;

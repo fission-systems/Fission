@@ -17,7 +17,7 @@ const STACK_RET_ADDR_SLOT: u64 = 0x0061_0000;
 
 fn build_x64_emu() -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load x64 fixture");
     let mut state = MachineState::new();
     let info =

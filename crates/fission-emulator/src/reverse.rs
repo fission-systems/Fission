@@ -289,7 +289,7 @@ mod tests {
     /// with a recording, and a write watch on the return slot `ret` popped.
     fn crashed_compress() -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/compress_o2_stripped.elf");
+            .join("fixtures/compress_o2_stripped.elf");
         let binary = LoadedBinary::from_file(&path).unwrap();
         let mut state = MachineState::new();
         let image = loader::load_elf_with_args(

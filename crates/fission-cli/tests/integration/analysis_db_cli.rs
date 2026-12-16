@@ -21,7 +21,7 @@ fn sample(name: &str) -> (fission_util::tempdir::TempDir, PathBuf) {
     std::fs::copy(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../fission-emulator/testdata/win_x64_write.exe"
+            "/../fission-emulator/fixtures/win_x64_write.exe"
         ),
         &path,
     )
@@ -308,7 +308,7 @@ fn a_chosen_signature_reaches_the_callers() {
     std::fs::copy(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../fission-emulator/testdata/x64_static_printf_malloc.elf"
+            "/../fission-emulator/fixtures/x64_static_printf_malloc.elf"
         ),
         &binary,
     )

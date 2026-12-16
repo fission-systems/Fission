@@ -2,7 +2,7 @@
 //! `GetPrivateProfile*`, `LoadStringA`, `wsprintfA`, `MulDiv`) and what a
 //! 32-bit guest's stack looks like after an API nobody modelled.
 //!
-//! The 32-bit fixtures are built from `testdata/src/win_x86_legacy_apis.c`.
+//! The 32-bit fixtures are built from `fixtures/src/win_x86_legacy_apis.c`.
 //! They check `ESP` after every `__stdcall` call themselves, so a handler
 //! that returns the right value but pops the wrong number of bytes is caught
 //! by the program, not inferred.
@@ -23,7 +23,7 @@ const SCRATCH: u64 = 0x3000_0000;
 
 fn emulator_for(fixture: &str) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
