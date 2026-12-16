@@ -61,6 +61,7 @@ pub mod context;
 pub mod disasm;
 pub mod facts;
 pub mod fid;
+pub mod functiondb;
 pub mod orchestration;
 pub mod pipeline;
 pub mod rendering;
