@@ -199,6 +199,8 @@ pub struct PathConfig {
     pub fid_dir: Option<PathBuf>,
     /// Native FunctionDB directory (`databases/functions/.../*.fpk`)
     pub functions_dir: Option<PathBuf>,
+    /// Native TypeDB directory (`databases/types/.../*.fpk`)
+    pub types_dir: Option<PathBuf>,
     /// Java-packed FID database directory (`.fidb` files, Ghidra original format)
     pub fidb_java_dir: Option<PathBuf>,
     /// GDT (type info) directory
@@ -345,6 +347,32 @@ impl PathConfig {
             crate::core::resource_roots::resolve_functions_dir_from_roots(
                 crate::core::resource_roots::ambient_bundle_roots(),
             )
+        })
+        .or_else(|| {
+            signatures_base
+                .as_ref()
+                .map(|base| base.join("functions"))
+                .filter(|path| path.is_dir())
+        });
+        let types_dir = crate::core::resource_roots::resolve_types_dir_from_roots(
+            crate::core::resource_roots::explicit_bundle_roots(),
+        )
+        .or_else(|| {
+            workspace_root
+                .as_ref()
+                .map(|root| root.join("databases").join("types"))
+                .filter(|path| path.is_dir())
+        })
+        .or_else(|| {
+            crate::core::resource_roots::resolve_types_dir_from_roots(
+                crate::core::resource_roots::ambient_bundle_roots(),
+            )
+        })
+        .or_else(|| {
+            signatures_base
+                .as_ref()
+                .map(|base| base.join("types"))
+                .filter(|path| path.is_dir())
         });
 
         // Ghidra's Java-packed FID databases now live under `source/`, unshipped:
@@ -386,6 +414,7 @@ impl PathConfig {
             signatures_base,
             fid_dir,
             functions_dir,
+            types_dir,
             fidb_java_dir,
             gdt_dir,
             die_dir,
@@ -825,7 +854,15 @@ impl PathConfig {
     /// Every native FunctionDB FPK under the resolved FunctionDB directory.
     /// Sorted for deterministic load and error ordering.
     pub fn all_function_database_paths(&self) -> Vec<PathBuf> {
-        let Some(dir) = self.functions_dir.as_deref() else {
+        self.all_database_paths_in(self.functions_dir.as_deref())
+    }
+
+    pub fn all_type_database_paths(&self) -> Vec<PathBuf> {
+        self.all_database_paths_in(self.types_dir.as_deref())
+    }
+
+    fn all_database_paths_in(&self, dir: Option<&Path>) -> Vec<PathBuf> {
+        let Some(dir) = dir else {
             return Vec::new();
         };
         let mut paths = Vec::new();
@@ -1368,6 +1405,7 @@ mod tests {
             signatures_base: None,
             fid_dir: None,
             functions_dir: Some(functions.clone()),
+            types_dir: None,
             fidb_java_dir: None,
             gdt_dir: None,
             die_dir: None,
@@ -1377,6 +1415,32 @@ mod tests {
         assert_eq!(
             config.all_function_database_paths(),
             vec![dataset.join("functions.fpk")]
+        );
+    }
+
+    #[test]
+    fn type_database_paths_are_discovered_recursively_and_sorted() {
+        let root = fission_util::tempdir::tempdir().unwrap();
+        let types = root.path().join("databases/types");
+        let dataset = types.join("zlib/1.3.1/linux-x86_64-gcc-13.3.0/O2");
+        std::fs::create_dir_all(&dataset).unwrap();
+        std::fs::write(dataset.join("types.fpk"), b"not-opened").unwrap();
+        std::fs::write(types.join("notes.txt"), b"ignored").unwrap();
+        let config = PathConfig {
+            utils_root: None,
+            signatures_base: None,
+            fid_dir: None,
+            functions_dir: None,
+            types_dir: Some(types.clone()),
+            fidb_java_dir: None,
+            gdt_dir: None,
+            die_dir: None,
+            patterns_dir: None,
+            workspace_root: None,
+        };
+        assert_eq!(
+            config.all_type_database_paths(),
+            vec![dataset.join("types.fpk")]
         );
     }
 
