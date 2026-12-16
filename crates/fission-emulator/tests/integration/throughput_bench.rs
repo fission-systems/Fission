@@ -62,7 +62,7 @@ fn host_binary() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-fn run(code: &[u8], instructions: u64) -> Option<(u64, f64)> {
+fn run(code: &[u8], instructions: u64) -> Option<(u64, f64, u64)> {
     let path = host_binary()?;
     let binary = LoadedBinary::from_file(&path).ok()?;
     let load_spec = binary.load_spec()?.clone();
@@ -102,7 +102,7 @@ fn run(code: &[u8], instructions: u64) -> Option<(u64, f64)> {
     let started = Instant::now();
     let _ = emu.run();
     let elapsed = started.elapsed().as_secs_f64();
-    Some((emu.inst_count, elapsed))
+    Some((emu.inst_count, elapsed, emu.pcode_ops))
 }
 
 #[test]
@@ -113,13 +113,17 @@ fn instruction_throughput() {
         let small = 2_000_000u64;
         let large = 20_000_000u64;
         // `run` fails only when the committed host fixture does not load.
-        let (n1, t1) = run(code, small).expect("emulator over the committed fixture");
-        let (n2, t2) = run(code, large).expect("emulator over the committed fixture");
+        let (n1, t1, _) = run(code, small).expect("emulator over the committed fixture");
+        let (n2, t2, ops2) = run(code, large).expect("emulator over the committed fixture");
         let delta_n = n2.saturating_sub(n1) as f64;
         let delta_t = t2 - t1;
         eprintln!(
             "{name:<16} {n1} in {t1:.3}s, {n2} in {t2:.3}s  ->  marginal {:.2}M inst/s",
             delta_n / delta_t / 1e6
+        );
+        eprintln!(
+            "{name:<16} {:.2} p-code ops per instruction",
+            ops2 as f64 / n2 as f64
         );
     }
 }

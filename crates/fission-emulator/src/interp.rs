@@ -162,12 +162,28 @@ impl crate::pcode::state::MachineState {
         match slot {
             Slot::Const(value) => value,
             Slot::Reg(off) => {
-                let slice = &self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                let size = usize::from(size);
+                // One eight-byte read and a mask, instead of a slice of
+                // `size` bytes and a match on its length: the same bytes.
+                if !be && let Some(window) = self.host_reg_file.get(off as usize..off as usize + 8)
+                {
+                    let window: [u8; 8] = window.try_into().expect("8 bytes");
+                    return u64::from_le_bytes(window) & crate::pcode::state::low_bytes_mask(size);
+                }
+                let slice = &self.host_reg_file[off as usize..off as usize + size];
                 crate::pcode::state::decode_u64(slice, be)
             }
-            Slot::Uniq(off) => self
-                .unique_file
-                .load_endian(u64::from(off), usize::from(size), be),
+            Slot::Uniq(off) => {
+                if !be
+                    && let Some(value) = self
+                        .unique_file
+                        .load_le_window(u64::from(off), usize::from(size))
+                {
+                    return value;
+                }
+                self.unique_file
+                    .load_endian(u64::from(off), usize::from(size), be)
+            }
         }
     }
 
@@ -176,7 +192,16 @@ impl crate::pcode::state::MachineState {
         let be = self.spaces_layout.big_endian;
         match slot {
             Slot::Reg(off) => {
-                let slice = &mut self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                let size = usize::from(size);
+                if !be
+                    && let Some(window) = self.host_reg_file.get_mut(off as usize..off as usize + 8)
+                {
+                    let old = u64::from_le_bytes((&*window).try_into().expect("8 bytes"));
+                    let mask = crate::pcode::state::low_bytes_mask(size);
+                    window.copy_from_slice(&((old & !mask) | (value & mask)).to_le_bytes());
+                    return;
+                }
+                let slice = &mut self.host_reg_file[off as usize..off as usize + size];
                 if be {
                     crate::pcode::state::be_store(slice, value);
                 } else {
@@ -184,6 +209,13 @@ impl crate::pcode::state::MachineState {
                 }
             }
             Slot::Uniq(off) => {
+                if !be
+                    && self
+                        .unique_file
+                        .store_le_window(u64::from(off), usize::from(size), value)
+                {
+                    return;
+                }
                 self.unique_file
                     .store_endian(u64::from(off), usize::from(size), value, be)
             }
@@ -2316,6 +2348,92 @@ mod tests {
     /// Every opcode `CompactOp::of` accepts has a closure, so no compact op
     /// is left out of a run for want of one. Walks every opcode there is
     /// (`to_flat_u32` numbers each one), not a list kept by hand.
+    /// The eight-byte window `compact_load`/`compact_store` use must read and
+    /// write exactly the bytes of the operand: not the neighbours it spans,
+    /// and not differently where the window would leave the register file or
+    /// the temporaries' page, where the byte-wise path takes over.
+    #[test]
+    fn compact_access_touches_only_the_bytes_of_the_operand() {
+        use crate::pcode::state::{HOST_REG_FILE_SIZE, MachineState};
+        let mut state = MachineState::new();
+        state.normalize_host_reg_file();
+        let pattern = 0x1122_3344_5566_7788u64;
+        let reg_tail = (HOST_REG_FILE_SIZE - 8) as u32;
+        // Offsets that leave the window room, ones where it would run past
+        // the end of the register file, and temporaries that straddle or
+        // end a 4 KiB page of the table.
+        let slots = [
+            (Slot::Reg(0), 8u8),
+            (Slot::Reg(3), 5),
+            (Slot::Reg(reg_tail), 8),
+            (Slot::Reg(reg_tail + 5), 3),
+            (Slot::Reg(reg_tail + 7), 1),
+            (Slot::Uniq(0x10), 8),
+            (Slot::Uniq(0xFF8), 8),
+            (Slot::Uniq(0xFFD), 3),
+            (Slot::Uniq(0xFFF), 1),
+            (Slot::Uniq(0x1002), 6),
+        ];
+        for (slot, max) in slots {
+            for size in 1..=max {
+                // A fresh pattern around the operand, so a stray byte shows.
+                let around: Vec<(Slot, u8)> = (0..16u32)
+                    .map(|i| match slot {
+                        Slot::Reg(off) => (Slot::Reg(off.saturating_sub(8) + i), 1),
+                        Slot::Uniq(off) => (Slot::Uniq(off.saturating_sub(8) + i), 1),
+                        Slot::Const(_) => unreachable!(),
+                    })
+                    .filter(|(s, _)| match *s {
+                        Slot::Reg(o) => (o as usize) < HOST_REG_FILE_SIZE,
+                        _ => true,
+                    })
+                    .collect();
+                for (i, &(at, _)) in around.iter().enumerate() {
+                    state.compact_store(at, 1, 0xA0 + i as u64);
+                }
+                let before: Vec<u64> = around
+                    .iter()
+                    .map(|&(at, _)| state.compact_load(at, 1))
+                    .collect();
+
+                state.compact_store(slot, size, pattern);
+                let mask = if size == 8 {
+                    u64::MAX
+                } else {
+                    (1u64 << (8 * u32::from(size))) - 1
+                };
+                assert_eq!(
+                    state.compact_load(slot, size),
+                    pattern & mask,
+                    "{slot:?} size {size}"
+                );
+
+                // Byte by byte: the operand's bytes changed, nothing else did.
+                let start = match slot {
+                    Slot::Reg(o) | Slot::Uniq(o) => o,
+                    Slot::Const(_) => unreachable!(),
+                };
+                for (&(at, _), old) in around.iter().zip(&before) {
+                    let pos = match at {
+                        Slot::Reg(o) | Slot::Uniq(o) => o,
+                        Slot::Const(_) => unreachable!(),
+                    };
+                    let now = state.compact_load(at, 1);
+                    if pos >= start && pos < start + u32::from(size) {
+                        let i = (pos - start) as usize;
+                        assert_eq!(
+                            now,
+                            (pattern >> (8 * i)) & 0xFF,
+                            "{slot:?} size {size} byte {i}"
+                        );
+                    } else {
+                        assert_eq!(now, *old, "{slot:?} size {size} disturbed byte at {pos:#x}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_compact_opcode_has_a_threaded_closure() {
         let layout = MachineState::new();

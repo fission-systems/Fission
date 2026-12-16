@@ -291,6 +291,47 @@ impl UniqueFile {
         }
     }
 
+    /// The low `size` (1..=8) bytes at `addr` as a little-endian value, by
+    /// one eight-byte read of the page, when the eight bytes at `addr` lie
+    /// in one page. `None` means "use [`Self::load_endian`]"; a page never
+    /// written reads as zero, as there.
+    #[inline(always)]
+    pub(crate) fn load_le_window(&self, addr: u64, size: usize) -> Option<u64> {
+        let at = addr as usize;
+        let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
+        if offset + 8 > UNIQUE_PAGE {
+            return None;
+        }
+        Some(match self.pages.get(page).and_then(Option::as_ref) {
+            Some(bytes) => {
+                let window: [u8; 8] = bytes[offset..offset + 8].try_into().expect("8 bytes");
+                u64::from_le_bytes(window) & low_bytes_mask(size)
+            }
+            None => 0,
+        })
+    }
+
+    /// Store the low `size` (1..=8) bytes of `value`, little-endian, by one
+    /// eight-byte read-modify-write of a page that already exists and holds
+    /// the eight bytes at `addr`. `false` means nothing was stored: use
+    /// [`Self::store_endian`].
+    #[inline(always)]
+    pub(crate) fn store_le_window(&mut self, addr: u64, size: usize, value: u64) -> bool {
+        let at = addr as usize;
+        let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
+        if offset + 8 > UNIQUE_PAGE {
+            return false;
+        }
+        let Some(Some(bytes)) = self.pages.get_mut(page) else {
+            return false;
+        };
+        let window = &mut bytes[offset..offset + 8];
+        let old = u64::from_le_bytes((&*window).try_into().expect("8 bytes"));
+        let mask = low_bytes_mask(size);
+        window.copy_from_slice(&((old & !mask) | (value & mask)).to_le_bytes());
+        true
+    }
+
     #[inline(always)]
     pub(crate) fn load_endian(&self, addr: u64, size: usize, big_endian: bool) -> u64 {
         let at = addr as usize;
@@ -337,6 +378,12 @@ impl UniqueFile {
 
 fn yes() -> bool {
     true
+}
+
+/// A mask of the low `size` (1..=8) bytes.
+#[inline(always)]
+pub(crate) fn low_bytes_mask(size: usize) -> u64 {
+    u64::MAX >> ((8 - size) * 8)
 }
 
 /// A little-endian value of 1 to 8 bytes, without a `memcpy` call for the
