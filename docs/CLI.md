@@ -865,6 +865,12 @@ resolved bundle). Its additive output fields are `functiondb_considered`,
 `functiondb_matches`. Matching compares raw and relocation-normalized SHA-256
 fingerprints against each record's `relocations` mask.
 
+`decomp` uses the same FunctionDB tables automatically: matching names become
+`StrongFunctionDb` facts (below `StrongFid` and above loader symbols), so
+decompiled code and `decomp --json` records show restored names even in
+stripped binaries when function sizes are known. Addresses whose bytes match
+several different FunctionDB names are left with their loader names.
+
 `identify` with no usable FID database for the binary (`resources status` shows
 `fid_dir: None`, or the databases there are for other languages or cannot be
 read) has nothing to search, so `functions_matched: 0` says nothing about the
