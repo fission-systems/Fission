@@ -12,7 +12,7 @@ use serde_json::json;
 #[test]
 fn load_answers_with_an_error_when_a_resource_fails_its_check() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-dir/testdata/ground_truth_fixture.elf");
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf");
     let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let dir = std::env::temp_dir().join(format!("fission-wasm-damaged-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

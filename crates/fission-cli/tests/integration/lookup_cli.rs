@@ -97,7 +97,7 @@ fn api_prints_a_known_prototype_and_refuses_an_unknown_one() {
 fn identify_without_a_match_reports_the_hashes() {
     let body = json(&[
         "identify",
-        "crates/fission-dir/testdata/ground_truth_fixture.elf",
+        "crates/fission-dir/fixtures/ground_truth_fixture.elf",
         "--function",
         "0x201510",
         "--json",
@@ -117,7 +117,7 @@ fn db_records_and_forgets_a_watchpoint() {
     std::fs::create_dir_all(&dir).unwrap();
     let db = dir.join("w.fission.json");
     let db = db.to_str().unwrap();
-    let binary = "crates/fission-dir/testdata/ground_truth_fixture.elf";
+    let binary = "crates/fission-dir/fixtures/ground_truth_fixture.elf";
     json(&[
         "--db", db, "db", binary, "watch", "0x202698", "--size", "8", "--read", "--json",
     ]);

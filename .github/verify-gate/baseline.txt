@@ -20,8 +20,8 @@
 crates/fission-causal/fixtures/x64_rfc_auth_o2.elf 0x1001629 ground_truth #2069 __copy_tls prints a 64-bit pointer as an int (shown once #1981 seeds .bss)
 crates/fission-causal/fixtures/x64_rfc_auth_o2.elf 0x1001a00 ground_truth #1549 B memcpy differs from machine
 crates/fission-causal/fixtures/x64_xor_gate_o2.elf 0x10019e0 ground_truth #1549 B memcpy differs from machine
-crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
-crates/fission-dir/testdata/metamorphic_host_gcc13_x64_o2.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
+crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_layout.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
+crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_o2.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
 
 # Divergences for the libc-shaped static fixture added to the manifest beside
 # these (x64_static_printf_malloc.elf, 68 functions: 22 diverged, 8 equivalent,
@@ -55,5 +55,5 @@ crates/fission-emulator/testdata/x64_static_printf_malloc.elf 0x1006aa0 ground_t
 # First measurements for the two fixtures added to the manifest beside these,
 # generated from this PR's verify-gate-results artifact. Untriaged on
 # purpose: a fix removes the line it fixes.
-crates/fission-dir/testdata/return_width_x64_o2.elf 0x201170 ground_truth #? untriaged: added with the manifest entry
+crates/fission-dir/fixtures/return_width_x64_o2.elf 0x201170 ground_truth #? untriaged: added with the manifest entry
 crates/fission-emulator/testdata/linux_hle_guard.elf 0x131f ground_truth #? untriaged: added with the manifest entry
