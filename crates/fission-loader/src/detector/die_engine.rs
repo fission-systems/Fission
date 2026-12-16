@@ -2345,10 +2345,10 @@ mod prepared_tests {
 
     /// Every loader fixture that loads, in name order.
     fn loader_fixtures() -> Vec<(String, LoadedBinary)> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
-            .expect("testdata")
-            .map(|entry| entry.expect("testdata entry").path())
+            .expect("fixtures")
+            .map(|entry| entry.expect("fixtures entry").path())
             .collect();
         paths.sort();
         let fixtures: Vec<_> = paths

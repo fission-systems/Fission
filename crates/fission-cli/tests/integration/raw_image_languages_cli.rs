@@ -119,7 +119,7 @@ fn languages_lists_what_language_accepts() {
 /// gets no `source` at all rather than an empty one.
 #[test]
 fn disasm_json_carries_the_dwarf_source_line() {
-    let with_lines = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
+    let with_lines = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
     let out = run(&[
         "disasm",
         with_lines,

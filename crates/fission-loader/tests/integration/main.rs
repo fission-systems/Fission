@@ -6,8 +6,9 @@
 //! now `<file>::<test>` in the binary `integration`; nextest still runs each
 //! test in a process of its own.
 //!
-//! Kept as binaries of their own: the `*_malformed_headers` sweeps, which
-//! install a counting global allocator and a panic hook (`support/mutation.rs`).
+//! Kept in a binary of their own, `tests/boundary/`: the `*_malformed_headers`
+//! sweeps, which install a counting global allocator and a panic hook
+//! (`boundary/mutation.rs`).
 //!
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.

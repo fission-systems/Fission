@@ -805,14 +805,14 @@ mod tests {
     use super::*;
     use crate::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
 
-    /// Load the committed Go fixture (`testdata/go_hello.go`, go1.25.5) and
+    /// Load the committed Go fixture (`fixtures/go_hello.go`, go1.25.5) and
     /// verify that detect_go_version() reads its version. This read a binary
     /// from `/tmp/go_test_bin` that only one machine ever had, and skipped
     /// everywhere else.
     #[test]
     fn test_detect_go_version_real_binary() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/go_hello_linux_amd64.elf");
+            .join("fixtures/go_hello_linux_amd64.elf");
         let binary = LoadedBinary::from_file(&path).expect("should load the committed Go fixture");
 
         eprintln!("format: {}", binary.format);

@@ -97,10 +97,11 @@ jobs:
           set -euo pipefail
           corpus="${CRATE_DIR}/fuzz/corpus/${TARGET}"
           mkdir -p "$corpus"
-          # fixtures/ is the ADR 0029 name; testdata/ covers crates not yet moved.
-          for seeds in "${CRATE_DIR}/fixtures" "${CRATE_DIR}/testdata"; do
-            if [ -d "$seeds" ]; then
-              find "$seeds" -type f ! -name '*.c' ! -name '*.cpp' -size -2M \
+          # `fixtures/` is the ADR 0029 name; `testdata/` until every fuzzed
+          # crate has moved.
+          for dir in "${CRATE_DIR}/fixtures" "${CRATE_DIR}/testdata"; do
+            if [ -d "$dir" ]; then
+              find "$dir" -type f ! -name '*.c' ! -name '*.cpp' -size -2M \
                 -exec cp {} "$corpus"/ \;
             fi
           done

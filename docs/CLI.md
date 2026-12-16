@@ -530,7 +530,7 @@ comment. Where a function stores a vtable address, `decomp` now writes the
 `Class::vftable` global instead of the bare integer.
 
 The recovery is checked against real compiler output: the x86-32 and x64
-fixtures under `crates/fission-loader/testdata/` (`msvc_rtti_vtables.cpp`,
+fixtures under `crates/fission-loader/fixtures/` (`msvc_rtti_vtables.cpp`,
 built with clang-cl and lld-link for the MSVC ABI) are compared with the PDB
 written beside each image, with and without the PDB present at load time.
 

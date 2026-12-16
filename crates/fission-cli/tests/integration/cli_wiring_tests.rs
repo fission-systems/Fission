@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 
 const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
-const DWARF5: &str = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
+const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
 const CONCOLIC: &str = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf";
 const LIST_IMPORTS_SCRIPT: &str = "crates/fission-script/examples/list_imports.rhai";
 

@@ -28,7 +28,7 @@ fn high_entropy_bytes(len: usize) -> Vec<u8> {
 
 fn fixture_path(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name)
 }
 

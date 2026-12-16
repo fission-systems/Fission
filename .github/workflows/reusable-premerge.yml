@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           rustup target add i686-pc-windows-msvc
           cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_) | binary(windows_live)'
-          cargo nextest run --locked --no-tests=fail -p fission-cli --test debug_session_cli -E 'test(windows_native_)'
+          cargo nextest run --locked --no-tests=fail -p fission-cli --test compatibility -E 'test(windows_native_)'
       - name: macOS live debugger
         if: runner.os == 'macOS'
         run: |
@@ -103,7 +103,7 @@ jobs:
         uses: ./.github/actions/setup-z3
       - name: Compare bit-vectors and arrays
         run: |
-          cargo nextest run --locked --no-tests=fail --release -p fission-solver --test differential_z3 --run-ignored only \
+          cargo nextest run --locked --no-tests=fail --release -p fission-solver --test differential --run-ignored only \
             -E 'test(the_solver_agrees_with_z3_on_random_bitvector_formulas) | test(array_formulas_agree_with_z3)'
 
   # Single instructions on the real CPU against Fission's SLEIGH lift and
@@ -265,7 +265,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/fixtures/a64_csel_select.so --symbol sel_two
-          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-loader/testdata/x64_pdb_struct_test.exe --symbol start
+          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-loader/fixtures/x64_pdb_struct_test.exe --symbol start
       - name: Check x86-64 ELF fixture
         if: inputs.suite == 'decompiler'
         run: python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/fixtures/x64_stale_arg_register.elf
