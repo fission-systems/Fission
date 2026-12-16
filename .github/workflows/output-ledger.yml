@@ -84,13 +84,13 @@ jobs:
             python3 scripts/ci/output_ledger.py record --data "$RUNNER_TEMP/freshbench" \
               --freshbench "$RUNNER_TEMP/freshbench-tool/bin/freshbench" \
               --cli target/release/fission_cli --out ledger
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: output-ledger-${{ github.sha }}
           path: ledger/entry.json
           if-no-files-found: error
           retention-days: 90
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: output-ledger-run-${{ github.sha }}
           path: ledger/run

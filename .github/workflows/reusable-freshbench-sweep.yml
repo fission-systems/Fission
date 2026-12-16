@@ -98,7 +98,7 @@ jobs:
           if [[ -n "$BUILD" ]]; then narrow=(--build "$BUILD"); fi
           if [[ -n "$ONLY" ]]; then narrow+=(--only "$ONLY"); fi
           python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench" fetch-sources --arch "$ARCH" "${narrow[@]}"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ format('freshbench-sources-{0}', matrix.arch) }}
           path: ${{ format('{0}/freshbench/m1/sources/{1}', runner.temp, matrix.arch) }}
@@ -129,7 +129,7 @@ jobs:
           set -euo pipefail
           mkdir -p toolchain
           cp target/release/fission_cli "$RUNNER_TEMP/freshbench-tool/bin/freshbench" toolchain/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: freshbench-toolchain
           path: toolchain
@@ -245,7 +245,7 @@ jobs:
           # The cache only appends, so its growth is the number of scores computed.
           echo "Score cache: $cached scores restored, $(( $(wc -l < runs/score-cache.jsonl) - cached )) computed in this run." \
             | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.SMOKE == ''
         with:
           name: ${{ steps.score-cache.outputs.name }}
@@ -258,7 +258,7 @@ jobs:
       # Only a shard that got as far as a run has anything to upload; one that
       # failed before that has already said why, and an upload error about
       # missing files would bury it.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ always() && hashFiles('runs/*/meta.json') != '' }}
         with:
           name: ${{ inputs.build && 'freshbench-smoke' || format('freshbench-shard-{0}', matrix.build) }}
@@ -318,14 +318,14 @@ jobs:
           chmod +x toolchain/freshbench
           python3 scripts/ci/freshbench_sweep.py --data "$RUNNER_TEMP/freshbench" report \
             --freshbench toolchain/freshbench --input incoming --baseline baseline --out report
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: freshbench-full
           path: report
           if-no-files-found: error
           retention-days: 35
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: freshbench-runs
