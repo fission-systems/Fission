@@ -16,6 +16,7 @@
 
 mod affine_lowering_equivalence;
 mod arith;
+mod arith_uninterpreted_functions;
 mod array_element_sorts;
 mod array_sort_contract;
 mod assertion_store_consistency;

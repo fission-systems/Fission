@@ -436,9 +436,10 @@ impl Reader {
                 ));
             }
         }
-        // Functions over arrays: a pair of applications of one function is
-        // congruent when every argument is equal, an array argument by the
-        // array equality, and then so are the results.
+        // Functions outside the array table (arrays and arithmetic sorts): a
+        // pair of applications of one function is congruent when every
+        // argument is equal, by the sort's equality, and then so are the
+        // results.
         let mut equalities = self.array_equalities.borrow().clone();
         let general = self.general_applications.borrow();
         let mut generated_nodes = 0usize;
@@ -448,49 +449,14 @@ impl Reader {
                 if one.name != other.name {
                     continue;
                 }
-                let mut same = |a: &Arg, b: &Arg| -> Result<SymExpr, ReadError> {
-                    Ok(match (a, b) {
-                        (Arg::Scalar(a), Arg::Scalar(b)) => {
-                            generated_nodes = generated_nodes
-                                .saturating_add(size(a))
-                                .saturating_add(size(b))
-                                .saturating_add(4);
-                            SymExpr::Eq(Box::new(a.clone()), Box::new(b.clone()))
-                        }
-                        (Arg::Array(a, d, r), Arg::Array(b, ..)) => {
-                            array_equalities += 1;
-                            if array_equalities > MAX_CONGRUENCE_ARRAY_EQUALITIES {
-                                return error(0, "function congruence over arrays exceeds the array equality budget");
-                            }
-                            generated_nodes = generated_nodes
-                                .saturating_add(size(a))
-                                .saturating_add(size(b))
-                                .saturating_add(4);
-                            let (equality, indicator) =
-                                GroundArrayEquality::new(a.clone(), b.clone(), *d, *r);
-                            equalities.push(equality);
-                            indicator
-                        }
-                        _ => unreachable!("arguments of one function have one sort each"),
-                    })
-                };
-                let mut premise: Option<SymExpr> = None;
-                for (a, b) in one.args.iter().zip(&other.args) {
-                    let eq = same(a, b)?;
-                    premise = Some(match premise {
-                        None => eq,
-                        Some(rest) => SymExpr::And(Box::new(rest), Box::new(eq)),
-                    });
-                }
-                let conclusion = same(&one.result, &other.result)?;
-                if generated_nodes > MAX_CONGRUENCE_TREE_NODES {
-                    return error(0, "function congruence tree budget exceeded");
-                }
-                let premise = premise.expect("a function with arguments");
-                assertions.push(SymExpr::Or(
-                    Box::new(SymExpr::new_not(premise)),
-                    Box::new(conclusion),
-                ));
+                let axiom = self.general_application_axiom(
+                    one,
+                    other,
+                    &mut generated_nodes,
+                    &mut array_equalities,
+                    &mut equalities,
+                )?;
+                assertions.push(axiom);
             }
         }
         drop(general);
@@ -505,6 +471,115 @@ impl Reader {
         })?;
         drop(seen);
         assertions.extend(axioms);
+        Ok(())
+    }
+
+    /// The congruence axiom for one pair of applications: equal arguments
+    /// (by the sort's equality) imply equal results. `generated_nodes` and
+    /// `array_equalities` carry the shared work budget; array premises are
+    /// pushed to `equalities` for the extensionality reduction.
+    fn general_application_axiom(
+        &self,
+        one: &GeneralApplication,
+        other: &GeneralApplication,
+        generated_nodes: &mut usize,
+        array_equalities: &mut usize,
+        equalities: &mut Vec<GroundArrayEquality>,
+    ) -> Result<SymExpr, ReadError> {
+        let size = |expr: &SymExpr| {
+            let mut count = 0usize;
+            expr.visit_preorder(&mut |_| count = count.saturating_add(1));
+            count
+        };
+        let mut same = |a: &Arg, b: &Arg| -> Result<SymExpr, ReadError> {
+            Ok(match (a, b) {
+                (Arg::Scalar(a), Arg::Scalar(b)) => {
+                    *generated_nodes = generated_nodes
+                        .saturating_add(size(a))
+                        .saturating_add(size(b))
+                        .saturating_add(4);
+                    SymExpr::Eq(Box::new(a.clone()), Box::new(b.clone()))
+                }
+                (Arg::Array(a, d, r), Arg::Array(b, ..)) => {
+                    *array_equalities += 1;
+                    if *array_equalities > MAX_CONGRUENCE_ARRAY_EQUALITIES {
+                        return error(
+                            0,
+                            "function congruence over arrays exceeds the array equality budget",
+                        );
+                    }
+                    *generated_nodes = generated_nodes
+                        .saturating_add(size(a))
+                        .saturating_add(size(b))
+                        .saturating_add(4);
+                    let (equality, indicator) =
+                        GroundArrayEquality::new(a.clone(), b.clone(), *d, *r);
+                    equalities.push(equality);
+                    indicator
+                }
+                (Arg::Arith(a), Arg::Arith(b)) => {
+                    *generated_nodes = generated_nodes.saturating_add(16);
+                    self.arith_compare("=", a, b, 0)?
+                }
+                _ => unreachable!("arguments of one function have one sort each"),
+            })
+        };
+        let mut premise: Option<SymExpr> = None;
+        for (a, b) in one.args.iter().zip(&other.args) {
+            let eq = same(a, b)?;
+            premise = Some(match premise {
+                None => eq,
+                Some(rest) => SymExpr::And(Box::new(rest), Box::new(eq)),
+            });
+        }
+        let conclusion = same(&one.result, &other.result)?;
+        if *generated_nodes > MAX_CONGRUENCE_TREE_NODES {
+            return error(0, "function congruence tree budget exceeded");
+        }
+        let premise = premise.expect("a function with arguments");
+        Ok(SymExpr::Or(
+            Box::new(SymExpr::new_not(premise)),
+            Box::new(conclusion),
+        ))
+    }
+
+    /// Congruence axioms tying applications made while reading a `get-value`
+    /// or `eval` term to the applications already in scope that check solves
+    /// (those terms are read after the check, so the assertion's `complete`
+    /// will not see them). Only scalar/arithmetic pairs are handled here; an
+    /// array premise would also need an extensionality axiom.
+    fn general_extra_axioms(&self, from: usize) -> Result<(), ReadError> {
+        let uses_arith = |app: &GeneralApplication| {
+            matches!(app.result, Arg::Arith(_))
+                || app.args.iter().any(|arg| matches!(arg, Arg::Arith(_)))
+        };
+        let has_array = |app: &GeneralApplication| {
+            matches!(app.result, Arg::Array(..))
+                || app.args.iter().any(|arg| matches!(arg, Arg::Array(..)))
+        };
+        let applications = self.general_applications.borrow();
+        for i in from.min(applications.len())..applications.len() {
+            let one = &applications[i];
+            if !uses_arith(one) || has_array(one) {
+                continue;
+            }
+            for other in &applications[..i] {
+                if one.name != other.name || !uses_arith(other) || has_array(other) {
+                    continue;
+                }
+                let mut generated_nodes = 0usize;
+                let mut array_equalities = 0usize;
+                let mut equalities = Vec::new();
+                let axiom = self.general_application_axiom(
+                    one,
+                    other,
+                    &mut generated_nodes,
+                    &mut array_equalities,
+                    &mut equalities,
+                )?;
+                self.arith_axioms.borrow_mut().push(axiom);
+            }
+        }
         Ok(())
     }
 }
@@ -544,7 +619,8 @@ impl Sexp {
     }
 }
 
-/// The most applications of functions over arrays a script may make.
+/// The most applications of functions outside the array table (functions
+/// over arrays or arithmetic sorts) a script may make.
 const MAX_GENERAL_APPLICATIONS: usize = 64;
 /// The most array equalities their congruence axioms may need.
 const MAX_CONGRUENCE_ARRAY_EQUALITIES: usize = 32;
@@ -836,8 +912,7 @@ enum TermSort {
     Fp(u32),
     Array(u32, u32, Kinds),
     Opaque(OpaqueSort),
-    /// A term, a declared constant or a `define-fun` parameter or result;
-    /// not a function argument or result.
+    /// A linear arithmetic term, variable or function argument or result.
     Real,
     Int,
 }
@@ -915,9 +990,10 @@ struct Uninterpreted {
     params: Vec<TermSort>,
     result: TermSort,
     range: u32,
-    /// Some argument or the result is an array: each application is a fresh
-    /// term and every pair gets a congruence axiom whose premises are array
-    /// equalities where the arguments are arrays.
+    /// Some argument or the result is an array or an arithmetic sort: each
+    /// application is a fresh term and every pair gets a congruence axiom
+    /// whose premises are array equalities or arithmetic equalities, and
+    /// whose conclusion is the result sort's equality.
     general: bool,
 }
 
@@ -925,10 +1001,12 @@ struct Uninterpreted {
 #[derive(Clone)]
 enum Arg {
     Scalar(SymExpr),
+    Arith(Poly),
     Array(SymExpr, u32, u32),
 }
 
-/// An application of a function with an array argument or result.
+/// An application of a function outside the array table (an array argument
+/// or result, or an arithmetic argument or result).
 struct GeneralApplication {
     name: String,
     args: Vec<Arg>,
@@ -1544,6 +1622,22 @@ impl Reader {
                 }
                 self.script.check_sats += 1;
             }
+            "check-sat-using" => {
+                let [_, tactic] = items.as_slice() else {
+                    return error(*at, "check-sat-using takes one tactic");
+                };
+                if matches!(tactic, Sexp::List(list, _) if list.is_empty()) {
+                    return error(tactic.offset(), "empty tactic in check-sat-using");
+                }
+                if !self.incremental {
+                    if self.script.check_sats != 0 {
+                        return error(*at, "only one non-incremental check-sat is supported");
+                    }
+                } else {
+                    self.check(Vec::new(), Vec::new())?;
+                }
+                self.script.check_sats += 1;
+            }
             "check-sat-assuming" if self.incremental => {
                 let [_, Sexp::List(literals, _)] = items.as_slice() else {
                     return error(*at, "check-sat-assuming takes a list of literals");
@@ -1996,8 +2090,15 @@ impl Reader {
     /// added (left out of the check itself).
     fn value_term(&self, term: &Sexp) -> Result<ValueTerm, ReadError> {
         let frame = self.frame();
+        let previous = frame.general_applications;
         let read = self.term(term);
+        let extra_axioms = if read.is_ok() {
+            self.general_extra_axioms(previous)
+        } else {
+            Ok(())
+        };
         self.restore_records(&frame);
+        extra_axioms?;
         let extra = ArithExtra {
             vars_start: frame.arith_vars,
             vars: self.arith_vars.borrow()[frame.arith_vars..].to_vec(),
@@ -2113,9 +2214,10 @@ impl Reader {
     }
 
     /// `(declare-fun f (S1 .. Sn) R)`: the scalar sorts (Bool, BitVec, FP,
-    /// RoundingMode as an argument) whose concatenated width is a bitvector.
-    /// The function is recorded as the array variable `f`, so a consumer
-    /// that registers every declaration sees it.
+    /// RoundingMode as an argument, Int/Real) whose concatenated width fits
+    /// the array table, or the Ackermann path when a sort is an array or an
+    /// arithmetic sort. A table is recorded as the array variable `f`, so a
+    /// consumer that registers every declaration sees it.
     fn declare_function(
         &mut self,
         name: &Sexp,
@@ -2152,14 +2254,8 @@ impl Reader {
         let mut general = false;
         for param in params {
             let sort = self.sort(param)?;
-            if matches!(sort, TermSort::Real | TermSort::Int) {
-                return error(
-                    param.offset(),
-                    "a function over Int or Real is not supported",
-                );
-            }
             array_ok(sort, param.offset())?;
-            general |= matches!(sort, TermSort::Array(..));
+            general |= matches!(sort, TermSort::Array(..) | TermSort::Real | TermSort::Int);
             domain = domain.saturating_add(scalar_width(sort));
             sorts.push(sort);
         }
@@ -2170,14 +2266,8 @@ impl Reader {
             );
         }
         let result = self.sort(sort)?;
-        if matches!(result, TermSort::Real | TermSort::Int) {
-            return error(
-                sort.offset(),
-                "a function returning Int or Real is not supported",
-            );
-        }
         array_ok(result, sort.offset())?;
-        general |= matches!(result, TermSort::Array(..));
+        general |= matches!(result, TermSort::Array(..) | TermSort::Real | TermSort::Int);
         let range = scalar_width(result);
         let array = (!general && domain <= 64 && range <= 64).then(|| {
             let array = SymExpr::new_array_var(name, domain, range);
@@ -2219,6 +2309,11 @@ impl Reader {
             if !arith_terms::sort_accepts(&term, *sort) {
                 return error(arg.offset(), "function argument sort mismatch");
             }
+            if matches!(*sort, TermSort::Int | TermSort::Real) {
+                let (poly, _) = self.arith_operand(&term, arg.offset())?;
+                parts.push(Arg::Arith(poly));
+                continue;
+            }
             let part = match term {
                 Term::Array(e, d, r, _) => {
                     parts.push(Arg::Array(e, d, r));
@@ -2239,6 +2334,9 @@ impl Reader {
                 .iter()
                 .map(|part| match part {
                     Arg::Scalar(e) | Arg::Array(e, ..) => e.clone(),
+                    // An arithmetic argument is fresh here; counting it as
+                    // a new ground term only over-estimates the width.
+                    Arg::Arith(_) => SymExpr::new_var("opaque!arith", 1),
                 })
                 .collect();
             self.opaque_applications.borrow_mut()[sort.id as usize].insert((name.to_owned(), key));
@@ -2246,13 +2344,22 @@ impl Reader {
         if function.general {
             let mut applications = self.general_applications.borrow_mut();
             if applications.len() >= MAX_GENERAL_APPLICATIONS {
-                return error(at, "too many applications of functions over arrays");
+                return error(
+                    at,
+                    "too many applications of functions outside the array table",
+                );
             }
             let fresh = format!("{name}!g{}", applications.len());
             let (result, term) = match function.result {
                 TermSort::Array(d, r, k) => {
                     let var = SymExpr::new_array_var(&fresh, d, r);
                     (Arg::Array(var.clone(), d, r), Term::Array(var, d, r, k))
+                }
+                TermSort::Int | TermSort::Real => {
+                    let real = function.result == TermSort::Real;
+                    let index = self.new_arith_var(format!("arith!{fresh}"), !real, at)?;
+                    let poly = Poly::var(index);
+                    (Arg::Arith(poly.clone()), Term::Arith(poly, real))
                 }
                 sort => {
                     let var = SymExpr::new_var(&fresh, function.range);

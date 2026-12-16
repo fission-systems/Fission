@@ -333,8 +333,6 @@ fn what_is_not_linear_is_refused_and_not_approximated() {
         ("(declare-const x Int)(assert (> (/ x 0) 1))", "division by zero"),
         ("(declare-const x Int)(declare-const y Int)(assert (> (div x y) 1))", "constant Int divisor"),
         ("(declare-const x Real)(assert (= (div x 2) 1))", "needs an Int"),
-        ("(declare-const x Int)(declare-fun f (Int) Int)", "Int or Real"),
-        ("(declare-const x Int)(declare-fun f () Bool)(declare-fun g (Bool) Real)", "Int or Real"),
         (
             "(declare-const x Int)(declare-const a (_ FloatingPoint 8 24))(assert (< (fp.to_real a) x))",
             "fp.to_real",

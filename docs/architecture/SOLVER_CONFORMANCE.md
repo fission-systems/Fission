@@ -397,28 +397,41 @@ integers on constants; extended80 is read as `(_ FloatingPoint 15 64)`
 
 ## Uninterpreted functions
 
-`(declare-fun f (S1 .. Sn) R)` over Bool, BitVec, FloatingPoint and
-RoundingMode (arguments only) is read; `f` applies like any function symbol,
-including inside `define-fun` bodies and `ite` arms.
+`(declare-fun f (S1 .. Sn) R)` over Bool, BitVec, FloatingPoint, RoundingMode
+(arguments only), and `Int`/`Real` is read; `f` applies like any function
+symbol, including inside `define-fun` bodies and `ite` arms.
 
 Two encodings, chosen per function by width. When the concatenated arguments
 and the result are each at most 64 bits, `f` is one array variable (listed in
 `Script::declarations`) and an application is a read at the concatenated
 arguments, so congruence is the array theory's read consistency, generated
-on demand. Wider functions (an 80-bit argument list, a binary128 result)
-use Ackermann's reduction: every application is a fresh variable and each
-pair of applications of one function gets `args != args' or result = result'`
-up front, within a 200,000-node budget (an error past it, not a silent
-omission). FP arguments enter the index with every NaN as one pattern: SMT-LIB's
-`=` equates all NaNs and keeps `+0` and `-0` apart, and so must the function.
+on demand. Wider functions (an 80-bit argument list, a binary128 result) and
+any function with an array or `Int`/`Real` argument or result use Ackermann's
+reduction: every application is a fresh variable (a fresh arithmetic variable
+for an `Int`/`Real` result, hidden from `get-model` like other `arith!`
+helpers) and each pair of applications of one function gets
+`args equal -> result equal` up front, within a 200,000-node budget (an error
+past it, not a silent omission). An `Int`/`Real` argument or result compares
+with arithmetic equality, two `<=` atoms, so congruence is decided by the
+arithmetic theory. FP arguments enter the index with every NaN as one pattern:
+SMT-LIB's `=` equates all NaNs and keeps `+0` and `-0` apart, and so must the
+function. A `get-value`/`eval` term read after its check gets the scalar and
+arithmetic congruence axioms tying its application to those already in scope
+(`general_extra_axioms` into `ArithExtra`), so `(= (f x) 7)` followed by
+`(get-value ((f x)))` prints 7; a get-value of an arithmetic-result function
+with an array argument is not covered.
 
 Independent checks: 800 random scripts compared with z3 (`random_uf_scripts_agree_with_z3`,
 ignored; 401 sat, 399 unsat; half over 3-bit vectors and half over 40-bit
-ones whose binary function takes the pairwise path), the classic
-`f^3 x = x, f^5 x = x => f x = x`, and query-level tests for several
-arguments, mixed sorts, FP arguments and results, RoundingMode arguments, and
-that the placeholder applications of a `define-fun` leave no axioms behind.
-Functions of arrays and a RoundingMode result are in the section after the next; uninterpreted sorts follow this one.
+ones whose binary function takes the pairwise path), 200 random arithmetic
+function scripts compared with z3 (`random_arithmetic_function_scripts_agree_with_z3`,
+ignored; 130 sat, 70 unsat), the classic `f^3 x = x, f^5 x = x => f x = x`,
+and query-level tests for several arguments, mixed sorts, FP arguments and
+results, RoundingMode arguments, `Int`/`Real` congruence and model values
+(`tests/integration/arith_uninterpreted_functions.rs`), and that the
+placeholder applications of a `define-fun` leave no axioms behind. Functions
+of arrays and a RoundingMode result are in the section after the next;
+uninterpreted sorts follow this one.
 
 ## x87 extended precision as `(_ FloatingPoint 15 64)`
 
@@ -535,8 +548,9 @@ arrays indexed or valued by a declared sort.
 ## Output commands and reset: `smtlib::run_script`
 
 `parse_incremental_script` also reads `get-model`, `get-value`, `eval`,
-`get-assignment`, `get-option`, `simplify`, `get-info`, `echo`, `reset` and
-`reset-assertions` and returns the script as ordered `Step`s (`Check`, `Echo`,
+`get-assignment`, `get-option`, `simplify`, `check-sat-using`, `get-info`,
+`echo`, `reset` and `reset-assertions` and returns the script as ordered
+`Step`s (`Check`, `Echo`,
 `GetInfo`, `GetModel`, `GetValue`, `Eval`, `GetAssignment`, `GetOption`,
 `Simplify`, `Invalidate`). `smtlib::run_script` answers them, one response per
 command, and `examples/run_smt2.rs` is the command-line form. `parse_script`
@@ -612,9 +626,10 @@ the extensionality reduction (an indicator variable and a witness index), and
 the conclusion is the result equality (again an array equality for an array
 result). Those equalities join the ones the script made before the
 extensionality axioms are generated, so the reduction's completeness argument
-holds for the whole query. They are bounded: 64 applications, 32 array
-equalities from congruence, and the existing 200,000-node congruence tree
-budget; past a bound is an error, never a weaker query.
+holds for the whole query. They are bounded: 64 applications of functions
+outside the array table (arrays or arithmetic sorts), 32 array equalities
+from congruence, and the existing 200,000-node congruence tree budget; past
+a bound is an error, never a weaker query.
 
 A table holds arbitrary bits, so a RoundingMode result is read through
 `ite(code <= RTZ, code, RNE)` (the five modes; the reserved codes read as
@@ -656,12 +671,14 @@ Booleans per constant tied by the order of the constants. That is exactly the
 constraint a real number has against finitely many constants, so a verdict
 that depends on an unspecified value is exact in both directions.
 
-Refused with a message, never approximated: a function over Real, a term over
-two different `fp.to_real` terms, a free `Int`/`Real` variable combined with
-`fp.to_real` in one term, a product of two non-constant Reals, division by a
-non-constant or by zero, `to_fp` of a Real that depends on `fp.to_real`,
-`get-value` of a Real that depends on `fp.to_real`. Free `Int` and `Real`
-variables are read (see "`Int` and free `Real`" below).
+Refused with a message, never approximated: passing a `fp.to_real` Real term
+to an uninterpreted function, a term over two different `fp.to_real` terms, a
+free `Int`/`Real` variable combined with `fp.to_real` in one term, a product
+of two non-constant Reals, division by a non-constant or by zero, `to_fp` of
+a Real that depends on `fp.to_real`, `get-value` of a Real that depends on
+`fp.to_real`. Free `Int` and `Real` variables are read (see "`Int` and free
+`Real`" below), and uninterpreted functions over them are read (see
+"Uninterpreted functions" above).
 
 Independent checks: an exact host comparison of binary16 values against
 twelve bounds in all five relations (`a_finite_float_compares_with_a_real_exactly`,
@@ -703,8 +720,8 @@ not end in 4,000 rounds, and what the reader cannot make linear are never
 guessed: an overflow or a round limit answers `unknown` (with
 `(get-info :reason-unknown)` naming it), the rest are read errors: a product of
 two non-constant terms, a division by a non-constant term or by zero, `div` or
-`mod` by a non-constant or of a Real, a function over `Int`/`Real`, and a free
-variable inside a term with `fp.to_real`. Numerals have no sort of their own
+`mod` by a non-constant or of a Real, and a free variable inside a term with
+`fp.to_real`. Numerals have no sort of their own
 (`5` and `5.0` are one constant that takes the sort it meets), which accepts a
 few ill-sorted scripts and rejects none z3 accepts.
 
@@ -868,13 +885,14 @@ gap covers, not by effort.
 - Bitvectors are at most 512 bits wide (z3: any width).
 - Floating-point sorts are `Float16/32/64/128` and x87 `(_ FloatingPoint 15 64)`
   only (z3: any `eb >= 2`, `sb >= 2`, for example `(_ FloatingPoint 3 5)`).
-- `declare-fun` over `Int` or `Real`.
 
 **Commands**
-- Not read: `define-fun-rec`, `define-funs-rec`, `declare-datatypes`,
-  `check-sat-using`, the optimization commands (`minimize`, `maximize`,
-  `assert-soft`), and `get-info` keys such as `:parameters`/`:all-statistics`
-  (they answer `unsupported`).
+- Not read: `define-fun-rec`, `define-funs-rec`, `declare-datatypes`, the
+  optimization commands (`minimize`, `maximize`, `assert-soft`), and `get-info`
+  keys such as `:parameters`/`:all-statistics` (they answer `unsupported`).
+  `check-sat-using` accepts a tactic expression and runs this solver's own
+  search (tactics are strategy hints; the verdict is the same for the supported
+  fragment).
 - `get-proof` always answers an error line; no proof terms are produced.
 - `simplify` validates and returns its term unchanged (no rewrite rules); the
   unsat core is irreducible but costs one solve per named assertion and is not
@@ -892,8 +910,9 @@ gap covers, not by effort.
   arithmetic with free variables, whose numbers are `i128` fractions).
 - Bounds that answer `Unknown`: 2M AIG nodes per lowering (a free binary128
   `fp.rem` is 1.9M, nearly all of it; free binary128 `fp.div`, `fp.fma` and
-  `fp.rem` fit but take 15 s, 28 s and 20 s unoptimized, `fp.sqrt` 2 s), 64 applications of functions over arrays, 32
-  array equalities inside their congruence axioms, `declare-sort` with more
+  `fp.rem` fit but take 15 s, 28 s and 20 s unoptimized, `fp.sqrt` 2 s), 64
+  applications of functions outside the array table, 32 array equalities
+  inside their congruence axioms, `declare-sort` with more
   than 2^20 ground terms, 4,096 nested scopes.
 
 **Engine** (deferred by choice: features first)

@@ -292,13 +292,17 @@ fn reals_flow_through_let_and_define_fun() {
         )),
         Unsat
     );
-    assert!(refused(&format!("{x}{defs}(declare-fun f (Real) Bool)")).contains("Real"));
-    // A free Real is an arithmetic variable now (see `arith`); a function
-    // over one is still refused.
+    // Passing an `fp.to_real` term to a function still mixes the float-real
+    // model with the linear-arithmetic one, so it is refused; functions over
+    // arithmetic `Int`/`Real` variables are supported (see `arith`).
     assert!(refused(&format!(
-        "{x}(declare-fun g () Real)(declare-fun f (Int) Real)"
+        "{x}{defs}(declare-fun f (Real) Bool)(assert (f (fp.to_real x)))"
     ))
-    .contains("Int or Real"));
+    .contains("fp.to_real"));
+    assert!(parse_script(
+        "(set-logic QF_FPLRA)(declare-fun g () Real)(declare-fun f (Int) Real)(check-sat)"
+    )
+    .is_ok());
 }
 
 #[test]

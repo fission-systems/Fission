@@ -183,7 +183,13 @@ impl Reader {
     }
 
     /// `a ~ b` for one comparison operator.
-    fn arith_compare(&self, op: &str, a: &Poly, b: &Poly, at: usize) -> Result<SymExpr, ReadError> {
+    pub(super) fn arith_compare(
+        &self,
+        op: &str,
+        a: &Poly,
+        b: &Poly,
+        at: usize,
+    ) -> Result<SymExpr, ReadError> {
         let diff = |x: &Poly, y: &Poly| self.overflow(x.sub(y), at);
         match op {
             "<=" => self.atom(&diff(a, b)?, false, at),

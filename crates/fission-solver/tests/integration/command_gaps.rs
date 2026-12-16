@@ -114,6 +114,23 @@ fn eval_reads_the_checked_model() {
 }
 
 #[test]
+fn check_sat_using_accepts_a_tactic_and_solves() {
+    assert_eq!(
+        run("(declare-const p Bool)(assert p)(check-sat-using smt)"),
+        ["sat"]
+    );
+    assert_eq!(
+        run(
+            "(declare-const p Bool)(assert p)(assert (not p))(check-sat-using (then simplify smt))"
+        ),
+        ["unsat"]
+    );
+    assert!(run_script("(check-sat-using)").is_err());
+    assert!(run_script("(check-sat-using ())").is_err());
+    assert!(parse_script("(check-sat-using smt)").is_ok());
+}
+
+#[test]
 fn simplify_validates_and_returns_the_term() {
     let out = run("(declare-const x (_ BitVec 4))(simplify (bvadd x #x1))
          (simplify (and true (= #x1 #x1)))");
