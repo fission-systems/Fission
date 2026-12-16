@@ -267,9 +267,10 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 
 - Say what was observed (address, instruction, bytes, sandbox output) and what was
   inferred from pseudocode. Summarise; do not paste large C or assembly blocks.
-- If a command fails after you applied the hint, record the exact command and error,
-  fall back to `disasm` or dynamic analysis, and suggest filing an issue at the end
-  of the task rather than working around the tool silently.
+- If Fission itself looks wrong (crash, failed decode, wrong output or lift), report
+  it like a game bug report and open a PR (or issue) with the exact command,
+  input/arch, and expected vs actual result:
+  <https://github.com/fission-systems/Fission/pulls>. Do not silently work around it.
 
 ## Reference
 
