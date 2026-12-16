@@ -2907,10 +2907,65 @@ impl<'a> PreviewBuilder<'a> {
 
         let predicate = self
             .match_test_branch_predicate(&peeled)
-            .or_else(|| self.match_cmp_branch_predicate(&peeled));
+            .or_else(|| self.match_cmp_branch_predicate(&peeled))
+            .filter(|predicate| !self.compare_operand_overwritten_before_branch(predicate));
         predicate
             .map(|predicate| self.lower_x86_branch_predicate(predicate))
             .transpose()
+    }
+
+    /// Whether a register the compare read is written again between the
+    /// compare and the branch that consumes its flags.
+    ///
+    /// A recovered predicate (`i < j`) names the operands. The machine tested
+    /// their values at the compare; when the register is rewritten before the
+    /// jump (`cmp rdx, rcx; mov rcx, rsi; jl`, how clang schedules the
+    /// update of a loop-carried `j` after its test, #1976), the name already
+    /// holds the new value at the branch. The flags were computed from the
+    /// old one, so the condition is read from them instead.
+    fn compare_operand_overwritten_before_branch(&self, predicate: &X86BranchPredicate) -> bool {
+        use X86BranchPredicate::{Eq, Ne, SGe, SGt, SLe, SLt, UGe, UGt, ULe, ULt};
+        let (Eq(operands) | Ne(operands) | ULt(operands) | ULe(operands) | UGt(operands)
+        | UGe(operands) | SLt(operands) | SLe(operands) | SGt(operands) | SGe(operands)) =
+            predicate
+        else {
+            return false;
+        };
+        let Some(branch) = self.current_lowering_site else {
+            return false;
+        };
+        if branch.block_idx != operands.site.block_idx || operands.site.op_idx >= branch.op_idx {
+            return false;
+        }
+        let Some(block) = self.pcode.blocks.get(branch.block_idx) else {
+            return false;
+        };
+        // The instruction that computed the flags may write one operand
+        // itself (`sub rax, rbx` -> rax): `restate_rebound_compare_inputs`
+        // owns that. Only a write after it, by another instruction, counts.
+        let from = operands
+            .result
+            .as_ref()
+            .map_or(operands.site.op_idx, |result| {
+                result.site.op_idx.max(operands.site.op_idx)
+            });
+        let flags_address = block.ops.get(from).map(|op| op.address);
+        let between = block
+            .ops
+            .get(from + 1..branch.op_idx.min(block.ops.len()))
+            .unwrap_or_default()
+            .iter()
+            .filter(|op| Some(op.address) != flags_address);
+        [&operands.lhs, &operands.rhs]
+            .into_iter()
+            .filter(|operand| is_register_varnode(operand))
+            .any(|operand| {
+                between.clone().any(|op| {
+                    op.output
+                        .as_ref()
+                        .is_some_and(|out| predicate_matching::varnodes_overlap(out, operand))
+                })
+            })
     }
 
     fn lower_wrapped_varnode(
@@ -3037,6 +3092,82 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// The name `vn` was captured under, when re-lowering its source at the
+    /// use would read memory that has been written since.
+    ///
+    /// `vn` is a register copied from a load (`mov eax, [n]`), then tested
+    /// after a store or call rewrote that memory (`lea edx, [rax-1]; mov [n],
+    /// edx; test eax, eax`): it holds the value from before the store, and
+    /// reading the slot again at the test sees the new one (#1976). Its
+    /// latest write may be the copy itself (x86-32) or the implicit
+    /// `rax = zext(eax)` view of it (x86-64), which re-reads `vn` and does
+    /// not define it. The terminator is first lowered before the block's
+    /// statements name the copy, so it is given the binding the statement
+    /// lowering will find, keyed by the definition.
+    ///
+    /// Without such a write between the copy and the use, or with a register
+    /// or constant source, the existing lowering is kept.
+    pub(in crate::midend::builder) fn snapshot_name_for_loaded_register(
+        &mut self,
+        vn: &Varnode,
+    ) -> Option<PreHirExpr> {
+        if !is_register_varnode(vn) {
+            return None;
+        }
+        let (site, latest) = self.lookup_def_site(vn)?;
+        let is_view = matches!(
+            latest.opcode,
+            PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+        ) && latest.inputs.len() == 1
+            && latest.inputs[0] == *vn
+            && latest.output.as_ref().is_some_and(|out| out != vn);
+        let defines_vn = latest.output.as_ref() == Some(vn);
+        if !is_view && !defines_vn {
+            return None;
+        }
+        let use_site = self.current_lowering_site?;
+        if use_site.block_idx != site.block_idx {
+            return None;
+        }
+        let block = self.pcode.blocks.get(site.block_idx)?;
+        // The write itself, or the one the view re-reads.
+        let def_idx = if defines_vn {
+            site.op_idx
+        } else {
+            (0..site.op_idx)
+                .rev()
+                .find(|&idx| block.ops[idx].output.as_ref().is_some_and(|out| out == vn))?
+        };
+        let def_op = &block.ops[def_idx];
+        // Only a copy of a load: a register or constant source is not
+        // rewritten by a store, and keeps its existing lowering.
+        let copies_a_load = def_op.opcode == PcodeOpcode::Copy
+            && def_op.inputs.len() == 1
+            && block.ops[..def_idx].iter().rev().find_map(|op| {
+                (op.output.as_ref() == Some(&def_op.inputs[0])).then_some(op.opcode)
+            }) == Some(PcodeOpcode::Load);
+        if !copies_a_load {
+            return None;
+        }
+        let writes_memory = block.ops[def_idx + 1..use_site.op_idx.min(block.ops.len())]
+            .iter()
+            .any(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::Store
+                        | PcodeOpcode::Call
+                        | PcodeOpcode::CallInd
+                        | PcodeOpcode::CallOther
+                )
+            });
+        if !writes_memory {
+            return None;
+        }
+        // Returns the binding the statement lowering already made, if any.
+        let binding = self.ensure_temp_binding_for_output(def_op, vn, false);
+        Some(PreHirExpr::Var(binding.name))
+    }
+
     /// Lower a register used as a `test`/`cmp`-class flag input, freezing
     /// Copy/Cast/ZExt sources at their defining site.
     ///
@@ -3048,6 +3179,9 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
+        if let Some(name) = self.snapshot_name_for_loaded_register(vn) {
+            return Ok(name);
+        }
         if is_register_varnode(vn)
             && let Some((site, op)) = self.lookup_def_site(vn)
             && matches!(
