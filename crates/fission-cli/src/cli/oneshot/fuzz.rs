@@ -49,9 +49,62 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
         ..FuzzConfig::default()
     };
 
-    // clap requires exactly one of the two.
-    let (label, report) = match (&args.snapshot, &args.binary) {
-        (Some(snapshot), _) => {
+    // clap requires exactly one of the three.
+    let (label, report) = match (&args.minidump, &args.snapshot, &args.binary) {
+        (Some(minidump), _, _) => {
+            validate_input_file(minidump)?;
+            let files = match &args.sibling_dir {
+                Some(dir) => read_dir_files(dir)?,
+                None => Vec::new(),
+            };
+            let entry = args
+                .minidump_entry
+                .map(|v| {
+                    u32::try_from(v).map_err(|_| {
+                        anyhow::anyhow!("--minidump-entry 0x{v:x} exceeds 32-bit address space")
+                    })
+                })
+                .transpose()?;
+            let filespec_path = args
+                .filespec_path
+                .map(|v| {
+                    u32::try_from(v).map_err(|_| {
+                        anyhow::anyhow!("--filespec-path 0x{v:x} exceeds 32-bit address space")
+                    })
+                })
+                .transpose()?
+                .unwrap_or(0);
+            let md_args = if args.minidump_args.is_empty() {
+                None
+            } else {
+                Some(
+                    args.minidump_args
+                        .iter()
+                        .map(|&v| {
+                            u32::try_from(v).map_err(|_| {
+                                anyhow::anyhow!("--minidump-arg 0x{v:x} does not fit in 32 bits")
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                )
+            };
+            let opts = fission_fuzz::MinidumpOptions {
+                thread_id: args.thread_id,
+                entry,
+                args: md_args,
+                filespec_path,
+            };
+            let report = fission_fuzz::fuzz_minidump(
+                minidump,
+                &opts,
+                args.target_modules.clone(),
+                files,
+                &config,
+                args.out.as_deref(),
+            )?;
+            (minidump, report)
+        }
+        (None, Some(snapshot), _) => {
             validate_input_file(snapshot)?;
             let files = match &args.sibling_dir {
                 Some(dir) => read_dir_files(dir)?,
@@ -66,7 +119,7 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
             )?;
             (snapshot, report)
         }
-        (None, Some(binary)) => {
+        (None, None, Some(binary)) => {
             validate_input_file(binary)?;
             let spec = if args.is_function() {
                 let address = match (args.addr, args.name.as_deref()) {
@@ -102,7 +155,7 @@ pub(crate) fn run(args: &FuzzArgs) -> Result<()> {
             let report = fission_fuzz::fuzz(binary, spec, &config, args.out.as_deref())?;
             (binary, report)
         }
-        (None, None) => unreachable!("clap requires the binary or --snapshot"),
+        (None, None, None) => unreachable!("clap requires the binary, --snapshot, or --minidump"),
     };
 
     if args.json {

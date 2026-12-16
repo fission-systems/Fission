@@ -316,7 +316,7 @@ fn repeated_call_stubbed_reuses_hot_block_cache() {
 fn nonreturning_exit_in_musl_fixture_halts_before_stray_runaway() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-causal/testdata/x64_xor_gate_o2.elf"
+        "/../fission-causal/fixtures/x64_xor_gate_o2.elf"
     );
     let binary = fission_loader::loader::LoadedBinary::from_file(std::path::Path::new(path))
         .expect("load x64_xor_gate_o2");

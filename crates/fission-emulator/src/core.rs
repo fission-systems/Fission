@@ -686,7 +686,12 @@ impl Emulator {
         // Default SP if no OS image applies one (bare metal): the top of the
         // stack `loader::map_binary_to_state` maps, which is also where the OS
         // images put theirs.
-        let sp_init = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
+        let sp_base = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
+        // A biased ABI (SPARC V9) keeps its frame at `sp + bias`; leave the
+        // register-window save area there below the top of the stack.
+        let sp_init = sp_base
+            .saturating_sub(emu.arch.cc.register_window_save_bytes())
+            .saturating_sub(emu.arch.cc.stack_bias());
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
         // Architectural reset values for ordinary x86 floating-point state.
@@ -697,6 +702,10 @@ impl Emulator {
             }
             if emu.register_location("FPUControlWord").is_ok() {
                 emu.write_register_u64("FPUControlWord", 0x037f)?;
+            }
+            if emu.register_location("FPUTagWord").is_ok() {
+                // x87 reset state: all eight physical registers are empty.
+                emu.write_register_u64("FPUTagWord", 0xffff)?;
             }
         }
         if emu.arch.name.starts_with("AARCH64") {
@@ -4314,6 +4323,8 @@ impl Emulator {
 pub enum GuestTrap {
     #[error("invalid guest instruction at {pc:#x}")]
     InvalidInstruction { pc: u64 },
+    #[error("pending x87 floating-point exception (#MF) at {pc:#x}, FSW={status:#06x}")]
+    X87FloatingPoint { pc: u64, status: u16 },
 }
 
 /// A guest memory access that faulted: what a CPU reports and what Linux

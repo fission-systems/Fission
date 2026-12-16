@@ -22,3 +22,10 @@ zstd = "0.14"
 tracing = "0.1"
 
 [dev-dependencies]
+
+[[bench]]
+name = "signatures_bench"
+harness = false
+
+[lints]
+workspace = true

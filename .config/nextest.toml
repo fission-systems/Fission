@@ -11,6 +11,13 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter = "binary(native_differential)"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+# Ground truth over two nested-loop fixtures (256 planned runs each, debug
+# build): 42 s alone, 71 s in a full run, and past 120 s once when the runner
+# was loaded.
+[[profile.default.overrides]]
+filter = "package(fission-dir) & test(=ground_truth_fixture_regressions::unrolled_inner_loop_remainder_starts_from_the_zeroed_counter)"
+slow-timeout = { period = "120s", terminate-after = 2 }
+
 # The decode differential runs ~25x its pull-request case count nightly
 # (.github/workflows/decode-differential.yml), in a debug build.
 [[profile.default.overrides]]
