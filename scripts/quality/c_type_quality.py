@@ -48,8 +48,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # In-repo fixtures with their sources checked in beside them. Sorted; the
 # first fixture is the one the README's example quotes.
 DEFAULT_FIXTURES = [
-    "crates/fission-dir/testdata/ground_truth_fixture.elf",
-    "crates/fission-dir/testdata/return_width_x64_o2.elf",
+    "crates/fission-dir/fixtures/ground_truth_fixture.elf",
+    "crates/fission-dir/fixtures/return_width_x64_o2.elf",
     "crates/fission-emulator/fixtures/linux_hle_guard.elf",
     "crates/fission-emulator/fixtures/x64_static_printf_malloc.elf",
     "crates/fission-emulator/fixtures/x64_dyn_printf_malloc.elf",

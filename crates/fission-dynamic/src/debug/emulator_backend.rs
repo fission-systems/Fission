@@ -1342,7 +1342,7 @@ mod hand_change_replay_tests {
     /// argument registers and the program counter.
     fn called_by_hand() -> Option<EmulatorBackend> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-dir/testdata/ground_truth_fixture.elf");
+            .join("../fission-dir/fixtures/ground_truth_fixture.elf");
         let bytes = std::fs::read(&path).ok()?;
         let binary =
             fission_loader::loader::LoadedBinary::from_bytes(bytes, path.display().to_string())

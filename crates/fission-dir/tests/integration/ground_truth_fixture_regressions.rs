@@ -19,7 +19,7 @@ const STEP_BUDGET: u64 = 200_000;
 
 fn ground_truth_at(fixture: &str, address: u64) -> (VerifyOutcome, usize, usize) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     ground_truth_at_path(&path, address)
 }

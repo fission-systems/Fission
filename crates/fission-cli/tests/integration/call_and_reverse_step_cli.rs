@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 
 const GROUND_TRUTH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-dir/testdata/ground_truth_fixture.elf"
+    "/../fission-dir/fixtures/ground_truth_fixture.elf"
 );
 // The session tests drive `debug`, which only a `debugger` build has.
 #[cfg(feature = "debugger")]
