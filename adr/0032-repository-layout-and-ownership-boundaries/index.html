@@ -1953,7 +1953,11 @@ product neither builds nor verifies.</p>
 <li>The skill is not duplicated by accident. <code>skills/fission/SKILL.md</code> is the
   source <code>fission_cli</code> compiles in (<code>crates/fission-cli/src/cli/skill.rs</code>) and
   two tests read; <code>packaging/claude-plugin/skills/fission-cli/SKILL.md</code> is a
-  hand-kept copy of it with nothing checking that the two agree.</li>
+  byte copy (a plugin is copied whole into the client's cache, so it cannot
+  link out), written by <code>scripts/release/sync_claude_plugin_skill.sh</code> and
+  checked by the <code>skill_cli</code> test <code>the_claude_plugin_skill_is_what_the_binary_prints</code>.
+  (The first version of this ADR said nothing checked the copy; that was
+  wrong, corrected when the skill moved.)</li>
 <li><code>benchmark/patch_validation_pool/</code> must not become a crate fixture:
   <code>scripts/test/no_benchmark_fixture_refs_in_crates.py</code> exists to keep crates
   away from it. Neither file under <code>benchmark/</code> has a reader in this
@@ -2033,7 +2037,7 @@ out of scope here; their clean-up is a follow-up.</p>
 <tr>
 <td><code>skills/fission/</code></td>
 <td><code>crates/fission-cli/</code></td>
-<td>the CLI is the owner; the plugin copy gets a CI equality check (Decision 6)</td>
+<td>the CLI is the owner; the plugin copy keeps its existing byte-for-byte test (Decision 6)</td>
 </tr>
 <tr>
 <td><code>tools/winsnap/</code></td>
@@ -2088,9 +2092,10 @@ keeps one producer for each packed file.</p>
   repository names the commit there that holds it.</li>
 </ul>
 <h3 id="6-one-source-for-the-agent-skill">6. One source for the agent skill<a class="headerlink" href="#6-one-source-for-the-agent-skill" title="Permanent link">&para;</a></h3>
-<p><code>skills/fission/SKILL.md</code> (after the move, its place in <code>fission-cli</code>) is the
-source. Every distributed copy is either generated from it or checked byte for
-byte against it in CI. <code>AGENTS.md</code> stays the source of the repository's
+<p><code>crates/fission-cli/SKILL.md</code> (moved from <code>skills/fission/</code>) is the source.
+Every distributed copy is either generated from it or checked byte for byte
+against it in CI; the Claude Code plugin's copy already is, and a new copy
+comes with the same kind of check. <code>AGENTS.md</code> stays the source of the repository's
 development rules; tool-specific guides carry only what that tool needs on
 top.</p>
 <h3 id="7-a-checker-keeps-the-root-from-growing">7. A checker keeps the root from growing<a class="headerlink" href="#7-a-checker-keeps-the-root-from-growing" title="Permanent link">&para;</a></h3>

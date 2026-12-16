@@ -4926,7 +4926,7 @@ before 1.0.</p>
 <h2 id="agent-guide-skill">Agent guide (<code>skill</code>)<a class="headerlink" href="#agent-guide-skill" title="Permanent link">&para;</a></h2>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-89-1"><a id="__codelineno-89-1" name="__codelineno-89-1" href="#__codelineno-89-1"></a>fission_cli<span class="w"> </span>skill
 </span></code></pre></div>
-<p>Prints <code>skills/fission/SKILL.md</code>, compiled into the binary, so an agent reads the
+<p>Prints <code>crates/fission-cli/SKILL.md</code>, compiled into the binary, so an agent reads the
 guide that matches the version it is about to drive. A unit test checks every
 <code>fission_cli ...</code> line in the guide against the real command tree (subcommands,
 nested subcommands, flags) and every error code it names against the registry,
@@ -5217,7 +5217,7 @@ On timeout the server kills the child and, on Unix, every process in its process
 <code>initialize</code> reply's <code>instructions</code> point the agent at <code>fission_cli skill</code>.</p>
 <p>The Claude Code plugin in <code>packaging/claude-plugin/</code> (listed by
 <code>.claude-plugin/marketplace.json</code>) starts this server and ships the <code>skill</code>
-guide as its <code>fission-cli</code> skill; after editing <code>skills/fission/SKILL.md</code>, run
+guide as its <code>fission-cli</code> skill; after editing <code>crates/fission-cli/SKILL.md</code>, run
 <code>scripts/release/sync_claude_plugin_skill.sh &lt;fission_cli&gt;</code> (a test fails until
 the copy matches). Design:
 <a href="../proposals/2026-12-04-agent-plugin-and-mcp/"><code>proposals/2026-12-04-agent-plugin-and-mcp.md</code></a>.</p>
