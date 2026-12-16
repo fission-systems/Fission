@@ -69,12 +69,12 @@ fn a_missing_signature_path_fails_with_input_not_found_and_exit_3() {
 
 /// `fid build` writes a database `--signature-path` finds unchanged: built
 /// from a two-member static library, it names the library code linked into a
-/// stripped program (`crates/fission-decompiler/testdata/build_fid_fixtures.sh`).
+/// stripped program (`crates/fission-decompiler/fixtures/build_fid_fixtures.sh`).
 #[test]
 fn fid_build_writes_a_database_the_signature_path_uses() {
     let root = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-decompiler/testdata"
+        "/../fission-decompiler/fixtures"
     );
     let dir = std::env::temp_dir().join(format!("fission-fid-build-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

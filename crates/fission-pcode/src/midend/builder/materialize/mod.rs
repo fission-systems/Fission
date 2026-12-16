@@ -1153,8 +1153,15 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(None);
         }
-        let snapshot_required =
-            self.def_reads_global_written_before_use(block, op_idx, op, output, None);
+        let call_argument_snapshot_required = self
+            .output_use_sites_in_block(block, op_idx, output)
+            .into_iter()
+            .any(|(use_idx, use_op)| {
+                use_op.opcode == PcodeOpcode::Store
+                    && self.recovered_call_arg_needs_value_snapshot(block, use_idx)
+            });
+        let snapshot_required = call_argument_snapshot_required
+            || self.def_reads_global_written_before_use(block, op_idx, op, output, None);
         // Ordinary `sub/add rsp, N` prologue/epilogue adjustments are always
         // invisible bookkeeping (their effect is fully captured by the
         // stack-slot addressing model elsewhere), so this stays suppressed
@@ -1709,10 +1716,6 @@ mod cmov_default_join_tests;
 mod join_web_repair_tests;
 #[cfg(test)]
 mod join_web_tests;
-
-pub(super) fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    self::incremental::refine_partitions(accesses)
-}
 
 /// Expression nodes carried by one statement -- diagnostics only, so a runaway
 /// expression can be attributed to the statement that carries it.

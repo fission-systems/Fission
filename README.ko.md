@@ -276,6 +276,30 @@ mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fiss
 그 밖의 에이전트에는 `AGENTS.md`에 "fission_cli를 쓰기 전에 `fission_cli skill`을
 실행하라"를 추가하세요.
 
+## Python SDK
+
+[`fission-python`](https://github.com/fission-systems/fission-python)은 같은 Rust
+엔진을 위한 공식 Python SDK입니다. Python 3.9 이상을 지원하며, 타입이 지정된
+객체로 바이너리 로딩, 디스어셈블리, p-code IR, CFG, 디컴파일을 제공합니다.
+세션은 스레드 안전하며 캐시 크기가 제한됩니다:
+
+```bash
+pip install fission-python
+```
+
+```python
+import fission
+
+with fission.load("hello") as binary:
+    target = binary.function(name="sum_to")
+    print(binary.decompile(target.address).code)
+```
+
+SDK는 CLI 출력을 파싱하지 않고 Fission의 Rust 라이브러리를 직접 호출합니다.
+설치 옵션, 전체 API와 예제는 [SDK README](https://github.com/fission-systems/fission-python#readme)와
+[API 레퍼런스](https://github.com/fission-systems/fission-python/blob/main/docs/api.md)를
+참고하세요.
+
 ## 지원 형식
 
 ELF, PE, Mach-O, 그리고 `--language`와 `--base`로 읽는 raw 이미지(펌웨어,

@@ -1,7 +1,7 @@
 # ADR 0024: Fission Studio is a browser workbench over fission-wasm
 
 **Status:** Accepted
-**Last verified:** 2026-12-05
+**Last verified:** 2026-12-16
 **Related:** [ADR 0001](0001-cli-first-external-surface.md) (the CLI is the
 primary surface), [ADR 0010](0010-typed-program-metadata-substrate.md) (one
 owner for program metadata), [ADR 0021](0021-dir-is-a-verification-tool.md)
@@ -55,10 +55,37 @@ browser UI over the wasm module is in scope.
 - The no-GUI line in `AGENTS.md` now says "native", and the wasm and Studio
   READMEs describe Studio as a browser workbench.
 - New module ops (`patch`, `patches`, `unpatch`, `reset`, `export`, `db.*`)
-  are tested natively (`crates/fission-wasm/tests/contract.rs`,
+  are tested natively (`crates/fission-wasm/tests/integration.rs`,
   `embed::tests`) and under node against the wasm build
   (`tests/node/smoke.mjs`).
 - Studio does what the CLI does, on one file at a time, single-threaded, with
   the module's limits (`crates/fission-wasm/README.md`, "Limits"). A feature
   that needs a host (live debugging, FID packs, a project beside the binary's
   path) stays CLI-only.
+
+## Update (2026-12-16): Studio is a whole-program emulator debugger
+
+Studio's emulator pane is to become a debugger for a whole x86/x86-64 program
+(design: `docs/superpowers/specs/2026-12-16-studio-debugger-design.md`). The
+decisions above hold; this records what they cover.
+
+- **Same rule, new ops.** A visitor runs the program from its entry point with
+  chosen arguments and standard input. The module's `emu.*` ops (`backtrace`,
+  `output`, `maps`, `reverse_continue`, memory watchpoints, `step_out`,
+  `read_mem` with `partial`) answer the objects `fission_cli debug --emulator
+  session` prints, built by `fission_dynamic::debug::session_json`. The
+  capability reached Studio as a CLI command first; a test in `fission-cli`
+  compares the module's answer with the command's `--json`.
+- **Strict HLE in debug sessions.** A debug session runs with strict libc
+  emulation: a call to a function with no stub stops the session with
+  `unimplemented:<name>` at the guest `call` instead of returning 0, so a
+  made-up value is never debugged as the program's own. This applies to
+  debug sessions (CLI and module); other users of the emulator keep their
+  policy.
+- **The "stays CLI-only" line is narrowed.** Live debugging of an OS process
+  (ptrace, Win32, Mach) stays CLI-only. Debugging in Fission's own emulator is
+  not live OS debugging, and is in scope for the page.
+- **Scope of the claim.** x86-64 Linux is the tested debugger configuration;
+  other architectures and formats run on the same code but are experimental.
+  The page's debugger interface is pending the GUI overhaul; until then the
+  ops are reachable through the module and the CLI.

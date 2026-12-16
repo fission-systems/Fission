@@ -66,7 +66,7 @@ pub struct WasmLoader;
 impl WasmLoader {
     /// Returns `true` only for core WebAssembly version 1 modules (`\0asm\x01\0\0\0`).
     /// Component-model binaries carry a layer field (`bytes[6..8] == [1, 0]`) and
-    /// remain routed to `KnownUnsupportedLoaderFamily::WebAssemblyLoader`.
+    /// are containers of core modules (`ContainerFormat::WasmComponent`).
     pub fn looks_like(bytes: &[u8]) -> bool {
         bytes.len() >= 8 && bytes[..4] == WASM_MAGIC && bytes[4..8] == WASM_CORE_VERSION
     }

@@ -565,6 +565,7 @@ dependencies = [
  "fission-sleigh",
  "fission-static",
  "fission-util",
+ "fission-wasm",
  "jemallocator",
  "libc",
  "miette",
@@ -683,6 +684,7 @@ version = "1.2.0"
 dependencies = [
  "anyhow",
  "bincode",
+ "fission-cspec",
  "fission-loader",
  "fission-pcode-ir",
  "fission-sleigh",
@@ -920,6 +922,7 @@ dependencies = [
  "fission-util",
  "flate2",
  "rkyv",
+ "rustc-hash",
  "serde",
  "serde_json",
  "smallvec",

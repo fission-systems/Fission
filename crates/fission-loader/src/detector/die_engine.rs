@@ -2343,12 +2343,14 @@ mod prepared_tests {
 
     use super::*;
 
-    /// Every loader fixture that loads, in name order.
+    /// Every loader fixture that loads, in name order: the top-level files
+    /// of `fixtures/`, not the per-format subdirectories under it.
     fn loader_fixtures() -> Vec<(String, LoadedBinary)> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
         let mut paths: Vec<PathBuf> = fs::read_dir(&dir)
-            .expect("testdata")
-            .map(|entry| entry.expect("testdata entry").path())
+            .expect("fixtures")
+            .map(|entry| entry.expect("fixtures entry").path())
+            .filter(|path| path.is_file())
             .collect();
         paths.sort();
         let fixtures: Vec<_> = paths

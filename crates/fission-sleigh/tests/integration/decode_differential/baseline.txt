@@ -992,8 +992,6 @@ ppc64be rejects hashchkp 7cd6b564 ISA 2.06+ instruction the spec does not have (
 ppc64be rejects hashst 7c635da5 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects hashstp 7f462d24 ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects icbtls 7d17dbcc ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
-ppc64be rejects isel 7d62bc5e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
-ppc64be rejects iselgt 7cec485e ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects lbzcix 7de2f6aa ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects lfdepx 7d37b4be ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)
 ppc64be rejects lfiwax 7fc7e6ae ISA 2.06+ instruction the spec does not have (VSX, ISA 3.0/3.1, DFP, quadword load/store, ...)

@@ -49,6 +49,11 @@ impl AntiDebugBypassEngine {
     /// the page read-write.
     fn write_protected(process: HANDLE, address: u64, bytes: &[u8]) -> Result<(), String> {
         let mut old_protect = PAGE_PROTECTION_FLAGS::default();
+        // SAFETY: `process` is the open process handle passed by the caller. `address` names memory
+        // in the debuggee and is passed as an integer-cast pointer, never dereferenced here.
+        // `bytes` is a live slice and every call is given `bytes.len()` as its length, `written`,
+        // `old_protect` and `unused` are locals. A handle without the needed access, or an unmapped
+        // address, makes the call fail with an error that is handled.
         unsafe {
             VirtualProtectEx(
                 process,
@@ -157,6 +162,10 @@ impl AntiDebugBypassEngine {
             inherited_from_unique_process_id: 0,
         };
         let mut return_length: u32 = 0;
+        // SAFETY: `process` is the open handle passed by the caller. `pbi` is a local `#[repr(C)]`
+        // structure with the x64 `PROCESS_BASIC_INFORMATION` layout (4+4 padding, three `u64`,
+        // `i32`+4 padding, two `u64` = 48 bytes), and the length passed is its `size_of`.
+        // `return_length` is a local `u32`.
         unsafe {
             NtQueryInformationProcess(
                 process,

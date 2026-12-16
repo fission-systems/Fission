@@ -447,7 +447,19 @@ pub(crate) fn render_one_function_inner(
     config: RenderConfig,
 ) -> FunctionRenderResult {
     let start = std::time::Instant::now();
-    let named_func = with_render_name(func);
+    let named_func = match facts.chosen_name_fact(func.address) {
+        Some(fact)
+            if fact.provenance
+                == fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb
+                && func.name_is_generic() =>
+        {
+            Cow::Owned(FunctionInfo {
+                name: fact.name.clone(),
+                ..func.clone()
+            })
+        }
+        _ => with_render_name(func),
+    };
     let func = named_func.as_ref();
 
     // One meter per function: every stage, retry and recovery attempt of
@@ -784,7 +796,7 @@ fn run_with_functions(
 
     let use_worker_fanout = cli.decomp_all && functions.len() > 1;
     let worker_count = if use_worker_fanout {
-        workers::resolve_worker_count(functions.len())
+        workers::resolve_worker_count(functions.len(), cli.decomp_jobs)
     } else {
         1
     };
@@ -854,6 +866,12 @@ fn run_with_functions(
         );
     }
     let batch_accounting = batch_report.accounting;
+    if cli.decomp_all && !effective_json && batch_accounting.timed_out > 0 {
+        eprintln!(
+            "[*] decomp --all completed with {} of {} functions timed out",
+            batch_accounting.timed_out, batch_accounting.accepted
+        );
+    }
     let results = batch_report.results;
     // Match the contract's row-error policy, but let the supervisor consume
     // its own child's complete JSON and classify all_items_failed itself.

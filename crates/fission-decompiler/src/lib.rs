@@ -33,8 +33,8 @@ pub use fission_pcode::{
     PcodeOptimizerConfig, PcodeOutputContract, PcodeShapeContract, PcodeValidationError,
     PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats, PreviewCallParamRule,
     PreviewFunctionHints, PreviewHintStats, PreviewTypeContext, PrintProfile, PrintedGlobal,
-    ProcedureSummary, RecoveredLineMapping, RecoveredVariable, RecoveryMode, RegisterNamer,
-    SemanticProvenance, StackSlotId, StructuringBudgetClass, StructuringEngineKind,
+    ProcedureSummary, RecoveredLineMapping, RecoveredVariable, RecoveryMode, RegisterModel,
+    RegisterNamer, SemanticProvenance, StackSlotId, StructuringBudgetClass, StructuringEngineKind,
     StructuringFailureKind, StructuringOutcome, StructuringReasonFamily, TargetProfile,
     UnsupportedOutputLanguage, ValidatedPcodeFunction, Varnode, WrapperClass, aggregate_type_name,
     arch, build_raw_hir, cfg, graph, infer_entry_register_param_arity,
@@ -42,7 +42,7 @@ pub use fission_pcode::{
     nir_admission_facts_from_pcode, optimizer, output_language_available,
     parse_call_target_address, pcode_has_indirect_control_flow, prelude, print_inferred_extern,
     print_prehir_function, print_unknown_arity_extern, recovered_variables,
-    render_contracted_wrapper_summary, render_mlil_preview,
+    register_model_for_language, render_contracted_wrapper_summary, render_mlil_preview,
     render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
     render_nir_with_binary_and_context, render_nir_with_binary_and_context_output,
     render_nir_with_context, render_nir_with_context_output, seed_nir_render_options,
@@ -61,6 +61,7 @@ pub mod context;
 pub mod disasm;
 pub mod facts;
 pub mod fid;
+pub mod functiondb;
 pub mod orchestration;
 pub mod pipeline;
 pub mod rendering;
