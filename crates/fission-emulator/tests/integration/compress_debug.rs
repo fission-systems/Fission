@@ -171,10 +171,28 @@ fn reverse_continue_from_crash_lands_on_strcpy() {
         "not attributed to the strcpy call site"
     );
     assert!(hit.step < crash_step);
-    assert_eq!(emu.inst_count, hit.step);
-    // Landed where the stub has returned: on the instruction after the call,
-    // with the slot holding the name and the process alive again.
-    assert_eq!(emu.pc, STRCPY_CALL + 5);
-    assert_eq!(emu.state.read_space(ram, slot, 8).unwrap(), b"AAAAAAAA");
+    // A stub runs inside one step, so there is no machine with the strcpy
+    // frame on top: the landing is the call instruction, before it runs.
+    assert_eq!(emu.pc, STRCPY_CALL, "not landed on the call");
+    assert!(emu.inst_count < hit.step, "landed after the call ran");
+    let landed = emu.inst_count;
+    // The call stack is the one a straight run has at that step: the stub's
+    // frame is not pushed yet.
+    let mut forward = launch_compress(&[&name], None);
+    forward.max_inst = Some(landed);
+    forward.set_strict_hle(true);
+    forward.run().unwrap();
+    assert_eq!(forward.inst_count, landed);
+    assert_eq!(forward.pc, STRCPY_CALL);
+    assert_eq!(emu.call_stack(), forward.call_stack());
+    assert!(
+        emu.call_stack()
+            .last()
+            .is_none_or(|frame| frame.procedure.is_none()),
+        "a stub frame is on the stack before the call ran"
+    );
+    // Before the overflow: the slot still holds the real return address,
+    // and the process is alive again.
+    assert_ne!(emu.state.read_space(ram, slot, 8).unwrap(), b"AAAAAAAA");
     assert_eq!(emu.exit_signal, None);
 }

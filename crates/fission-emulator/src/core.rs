@@ -2808,16 +2808,6 @@ impl Emulator {
         std::mem::replace(&mut self.watch_hit, hit)
     }
 
-    /// Replace the armed watchpoints, returning the old list, without
-    /// touching the observe mask or the block cache: for a caller that puts
-    /// the list back before anything else runs ([`Self::reverse_continue`]'s
-    /// landing seek, which must not stop at the writes it replays). With the
-    /// list empty and the mask unchanged, accesses are still reported to the
-    /// watch check, which finds nothing to trip.
-    pub(crate) fn swap_watchpoints(&mut self, watchpoints: Vec<Watchpoint>) -> Vec<Watchpoint> {
-        std::mem::replace(&mut self.watchpoints, watchpoints)
-    }
-
     /// Run from here to step `end`, the way the recording ran, and collect
     /// every write to a watched range at a step before `before` into `hits`,
     /// in order. Watch and breakpoint stops are resumed, not reported; no
@@ -3638,6 +3628,10 @@ impl Emulator {
     /// current step delivers, then answers. An interrupt or deadline that
     /// ends the seek at the target with a stub undispatched or a signal
     /// undelivered is [`TtdSeekIncomplete`], not Ok.
+    ///
+    /// A watched access the replay passes does not stop it: the replay
+    /// re-executes recorded history, so the write is not a new event. The
+    /// watchpoints stay armed and stop the next run that executes anew.
     ///
     /// A breakpoint, a watchpoint hit or a symbolic-gate stop never ends a
     /// seek with a stub at the target undispatched: the seek settles the
@@ -4583,7 +4577,13 @@ impl Emulator {
                 if let Some(hit) = &self.watch_hit
                     && !settling
                 {
-                    break RunOutcome::HitWatchpoint(hit.clone());
+                    if self.ttd_seek_run {
+                        // A seek re-executes recorded history: a watched
+                        // write it passes is not a new event to stop for.
+                        self.watch_hit = None;
+                    } else {
+                        break RunOutcome::HitWatchpoint(hit.clone());
+                    }
                 }
                 if self.single_step {
                     break RunOutcome::Stepped;
@@ -4633,7 +4633,12 @@ impl Emulator {
             if let Some(hit) = &self.watch_hit
                 && !self.seek_is_settling()
             {
-                break RunOutcome::HitWatchpoint(hit.clone());
+                if self.ttd_seek_run {
+                    // Replayed history, as above.
+                    self.watch_hit = None;
+                } else {
+                    break RunOutcome::HitWatchpoint(hit.clone());
+                }
             }
             if self.single_step {
                 break RunOutcome::Stepped;

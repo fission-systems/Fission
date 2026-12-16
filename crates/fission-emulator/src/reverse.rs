@@ -18,9 +18,15 @@ use anyhow::Result;
 /// Where [`Emulator::reverse_continue`] ended up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReverseOutcome {
-    /// The last write before the starting step. The machine is at
-    /// `hit.step`: the write has just happened (for a stub's write, the stub
-    /// has returned), as a forward watch stop would leave it.
+    /// The last write before the starting step; `hit.step` is the write's
+    /// step. Where the machine lands depends on who wrote:
+    /// - the guest's own store (`hit.procedure` is `None`): at `hit.step`,
+    ///   the write just made, as a forward watch stop leaves it;
+    /// - an HLE stub (`hit.procedure` names it): on the guest call that
+    ///   entered the stub (`pc == hit.pc`), before that call runs, with the
+    ///   stub's frame not yet pushed. A stub runs inside one step, so no
+    ///   machine has its frame on top mid-write; the call is the last point
+    ///   before the write that a run passes through.
     Hit(WatchHit),
     /// The whole recording, from step 0 to `searched_from`, has no write to a
     /// watched range. The machine is back at `searched_from`.
@@ -53,6 +59,10 @@ pub enum ReverseContinueRefused {
     BudgetSpent { budget: u64, searched_back_to: u64 },
 }
 
+/// How many steps before a stub's write [`Emulator::reverse_continue`]
+/// looks for the call that entered the stub.
+const STUB_CALL_SEARCH_STEPS: u64 = 64;
+
 impl Emulator {
     /// Run backwards to the most recent write to an armed write watchpoint,
     /// strictly before the current step.
@@ -61,8 +71,10 @@ impl Emulator {
     /// replay to the start of the stretch searched before it (the current
     /// step, for the first) with the watchpoints armed, and keep every write
     /// seen. The first stretch with a write holds the answer, its last write;
-    /// the machine seeks to that write's step. Repeating the command walks
-    /// back one write at a time.
+    /// the machine seeks to that write's step, or, for a write an HLE stub
+    /// made, to the guest call that entered the stub, before it runs (see
+    /// [`ReverseOutcome::Hit`]). Repeating the command walks back one write
+    /// at a time.
     ///
     /// `budget` bounds the instructions the replays execute; `None` searches
     /// the whole recording. An error (a refusal, a seek the recording cannot
@@ -93,11 +105,13 @@ impl Emulator {
             Ok(Some(hit)) => hit.step,
             Ok(None) | Err(_) => now,
         };
-        // The landing seek replays from a snapshot to a step that may lie
-        // past watched writes, and a seek's replay stops at a watch hit.
-        let watchpoints = self.swap_watchpoints(Vec::new());
-        let landed = self.quiet_seek(target);
-        self.swap_watchpoints(watchpoints);
+        let mut landed = self.quiet_seek(target);
+        if landed.is_ok()
+            && let Ok(Some(hit)) = &found
+            && hit.procedure.is_some()
+        {
+            landed = self.land_on_call(hit);
+        }
         self.replay_quiet = saved_quiet;
         let found = match found.and_then(|found| landed.map(|()| found)) {
             Ok(found) => found,
@@ -167,6 +181,25 @@ impl Emulator {
             end = start;
         }
         Ok(None)
+    }
+
+    /// Move from a stub's write back to the guest call that entered the stub:
+    /// the nearest step before the write whose program counter is the call
+    /// site (`hit.pc`). Between the call and the stub there are at most a few
+    /// jumps (a PLT stub), so the search is bounded by
+    /// [`STUB_CALL_SEARCH_STEPS`]; past that the machine stays at the
+    /// write's step.
+    fn land_on_call(&mut self, hit: &WatchHit) -> Result<()> {
+        for back in 1..=STUB_CALL_SEARCH_STEPS {
+            let Some(step) = hit.step.checked_sub(back) else {
+                break;
+            };
+            self.quiet_seek(step)?;
+            if self.pc == hit.pc {
+                return Ok(());
+            }
+        }
+        self.quiet_seek(hit.step)
     }
 
     /// [`Self::ttd_seek`] adding no snapshot to the recording, even where it

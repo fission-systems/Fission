@@ -365,7 +365,10 @@ fn reverse_continue_restores_call_stack_at_hit() {
             break;
         }
     }
-    let expected = forward_to(deep.step, slot);
+    // The guest's own store: the machine lands at the write's step.
+    assert!(deep.procedure.is_none());
+    assert_eq!(emu.inst_count, deep.step);
+    let expected = forward_to(emu.inst_count, slot);
     assert!(expected.call_stack.len() >= 2);
     assert_eq!(emu.call_stack(), expected.call_stack.as_slice());
 }
@@ -396,4 +399,55 @@ fn reverse_continue_honors_its_budget() {
         "{error:#}"
     );
     assert_eq!(machine(&mut emu, slot), before);
+}
+
+/// A seek replays recorded history; a watched write it passes is not a new
+/// event and must not cut the seek short. Seek back past a watched write and
+/// forward past another with the watch armed: both arrive, the machine is the
+/// straight run's, the watch is still armed, and the next real run stops at
+/// the next write.
+#[test]
+fn seek_with_a_write_watch_armed_replays_past_watched_writes() {
+    let slot = a_busy_stack_slot();
+    let (hits, _) = forward_writes(slot);
+    let mut emu = launch(INTERVAL);
+    let recorded_to = hits.last().expect("writes").step;
+    emu.max_inst = Some(recorded_to);
+    emu.run().expect("record");
+    let snapshots: Vec<u64> = emu.ttd.snapshots_iter().map(|s| s.step_index).collect();
+    // A target whose replay from the snapshot at or before it passes the
+    // write at `w`.
+    let passes = |w: u64| {
+        let target = w + 1;
+        let floor = snapshots.iter().copied().filter(|&s| s <= target).max();
+        floor.is_some_and(|s| s < w)
+    };
+    let replayed: Vec<usize> = (0..hits.len() - 1)
+        .filter(|&i| passes(hits[i].step))
+        .collect();
+    assert!(replayed.len() >= 2, "no two writes a seek replays past");
+    let (back, forth) = (replayed[0], replayed[replayed.len() - 1]);
+    emu.max_inst = None;
+    emu.set_watchpoint(slot, 8, false, true);
+
+    let target = hits[back].step + 1;
+    emu.ttd_seek(target)
+        .expect("seek back past a watched write");
+    assert_eq!(machine(&mut emu, slot), forward_to(target, slot));
+
+    let target = hits[forth].step + 1;
+    emu.ttd_seek(target)
+        .expect("seek forward past a watched write");
+    assert_eq!(machine(&mut emu, slot), forward_to(target, slot));
+
+    assert!(
+        emu.watchpoints()
+            .iter()
+            .any(|w| w.start == slot && w.on_write),
+        "the seek disarmed the watch"
+    );
+    let RunOutcome::HitWatchpoint(hit) = emu.resume().expect("continue") else {
+        panic!("the armed watch did not fire on the next write");
+    };
+    assert_eq!(hit.step, hits[forth + 1].step);
 }
