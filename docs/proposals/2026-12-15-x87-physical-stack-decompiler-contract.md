@@ -8,7 +8,7 @@ body and `crates/fission-sleigh/specs/README.md`.
 ## 1. Baseline Row Anchor
 
 - Binaries: `x86_mingw_control_flow.exe` (x86-32 PE, verify-gate manifest) and
-  `crates/fission-causal/testdata/x64_rfc_auth_o2.elf` (x86-64 ELF).
+  `crates/fission-causal/fixtures/x64_rfc_auth_o2.elf` (x86-64 ELF).
 - Functions: every function that executes an x87 instruction; the semantic anchor
   is the mingw CRT's FPU reset routine (`fninit; ret`).
 - Corpus row or benchmark command: `fission_cli decomp --all` on both binaries,
