@@ -428,7 +428,7 @@ fn typed_data_schemas_validate_live_contract_v1_outputs() {
                 "--contract",
                 "v1",
                 "verify",
-                "crates/fission-dir/testdata/ground_truth_fixture.elf",
+                "crates/fission-dir/fixtures/ground_truth_fixture.elf",
                 "--addr",
                 "0x2014e0",
                 "--name",

@@ -15,7 +15,7 @@ from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[2]
 PE = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe"
-ELF = "crates/fission-dir/testdata/ground_truth_fixture.elf"
+ELF = "crates/fission-dir/fixtures/ground_truth_fixture.elf"
 SHARED = "crates/fission-sleigh/fixtures/a64_csel_select.so"
 QUOTIENT = "crates/fission-quotient/fixtures/quotient_fixture.elf"
 QUOTIENT_A64 = "crates/fission-quotient/fixtures/quotient_fixture_aarch64.elf"

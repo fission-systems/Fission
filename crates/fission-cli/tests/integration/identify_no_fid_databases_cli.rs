@@ -21,7 +21,7 @@ const CODE: &str = "fid_no_databases";
 
 fn fixture() -> String {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-dir/testdata/ground_truth_fixture.elf")
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf")
         .to_string_lossy()
         .into_owned()
 }
