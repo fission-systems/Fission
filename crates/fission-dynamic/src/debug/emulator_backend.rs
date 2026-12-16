@@ -150,10 +150,17 @@ impl EmulatorBackend {
                     .and_then(|emu| emu.exit_code)
                     .unwrap_or(0),
             }),
-            RunOutcome::Unimplemented { name, call_site } => Some(DebugEvent::UnimplementedCall {
-                name,
-                address: call_site,
-            }),
+            RunOutcome::Unimplemented { name, call_site } => {
+                // Through a PLT stub the last executed instruction is the
+                // stub's `jmp`; the call stack holds the `call` the guest made.
+                let address = self
+                    .emulator
+                    .as_ref()
+                    .and_then(|emu| emu.call_stack().last())
+                    .filter(|frame| frame.procedure.as_deref() == Some(name.as_str()))
+                    .map_or(call_site, |frame| frame.call_site);
+                Some(DebugEvent::UnimplementedCall { name, address })
+            }
             RunOutcome::Returned
             | RunOutcome::SymGate
             | RunOutcome::HitBudget
@@ -548,6 +555,23 @@ impl ExecutionBackend for EmulatorBackend {
 
     fn execution_step(&self) -> Option<u64> {
         self.emulator.as_ref().map(|emu| emu.inst_count)
+    }
+
+    fn backtrace(&self) -> FissionResult<Vec<fission_emulator::call_stack::CallFrame>> {
+        self.emulator
+            .as_ref()
+            .map(|emu| emu.call_stack().to_vec())
+            .ok_or_else(|| fission_core::err!(debug, "no emulated process is running"))
+    }
+
+    fn backtrace_dropped(&self) -> u64 {
+        self.emulator
+            .as_ref()
+            .map_or(0, |emu| emu.call_stack_dropped())
+    }
+
+    fn loaded_binary(&self) -> Option<&fission_loader::loader::LoadedBinary> {
+        self.emulator.as_ref().map(|emu| &emu.binary)
     }
 
     fn seek_step(&mut self, step: u64) -> FissionResult<()> {

@@ -1125,6 +1125,12 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
             "`back-step` and `seek` move a recorded execution, which exists only inside \
              one session: run them in `debug --emulator session --record`"
         ),
+        // The shadow call stack is the emulated machine's, and that machine
+        // lives only inside one session.
+        DebugCommand::Backtrace(_) => anyhow::bail!(
+            "`backtrace` reads the call stack of a live emulated machine, which exists only \
+             inside one session: run it in `debug --emulator session`"
+        ),
         DebugCommand::Session(args) => super::debug_session::run_session(args, emulator),
 
         DebugCommand::Imports(args) => {

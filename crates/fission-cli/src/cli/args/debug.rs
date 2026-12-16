@@ -111,6 +111,8 @@ pub enum DebugCommand {
     Event(DebugEventArgs),
     /// Step back one instruction (a recording emulator session only)
     BackStep,
+    /// The calls the stopped program is inside, innermost first (an emulator session only)
+    Backtrace(DebugJsonArgs),
     /// Move to an execution step, backwards or forwards (a recording emulator session only)
     Seek(DebugSeekArgs),
     /// Run a list of debugger commands against one live session
@@ -127,6 +129,14 @@ pub struct DebugSeekArgs {
 #[derive(Clone, Args, Debug, PartialEq, Eq)]
 pub struct DebugCapabilitiesArgs {
     /// Emit the versioned machine-readable capability report
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// A command whose answer is JSON in a session and in a one-shot refusal alike.
+#[derive(Clone, Args, Debug, PartialEq, Eq)]
+pub struct DebugJsonArgs {
+    /// Accepted for symmetry with the other commands; a session always answers JSON
     #[arg(long)]
     pub json: bool,
 }

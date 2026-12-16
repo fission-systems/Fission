@@ -127,6 +127,26 @@ pub trait ExecutionBackend: Send {
         None
     }
 
+    /// The live calls, outermost first, for a backend that tracks them.
+    fn backtrace(&self) -> FissionResult<Vec<fission_emulator::call_stack::CallFrame>> {
+        Err(fission_core::err!(
+            debug,
+            "this backend does not keep a call stack (`debug --emulator session` does)"
+        ))
+    }
+
+    /// How many outermost frames [`Self::backtrace`] no longer holds because
+    /// the stack outgrew the backend's bound. The stack's depth is the number
+    /// of frames returned plus this.
+    fn backtrace_dropped(&self) -> u64 {
+        0
+    }
+
+    /// The program the backend runs, for naming addresses in a backtrace.
+    fn loaded_binary(&self) -> Option<&fission_loader::loader::LoadedBinary> {
+        None
+    }
+
     /// How many instructions the target has executed since launch, when the
     /// backend counts them. A position for [`Self::seek_step`].
     fn execution_step(&self) -> Option<u64> {

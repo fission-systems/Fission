@@ -186,6 +186,9 @@ fn execute(
             backend.seek_step(now - 1)?;
             execution_progress(backend, thread_id, "back_step")?
         }
+        DebugCommand::Backtrace(_) => {
+            fission_dynamic::debug::session_json::backtrace_payload(backend)?
+        }
         DebugCommand::Seek(a) => {
             backend.seek_step(a.step)?;
             execution_progress(backend, thread_id, "seek")?

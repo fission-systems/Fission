@@ -776,3 +776,109 @@ fn windows_native_launch_reads_registers_of_the_thread_it_stopped() {
     let _ = session.next_response();
     session.close_input();
 }
+
+fn dyn_puts_fixture() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+    )
+    .to_string()
+}
+
+fn hex(text: &str) -> u64 {
+    u64::from_str_radix(text.trim_start_matches("0x"), 16).expect("a hex address")
+}
+
+/// `main`'s start and its one `call`'s site and target, all read from the
+/// fixture through the CLI's own `list` and `disasm`, so the test names no
+/// address of its own.
+fn dyn_puts_main_and_call() -> (u64, u64, u64) {
+    let listed = cli()
+        .args(["list", &dyn_puts_fixture(), "--json"])
+        .output()
+        .expect("run list");
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let functions: serde_json::Value =
+        serde_json::from_str(&text[text.find('[').expect("a JSON list")..]).expect("list JSON");
+    let main = functions
+        .as_array()
+        .expect("functions")
+        .iter()
+        .find(|f| f["name"] == "main")
+        .map(|f| hex(f["address"].as_str().expect("address")))
+        .expect("main in the fixture");
+    let disasm = cli()
+        .args([
+            "disasm",
+            &dyn_puts_fixture(),
+            "--name",
+            "main",
+            "--function",
+        ])
+        .output()
+        .expect("run disasm");
+    let text = String::from_utf8_lossy(&disasm.stdout);
+    let line = text
+        .lines()
+        .find(|l| l.contains(" call "))
+        .unwrap_or_else(|| panic!("no call in main:\n{text}"));
+    let mut words = line.split_whitespace();
+    let site = hex(words.next().expect("the call's address"));
+    let target = hex(words
+        .skip_while(|w| *w != "call")
+        .nth(1)
+        .expect("the call's target"));
+    (main, site, target)
+}
+
+/// Stopped on the first instruction of the PLT stub `main` calls, the
+/// innermost call is the one into the stub (no stub has run yet, so no
+/// procedure) and the one beneath it is `main`.
+#[test]
+fn debug_session_backtrace_on_fixture() {
+    let (main, site, target) = dyn_puts_main_and_call();
+    let output = cli()
+        .args([
+            "debug",
+            "--emulator",
+            "session",
+            &dyn_puts_fixture(),
+            "--json",
+        ])
+        .args([
+            "-c",
+            &format!("bp 0x{target:x}"),
+            "-c",
+            "continue",
+            "-c",
+            "backtrace",
+        ])
+        .output()
+        .expect("run the CLI");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let report: serde_json::Value =
+        serde_json::from_str(&text[text.find('{').expect("JSON")..]).expect("report JSON");
+    let trace = &report["results"][2];
+    assert_eq!(trace["status"], "ok", "{report:#}");
+    assert_eq!(trace["action"], "backtrace");
+    let frames = trace["frames"].as_array().expect("frames");
+    assert_eq!(trace["total"], frames.len(), "{report:#}");
+    assert_eq!(frames[0]["index"], 0);
+    assert_eq!(frames[0]["callee"], format!("0x{target:x}"), "{report:#}");
+    assert_eq!(frames[0]["call_site"], format!("0x{site:x}"), "{report:#}");
+    assert!(frames[0]["procedure"].is_null(), "{report:#}");
+    assert_eq!(frames[1]["callee"], format!("0x{main:x}"), "{report:#}");
+    assert_eq!(frames[1]["symbol"], "main", "{report:#}");
+}
+
+#[test]
+fn the_one_shot_backtrace_is_refused_by_name() {
+    let output = cli()
+        .args(["debug", "--emulator", "backtrace"])
+        .output()
+        .expect("run the CLI");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("backtrace"), "{stderr}");
+    assert!(stderr.contains("session"), "{stderr}");
+}

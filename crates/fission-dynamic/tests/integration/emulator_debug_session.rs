@@ -12,7 +12,9 @@
 #![cfg(feature = "interactive_runtime")]
 
 use fission_dynamic::debug::emulator_backend::EmulatorBackend;
+use fission_dynamic::debug::session_json::{backtrace_json, backtrace_payload};
 use fission_dynamic::debug::traits::ExecutionBackend;
+use fission_emulator::call_stack::{CallFrame, FrameOrigin};
 
 fn fixture() -> String {
     concat!(
@@ -789,8 +791,9 @@ fn backend_stop_reason_names_unimplemented_call() {
     let json = event_json(call);
     assert_eq!(json["event"], "unimplemented_call");
     assert_eq!(json["name"], MISSING);
-    // The PLT jump the call went through (`objdump -d`: `puts@plt`).
-    assert_eq!(json["address"], "0x1001490");
+    // The `call` instruction itself (`objdump -d`: `call 1001490 <puts@plt>`
+    // at 0x1001456), not the PLT `jmp` at 0x1001490 the call went through.
+    assert_eq!(json["address"], "0x1001456");
 
     backend.continue_execution().expect("continue again");
     assert_eq!(
@@ -814,4 +817,113 @@ fn backend_stop_reason_is_sigsegv_after_a_fetch_fault() {
         .expect("launch");
     backend.continue_execution().expect("continue");
     assert_eq!(backend.stop_reason().as_deref(), Some("signal:11"));
+}
+
+fn frame(callee: u64, call_site: u64, procedure: Option<&str>) -> CallFrame {
+    CallFrame {
+        callee,
+        call_site,
+        return_address: call_site + 5,
+        sp_after_call: 0x7000_0000 - call_site,
+        procedure: procedure.map(str::to_string),
+        origin: FrameOrigin::Call,
+    }
+}
+
+fn fixture_binary(path: &str) -> fission_loader::loader::LoadedBinary {
+    let bytes = std::fs::read(path).expect("read fixture");
+    fission_loader::loader::LoadedBinary::from_bytes(bytes, path.to_string()).expect("load fixture")
+}
+
+/// The innermost call is frame 0; a symbol is named only when one starts
+/// exactly at the callee.
+#[test]
+fn backtrace_json_innermost_first() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+    );
+    let binary = fixture_binary(path);
+    let start = binary
+        .inner()
+        .functions
+        .iter()
+        .find(|f| !f.name.is_empty() && !f.is_scan_inferred())
+        .expect("a named function");
+    let frames = [
+        frame(start.address, 0x10, None),
+        frame(start.address + 1, 0x20, Some("strcpy")),
+    ];
+    let json = backtrace_json(&frames, 0, &binary);
+    assert_eq!(json["action"], "backtrace");
+    assert_eq!(json["total"], 2);
+    let listed = json["frames"].as_array().expect("frames");
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["index"], 0);
+    assert_eq!(listed[0]["call_site"], "0x20");
+    assert_eq!(listed[0]["callee"], format!("0x{:x}", start.address + 1));
+    assert_eq!(listed[0]["return_address"], "0x25");
+    assert_eq!(listed[0]["procedure"], "strcpy");
+    assert_eq!(listed[0]["origin"], "call");
+    assert!(
+        listed[0]["symbol"].is_null(),
+        "a symbol starting one byte earlier is not the callee's: {json:#}"
+    );
+    assert_eq!(listed[1]["index"], 1);
+    assert_eq!(listed[1]["symbol"], start.name);
+    assert!(listed[1]["procedure"].is_null());
+}
+
+/// 100,000 nested calls list 256 frames, innermost first, and `total` counts
+/// every live call, the ones the stack no longer holds included.
+#[test]
+fn backtrace_is_capped_with_total() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+    );
+    let binary = fixture_binary(path);
+    let frames: Vec<CallFrame> = (0..100_000u64)
+        .map(|i| frame(0x4000 + i, 0x1000 + i, None))
+        .collect();
+    let json = backtrace_json(&frames, 7, &binary);
+    assert_eq!(json["total"], 100_007);
+    let listed = json["frames"].as_array().expect("frames");
+    assert_eq!(listed.len(), 256);
+    assert_eq!(listed[0]["call_site"], format!("0x{:x}", 0x1000 + 99_999));
+    assert_eq!(listed[255]["index"], 255);
+    assert_eq!(
+        listed[255]["call_site"],
+        format!("0x{:x}", 0x1000 + 99_999 - 255)
+    );
+}
+
+/// Stopped inside a stub reached through the PLT, the real backend's top
+/// frame is the stub's: its call site is the `call`, `procedure` its name.
+#[test]
+fn backtrace_names_the_stub_a_session_stopped_in() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+    );
+    let mut backend = EmulatorBackend::new();
+    backend.launch(fixture, &[]).expect("launch");
+    let emu = backend.emulator.as_mut().expect("emulator");
+    let slot = emu
+        .binary
+        .inner()
+        .iat_symbols
+        .iter()
+        .find(|(_, name)| name.as_str() == "puts")
+        .map(|(slot, _)| *slot)
+        .expect("puts import");
+    emu.binary
+        .inner_mut()
+        .iat_symbols
+        .insert(slot, "no_such_libc_function".to_string());
+    backend.continue_execution().expect("continue");
+    let json = backtrace_payload(&backend).expect("backtrace");
+    let top = &json["frames"][0];
+    assert_eq!(top["procedure"], "no_such_libc_function", "{json:#}");
+    assert_eq!(top["call_site"], "0x1001456", "{json:#}");
 }
