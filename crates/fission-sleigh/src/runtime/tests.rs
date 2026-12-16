@@ -72,6 +72,27 @@ fn op(
 }
 
 #[test]
+fn trailing_short_instruction_decision_probe_zero_fills_past_the_slice() {
+    let frontend = RuntimeSleighFrontend::new_for_language("StarCore:LE:32:SC140").unwrap();
+    // `RTS` is a 16-bit instruction at the end of the image. The StarCore
+    // decision tree still probes bit 24 before the leaf pattern is checked.
+    let decoded = frontend
+        .decode_single_no_pcode(&[0x71, 0x9f], 0x24, None)
+        .expect("RTS decodes at the end of the byte slice");
+    assert_eq!(decoded.instruction_text(), "rts");
+    assert_eq!(decoded.length, 2);
+
+    // A longer instruction whose remaining bytes are absent must not decode
+    // from the zero-filled probe bytes.
+    assert!(
+        frontend
+            .decode_single_no_pcode(&[0xff, 0x2b], 0x1e, None)
+            .is_err(),
+        "truncated BSR must not decode on zero padding"
+    );
+}
+
+#[test]
 fn runtime_instruction_address_advance_fails_on_overflow() {
     assert_eq!(checked_instruction_fallthrough(0x1000, 4).unwrap(), 0x1004);
     assert!(checked_instruction_fallthrough(u64::MAX, 1).is_err());
