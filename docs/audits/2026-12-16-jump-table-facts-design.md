@@ -1,6 +1,6 @@
 # Jump-table targets in static facts and xrefs: design
 
-Status: proposal, implemented in the same branch as the measurement below.
+Status: implemented (this branch). Results below.
 
 ## Observed problem
 
@@ -78,3 +78,28 @@ cache slot (the noreturn pass documents the same recursion). So:
 - Existing `fission-static` and `fission-cli` suites unchanged except for the
   additive layer entry.
 - Decompiled output of the switch sample byte-identical before/after.
+
+## Results
+
+Table contents in the image are the truth; every number is one small corpus,
+so diagnostic only.
+
+| Sample | Truth | Facts `indirect_targets` | xref `jump_table` records |
+|---|---|---|---|
+| 3-switch C sample, gcc -O1/-O2, non-PIE and PIE (12 builds) | 7/8/8/7 cases | before 0 -> after recall 1.0, 0 extra | recall 1.0, 0 extra |
+| `x64_jump_table.elf` (asm fixture, 4 cases) | 4 | 4 | 4 |
+| glibc-static `-O2` binary, relative-table dispatches in objdump | 85 dispatches / 3,385 targets | n/a | 66 dispatches found, target recall 2,900/3,385 (0.857), 0 targets outside the table |
+
+- Decompiled output of the switch sample is byte-identical before/after.
+- Cost on the 750 KB static binary: `xrefs --json` median 0.74 s -> 1.22 s (3
+  runs). Small binaries: no measurable change.
+- 19 of the 85 dispatches in the static binary are not resolved. They are the
+  lifter's limits (the decompiler uses the same resolver), not a result of this
+  wiring; a follow-up can look at which shape they are.
+- Known duplication: the decode/analyse fixed point (bounded rounds, then
+  `confirm_cfg_dependent_dispatches`) now exists in the decompiler and in
+  `fission-static::jump_tables`. It should move into one function in
+  `fission-sleigh` that both call; not done here because the decompiler's
+  copy carries cancellation and last-good handling.
+- Still to check: other ISAs (the pass is ISA-neutral by construction, only
+  x86-64 was measured).

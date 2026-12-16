@@ -33,6 +33,10 @@ pub fn function_control_flow_facts_batch(
     }
     let inner = binary.inner();
     let mut sorted_func_addrs: Option<Vec<u64>> = None;
+    // Computed before taking the facts cache: the pass reads no facts, and
+    // doing it inside the closure would hold that lock across a whole-binary
+    // decode.
+    let jump_tables = crate::analysis::jump_tables::jump_table_scan_for(binary);
     with_control_flow_facts(binary, |assembled| {
         entry_addresses
             .iter()
@@ -44,10 +48,31 @@ pub fn function_control_flow_facts_batch(
                     entry_address,
                     fallback,
                 );
-                assembled.facts_for_function_with_limit(binary, entry_address, limit_addr)
+                let mut facts =
+                    assembled.facts_for_function_with_limit(binary, entry_address, limit_addr);
+                merge_jump_table_targets(&mut facts, &jump_tables.edges, entry_address, limit_addr);
+                facts
             })
             .collect()
     })
+}
+
+/// Adds the case targets of every table dispatch inside `[entry, limit)` to the
+/// function's `indirect_targets`. Output only: the decode inputs built from the
+/// same cache are not touched.
+pub(super) fn merge_jump_table_targets(
+    facts: &mut FunctionControlFlowFacts,
+    edges: &crate::analysis::jump_tables::JumpTableEdges,
+    entry: u64,
+    limit: u64,
+) {
+    let extra = crate::analysis::jump_tables::targets_in_range(edges, entry, limit);
+    if extra.is_empty() {
+        return;
+    }
+    facts.indirect_targets.extend(extra);
+    facts.indirect_targets.sort_unstable();
+    facts.indirect_targets.dedup();
 }
 
 fn batch_limit_addr(

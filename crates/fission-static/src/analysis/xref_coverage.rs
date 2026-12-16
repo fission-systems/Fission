@@ -15,6 +15,7 @@ pub enum XrefAnalysisLayer {
     SymbolTable,
     Disassembly,
     Pcode,
+    JumpTable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

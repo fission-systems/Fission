@@ -150,6 +150,7 @@ fn xref_layer_snake(layer: XrefSourceLayer) -> &'static str {
         XrefSourceLayer::SymbolTable => "symbol_table",
         XrefSourceLayer::Disassembly => "disassembly",
         XrefSourceLayer::Pcode => "pcode",
+        XrefSourceLayer::JumpTable => "jump_table",
         XrefSourceLayer::StaticAnalyzer => "static_analyzer",
         XrefSourceLayer::DebugInfo => "debug_info",
         XrefSourceLayer::Manual => "manual",
@@ -210,7 +211,7 @@ impl XrefIndex {
         };
 
         let mut kind_counts = [0usize; 11];
-        let mut layer_counts = [0usize; 8];
+        let mut layer_counts = [0usize; 9];
 
         for r in &self.refs {
             let kind_idx = match r.kind {
@@ -267,6 +268,7 @@ impl XrefIndex {
                 XrefSourceLayer::StaticAnalyzer => 5,
                 XrefSourceLayer::DebugInfo => 6,
                 XrefSourceLayer::Manual => 7,
+                XrefSourceLayer::JumpTable => 8,
             };
             layer_counts[layer_idx] += 1;
         }
@@ -284,7 +286,7 @@ impl XrefIndex {
             "relocation",
             "unknown",
         ];
-        const LAYER_NAMES: [&str; 8] = [
+        const LAYER_NAMES: [&str; 9] = [
             "loader",
             "relocation",
             "symbol_table",
@@ -293,6 +295,7 @@ impl XrefIndex {
             "static_analyzer",
             "debug_info",
             "manual",
+            "jump_table",
         ];
         for (name, count) in KIND_NAMES.into_iter().zip(kind_counts) {
             if count > 0 {
@@ -926,7 +929,14 @@ pub fn build_xref_index_with_options(
         push_disassembly_layer(&mut b, binary, &db);
         coverage.records_emitted = b.pending_layer_count(XrefSourceLayer::Disassembly);
         b.push_layer_coverage(coverage);
+        let jump_table_coverage = super::jump_table::push_jump_table_layer(&mut b, binary);
+        b.push_layer_coverage(jump_table_coverage);
     } else {
+        b.push_layer_coverage(XrefLayerCoverage::not_requested(
+            XrefAnalysisLayer::JumpTable,
+            "case targets of table-driven dispatches in discovered non-import functions",
+            XrefCoverageUnit::DiscoveredFunction,
+        ));
         b.push_layer_coverage(XrefLayerCoverage::not_requested(
             XrefAnalysisLayer::Disassembly,
             "file-backed executable sections and pointer-sized slots in readable non-executable sections",
