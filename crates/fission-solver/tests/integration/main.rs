@@ -6,7 +6,8 @@
 //! now `<file>::<test>` in the binary `integration`; nextest still runs each
 //! test in a process of its own.
 //!
-//! Kept as binaries of their own: `differential_z3`, `record_queries`.
+//! Kept as binaries of their own: `differential` (the z3 oracle) and
+//! `roundtrip` (`FISSION_SOLVER_RECORD`).
 //! Each is run by name (`--test`), installs a global allocator, or changes
 //! the process environment in a way other tests must not share.
 //!
@@ -44,6 +45,7 @@ mod sat_against_brute_force;
 mod sat_core_bruteforce;
 mod sat_refutation_proof;
 mod simd_symbolic;
+mod smtlib_compat;
 mod smtlib_parametric_sorts;
 mod smtlib_rejection;
 mod smtlib_round_trip;

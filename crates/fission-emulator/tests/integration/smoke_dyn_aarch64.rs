@@ -11,7 +11,7 @@ use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn fixture() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_dyn_import.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_dyn_import.elf")
 }
 
 fn run_dyn_aarch64(path: &std::path::Path) -> Result<Emulator> {

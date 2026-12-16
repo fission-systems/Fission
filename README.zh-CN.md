@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo-dark.svg" />
-  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo-dark.svg" />
+  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo.svg" alt="Fission" width="760" />
 </picture>
 
 **为智能体和脚本打造的二进制分析工具包。**
@@ -11,7 +11,10 @@ ELF、PE、Mach-O · 反汇编、反编译、模拟执行、模糊测试、验�
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/fission-systems/Fission/total?color=7059F6)](https://github.com/fission-systems/Fission/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-Linux_%7C_macOS_%7C_Windows_%7C_Android-informational)](https://github.com/fission-systems/Fission/releases/latest)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fission-systems/Fission/badge)](https://scorecard.dev/viewer/?uri=github.com/fission-systems/Fission)
 [![在浏览器中试用](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
@@ -261,6 +264,28 @@ mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fiss
 
 对其他智能体，在其 `AGENTS.md` 中写上"使用 fission_cli 之前先运行
 `fission_cli skill`"。
+
+## Python SDK
+
+[`fission-python`](https://github.com/fission-systems/fission-python) 是同一 Rust
+引擎的官方 Python SDK，支持 Python 3.9 及以上版本。它通过类型化对象提供二进制加载、
+反汇编、p-code IR、CFG 和反编译功能，会话线程安全且缓存有容量限制：
+
+```bash
+pip install fission-python
+```
+
+```python
+import fission
+
+with fission.load("hello") as binary:
+    target = binary.function(name="sum_to")
+    print(binary.decompile(target.address).code)
+```
+
+SDK 直接调用 Fission 的 Rust 库，而不是解析 CLI 输出。安装选项、完整 API 和示例见
+[SDK README](https://github.com/fission-systems/fission-python#readme) 和
+[API 参考](https://github.com/fission-systems/fission-python/blob/main/docs/api.md)。
 
 ## 支持的格式
 

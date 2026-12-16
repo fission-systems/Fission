@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Fission dynamic analysis, runtime, and unpacker engine"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["fission", "debugger", "reverse-engineering", "runtime"]
 categories = ["development-tools::debugging"]
 
@@ -73,7 +73,7 @@ libc = { version = "0.2", optional = true }
 nix = { version = "0.28", features = ["ptrace", "process"], optional = true }
 
 [[bench]]
-name = "dynamic_bench"
+name = "throughput"
 harness = false
 
 [lints]

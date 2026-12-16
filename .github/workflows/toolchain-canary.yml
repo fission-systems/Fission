@@ -213,11 +213,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/ci/toolchain_canary.py hash target/release/fission_cli "hashes-${SIDE}.json" \
-            crates/fission-sleigh/testdata/x64_stale_arg_register.elf \
-            crates/fission-sleigh/testdata/x64_pie_relative_switch.elf \
-            crates/fission-sleigh/testdata/x64_static_switch_no_reloc.elf \
-            crates/fission-sleigh/testdata/x64_dense_switch_300.so \
-            crates/fission-sleigh/testdata/a64_csel_select.so \
+            crates/fission-sleigh/fixtures/x64_stale_arg_register.elf \
+            crates/fission-sleigh/fixtures/x64_pie_relative_switch.elf \
+            crates/fission-sleigh/fixtures/x64_static_switch_no_reloc.elf \
+            crates/fission-sleigh/fixtures/x64_dense_switch_300.so \
+            crates/fission-sleigh/fixtures/a64_csel_select.so \
             | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -126,10 +126,33 @@ mod tests {
     use fission_loader::loader::{DataBuffer, LoadedBinary, LoadedBinaryBuilder};
     use fission_static::analysis::decomp::facts::FactStore;
 
+    /// An output language's refusal is about the printed syntax, not the
+    /// lift: it must not set off the strict re-decode, which would print a
+    /// different (truncated) lift in its place.
+    #[test]
+    fn an_output_language_refusal_does_not_retry_the_lift() {
+        use crate::{
+            MlilPreviewError, OutputLanguage, RenderSurfaceError, UnsupportedOutputLanguage,
+        };
+        for refusal in [
+            RenderSurfaceError::PythonLimit("python: block nesting exceeds CPython's limit"),
+            RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(OutputLanguage::Python)),
+        ] {
+            let message = refusal.into_preview_error().to_string();
+            assert!(
+                !super::should_retry_with_strict_indirect_stop(&message),
+                "{message}"
+            );
+        }
+        assert!(super::should_retry_with_strict_indirect_stop(
+            &MlilPreviewError::UnsupportedPattern("x").to_string()
+        ));
+    }
+
     #[test]
     fn apply_spec_overrides_carries_alloca_probe_targets_into_render_options() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe");
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
         let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
         let mut options = crate::seed_nir_render_options(&binary);
 
@@ -151,7 +174,7 @@ mod tests {
     #[test]
     fn apply_spec_overrides_keeps_an_existing_sla_register_map() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe");
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
         let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
         let mut options = crate::seed_nir_render_options(&binary);
         let mut map = options.sla_register_map.take().unwrap_or_default();

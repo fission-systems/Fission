@@ -245,6 +245,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Verify(args) => run_verify(args),
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
+        ParsedInvocation::Runtime(args) => crate::cli::runtime::run_runtime(&args),
         ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
@@ -2514,13 +2515,13 @@ mod disasm_discovery_tests {
     fn only_a_language_with_a_low_bit_code_mode_needs_discovery_for_disasm() {
         use super::disasm_needs_function_discovery;
         assert!(disasm_needs_function_discovery(&fixture(
-            "fission-loader/testdata/arm_mixed_mode_stripped.elf"
+            "fission-loader/fixtures/arm_mixed_mode_stripped.elf"
         )));
         assert!(!disasm_needs_function_discovery(&fixture(
-            "fission-causal/testdata/x64_password.elf"
+            "fission-causal/fixtures/x64_password.elf"
         )));
         assert!(!disasm_needs_function_discovery(&fixture(
-            "fission-causal/testdata/a64_password.elf"
+            "fission-causal/fixtures/a64_password.elf"
         )));
     }
 
@@ -2529,7 +2530,7 @@ mod disasm_discovery_tests {
     /// discovery `disasm` would decode it as ARM.
     #[test]
     fn discovery_decides_the_thumb_context_of_a_stripped_interworking_function() {
-        let mut binary = fixture("fission-loader/testdata/arm_mixed_mode_stripped.elf");
+        let mut binary = fixture("fission-loader/fixtures/arm_mixed_mode_stripped.elf");
         let frontend = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(
             binary.load_spec().expect("load spec"),
         )

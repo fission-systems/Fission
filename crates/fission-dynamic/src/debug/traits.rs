@@ -127,6 +127,73 @@ pub trait ExecutionBackend: Send {
         None
     }
 
+    /// The live calls, outermost first, for a backend that tracks them.
+    fn backtrace(&self) -> FissionResult<Vec<fission_emulator::call_stack::CallFrame>> {
+        Err(fission_core::err!(
+            debug,
+            "this backend does not keep a call stack (`debug --emulator session` does)"
+        ))
+    }
+
+    /// How many outermost frames [`Self::backtrace`] no longer holds because
+    /// the stack outgrew the backend's bound. The stack's depth is the number
+    /// of frames returned plus this.
+    fn backtrace_dropped(&self) -> u64 {
+        0
+    }
+
+    /// What the target has written to its standard output and standard error
+    /// as of the current step (`(stdout, stderr)`), for a backend that keeps
+    /// them (the emulator's, which a `seek` rewinds with the rest of the
+    /// machine); the rest refuse.
+    fn output(&self) -> FissionResult<(Vec<u8>, Vec<u8>)> {
+        Err(fission_core::err!(
+            debug,
+            "this backend does not keep the target's output (`debug --emulator session` does)"
+        ))
+    }
+
+    /// The target's memory mappings, ordered by start address, for a backend
+    /// that knows its own layout; the rest refuse.
+    fn maps(&self) -> FissionResult<Vec<fission_emulator::pcode::page_map::GuestMapping>> {
+        Err(fission_core::err!(
+            debug,
+            "this backend does not list memory mappings (`debug --emulator session` does)"
+        ))
+    }
+
+    /// Read `size` bytes at `address`, with every unreadable stretch named:
+    /// the bytes (unreadable ones as zero) and the `[start, end)` ranges
+    /// that were not readable. A fully mapped range gives the bytes
+    /// [`Self::read_memory`] gives and no ranges. For a backend that knows
+    /// its own layout; the rest refuse.
+    fn read_memory_masked(
+        &self,
+        _address: u64,
+        _size: usize,
+    ) -> FissionResult<(Vec<u8>, Vec<(u64, u64)>)> {
+        Err(fission_core::err!(
+            debug,
+            "this backend cannot say which bytes are unmapped (`debug --emulator session` can)"
+        ))
+    }
+
+    /// The program the backend runs, for naming addresses in a backtrace.
+    fn loaded_binary(&self) -> Option<&fission_loader::loader::LoadedBinary> {
+        None
+    }
+
+    /// Run backwards to the last write to a watched range, for a backend
+    /// that records its own execution (the emulator's
+    /// `EmulatorBackend::reverse_continue`); the rest refuse.
+    fn reverse_continue(&mut self) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
+        Err(fission_core::err!(
+            debug,
+            "this backend does not record its execution; reverse-continue needs \
+             `debug --emulator session --record`"
+        ))
+    }
+
     /// How many instructions the target has executed since launch, when the
     /// backend counts them. A position for [`Self::seek_step`].
     fn execution_step(&self) -> Option<u64> {

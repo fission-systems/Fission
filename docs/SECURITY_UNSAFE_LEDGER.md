@@ -70,17 +70,21 @@ What this does not measure:
 
 ### 1.2 Checklist item 2 today
 
-`clippy::undocumented_unsafe_blocks` (production code, same two targets) reports
-**0** `unsafe` blocks without an adjacent `// SAFETY:` comment as of 2026-12-15.
-The figure was 103 before the comments were written: `fission-util`,
-`fission-cli` and `fission-wasm` (8), and `fission-dynamic` (95: the Windows
-debugger, memory, PE-reading, module, PEB/TEB, anti-debug, SEH, import and
-memory-map code and the Linux ptrace code). The lint covers `unsafe {}` blocks
-only; `unsafe fn` and `unsafe impl` sites (for example `ApiTypeDatabase`'s
-`Send`/`Sync`, and `fission-wasm`'s exports) are not checked by it. macOS-only
-code is not measured. `fission-emulator`'s test-only `unsafe` blocks were
-documented on 2026-12-15. The lint is not yet enabled workspace-wide, so a new
-undocumented block is caught only when it is run by hand as in §1.1.
+`clippy::undocumented_unsafe_blocks` is `warn` in `[workspace.lints.clippy]`, so
+CI's `-D warnings` clippy run fails on a new `unsafe {}` block or `unsafe impl`
+without an adjacent `// SAFETY:` comment. As of 2026-12-15 it reports **0** on
+`--workspace --all-targets` (Linux) and on production code for
+`x86_64-pc-windows-gnu`. Before the comments were written the count was 103 in
+production code (`fission-util`, `fission-cli`, `fission-wasm`: 8; the
+Windows debugger, memory, PE, module, PEB/TEB, anti-debug, SEH, import and
+memory-map code and the Linux ptrace code in `fission-dynamic`: 95) and 52 more
+in tests, examples and `cfg(test)` modules (`GlobalAlloc` counters, env-var and
+file-descriptor tests, signal tests).
+
+Limits: the lint does not cover `unsafe fn` (for example `fission-wasm`'s
+exports), and CI's Linux job never compiles `#[cfg(windows)]` code, so a new
+undocumented block in the Windows debugger is caught only by running §1.1's
+Windows-target command by hand. macOS-only code is not measured.
 
 ## 2. Verification Tooling Scope
 

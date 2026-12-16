@@ -32,7 +32,7 @@ unsatisfiability for exhaustive 4-bit inputs or operand pairs.
 
 The exhaustive checks are in `crates/fission-solver/tests/integration/soundness_probe.rs`.
 Wider boundary coverage lives in `tests/bit_width_contract.rs` and the AST
-unit tests. The optional `tests/differential_z3.rs` process oracle is a second
+unit tests. The optional `tests/differential.rs` process oracle is a second
 implementation check; it is ignored by default and has no Z3 or FFI dependency.
 It covers what the 4-bit matrix cannot: widths up to 64 bits, operands of
 different widths, arrays (`QF_ABV`) with and without a memory oracle, the

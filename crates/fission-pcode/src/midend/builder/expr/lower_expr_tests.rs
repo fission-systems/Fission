@@ -8744,3 +8744,84 @@ fn render_one_path_register_add(low_half: Varnode, options: &MlilPreviewOptions)
     render_mlil_preview(&pcode, "one_path_add", 0x1000, options)
         .expect("render a register redefined on one path")
 }
+
+/// `mov rax, rdi; cmp rdx, 3; ja L; mov [rax], cl; ret; L: ...; ret`: `rax`
+/// is the store's *address* on the path with the store, and still the value
+/// the function returns on that path, as on the path without a store. The
+/// store used to make that `ret` bare while the other kept `return ptr`.
+#[test]
+fn a_store_through_the_return_register_does_not_drop_the_return_value() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(0x00, 8);
+    let rdi = register(0x38, 8);
+    let rdx = register(0x10, 8);
+    let rsp = register(0x20, 8);
+    let ret_addr = register(0x288, 8);
+    let cond = unique_sized(0x9100, 1);
+    let mut options = sysv_x64_test_options();
+    apply_preview_cspec(&mut options);
+
+    let epilogue = |first_seq: u32| {
+        vec![
+            op(
+                first_seq,
+                PcodeOpcode::Load,
+                Some(ret_addr.clone()),
+                vec![constant_sized(3, 8), rsp.clone()],
+            ),
+            op(
+                first_seq + 1,
+                PcodeOpcode::IntAdd,
+                Some(rsp.clone()),
+                vec![rsp.clone(), constant(8)],
+            ),
+            op(
+                first_seq + 2,
+                PcodeOpcode::Return,
+                None,
+                vec![ret_addr.clone()],
+            ),
+        ]
+    };
+    let mut store_path = vec![op(
+        3,
+        PcodeOpcode::Store,
+        None,
+        vec![constant_sized(3, 4), rax.clone(), register(0x08, 1)],
+    )];
+    store_path.extend(epilogue(4));
+    let mut blocks = vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                op(0, PcodeOpcode::Copy, Some(rax), vec![rdi]),
+                op(
+                    1,
+                    PcodeOpcode::IntLess,
+                    Some(cond.clone()),
+                    vec![constant(3), rdx],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant_sized(0x1020, 8), cond],
+                ),
+            ],
+        ),
+        block_at(0x1010, 1, store_path),
+        block_at(0x1020, 2, epilogue(8)),
+    ];
+    blocks[0].successors = vec![1, 2];
+    let pcode = pcode_function(blocks);
+
+    let code = render_mlil_preview(&pcode, "store_then_return", 0x1000, &options)
+        .expect("render a store through the return register");
+
+    assert!(
+        !code.lines().any(|line| line.trim() == "return;"),
+        "every path returns the destination; none is bare:\n{code}"
+    );
+}

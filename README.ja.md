@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo-dark.svg" />
-  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo-dark.svg" />
+  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo.svg" alt="Fission" width="760" />
 </picture>
 
 **エージェントとスクリプトのために作られたバイナリ解析ツールキット。**
@@ -11,7 +11,10 @@ ELF・PE・Mach-O · 逆アセンブル、逆コンパイル、エミュレー�
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/fission-systems/Fission/total?color=7059F6)](https://github.com/fission-systems/Fission/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-Linux_%7C_macOS_%7C_Windows_%7C_Android-informational)](https://github.com/fission-systems/Fission/releases/latest)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fission-systems/Fission/badge)](https://scorecard.dev/viewer/?uri=github.com/fission-systems/Fission)
 [![ブラウザで試す](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
@@ -277,6 +280,31 @@ mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fiss
 
 それ以外のエージェントには、`AGENTS.md` に「fission_cli を使う前に
 `fission_cli skill` を実行する」と書いてください。
+
+## Python SDK
+
+[`fission-python`](https://github.com/fission-systems/fission-python) は、同じ Rust
+エンジンを Python 3.9 以上から利用するための公式 SDK です。型付きオブジェクトで
+バイナリの読み込み、逆アセンブル、p-code IR、CFG、逆コンパイルを提供し、
+セッションはスレッドセーフでキャッシュは容量制限されます:
+
+```bash
+pip install fission-python
+```
+
+```python
+import fission
+
+with fission.load("hello") as binary:
+    target = binary.function(name="sum_to")
+    print(binary.decompile(target.address).code)
+```
+
+SDK は CLI の出力を解析せず、Fission の Rust ライブラリを直接呼び出します。
+インストール方法、API の詳細、例については
+[SDK README](https://github.com/fission-systems/fission-python#readme) と
+[API リファレンス](https://github.com/fission-systems/fission-python/blob/main/docs/api.md)を
+参照してください。
 
 ## 対応フォーマット
 

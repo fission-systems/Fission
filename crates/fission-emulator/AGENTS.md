@@ -55,6 +55,7 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Task | Location |
 |---|---|
 | Implement a P-Code opcode | `src/pcode/eval.rs` |
+| JVM / Dalvik machine description | `ArchInfo::jvm` / `ArchInfo::dalvik` (`src/arch/mod.rs`), `JvmCc` / `DalvikCc`; oracle `tests/integration/jvm_dalvik_machine.rs`. Constant-pool `CallOther`s (`invoke*`, `ldc`, `getstatic`...) are not expanded yet (ADR 0031), so methods that use them do not run |
 | Block execution, userops (CallOther), dead-op skipping | `src/interp.rs` |
 | Block cache / SMC invalidation | `src/block_cache.rs`, `interp.rs` (`smc_write`) |
 | Guest page map / mmap / brk | `src/pcode/page_map.rs`, `src/os/linux/syscall.rs` |

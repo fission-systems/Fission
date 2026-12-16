@@ -68,6 +68,14 @@ pub fn print_resources_status(json: bool) -> Result<()> {
     );
     println!("  fid_dir: {:?} (present={})", res.fid_dir, res.fid_present);
     println!(
+        "  functions_dir: {:?} (present={})",
+        res.functions_dir, res.functions_present
+    );
+    println!(
+        "  types_dir: {:?} (present={})",
+        res.types_dir, res.types_present
+    );
+    println!(
         "  fidb_java_dir: {:?} (present={})",
         res.fidb_java_dir, res.fidb_java_present
     );

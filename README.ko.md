@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo-dark.svg" />
-  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo-dark.svg" />
+  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/docs/assets/branding/fission-logo.svg" alt="Fission" width="760" />
 </picture>
 
 **에이전트와 스크립트를 위해 만든 바이너리 분석 툴킷.**
@@ -11,7 +11,10 @@ ELF·PE·Mach-O · 디스어셈블, 디컴파일, 에뮬레이션, 퍼징, 검�
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/fission-systems/Fission/total?color=7059F6)](https://github.com/fission-systems/Fission/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/platforms-Linux_%7C_macOS_%7C_Windows_%7C_Android-informational)](https://github.com/fission-systems/Fission/releases/latest)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fission-systems/Fission/badge)](https://scorecard.dev/viewer/?uri=github.com/fission-systems/Fission)
 [![브라우저에서 써 보기](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
@@ -275,6 +278,30 @@ mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fiss
 
 그 밖의 에이전트에는 `AGENTS.md`에 "fission_cli를 쓰기 전에 `fission_cli skill`을
 실행하라"를 추가하세요.
+
+## Python SDK
+
+[`fission-python`](https://github.com/fission-systems/fission-python)은 같은 Rust
+엔진을 위한 공식 Python SDK입니다. Python 3.9 이상을 지원하며, 타입이 지정된
+객체로 바이너리 로딩, 디스어셈블리, p-code IR, CFG, 디컴파일을 제공합니다.
+세션은 스레드 안전하며 캐시 크기가 제한됩니다:
+
+```bash
+pip install fission-python
+```
+
+```python
+import fission
+
+with fission.load("hello") as binary:
+    target = binary.function(name="sum_to")
+    print(binary.decompile(target.address).code)
+```
+
+SDK는 CLI 출력을 파싱하지 않고 Fission의 Rust 라이브러리를 직접 호출합니다.
+설치 옵션, 전체 API와 예제는 [SDK README](https://github.com/fission-systems/fission-python#readme)와
+[API 레퍼런스](https://github.com/fission-systems/fission-python/blob/main/docs/api.md)를
+참고하세요.
 
 ## 지원 형식
 

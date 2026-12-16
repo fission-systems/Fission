@@ -19,7 +19,7 @@ const STEP_BUDGET: u64 = 200_000;
 
 fn ground_truth_at(fixture: &str, address: u64) -> (VerifyOutcome, usize, usize) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     ground_truth_at_path(&path, address)
 }
@@ -158,7 +158,7 @@ fn unrolled_inner_loop_remainder_starts_from_the_zeroed_counter() {
 #[test]
 fn return_only_join_of_a_planned_register_is_not_left_unbound() {
     for (fixture, address) in [(
-        "../../fission-loader/testdata/x64_dyn_split_debug_test.elf",
+        "../../fission-loader/fixtures/x64_dyn_split_debug_test.elf",
         0x403480,
     )] {
         let (outcome, checked, planned) = ground_truth_at(fixture, address);
@@ -190,7 +190,7 @@ fn adrp_offset_global_store_matches_the_machine() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("fission-causal")
-            .join("testdata")
+            .join("fixtures")
             .join(fixture);
         let (outcome, checked, planned) = ground_truth_at_path(&path, address);
         assert!(
@@ -320,7 +320,7 @@ fn zero_extension_before_an_arithmetic_shift_is_kept() {
 #[test]
 fn shared_scan_exit_returns_the_pointer_it_found() {
     let (outcome, checked, planned) = ground_truth_at(
-        "../../fission-emulator/testdata/x64_static_printf_malloc.elf",
+        "../../fission-emulator/fixtures/x64_static_printf_malloc.elf",
         0x1006560,
     );
     assert!(

@@ -177,7 +177,9 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -f measured/scripts/install-resources.sh && -f measured/resources.lock ]]; then
-            sh measured/scripts/install-resources.sh
+            # Named, because FID is optional in newer locks; older installers
+            # accept a name too.
+            sh measured/scripts/install-resources.sh fid
           else
             echo "measured commit predates resources.lock: FID comes from its utils/"
           fi

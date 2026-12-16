@@ -223,6 +223,30 @@ pub struct RelocationRecord {
     pub provenance: Provenance,
 }
 
+/// One constant-pool entry that an instruction of a bytecode binary (Java
+/// class file, DEX) refers to, as the loader read it. The entry is named in
+/// the file's own spelling (`java/io/PrintStream`, `(Ljava/lang/String;)V`).
+///
+/// The key is `(space, token)`: a class file has one pool, a DEX has one
+/// table per kind of item, so a token alone does not identify an entry. The
+/// table is built once from loader facts and is not edited by deltas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConstantPoolRecord {
+    pub id: ConstantPoolId,
+    pub space: fission_loader::loader::PoolSpace,
+    pub token: u32,
+    pub kind: fission_loader::loader::PoolKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub descriptor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<fission_loader::loader::PoolConstant>,
+    pub provenance: Provenance,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AddressInterval {
     start: u64,

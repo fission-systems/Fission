@@ -77,6 +77,12 @@ fn windows_command_line(path: &str, args: &[String]) -> String {
         .join(" ")
 }
 
+/// The most instructions [`EmulatorBackend::reverse_continue`] re-executes
+/// while searching the recording (100 million), so a search over a long
+/// recording ends instead of running on unbounded. A search that needs more
+/// stops, says how far back it looked, and leaves the machine where it was.
+pub const REVERSE_CONTINUE_BUDGET: u64 = 100_000_000;
+
 pub struct EmulatorBackend {
     pub emulator: Option<Emulator>,
     /// Session-owned timeline receiving one snapshot for each emulated stop.
@@ -96,6 +102,10 @@ pub struct EmulatorBackend {
     /// Record a time-travel snapshot every this many instructions, so the
     /// session can seek backwards; 0 records nothing.
     ttd_interval: u64,
+    /// Bytes the guest reads from standard input, applied at the next launch.
+    /// `None` leaves the machine's default (end-of-file); `Some` of an empty
+    /// vector is an explicit, immediate end-of-file.
+    stdin: Option<Vec<u8>>,
 }
 
 impl EmulatorBackend {
@@ -108,7 +118,14 @@ impl EmulatorBackend {
             stdout_reported: 0,
             deadline: None,
             ttd_interval: 0,
+            stdin: None,
         }
+    }
+
+    /// Standard input for the next launch: the guest's `read(0, ..)` returns
+    /// these bytes, then end-of-file. `None` keeps the default.
+    pub fn set_stdin(&mut self, bytes: Option<Vec<u8>>) {
+        self.stdin = bytes;
     }
 
     /// Record the launched machine's execution (a snapshot every `interval`
@@ -125,7 +142,7 @@ impl EmulatorBackend {
     /// was produced *during* the run, then why the run ended.
     fn record_stop(&mut self, outcome: RunOutcome) {
         use crate::debug::types::DebugEvent;
-        self.last_outcome = Some(outcome);
+        self.last_outcome = Some(outcome.clone());
         self.record_timeline_stop();
         self.drain_guest_output();
         let event = match outcome {
@@ -138,6 +155,7 @@ impl EmulatorBackend {
                 size: hit.size,
                 write: hit.write,
                 pc: hit.pc,
+                procedure: hit.procedure,
                 thread_id: EMULATED_THREAD_ID,
             }),
             RunOutcome::Stepped => Some(DebugEvent::SingleStep {
@@ -150,6 +168,17 @@ impl EmulatorBackend {
                     .and_then(|emu| emu.exit_code)
                     .unwrap_or(0),
             }),
+            RunOutcome::Unimplemented { name, call_site } => {
+                // Through a PLT stub the last executed instruction is the
+                // stub's `jmp`; the call stack holds the `call` the guest made.
+                let address = self
+                    .emulator
+                    .as_ref()
+                    .and_then(|emu| emu.call_stack().last())
+                    .filter(|frame| frame.procedure.as_deref() == Some(name.as_str()))
+                    .map_or(call_site, |frame| frame.call_site);
+                Some(DebugEvent::UnimplementedCall { name, address })
+            }
             RunOutcome::Returned
             | RunOutcome::SymGate
             | RunOutcome::HitBudget
@@ -281,6 +310,13 @@ impl EmulatorBackend {
         // host would corrupt machine-readable CLI output such as interactive
         // JSONL sessions.
         emu.set_host_stdout_echo(false);
+        // A call no stub answers stops the session (`unimplemented:<name>`):
+        // a made-up return value is a state the user would debug as the
+        // program's own.
+        emu.set_strict_hle(true);
+        if let Some(stdin) = &self.stdin {
+            emu.seed_stdin(stdin);
+        }
         match image {
             Ok(pe) => emu
                 .apply_windows_image(pe)
@@ -319,6 +355,48 @@ impl EmulatorBackend {
         Ok(EMULATED_PID)
     }
 
+    /// Run backwards to the last write to a watched range
+    /// ([`Emulator::reverse_continue`]), re-executing at most
+    /// [`REVERSE_CONTINUE_BUDGET`] instructions of the recording. Works after
+    /// the program has ended too: a crash is where this is most wanted.
+    ///
+    /// A write found is a stop like a forward watch hit (a `WatchpointHit`
+    /// event, `stop` = `watchpoint:0x..`), and the session can run on from
+    /// it. With no write found the machine is back where it was and the last
+    /// stop stands. Output the replays produce is not reported again: guest
+    /// output events only report past the furthest point ever reported.
+    pub fn reverse_continue(&mut self) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
+        self.reverse_continue_within(None)
+    }
+
+    /// [`Self::reverse_continue`] re-executing at most `budget` instructions
+    /// (`None`: [`REVERSE_CONTINUE_BUDGET`]). A search that would need more is
+    /// an error naming the budget, and the machine stays where it was.
+    pub fn reverse_continue_within(
+        &mut self,
+        budget: Option<u64>,
+    ) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
+        use fission_emulator::reverse::ReverseOutcome;
+        if self.ttd_interval == 0 {
+            return Err(fission_core::err!(
+                debug,
+                "this session records no execution history; start it with --record to \
+                 reverse-continue"
+            ));
+        }
+        let emu = self
+            .emulator
+            .as_mut()
+            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?;
+        let outcome = emu
+            .reverse_continue(Some(budget.unwrap_or(REVERSE_CONTINUE_BUDGET)))
+            .map_err(|error| fission_core::err!(debug, "reverse-continue: {error:#}"))?;
+        if let ReverseOutcome::Hit(hit) = &outcome {
+            self.record_stop(RunOutcome::HitWatchpoint(hit.clone()));
+        }
+        Ok(outcome)
+    }
+
     /// Why execution last stopped, or `None` if it has not run yet.
     pub fn last_outcome(&self) -> Option<&RunOutcome> {
         self.last_outcome.as_ref()
@@ -336,6 +414,14 @@ impl EmulatorBackend {
             self.last_outcome,
             Some(RunOutcome::ProcessExited | RunOutcome::Halted | RunOutcome::LoopExit)
         )
+    }
+
+    /// The machine for a read-only query; it answers after the program has
+    /// stopped for good, which is when its output is most wanted.
+    fn running(&self) -> FissionResult<&Emulator> {
+        self.emulator
+            .as_ref()
+            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))
     }
 
     /// The emulator to run, or an error if the program already ended.
@@ -391,6 +477,11 @@ impl ExecutionBackend for EmulatorBackend {
                 DebugOperation::MemoryWrite,
                 DebugOperation::ThreadList,
                 DebugOperation::ThreadSwitch,
+                DebugOperation::Backtrace,
+                DebugOperation::ReverseContinue,
+                DebugOperation::Output,
+                DebugOperation::Maps,
+                DebugOperation::MemBp,
             ],
         )
         .conditionally_supporting(
@@ -449,7 +540,7 @@ impl ExecutionBackend for EmulatorBackend {
         // A guest a signal killed (SIGSEGV for an unhandled fault) did not
         // exit: it has no exit code, and "exited" would read as a normal end.
         let killed_by = self.emulator.as_ref().and_then(|emu| emu.exit_signal);
-        let reason = match self.last_outcome? {
+        let reason = match self.last_outcome.as_ref()? {
             RunOutcome::ProcessExited | RunOutcome::Halted if let Some(signo) = killed_by => {
                 format!("signal:{signo}")
             }
@@ -463,6 +554,7 @@ impl ExecutionBackend for EmulatorBackend {
             RunOutcome::SymGate => "symbolic-gate".into(),
             RunOutcome::LoopExit => "no-more-code".into(),
             RunOutcome::Interrupted => "interrupted".into(),
+            RunOutcome::Unimplemented { name, .. } => format!("unimplemented:{name}"),
         };
         Some(reason)
     }
@@ -541,6 +633,78 @@ impl ExecutionBackend for EmulatorBackend {
         self.emulator.as_ref().map(|emu| emu.inst_count)
     }
 
+    fn backtrace(&self) -> FissionResult<Vec<fission_emulator::call_stack::CallFrame>> {
+        self.emulator
+            .as_ref()
+            .map(|emu| emu.call_stack().to_vec())
+            .ok_or_else(|| fission_core::err!(debug, "no emulated process is running"))
+    }
+
+    fn backtrace_dropped(&self) -> u64 {
+        self.emulator
+            .as_ref()
+            .map_or(0, |emu| emu.call_stack_dropped())
+    }
+
+    fn loaded_binary(&self) -> Option<&fission_loader::loader::LoadedBinary> {
+        self.emulator.as_ref().map(|emu| &emu.binary)
+    }
+
+    fn reverse_continue(&mut self) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
+        EmulatorBackend::reverse_continue(self)
+    }
+
+    fn output(&self) -> FissionResult<(Vec<u8>, Vec<u8>)> {
+        let emu = self.running()?;
+        Ok((emu.guest_stdout_bytes(), emu.guest_stderr_bytes()))
+    }
+
+    fn maps(&self) -> FissionResult<Vec<fission_emulator::pcode::page_map::GuestMapping>> {
+        // The page map keeps its mappings ordered by start; sorting here
+        // makes the payload's order a promise of this method, not of a
+        // field's current representation.
+        let mut maps = self.running()?.state.page_map.mappings().to_vec();
+        maps.sort_by_key(|m| m.start);
+        Ok(maps)
+    }
+
+    fn read_memory_masked(
+        &self,
+        address: u64,
+        size: usize,
+    ) -> FissionResult<(Vec<u8>, Vec<(u64, u64)>)> {
+        let emu = self.running()?;
+        let end = address.saturating_add(size as u64);
+        let mut bytes = Vec::with_capacity(size);
+        let mut unmapped: Vec<(u64, u64)> = Vec::new();
+        let mut cursor = address;
+        while cursor < end {
+            let want = usize::try_from(end - cursor).unwrap_or(usize::MAX);
+            let available = emu.state.page_map.readable_extent(cursor, want);
+            if available > 0 {
+                let chunk = emu
+                    .state
+                    .read_space_readonly(emu.state.ram_space(), cursor, available)
+                    .map_err(|e| {
+                        fission_core::err!(debug, "Memory read failed at 0x{:x}: {}", cursor, e)
+                    })?;
+                bytes.extend_from_slice(&chunk);
+                cursor += available as u64;
+            } else {
+                // Not readable here: skip to the page boundary, where
+                // readability can change, and note the gap.
+                let next = ((cursor | 0xfff).saturating_add(1)).min(end);
+                match unmapped.last_mut() {
+                    Some(last) if last.1 == cursor => last.1 = next,
+                    _ => unmapped.push((cursor, next)),
+                }
+                bytes.resize(bytes.len() + (next - cursor) as usize, 0);
+                cursor = next;
+            }
+        }
+        Ok((bytes, unmapped))
+    }
+
     fn seek_step(&mut self, step: u64) -> FissionResult<()> {
         if self.ttd_interval == 0 {
             return Err(fission_core::err!(
@@ -567,7 +731,7 @@ impl ExecutionBackend for EmulatorBackend {
             }
             Err(error) => {
                 if let Some(incomplete) = error.downcast_ref::<TtdSeekIncomplete>() {
-                    if let Some(outcome) = incomplete.outcome {
+                    if let Some(outcome) = incomplete.outcome.clone() {
                         self.record_stop(outcome);
                     } else {
                         self.last_outcome = None;
@@ -629,8 +793,9 @@ impl ExecutionBackend for EmulatorBackend {
         } else {
             emu.step_instruction()?
         };
+        let returned = outcome == RunOutcome::Returned;
         self.record_stop(outcome);
-        if outcome == RunOutcome::Returned {
+        if returned {
             // The call came back to its fall-through: the step the caller
             // asked for is complete. `Returned` has no event of its own
             // (`continue` can end with it too), so without this a step over a
@@ -1342,7 +1507,7 @@ mod hand_change_replay_tests {
     /// argument registers and the program counter.
     fn called_by_hand() -> Option<EmulatorBackend> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-dir/testdata/ground_truth_fixture.elf");
+            .join("../fission-dir/fixtures/ground_truth_fixture.elf");
         let bytes = std::fs::read(&path).ok()?;
         let binary =
             fission_loader::loader::LoadedBinary::from_bytes(bytes, path.display().to_string())
@@ -1451,7 +1616,7 @@ mod stdout_cursor_tests {
 
     fn printf_backend() -> Option<EmulatorBackend> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/x64_static_printf_malloc.elf");
+            .join("../fission-emulator/fixtures/x64_static_printf_malloc.elf");
         let bytes = std::fs::read(&path).ok()?;
         let binary =
             fission_loader::loader::LoadedBinary::from_bytes(bytes, path.display().to_string())
@@ -1590,7 +1755,7 @@ mod stdout_cursor_tests {
     #[test]
     fn a_seek_cut_in_a_stub_chain_reports_no_stop() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe");
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
         let Ok(bytes) = std::fs::read(&path) else {
             return;
         };

@@ -19,7 +19,7 @@ use fission_core::FissionError;
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use output::{build_benchmark_envelope, capture_process_cpu_snapshot, round_six};
 use record::{CliRustDecompileRecord, CliRustOutcome, RenderConfig};
-use serialize::{StreamingRecordJson, record_into_plain_output, record_to_json};
+use serialize::{StreamingRecordJson, record_into_plain_output_in, record_to_json};
 use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -447,7 +447,19 @@ pub(crate) fn render_one_function_inner(
     config: RenderConfig,
 ) -> FunctionRenderResult {
     let start = std::time::Instant::now();
-    let named_func = with_render_name(func);
+    let named_func = match facts.chosen_name_fact(func.address) {
+        Some(fact)
+            if fact.provenance
+                == fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb
+                && func.name_is_generic() =>
+        {
+            Cow::Owned(FunctionInfo {
+                name: fact.name.clone(),
+                ..func.clone()
+            })
+        }
+        _ => with_render_name(func),
+    };
     let func = named_func.as_ref();
 
     // One meter per function: every stage, retry and recovery attempt of
@@ -944,12 +956,22 @@ fn run_with_functions(
         // than cloned, so a whole-binary run does not hold every row twice.
         for entry in results {
             let header_name = (!effective_no_header).then(|| entry.record.func.name.clone());
-            let plain_output = record_into_plain_output(entry.record);
+            let plain_output = record_into_plain_output_in(entry.record, cli.output_language);
             if !effective_no_header {
                 let name = header_name.as_deref().unwrap_or("unknown");
-                all_output.push_str("// ============================================\n");
-                all_output.push_str(&format!("// Function: {} @ 0x{:x}\n", name, entry.address));
-                all_output.push_str("// ============================================\n\n");
+                // A comment in the language printed, so the text stays valid.
+                let comment = match cli.output_language {
+                    fission_decompiler::OutputLanguage::Python => "#",
+                    _ => "//",
+                };
+                let rule = format!("{comment} ============================================\n");
+                all_output.push_str(&rule);
+                all_output.push_str(&format!(
+                    "{comment} Function: {} @ 0x{:x}\n",
+                    name, entry.address
+                ));
+                all_output.push_str(&rule);
+                all_output.push('\n');
             }
             if cli.project {
                 project_renders.push(plain_output);

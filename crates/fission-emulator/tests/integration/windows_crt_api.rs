@@ -7,7 +7,7 @@
 //! layer finds out at `cargo test` rather than from a program that silently
 //! prints nothing.
 //!
-//! The fixture is a PE from this crate's own testdata, so these run
+//! The fixture is a PE from this crate's own fixtures, so these run
 //! everywhere rather than only where the dev corpus is checked out.
 
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 const SCRATCH: u64 = 0x3000_0000;
 
 fn windows_emulator() -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/win_x64_exit.exe");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/win_x64_exit.exe");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::windows::loader::load_pe(&mut state, &binary).expect("pe");
