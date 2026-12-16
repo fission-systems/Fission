@@ -2881,10 +2881,65 @@ impl<'a> PreviewBuilder<'a> {
 
         let predicate = self
             .match_test_branch_predicate(&peeled)
-            .or_else(|| self.match_cmp_branch_predicate(&peeled));
+            .or_else(|| self.match_cmp_branch_predicate(&peeled))
+            .filter(|predicate| !self.compare_operand_overwritten_before_branch(predicate));
         predicate
             .map(|predicate| self.lower_x86_branch_predicate(predicate))
             .transpose()
+    }
+
+    /// Whether a register the compare read is written again between the
+    /// compare and the branch that consumes its flags.
+    ///
+    /// A recovered predicate (`i < j`) names the operands. The machine tested
+    /// their values at the compare; when the register is rewritten before the
+    /// jump (`cmp rdx, rcx; mov rcx, rsi; jl`, how clang schedules the
+    /// update of a loop-carried `j` after its test, #1976), the name already
+    /// holds the new value at the branch. The flags were computed from the
+    /// old one, so the condition is read from them instead.
+    fn compare_operand_overwritten_before_branch(&self, predicate: &X86BranchPredicate) -> bool {
+        use X86BranchPredicate::{Eq, Ne, SGe, SGt, SLe, SLt, UGe, UGt, ULe, ULt};
+        let (Eq(operands) | Ne(operands) | ULt(operands) | ULe(operands) | UGt(operands)
+        | UGe(operands) | SLt(operands) | SLe(operands) | SGt(operands) | SGe(operands)) =
+            predicate
+        else {
+            return false;
+        };
+        let Some(branch) = self.current_lowering_site else {
+            return false;
+        };
+        if branch.block_idx != operands.site.block_idx || operands.site.op_idx >= branch.op_idx {
+            return false;
+        }
+        let Some(block) = self.pcode.blocks.get(branch.block_idx) else {
+            return false;
+        };
+        // The instruction that computed the flags may write one operand
+        // itself (`sub rax, rbx` -> rax): `restate_rebound_compare_inputs`
+        // owns that. Only a write after it, by another instruction, counts.
+        let from = operands
+            .result
+            .as_ref()
+            .map_or(operands.site.op_idx, |result| {
+                result.site.op_idx.max(operands.site.op_idx)
+            });
+        let flags_address = block.ops.get(from).map(|op| op.address);
+        let between = block
+            .ops
+            .get(from + 1..branch.op_idx.min(block.ops.len()))
+            .unwrap_or_default()
+            .iter()
+            .filter(|op| Some(op.address) != flags_address);
+        [&operands.lhs, &operands.rhs]
+            .into_iter()
+            .filter(|operand| is_register_varnode(operand))
+            .any(|operand| {
+                between.clone().any(|op| {
+                    op.output
+                        .as_ref()
+                        .is_some_and(|out| predicate_matching::varnodes_overlap(out, operand))
+                })
+            })
     }
 
     fn lower_wrapped_varnode(

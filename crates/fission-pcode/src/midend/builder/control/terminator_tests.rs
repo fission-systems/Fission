@@ -3084,3 +3084,107 @@ fn post_decrement_cmp_branch_reads_the_snapshot_not_the_rewritten_slot() {
         "the branch re-reads [p] after `mov [p], edx`: {cond:?}"
     );
 }
+
+/// `cmp rdx, rcx; mov rcx, rsi; jl` (clang -O1 schedules the update of a
+/// loop-carried `j` after its test, #1976). The flags describe the old `rcx`;
+/// the recovered predicate `rdx < rcx` would name it after the `mov`.
+fn compare_then_overwrite_cond(overwrite_rcx: bool) -> PreHirExpr {
+    let (rdx, rcx, rsi) = (reg(0x10, 8), reg(8, 8), reg(0x30, 8));
+    let (lhs, diff) = (uniq(0x81c00, 8), uniq(0x81e00, 8));
+    let (sf, of) = (reg(0x207, 1), reg(0x20b, 1));
+    let mut ops = vec![
+        pop(0, 0x1000, PcodeOpcode::Copy, Some(lhs.clone()), vec![rdx]),
+        pop(
+            1,
+            0x1000,
+            PcodeOpcode::IntSBorrow,
+            Some(of.clone()),
+            vec![lhs.clone(), rcx.clone()],
+        ),
+        pop(
+            2,
+            0x1000,
+            PcodeOpcode::IntSub,
+            Some(diff.clone()),
+            vec![lhs, rcx.clone()],
+        ),
+        pop(
+            3,
+            0x1000,
+            PcodeOpcode::IntSLess,
+            Some(sf.clone()),
+            vec![diff, Varnode::constant(0, 8)],
+        ),
+    ];
+    if overwrite_rcx {
+        ops.push(pop(4, 0x1003, PcodeOpcode::Copy, Some(rcx), vec![rsi]));
+    }
+    ops.extend([
+        pop(
+            5,
+            0x1006,
+            PcodeOpcode::IntNotEqual,
+            Some(uniq(0x25a00, 1)),
+            vec![of, sf],
+        ),
+        pop(
+            6,
+            0x1006,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(0x2000, 8), uniq(0x25a00, 1)],
+        ),
+    ]);
+    let block = |index, start_address, successors, ops| PcodeBasicBlock {
+        index,
+        start_address,
+        successors,
+        ops,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![
+            block(0, 0x1000, vec![1, 2], ops),
+            block(1, 0x1008, Vec::new(), Vec::new()),
+            block(2, 0x2000, Vec::new(), Vec::new()),
+        ],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        is_64bit: true,
+        pointer_size: 8,
+        image_base: 0x1000,
+        sections: vec![(0x1000, 0x3000)],
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .lower_cbranch_condition_for_block(0)
+        .expect("lower compare-then-overwrite branch condition")
+        .1
+}
+
+#[test]
+fn compare_operand_overwritten_before_the_branch_is_read_from_the_flags() {
+    // The compare's operands are not rewritten: the predicate names them.
+    assert!(
+        matches!(
+            compare_then_overwrite_cond(false),
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                ..
+            }
+        ),
+        "an intact compare must still recover `lhs < rhs`"
+    );
+    // `rcx` is rewritten before the jump: the name would hold the new value.
+    assert!(
+        !matches!(
+            compare_then_overwrite_cond(true),
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                ..
+            }
+        ),
+        "the branch names `rcx` after `mov rcx, rsi`"
+    );
+}
