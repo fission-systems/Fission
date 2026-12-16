@@ -2194,6 +2194,12 @@
 <td>asdf 플러그인으로 4개 호스트(Linux x86-64·arm64, macOS arm64·x86-64)에 설치</td>
 <td>없음</td>
 </tr>
+<tr>
+<td><code>mcp-registry</code></td>
+<td><code>fission-mcp-registry</code> / <code>publish.yml</code></td>
+<td>릴리스의 <code>fission-mcp.mcpb</code>를 <code>SHA256SUMS</code>로 확인하고 <code>server.json</code>을 만들어 공식 MCP Registry에 <code>io.github.fission-systems/fission</code>으로 게시(GitHub OIDC, 저장된 자격 증명 없음) → 게시된 버전 확인</td>
+<td>Registry 항목</td>
+</tr>
 </tbody>
 </table>
 <p><code>vscode</code>, <code>setup-action</code>, <code>asdf</code>는 검증만 합니다. 확장이나 Action 자체를 바꿔야 할 때만 그
@@ -2213,7 +2219,7 @@
 <thead>
 <tr>
 <th>상황</th>
-<th>최신 추적 대상 (<code>studio</code>, <code>homebrew</code>, <code>homepage</code>, <code>profile</code>, <code>integrations</code>, <code>orca</code>, <code>scoop</code>)</th>
+<th>최신 추적 대상 (<code>studio</code>, <code>homebrew</code>, <code>homepage</code>, <code>profile</code>, <code>integrations</code>, <code>orca</code>, <code>scoop</code>, <code>mcp-registry</code>)</th>
 <th>검증 대상 (<code>vscode</code>, <code>setup-action</code>, <code>asdf</code>)</th>
 </tr>
 </thead>
@@ -2243,7 +2249,8 @@
 <p>이미 반영됐는지는 읽기만 해서 확인합니다: tap의 formula 버전, 홈페이지 4개 페이지의
 <code>data-fission-release</code>, 프로필의 <code>&lt;!-- fission-release:begin &lt;tag&gt; --&gt;</code>, studio의
 <code>/build.json</code>에 기록된 릴리스 SHA, <code>fission-integrations</code>의 <code>FISSION_VERSION</code>,
-<code>orca-fission</code>의 <code>orca-plugin.json</code> 버전, Scoop 버킷 매니페스트의 버전.</p>
+<code>orca-fission</code>의 <code>orca-plugin.json</code> 버전, Scoop 버킷 매니페스트의 버전, MCP Registry가 그
+버전으로 이 릴리스의 <code>fission-mcp.mcpb</code>를 가리키는지.</p>
 <p>오래된 작업이 최신 배포를 덮어쓰지 않도록 세 겹으로 막습니다.</p>
 <ol>
 <li>plan이 최신 추적 대상을 최신 정식 릴리스에만 보냅니다.</li>
@@ -2263,8 +2270,8 @@
 <li>Where can this GitHub App be installed: Only on this account.</li>
 <li><strong>설치</strong>: App 페이지 → Install App → fission-systems → <em>Only select repositories</em>로
    <code>studio</code>, <code>homebrew-tap</code>, <code>fission-systems.github.io</code>, <code>.github</code>, <code>vscode-fission</code>,
-   <code>setup-fission</code>, <code>fission-integrations</code>, <code>orca-fission</code>, <code>scoop-bucket</code>, <code>asdf-fission</code>
-   열 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.</li>
+   <code>setup-fission</code>, <code>fission-integrations</code>, <code>orca-fission</code>, <code>scoop-bucket</code>, <code>asdf-fission</code>,
+   <code>fission-mcp-registry</code> 열한 개만 선택합니다. Fission 저장소에는 설치하지 않습니다.</li>
 <li><strong>Client ID</strong>: App 설정의 Client ID를 Fission 저장소 변수로 등록합니다.
    <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>gh<span class="w"> </span>variable<span class="w"> </span><span class="nb">set</span><span class="w"> </span>FISSION_RELEASE_APP_CLIENT_ID<span class="w"> </span>-R<span class="w"> </span>fission-systems/Fission<span class="w"> </span>--body<span class="w"> </span><span class="s1">'&lt;Client ID&gt;'</span>
 </span></code></pre></div></li>
@@ -2389,6 +2396,10 @@
 <td>미러 커밋을 <code>git revert</code>하고 잘못된 <code>vX.Y.Z</code> 태그를 삭제합니다. 원본은 <code>fission-integrations</code>이므로 그쪽을 먼저 되돌립니다</td>
 </tr>
 <tr>
+<td><code>mcp-registry</code></td>
+<td>Registry는 게시한 항목을 지우지 않습니다. <code>mcp-publisher status --status deprecated</code>(또는 <code>deleted</code>)로 그 버전을 숨기거나 경고를 붙이고, 고친 릴리스를 새 버전으로 게시합니다</td>
+</tr>
+<tr>
 <td><code>vscode</code>, <code>setup-action</code>, <code>asdf</code></td>
 <td>쓰는 것이 없어 되돌릴 것이 없습니다. 호환성 실패는 해당 저장소의 이슈로 다룹니다</td>
 </tr>
@@ -2407,6 +2418,7 @@
 <li><code>setup-fission</code>의 주간 실행: 기존 그대로입니다.</li>
 <li><code>fission-integrations</code>·<code>scoop-bucket</code>의 주간 실행, <code>orca-fission</code>의 일간 실행: 최신 릴리스에
   뒤처져 있으면 같은 검사를 거쳐 따라잡습니다. <code>asdf-fission</code>은 주간으로 설치만 확인합니다.</li>
+<li><code>fission-mcp-registry</code>의 6시간 간격 실행: Registry에 최신 릴리스가 없으면 같은 검사를 거쳐 게시합니다.</li>
 </ul>
 <h2 id="_11">검증 기록<a class="headerlink" href="#_11" title="Permanent link">&para;</a></h2>
 <ul>
