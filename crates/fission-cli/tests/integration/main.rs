@@ -36,6 +36,7 @@ mod docs_command_drift_cli;
 mod elf_local_labels_cli;
 mod evidence_cli;
 mod firmware_record_formats_cli;
+mod functiondb_identify_cli;
 mod fuzz_cli;
 mod fuzz_snapshot_cli;
 mod host_file_and_output_safety;

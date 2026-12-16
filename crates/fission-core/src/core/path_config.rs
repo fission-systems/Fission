@@ -152,6 +152,20 @@ fn non_x86_fid_files(processor: &str, is_64bit: bool) -> Option<(&'static str, &
     }
 }
 
+fn collect_function_fpks(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_function_fpks(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("fpk") {
+            out.push(path);
+        }
+    }
+}
+
 /// Third-party statically-linked library FID databases, keyed by the DIE
 /// (Detect-It-Easy) `DetectionType::Library` name that should trigger them
 /// (see `get_library_fid_paths`). All three OpenSSL builds are tried since
@@ -183,6 +197,8 @@ pub struct PathConfig {
     pub signatures_base: Option<PathBuf>,
     /// FID database directory (`.fidbf` files, both raw and Java-packed)
     pub fid_dir: Option<PathBuf>,
+    /// Native FunctionDB directory (`databases/functions/.../*.fpk`)
+    pub functions_dir: Option<PathBuf>,
     /// Java-packed FID database directory (`.fidb` files, Ghidra original format)
     pub fidb_java_dir: Option<PathBuf>,
     /// GDT (type info) directory
@@ -316,6 +332,21 @@ impl PathConfig {
             })
             .or_else(|| legacy_dir(legacy, FID_SEARCH_DIRS));
 
+        let functions_dir = crate::core::resource_roots::resolve_functions_dir_from_roots(
+            crate::core::resource_roots::explicit_bundle_roots(),
+        )
+        .or_else(|| {
+            workspace_root
+                .as_ref()
+                .map(|root| root.join("databases").join("functions"))
+                .filter(|path| path.is_dir())
+        })
+        .or_else(|| {
+            crate::core::resource_roots::resolve_functions_dir_from_roots(
+                crate::core::resource_roots::ambient_bundle_roots(),
+            )
+        });
+
         // Ghidra's Java-packed FID databases now live under `source/`, unshipped:
         // every one has a `.fidbf` sibling, so `find_fid_file` never falls back
         // to them. The search dirs stay for a tree that predates the move.
@@ -354,6 +385,7 @@ impl PathConfig {
             utils_root,
             signatures_base,
             fid_dir,
+            functions_dir,
             fidb_java_dir,
             gdt_dir,
             die_dir,
@@ -785,6 +817,19 @@ impl PathConfig {
                 name.ends_with(".fidbf").then(|| dir.join(&name))
             })
             .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    /// Every native FunctionDB FPK under the resolved FunctionDB directory.
+    /// Sorted for deterministic load and error ordering.
+    pub fn all_function_database_paths(&self) -> Vec<PathBuf> {
+        let Some(dir) = self.functions_dir.as_deref() else {
+            return Vec::new();
+        };
+        let mut paths = Vec::new();
+        collect_function_fpks(dir, &mut paths);
         paths.sort();
         paths.dedup();
         paths
@@ -1309,6 +1354,31 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn function_database_paths_are_discovered_recursively_and_sorted() {
+        let root = fission_util::tempdir::tempdir().unwrap();
+        let functions = root.path().join("databases/functions");
+        let dataset = functions.join("zlib/1.3.1/linux-x86_64-gcc-13.3.0/O2");
+        std::fs::create_dir_all(&dataset).unwrap();
+        std::fs::write(dataset.join("functions.fpk"), b"not-opened").unwrap();
+        std::fs::write(functions.join("notes.txt"), b"ignored").unwrap();
+        let config = PathConfig {
+            utils_root: None,
+            signatures_base: None,
+            fid_dir: None,
+            functions_dir: Some(functions.clone()),
+            fidb_java_dir: None,
+            gdt_dir: None,
+            die_dir: None,
+            patterns_dir: None,
+            workspace_root: None,
+        };
+        assert_eq!(
+            config.all_function_database_paths(),
+            vec![dataset.join("functions.fpk")]
+        );
+    }
 
     #[test]
     fn test_path_config_detect() {
