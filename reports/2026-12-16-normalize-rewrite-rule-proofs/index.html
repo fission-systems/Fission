@@ -1,0 +1,2347 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/reports/2026-12-16-normalize-rewrite-rule-proofs/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Normalize rewrite rules proved with fission-solver: first measurement - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#normalize-rewrite-rules-proved-with-fission-solver-first-measurement" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Normalize rewrite rules proved with fission-solver: first measurement
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Semantic fuzzing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.2.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_MICRO/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Microbenchmarks
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../SEMANTIC_FUZZ/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Semantic fuzzing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE_DOWNSTREAM/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release downstream (한국어)
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_11" >
+        
+          
+          <label class="md-nav__link" for="__nav_11" id="__nav_11_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_11_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_11">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#method" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Method
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Method">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#stated-semantics-the-trusted-part" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Stated semantics (the trusted part)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#results-default-sweep-all-12-tests-green" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Results (default sweep, all 12 tests green)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#counterexamples-unreproduced" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Counterexamples (unreproduced)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#rules-not-stated-and-why" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rules not stated, and why
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#each-test-fails-without-what-it-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Each test fails without what it checks
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#reproduction" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reproduction
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#commands" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Commands
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="normalize-rewrite-rules-proved-with-fission-solver-first-measurement">Normalize rewrite rules proved with fission-solver: first measurement<a class="headerlink" href="#normalize-rewrite-rules-proved-with-fission-solver-first-measurement" title="Permanent link">&para;</a></h1>
+<p>Date: 2026-12-16. Issue #1685 (Alive2-style rule table). Base: <code>main</code> at
+<code>71809b0c6</code>. Test file:
+<code>crates/fission-midend-normalize/tests/integration/invariants.rs</code>.</p>
+<p>This report is mechanical evidence (AGENTS.md): it says which rewrite rules
+are sound on the shapes they match, under a stated semantics. It is not a
+decompiler-quality claim, and every counterexample below is unreproduced on a
+real row (see "Reproduction").</p>
+<h2 id="method">Method<a class="headerlink" href="#method" title="Permanent link">&para;</a></h2>
+<p>Each case builds a PreHIR expression that a rule's pattern matches, runs the
+real public rule function on it (<code>apply_rule_normalization</code>, the
+<code>arith::*</code> entry points, <code>recognize_magic_division_in_function</code>; not a
+transcription of the rule), lowers the input and the rewritten output to
+<code>fission_solver::ast::SymExpr</code> and asks <code>solve_pure_bv_certified</code> with
+<code>require_certificate: true</code> whether <code>pre ∧ lhs ≠ rhs</code> is satisfiable.</p>
+<ul>
+<li><code>UnsatCertified</code>: the refutation was replayed by the independent RUP/DRAT
+  checker. The rewrite is sound at that width, for those constants, for
+  every value of the free variables.</li>
+<li><code>Sat</code>: a counterexample. The test records width and inputs; the rule is
+  not changed.</li>
+<li>Every case runs at every width its guard admits, 1 to 64. Constants a rule
+  reads out of its pattern (shift amounts, masks, divisors) are enumerated
+  exhaustively up to 16 bits and at the range ends above that
+  (<code>FISSION_RULE_PROOF_SWEEP=full</code> adds neighbours and byte boundaries).</li>
+<li>A case whose own guard declines one of its instances marks that instance
+  <code>optional</code>; a non-optional instance the rule does not fire on is a test
+  failure, so a guard that silently stops matching is caught too.</li>
+</ul>
+<h3 id="stated-semantics-the-trusted-part">Stated semantics (the trusted part)<a class="headerlink" href="#stated-semantics-the-trusted-part" title="Permanent link">&para;</a></h3>
+<p>The certificate covers the CNF only. The PreHIR to <code>SymExpr</code> lowering is
+trusted and follows normalize's own constant evaluator
+(<code>analysis/defuse.rs</code>: <code>eval_binary</code>, <code>eval_unary</code>, <code>eval_cast_const</code>):</p>
+<ul>
+<li><code>Const(v, ty)</code> is <code>v mod 2^bits(ty)</code>; <code>Bool</code> is 1 bit.</li>
+<li><code>+ - * &amp; | ^ &lt;&lt;</code>, unary <code>-</code>/<code>~</code> compute at the node's width; a narrower
+  operand extends by its own signedness, a wider one truncates.</li>
+<li><code>&gt;&gt;</code>/<code>&gt;&gt;s</code> read the left operand at its own width, then narrow ("C promotes,
+  then narrows"); a shift by the width or more gives 0 or the sign fill.</li>
+<li><code>/</code> and <code>%</code> take signedness from the node's type and need equal widths.</li>
+<li>A widening cast sign-extends only when source and destination are both
+  signed.</li>
+<li>Two values of different width are compared at the wider width, each
+  extended by its own signedness.</li>
+</ul>
+<p>Division or remainder by a nonzero constant is lowered <em>definitionally</em>
+(fresh <code>q</code>, <code>r</code> with <code>a = q*d + r ∧ r &lt;u d</code> in exact (2w+2)-bit arithmetic;
+signed reduced to an unsigned division of magnitudes with C truncation,
+<code>MIN / -1</code> wrapping). The solver's divider circuit made one unsigned 30-bit
+query take 15 s. Where the lowering builds <code>(x / d) * d</code> it also adds
+<code>x - q*d ≡ r (mod 2^w)</code> over those very terms, a consequence of the
+theorem that lets structural hashing share them (<code>recombine_remainder</code> went
+from more than 10 s per 16-bit query to 726 instances in 3.7 s).
+<code>definitional_division_matches_the_divider_circuit</code> checks this encoding
+against <code>Udiv</code>/<code>Urem</code>/<code>Sdiv</code>/<code>Srem</code> at widths 1 to 10. It checks three things:
+- totality of the theorem;
+- agreement under the theorem alone;
+- that the congruence holds for the circuits' own answers.</p>
+<h2 id="results-default-sweep-all-12-tests-green">Results (default sweep, all 12 tests green)<a class="headerlink" href="#results-default-sweep-all-12-tests-green" title="Permanent link">&para;</a></h2>
+<p>33 cases over 22 rule functions: <strong>15,156 instances proved</strong>,
+<strong>591 counterexamples in 7 cases</strong>, every one of them expected and labeled in
+the table. 517 instances were declined by the rule's own guard (all
+<code>optional</code>). Wall time per test on the shared Mac: 0.007 s to 32 s.</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Rule (case)</th>
+<th style="text-align: right;">Proved</th>
+<th style="text-align: right;">Counterexamples</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>rule_normalizer.rs</td>
+<td><code>RuleSimplifyDoubleNegation</code> <code>~~x -&gt; x</code></td>
+<td style="text-align: right;">64</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>RuleSimplifyDoubleNegation</code> <code>!!x -&gt; x</code>, value</td>
+<td style="text-align: right;">65</td>
+<td style="text-align: right;"><strong>63</strong> (w = 2..64)</td>
+</tr>
+<tr>
+<td></td>
+<td><code>RuleSimplifyDoubleNegation</code> <code>!!x -&gt; x</code>, as a condition</td>
+<td style="text-align: right;">64</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>RuleLogicalIdentities</code> (bool guard)</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>RuleLogicalIdentities</code> (absorbing constants)</td>
+<td style="text-align: right;">128</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>RuleSimplifyMulToShl</code></td>
+<td style="text-align: right;">128</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>RuleBitwiseIdentities</code></td>
+<td style="text-align: right;">384</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>RuleFoldConstants</code> (identities)</td>
+<td style="text-align: right;">384</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>RuleFoldConstants</code> (C1 op C2)</td>
+<td style="text-align: right;">183</td>
+<td style="text-align: right;"><strong>123</strong> (non-canonical operands only)</td>
+</tr>
+<tr>
+<td>simplify_algebraic.rs</td>
+<td><code>simplify_negated_const</code></td>
+<td style="text-align: right;">927</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>simplify_double_add</code></td>
+<td style="text-align: right;">128</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>simplify_factor_common_mul</code></td>
+<td style="text-align: right;">510</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>simplify_distribute_common_factor</code> (same width)</td>
+<td style="text-align: right;">191</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>simplify_distribute_common_factor</code> (mixed width)</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;"><strong>92</strong> (w = 2..63)</td>
+</tr>
+<tr>
+<td></td>
+<td><code>simplify_nested_adds_subs</code></td>
+<td style="text-align: right;">1,016</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>simplify_collect_mul_terms</code></td>
+<td style="text-align: right;">766</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>cleanup_shifts.rs</td>
+<td><code>cleanup_arithmetic_wrappers</code> (identities)</td>
+<td style="text-align: right;">832</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>cleanup_arithmetic_wrappers</code> (bool test)</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>cleanup_arithmetic_wrappers</code> (full mask)</td>
+<td style="text-align: right;">252</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>simplify_subpiece_chain</code></td>
+<td style="text-align: right;">556</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>merge_consecutive_shifts</code></td>
+<td style="text-align: right;">4,023</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>merge_consecutive_shifts</code> (narrower inner shift)</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;"><strong>62</strong> (w = 3..64)</td>
+</tr>
+<tr>
+<td>concat_subpiece.rs</td>
+<td><code>recognize_humpty_dumpty_or</code></td>
+<td style="text-align: right;">496</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>recognize_dumpty_hump_late</code></td>
+<td style="text-align: right;">864</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>recognize_concat_zext_or</code></td>
+<td style="text-align: right;">458</td>
+<td style="text-align: right;"><strong>62</strong> (narrow-or instance)</td>
+</tr>
+<tr>
+<td>flags_cond.rs</td>
+<td><code>normalize_boolean_logic</code></td>
+<td style="text-align: right;">1,025</td>
+<td style="text-align: right;"><strong>63</strong> (<code>!!x</code>, w = 2..64)</td>
+</tr>
+<tr>
+<td></td>
+<td><code>canonicalize_sub_xor_zero_compare</code></td>
+<td style="text-align: right;">128</td>
+<td style="text-align: right;"><strong>126</strong> (mixed width)</td>
+</tr>
+<tr>
+<td>div_mod.rs</td>
+<td><code>recognize_mod_div_power_of_two</code> unsigned <code>%</code></td>
+<td style="text-align: right;">201</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>recognize_mod_div_power_of_two</code> unsigned <code>/</code></td>
+<td style="text-align: right;">174</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>recognize_mod_div_power_of_two</code> signed <code>/</code></td>
+<td style="text-align: right;">263</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>recognize_mod_div_power_of_two</code> signed <code>%</code></td>
+<td style="text-align: right;">201</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td></td>
+<td><code>recombine_remainder</code></td>
+<td style="text-align: right;">726</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>magic_div.rs</td>
+<td><code>recognize_magic_division_in_function</code> unsigned, W = 8</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Full sweep</strong> (<code>FISSION_RULE_PROOF_SWEEP=full</code>: more constants above 16
+bits, magic division at W = 16 too): <strong>22,674 instances proved</strong>, the same
+591 counterexamples in the same 7 cases, no undecided query; 261 s wall on
+3 test threads, plus 377 s for magic division alone. Its 16 W = 16 magic
+queries take 1.4 to 48 s each. The checker's default bound (20M
+propagations) stopped the replay of 8 of them, so <code>decide</code> raises the
+bound. The checker is unchanged and still replays the whole refutation.</p>
+<p><code>recognize_dumpty_hump_late</code> is the rule #850 fixed (verify family D, an
+unsound mask drop). Its table includes the byte-field shapes that broke it
+(<code>(x &amp; field) &lt;&lt; n</code>); the fixed guard declines all 153 of them and proves the
+864 it accepts.</p>
+<h2 id="counterexamples-unreproduced">Counterexamples (unreproduced)<a class="headerlink" href="#counterexamples-unreproduced" title="Permanent link">&para;</a></h2>
+<p>None of these was changed. Each is a rule without the guard its
+precondition needs; whether real lifts reach the unguarded shape is the open
+question (see "Reproduction").</p>
+<ol>
+<li><strong><code>!!x -&gt; x</code> with no bool-domain guard</strong> (two homes:
+   <code>RuleSimplifyDoubleNegation</code> and <code>normalize_boolean_logic</code>). At w = 2:
+   <code>x = 2</code>, <code>!!x = 1</code>, rewritten <code>x = 2</code>. Sound at w = 1, sound in a condition
+   position (<code>truth</code> instances), and sound under the precondition <code>x &lt;=u 1</code>
+   (proved at every width: the guard that is missing).</li>
+<li><strong><code>RuleFoldConstants</code> folds <code>C1 op C2</code> in <code>i64</code> without reading width or
+   signedness.</strong> Canonical operands (an unsigned constant zero-extended, a
+   signed one sign-extended) prove. The counterexamples are non-canonical
+   operands:</li>
+<li>a chained <code>(2^w - 1 + 1) / 2</code>, where the inner <code>Add</code> folds without
+     narrowing (w = 2: <code>lhs = 0</code>, <code>rhs = 2</code>);</li>
+<li>a <code>u64</code> constant at or above <code>2^63</code>, divided as a negative <code>i64</code>;</li>
+<li>a signed constant stored zero-extended (the lifter's form), divided as a
+     positive number.</li>
+<li><strong><code>simplify_distribute_common_factor</code> has no width guard</strong>:
+   <code>(uN)(a*c1) + (uN)(a*c2) : uM -&gt; a*(c1+c2) : uM</code> for N &lt; M. At N = 2,
+   M = 64: <code>a = 1</code>, <code>lhs = 2 + 3 = 5</code>, <code>rhs = 5 mod 4 = 1</code>. It runs before
+   <code>simplify_collect_mul_terms</code>, which has the guard.</li>
+<li><strong><code>merge_consecutive_shifts</code> does not read the inner shift's type</strong>:
+   <code>((x &gt;&gt; 1) : u1) &gt;&gt; 1 : u3</code> with <code>x = 4</code> is 0, the merged <code>x &gt;&gt; 2</code> is 1.</li>
+<li><strong><code>canonicalize_sub_xor_zero_compare</code> does not read the <code>Sub</code>/<code>Xor</code>
+   width</strong>: <code>(a - b) : u1 == 0</code> with <code>a = 2</code>, <code>b = 0</code> (u2) is true;
+   <code>a == b</code> is false.</li>
+<li><strong><code>recognize_concat_zext_or</code></strong> on a contrived narrow-<code>Or</code> instance
+   (<code>x = 2</code> at w = 2). The canonical shapes prove; this one is the table's
+   probe of what the guard does not check, and likely unreachable.</li>
+</ol>
+<h2 id="rules-not-stated-and-why">Rules not stated, and why<a class="headerlink" href="#rules-not-stated-and-why" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Floating point</strong> (<code>float_sign</code>, <code>ignore_nan</code>, <code>subfloat</code>,
+  <code>double_precision</code>): <code>fission-solver</code> has no FP theory in the certified
+  pure-BV path.</li>
+<li><strong>Statement- or call-level</strong> (<code>recognize_compiler_runtime_division</code>,
+  <code>collapse_cdq_signed_mod_in_stmts</code>, <code>apply_conditional_move_pass</code>,
+  <code>apply_three_way_compare_pass</code>, <code>apply_or_compare_pass</code>): they rewrite
+  statements, calls or <code>Select</code> structure, not one expression; they need a
+  statement-level encoding.</li>
+<li><strong>Cast rules</strong> (<code>canonicalize_integer_expr</code>, <code>recognize_hi_lo_extract</code>,
+  <code>recognize_wide_integer_recombine</code>, <code>recognize_dumpty_hump_cast</code>,
+  <code>collapse_zero_offset_cast</code>): normalize has no single cast-extension
+  convention to state. <code>eval_cast_const</code> lets the destination name the
+  extension; <code>cast_wide</code> and the comments in <code>concat_subpiece</code> read the
+  source's signedness; <code>magic_div</code> says the lifter's cast signedness is
+  unreliable. Proving these first needs that convention decided (a follow-up,
+  not this measurement).</li>
+<li><strong><code>recognize_piece2_zext_sext</code></strong>: exported but not wired into the
+  pipeline.</li>
+<li><strong>Magic division beyond W = 16</strong>: at W = 16 a query multiplies at 64 bits
+  and takes 1.4 to 48 s with the certificate replayed (the full sweep runs
+  all 16); at W = 32 one query did not finish in 5 minutes (bit-blasted
+  multiplication), so W = 32 is not stated. Signed, add-variant and 64-bit (128-bit multiply)
+  magic forms are not encoded.</li>
+<li><strong>Pointer-typed <code>simplify_negated_const</code></strong>, <code>RuleCollapseZeroOffset</code>
+  (<code>PtrOffset</code>), <code>RuleSimplifySelect</code>, <code>simplify_term_order_add</code> (a pure
+  commutation), <code>canonicalize_unsigned_compare_operands</code>,
+  <code>canonicalize_flag_intrinsics</code>, <code>canonicalize_condition_expr</code>,
+  <code>canonicalize_arm_compound_flag_condition</code>: not encoded in this first
+  table (pointer, select or intrinsic operands).</li>
+</ul>
+<h2 id="each-test-fails-without-what-it-checks">Each test fails without what it checks<a class="headerlink" href="#each-test-fails-without-what-it-checks" title="Permanent link">&para;</a></h2>
+<p>Each control was applied by hand, run, and reverted (none is in the diff):</p>
+<table>
+<thead>
+<tr>
+<th>Broken</th>
+<th>Test</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>recognize_dumpty_hump_late</code> back to its pre-#850 guard (<code>mask &gt;= 1 &lt;&lt; n</code> declines)</td>
+<td><code>concat_subpiece_rules_hold</code></td>
+<td>FAIL, 793 unexpected: 640 redundant masks no longer fire, 153 field masks give counterexamples (w = 3, n = 2, m = 0x2, x = 1: lhs 0, rhs 4)</td>
+</tr>
+<tr>
+<td><code>recognize_mod_div_power_of_two</code> unsigned <code>%</code> emits <code>% 2^(k+1)</code></td>
+<td><code>div_mod_unsigned_rules_hold</code></td>
+<td>FAIL, 201 of 201 counterexamples (w = 3, k = 2, x = 4: lhs 0, rhs 4)</td>
+</tr>
+<tr>
+<td><code>r &lt;u d</code> dropped from <code>division_definition</code></td>
+<td><code>definitional_division_matches_the_divider_circuit</code></td>
+<td>FAIL, <code>agreement w=1 d=0x1: Sat</code></td>
+</tr>
+<tr>
+<td>the congruence written <code>a + q*d ≡ r</code></td>
+<td><code>definitional_division_matches_the_divider_circuit</code></td>
+<td>FAIL, <code>congruence w=2 d=0x1: Sat</code> (and <code>recombine_remainder</code> stops finishing)</td>
+</tr>
+<tr>
+<td>the <code>!!x</code> value expectation flipped to "always proved"</td>
+<td><code>rule_normalizer_rules_hold</code></td>
+<td>FAIL, 63 unexpected (w = 2, x = 2: lhs 1, rhs 2)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="reproduction">Reproduction<a class="headerlink" href="#reproduction" title="Permanent link">&para;</a></h2>
+<p>AGENTS.md asks for a counterexample to be reproduced on a real row before a
+rule changes. None is reproduced. What was tried, with temporary probes
+(env-gated <code>eprintln!</code> at each unguarded site, never committed) in a
+quick-release <code>fission_cli</code>:</p>
+<ul>
+<li><strong>Reach.</strong> <code>decomp --all</code> over the 31 binaries in
+  <code>.github/verify-gate/manifest.txt</code>. The mixed-width
+  <code>simplify_distribute_common_factor</code>, the narrower-inner
+  <code>merge_consecutive_shifts</code> and a non-canonical <code>RuleFoldConstants</code>
+  <code>/</code>/<code>%</code> were reached <strong>0 times</strong>. <code>canonicalize_sub_xor_zero_compare</code> fired
+  103 times. In each of those an operand's width was not visible at this
+  level (a <code>Var</code> whose type <code>expr_type</code> cannot see), and no fire had a known
+  operand width above the inner <code>Sub</code>/<code>Xor</code> width. <code>!!x</code> with a non-<code>Bool</code>
+  inner fired 43 times. In 33 the operand is a p-code flag (<code>zf</code>, <code>cf</code>, <code>sf</code>,
+  only ever 0 or 1). The rest are temporaries whose type is not visible
+  there.</li>
+<li><strong>Effect on verify.</strong> 13 of the 29 functions in
+  <code>.github/verify-gate/baseline.txt</code> (all in
+  <code>x64_static_printf_malloc.elf</code>) reach <code>!!x</code>. With the unguarded rewrite
+  skipped in both homes, the decompiled output of all 13 is byte-identical.
+  <code>verify --tier ground-truth --runs 64 --seed 7</code> reports <code>diverged</code> with
+  the same checked-run count on all 13 either way (3 to 60 of 64 runs
+  checked). The <code>!!x</code> counterexample therefore explains none of these
+  divergences.</li>
+</ul>
+<p>So all six families are <strong>unreproduced counterexamples</strong>: real lifts reach
+two of the shapes, but not on a value that shows the defect. Adding the
+missing guards is a separate, measured change (sample set plus the verify
+gate), not part of this measurement.</p>
+<h2 id="commands">Commands<a class="headerlink" href="#commands" title="Permanent link">&para;</a></h2>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>cargo<span class="w"> </span>nextest<span class="w"> </span>run<span class="w"> </span>-p<span class="w"> </span>fission-midend-normalize<span class="w"> </span>--test<span class="w"> </span>integration<span class="w"> </span>invariants
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="nv">FISSION_RULE_PROOF_FILTER</span><span class="o">=</span>recombine<span class="w"> </span>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>fission-midend-normalize<span class="w"> </span>--test<span class="w"> </span>integration<span class="w"> </span>invariants<span class="w"> </span>--<span class="w"> </span>--nocapture
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="nv">FISSION_RULE_PROOF_SWEEP</span><span class="o">=</span>full<span class="w"> </span>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>fission-midend-normalize<span class="w"> </span>--test<span class="w"> </span>integration<span class="w"> </span>invariants<span class="w"> </span>--<span class="w"> </span>--nocapture
+</span></code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
