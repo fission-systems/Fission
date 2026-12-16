@@ -429,7 +429,7 @@ jobs:
             target/wasm32-wasip1/quick-release/fission_wasm.wasm \
             crates/fission-dir/fixtures/ground_truth_fixture.elf \
             crates/fission-loader/fixtures/go_hello_linux_amd64.elf \
-            crates/fission-emulator/testdata/compress_o2_stripped.elf
+            crates/fission-emulator/fixtures/compress_o2_stripped.elf
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         run: sccache --show-stats || true

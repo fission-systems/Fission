@@ -17,7 +17,7 @@ use fission_dynamic::debug::types::MemoryBpKind;
 fn pe_fixture() -> String {
     concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     )
     .to_string()
 }
