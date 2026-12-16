@@ -1822,7 +1822,7 @@ error that comes from the shared SLEIGH input, Ghidra cannot.</p>
 <li><strong>Source-level ground truth</strong>: DWARF, PDB, and the published source CFGs
       that are DecBench's answer key.</li>
 <li><strong>Independent implementations</strong>: for example, z3 for the solver
-      (<code>tests/differential_z3.rs</code>). The emulator's JIT-versus-interpreter
+      (<code>crates/fission-solver/tests/differential.rs</code>). The emulator's JIT-versus-interpreter
       comparison checks only execution; both engines run the same p-code.</li>
 </ol>
 <p>Ghidra stays a <strong>reference</strong>: for algorithms, file formats, invariants and
