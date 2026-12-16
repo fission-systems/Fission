@@ -891,7 +891,7 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
-        let branch_block = self.pcode.blocks[branch_idx].clone();
+        let branch_block = &self.pcode.blocks[branch_idx];
         let branch_op = branch_block.ops[branch_term_idx].clone();
         if branch_op.opcode != PcodeOpcode::CBranch {
             return Ok(None);
@@ -983,7 +983,7 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        let Some(pred_block) = self.pcode.blocks.get(pred_idx).cloned() else {
+        let Some(pred_block) = self.pcode.blocks.get(pred_idx) else {
             return Ok(None);
         };
         let term_idx = self
@@ -1698,7 +1698,10 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         };
         let block_idx = self.pcode_block_idx(site.block_idx);
-        let Some(block) = self.pcode.blocks.get(block_idx).cloned() else {
+        // `pcode` is a shared borrow that outlives `self`, so the block is read
+        // in place; cloning its op list on every register read was the cost.
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(block_idx) else {
             return Ok(None);
         };
         let scan_end = site.op_idx.min(block.ops.len());

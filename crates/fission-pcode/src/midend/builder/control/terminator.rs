@@ -476,7 +476,7 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Vec::new();
         }
-        let Some(pred_block) = self.pcode.blocks.get(*pred_idx).cloned() else {
+        let Some(pred_block) = self.pcode.blocks.get(*pred_idx) else {
             return Vec::new();
         };
         self.recover_tail_call_args_from_block(&pred_block, pred_block.ops.len())
@@ -1165,7 +1165,7 @@ impl<'a> PreviewBuilder<'a> {
             && let Some(source_vn) = self.return_join_source_register(return_block, return_term_idx)
         {
             let pred_pcode_idx = self.pcode_block_idx(pred_idx);
-            let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx).cloned() else {
+            let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx) else {
                 return Ok(None);
             };
             let pred_term_idx = self
@@ -1210,7 +1210,7 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(None);
         }
         let pred_pcode_idx = self.pcode_block_idx(pred_idx);
-        let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx).cloned() else {
+        let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx) else {
             return Ok(None);
         };
         let pred_term_idx = self
@@ -1316,7 +1316,7 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             let pred_pcode_idx = self.pcode_block_idx(pred_idx);
-            let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx).cloned() else {
+            let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx) else {
                 continue;
             };
             let pred_term_idx = self
@@ -1943,13 +1943,13 @@ impl<'a> PreviewBuilder<'a> {
             _ => return Ok(None),
         };
         if !self
-            .lower_block_stmts(&self.pcode.blocks[return_idx].clone())?
+            .lower_block_stmts(&self.pcode.blocks[return_idx])?
             .is_empty()
         {
             return Ok(None);
         }
 
-        let tail_block = self.pcode.blocks[tail_idx].clone();
+        let tail_block = &self.pcode.blocks[tail_idx];
         let mut tail_body = self.lower_block_stmts(&tail_block)?;
         if tail_body.len() > 3 {
             return Ok(None);
