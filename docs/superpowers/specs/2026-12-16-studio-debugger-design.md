@@ -84,6 +84,9 @@ debugger is that emulator with a UI.
 10. **Reverse-continue to the last write** (owner decision 2026-12-16): after
     a stop, set a write watchpoint and run backwards through the TTD recording
     to the most recent step that wrote the range.
+11. **Runtime memory map** (owner, 2026-12-16): the guest's mappings at the
+    stop (start, end, permissions, anonymous or not) from the emulator's page
+    map, as `fission_cli debug maps` and `emu.maps`.
 
 ## Non-goals
 
@@ -246,6 +249,11 @@ come back as such.
 - `cargo xtask preflight` before each PR.
 
 ## Delivery
+
+The Studio UI (PR 6 below) is built on the GUI overhaul's docked layout
+(owner, 2026-12-16: layout A with a Ctrl+K palette) and is planned with that
+work, not in this debugger plan. This plan delivers the engine, CLI and module
+parts, which the CLI and MCP can use on their own.
 
 Small PRs in order: (1) missing libc stubs + the unimplemented-call stop,
 (2) engine call stack + backend, (3) stub writes through watchpoints +
