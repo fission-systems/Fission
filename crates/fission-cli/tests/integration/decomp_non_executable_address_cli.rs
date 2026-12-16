@@ -234,7 +234,7 @@ fn a_pie_names_the_allocated_section_not_debug_info_mapped_at_zero() {
     // allocated) is mapped at 0 with 0x1d8d bytes and covers `.interp` at
     // 0x318, which is the section the bytes at 0x318 come from.
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata/x64_dyn_lsda_pie_test.elf")
+        .join("../fission-loader/fixtures/x64_dyn_lsda_pie_test.elf")
         .to_string_lossy()
         .into_owned();
     let output = run(&[

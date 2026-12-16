@@ -1,6 +1,6 @@
 # PLT fixtures (non-x86, and i386 PIC)
 
-`self_plt.c` (the same source as `testdata/self_plt.c`) built by clang/lld for
+`self_plt.c` (the same source as the crate's `fixtures/self_plt.c`) built by clang/lld for
 four targets, no libc:
 
 ```bash

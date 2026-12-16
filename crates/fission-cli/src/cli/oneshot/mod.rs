@@ -2514,7 +2514,7 @@ mod disasm_discovery_tests {
     fn only_a_language_with_a_low_bit_code_mode_needs_discovery_for_disasm() {
         use super::disasm_needs_function_discovery;
         assert!(disasm_needs_function_discovery(&fixture(
-            "fission-loader/testdata/arm_mixed_mode_stripped.elf"
+            "fission-loader/fixtures/arm_mixed_mode_stripped.elf"
         )));
         assert!(!disasm_needs_function_discovery(&fixture(
             "fission-causal/fixtures/x64_password.elf"
@@ -2529,7 +2529,7 @@ mod disasm_discovery_tests {
     /// discovery `disasm` would decode it as ARM.
     #[test]
     fn discovery_decides_the_thumb_context_of_a_stripped_interworking_function() {
-        let mut binary = fixture("fission-loader/testdata/arm_mixed_mode_stripped.elf");
+        let mut binary = fixture("fission-loader/fixtures/arm_mixed_mode_stripped.elf");
         let frontend = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_load_spec(
             binary.load_spec().expect("load spec"),
         )

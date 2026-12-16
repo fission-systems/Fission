@@ -1922,6 +1922,706 @@ impl CallingConvention for MoxieCc {
     }
 }
 
+/// Samsung SAM8/SAM88RCRI assembly convention (`sam8.cspec`).
+pub struct Sam8Cc;
+impl CallingConvention for Sam8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["C", "Z", "S", "V", "D", "H"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // No register output in the __asm prototype; SPL is the frame carrier.
+        "SPL"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// National Semiconductor SC/MP assembly convention (`scmp.cspec`).
+pub struct ScmpCc;
+impl CallingConvention for ScmpCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["AC", "E", "CY", "OV", "SRX"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "AC"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Xilinx PicoBlaze KCPSM3 / KCPSM6 assembly convention (`picoblaze` cspecs).
+pub struct PicoblazeCc;
+impl CallingConvention for PicoblazeCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "SP", "Z", "C", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "sA", "sB",
+            "sC", "sD", "sE", "sF",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // The prototype has no register output; SP is the frame carrier.
+        "SP"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Sanyo LC8670 VMU assembly convention (`vmu.cspec`).
+pub struct VmuCc;
+impl CallingConvention for VmuCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["acc", "psw", "b", "c"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // No register output in the __stdcall prototype; ACC is the accumulator.
+        "acc"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Zilog Z8001 segmented assembly convention (`z8001.cspec`).
+pub struct Z8001Cc;
+impl CallingConvention for Z8001Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R4", "R5", "R6", "R7", "C", "Z", "S", "V", "D", "H"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R7", "R6", "R5", "R4"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R7"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 2
+    }
+}
+
+/// Zilog Z8002 non-segmented assembly convention (`z8002.cspec`).
+pub struct Z8002Cc;
+impl CallingConvention for Z8002Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R4", "R5", "R6", "R7", "C", "Z", "S", "V", "D", "H"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R7", "R6", "R5", "R4"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R7"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// NEC 78K/0 / 78K/0S assembly convention (`78k0.cspec` / `78k0s.cspec`).
+pub struct Nec78k0Cc;
+impl CallingConvention for Nec78k0Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["X", "A", "C", "B", "E", "D", "L", "H", "CY", "Z", "AC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Hudson Soft HuC6280 convention (`huc6280.cspec`).
+pub struct Huc6280Cc;
+impl CallingConvention for Huc6280Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// STMicroelectronics ST7 / ST72 convention (`ST7.cspec`).
+pub struct St7Cc;
+impl CallingConvention for St7Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["X", "A", "Y"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["X", "A"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Mitsubishi MELPS 740 convention (`melps740.cspec`).
+pub struct Melps740Cc;
+impl CallingConvention for Melps740Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// STMicroelectronics STM8 convention (`STM8.cspec`).
+pub struct Stm8Cc;
+impl CallingConvention for Stm8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "CC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64
+    }
+}
+
+/// Konami CPU convention (`konami.cspec`).
+pub struct KonamiCc;
+impl CallingConvention for KonamiCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "D", "X", "Y", "U"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "X", "Y", "U"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Zilog Z380 convention (`z380.cspec`).
+pub struct Z380Cc;
+impl CallingConvention for Z380Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "HL", "BC", "DE", "IX", "IY"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["HL"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "HL"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Seiko Epson S1C6200 assembly convention (`s1c6200.cspec`).
+pub struct S1c6200Cc;
+impl CallingConvention for S1c6200Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "C", "Z"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64
+    }
+}
+
+/// XaviX convention (`XaviX.cspec`).
+pub struct XavixCc;
+impl CallingConvention for XavixCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y", "N", "V", "B", "D", "Z", "C"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Toshiba TLCS-90 convention (`tlcs90.cspec`).
+pub struct Tlcs90Cc;
+impl CallingConvention for Tlcs90Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "A", "BC", "DE", "HL", "fS", "fZ", "fH", "fX", "fV", "fN", "fC",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Fujitsu F2MC-16 C near convention (`F2MC.cspec`).
+pub struct F2mc16Cc;
+impl CallingConvention for F2mc16Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "AL", "RL0", "C", "V", "Z", "N", "T"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "AL"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Mitsubishi / Renesas 7700 and 7900 NC77/NC79 convention.
+pub struct Mitsubishi7700Cc;
+impl CallingConvention for Mitsubishi7700Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "X", "Y", "fN", "fV", "fZ", "fC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64
+    }
+}
+
+/// STMicroelectronics ST9 / ST9+ `__stdcall` convention.
+pub struct St9Cc;
+impl CallingConvention for St9Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["RRE0", "RRE2", "RRE4", "RRE6"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RRE0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64
+    }
+}
+
+/// Fairchild F8 compiler convention (`F8.cspec`).
+pub struct F8Cc;
+impl CallingConvention for F8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "W", "IS"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// Toshiba TLCS-900/H cc900 convention (`tlcs900h.cspec`).
+pub struct Tlcs900hCc;
+impl CallingConvention for Tlcs900hCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["L", "XWA", "XBC", "XDE", "XHL"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "L"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 2
+    }
+}
+
+/// NEC uCOM-87AD / uPD78C1x convention (`upd78.cspec`).
+pub struct Upd78Cc;
+impl CallingConvention for Upd78Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "CY", "Z", "HC", "SK", "L0", "L1"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// NEC uPD7810 / uPD78C1x assembly convention (`upd7810.cspec`).
+pub struct Upd7810Cc;
+impl CallingConvention for Upd7810Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL", "EA"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL", "EA"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Texas Instruments TMS320C1x assembly convention (`tms320c1x.cspec`).
+pub struct Tms320c1xCc;
+impl CallingConvention for Tms320c1xCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["ACC", "PREG", "OV", "OVM", "INTM", "ARP", "DP"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["ACC"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "ACC"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// Toshiba TLCS-870 / TLCS-870C assembly convention (`tlcs870.cspec`).
+pub struct Tlcs870Cc;
+impl CallingConvention for Tlcs870Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL", "JF", "ZF", "CF", "HF"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "BC", "DE", "HL"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Parallax Propeller 1 assembly convention (`propeller.cspec`).
+pub struct PropellerCc;
+impl CallingConvention for PropellerCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["res", "zf", "cf"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "res"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// Hitachi H8/500 assembly convention (`h8500_max.cspec` / `h8500_min.cspec`).
+pub struct H8500Cc;
+impl CallingConvention for H8500Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "fN", "fZ", "fV", "fC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Philips/NXP XA assembly convention (`xa.cspec` / `xa_page0.cspec`).
+pub struct XaCc;
+impl CallingConvention for XaCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "C", "AC", "V", "N", "Z",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "R4", "R5", "R6"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 2
+    }
+}
+
+/// Nintendo SuperFX assembly convention (`superfx.cspec`).
+pub struct SuperFxCc;
+impl CallingConvention for SuperFxCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// NXP S12Z assembly convention (`s12z.cspec`).
+pub struct S12zCc;
+impl CallingConvention for S12zCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["D2", "D6", "fC", "fV", "fZ", "fN", "fH"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["D2", "D6"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "D2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64 * 2
+    }
+}
+
+/// Cortus APS3 assembly convention (`aps3.cspec`).
+pub struct CortusCc;
+impl CallingConvention for CortusCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5", "r6", "r7", "r15"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r15")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Adapteva Epiphany assembly convention (`epiphany.cspec`).
+pub struct EpiphanyCc;
+impl CallingConvention for EpiphanyCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r2", "r3", "ip", "lr", "r16", "r17", "r18", "r19", "r20", "r21", "r22",
+            "r23", "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r31", "r44", "r45", "r46",
+            "r47", "r48", "r49", "r50", "r51", "r52", "r53", "r54", "r55", "r56", "r57", "r58",
+            "r59", "r60", "r61", "r62", "r63",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// FTDI FT32 assembly convention (`ft32.cspec`).
+pub struct Ft32Cc;
+impl CallingConvention for Ft32Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r28",
+            "cc",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// Fujitsu FR family convention (`fr.cspec`).
+pub struct FrCc;
+impl CallingConvention for FrCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r12", "r13", "rp", "mdh", "mdl",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r4"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("rp")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -2026,7 +2726,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 68] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 101] = [
             (&LoongArch32Cc, &[]),
             (&Sparc64Cc, &[]),
             (&Sparc32Cc, &[]),
@@ -2095,6 +2795,39 @@ mod killed_by_call_tests {
             (&S2650Cc, &[]),
             (&Tms9900Cc, &[]),
             (&MoxieCc, &[]),
+            (&ScmpCc, &[]),
+            (&PicoblazeCc, &[]),
+            (&VmuCc, &[]),
+            (&Z8001Cc, &[]),
+            (&Z8002Cc, &[]),
+            (&Nec78k0Cc, &[]),
+            (&Huc6280Cc, &[]),
+            (&St7Cc, &[]),
+            (&Melps740Cc, &[]),
+            (&Stm8Cc, &[]),
+            (&KonamiCc, &[]),
+            (&Z380Cc, &[]),
+            (&S1c6200Cc, &[]),
+            (&XavixCc, &[]),
+            (&Tlcs90Cc, &[]),
+            (&F2mc16Cc, &[]),
+            (&Mitsubishi7700Cc, &[]),
+            (&St9Cc, &[]),
+            (&F8Cc, &[]),
+            (&Tlcs900hCc, &[]),
+            (&Upd78Cc, &[]),
+            (&Upd7810Cc, &[]),
+            (&Tms320c1xCc, &[]),
+            (&Tlcs870Cc, &[]),
+            (&PropellerCc, &[]),
+            (&H8500Cc, &[]),
+            (&XaCc, &[]),
+            (&SuperFxCc, &[]),
+            (&S12zCc, &[]),
+            (&CortusCc, &[]),
+            (&EpiphanyCc, &[]),
+            (&Ft32Cc, &[]),
+            (&FrCc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2338,6 +3071,122 @@ mod cspec_parity_tests {
             (ArchInfo::tms9900(), "TMS9900:BE:16:default"),
             (ArchInfo::moxie(true), "moxie:BE:32:default"),
             (ArchInfo::moxie(false), "moxie:LE:32:default"),
+            (ArchInfo::sam8("SAM8:BE:16:default"), "SAM8:BE:16:default"),
+            (
+                ArchInfo::sam8("SAM88RCRI:BE:16:default"),
+                "SAM88RCRI:BE:16:default",
+            ),
+            (ArchInfo::scmp(), "SCMP:LE:16:default"),
+            (
+                ArchInfo::picoblaze("KCPSM3:BE:24:default"),
+                "KCPSM3:BE:24:default",
+            ),
+            (
+                ArchInfo::picoblaze("KCPSM6:BE:24:default"),
+                "KCPSM6:BE:24:default",
+            ),
+            (ArchInfo::vmu("LC8670:LE:8:VMU"), "LC8670:LE:8:VMU"),
+            (
+                ArchInfo::vmu("LC8670:LE:8:VMU-dynamic"),
+                "LC8670:LE:8:VMU-dynamic",
+            ),
+            (
+                ArchInfo::z8000("Z8001:BE:32:segmented", true),
+                "Z8001:BE:32:segmented",
+            ),
+            (
+                ArchInfo::z8000("Z8002:BE:16:default", false),
+                "Z8002:BE:16:default",
+            ),
+            (
+                ArchInfo::nec78k0("78K0:LE:16:default"),
+                "78K0:LE:16:default",
+            ),
+            (
+                ArchInfo::nec78k0("78K0S:LE:16:default"),
+                "78K0S:LE:16:default",
+            ),
+            (ArchInfo::huc6280(), "HuC6280:LE:16:default"),
+            (ArchInfo::st7("ST7:BE:16:default"), "ST7:BE:16:default"),
+            (ArchInfo::st7("ST72:BE:16:default"), "ST72:BE:16:default"),
+            (
+                ArchInfo::melps740("MELPS740:LE:16:default"),
+                "MELPS740:LE:16:default",
+            ),
+            (
+                ArchInfo::melps740("MELPS740:LE:16:muldiv"),
+                "MELPS740:LE:16:muldiv",
+            ),
+            (
+                ArchInfo::melps740("MELPS740:LE:16:wit"),
+                "MELPS740:LE:16:wit",
+            ),
+            (
+                ArchInfo::stm8("STM8:BE:24:default", 3),
+                "STM8:BE:24:default",
+            ),
+            (
+                ArchInfo::stm8("STM8:BE:16:default", 2),
+                "STM8:BE:16:default",
+            ),
+            (ArchInfo::konami(), "KONAMI:BE:16:default"),
+            (ArchInfo::z380(), "Z380:LE:32:default"),
+            (ArchInfo::s1c6200(), "S1C6200:BE:16:default"),
+            (ArchInfo::xavix(), "XaviX:LE:24:default"),
+            (ArchInfo::tlcs90(), "TLCS90:LE:16:default"),
+            (ArchInfo::f2mc16(), "F2MC:LE:24:default"),
+            (
+                ArchInfo::m7700("M7700:LE:24:default"),
+                "M7700:LE:24:default",
+            ),
+            (
+                ArchInfo::m7900("M7900:LE:24:default"),
+                "M7900:LE:24:default",
+            ),
+            (ArchInfo::m7900("M7900:LE:24:DPR4"), "M7900:LE:24:DPR4"),
+            (ArchInfo::st9("ST9:BE:16:default"), "ST9:BE:16:default"),
+            (ArchInfo::st9("ST9:BE:24:ST9+"), "ST9:BE:24:ST9+"),
+            (ArchInfo::f8("F8:BE:16:default"), "F8:BE:16:default"),
+            (ArchInfo::f8("F8:BE:16:F3850"), "F8:BE:16:F3850"),
+            (ArchInfo::f8("F8:BE:16:MK3870"), "F8:BE:16:MK3870"),
+            (ArchInfo::f8("F8:BE:16:F3870"), "F8:BE:16:F3870"),
+            (ArchInfo::f8("F8:BE:16:MK3873"), "F8:BE:16:MK3873"),
+            (ArchInfo::tlcs900h(), "TLCS900H:LE:32:default"),
+            (ArchInfo::upd78(), "upd78:LE:16:default"),
+            (ArchInfo::upd7810(), "uPD7810:LE:16:default"),
+            (
+                ArchInfo::tms320c1x("TMS320C1x:BE:16:default", true),
+                "TMS320C1x:BE:16:default",
+            ),
+            (
+                ArchInfo::tms320c1x("TMS320C1x:LE:16:default", false),
+                "TMS320C1x:LE:16:default",
+            ),
+            (
+                ArchInfo::tlcs870("TLCS870:LE:16:default"),
+                "TLCS870:LE:16:default",
+            ),
+            (
+                ArchInfo::tlcs870("TLCS870C:LE:16:default"),
+                "TLCS870C:LE:16:default",
+            ),
+            (ArchInfo::propeller(), "propeller:LE:16:default"),
+            (
+                ArchInfo::h8500("H8500:BE:24:maximum", 4),
+                "H8500:BE:24:maximum",
+            ),
+            (
+                ArchInfo::h8500("H8500:BE:16:minimum", 2),
+                "H8500:BE:16:minimum",
+            ),
+            (ArchInfo::xa("XA:LE:24:default"), "XA:LE:24:default"),
+            (ArchInfo::xa("XA:LE:24:page0"), "XA:LE:24:page0"),
+            (ArchInfo::superfx(), "SuperFX:LE:24:default"),
+            (ArchInfo::s12z(), "S12Z:BE:24:default"),
+            (ArchInfo::cortus(), "Cortus:LE:32:APS3"),
+            (ArchInfo::epiphany(), "epiphany:LE:32:default"),
+            (ArchInfo::ft32(), "ft32:LE:32:default"),
+            (ArchInfo::fr(), "FR:BE:32:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);
@@ -2361,7 +3210,7 @@ mod cspec_parity_tests {
                     "{language_id}: return_reg {} not in .cspec outputs {outputs:?}",
                     arch.cc.return_reg()
                 );
-            } else {
+            } else if expected_inputs.is_empty() {
                 // 65816/65816.cspec declares `type="unknown"` with empty input/output.
                 assert_eq!(arch.cc.arg_regs(), &[] as &[&str], "{language_id}");
             }

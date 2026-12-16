@@ -1275,6 +1275,784 @@ impl ArchInfo {
         }
     }
 
+    /// Samsung SAM8 / SAM88RCRI 8-bit cores.
+    pub fn sam8(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SPL",
+            gp_regs: &[
+                "SP", "SPH", "SPL", "IP", "IPH", "IPL", "C", "Z", "S", "V", "D", "H", "FLAGS",
+                "RP0", "RP1",
+            ],
+            cc: Box::new(Sam8Cc),
+        }
+    }
+
+    /// National Semiconductor SC/MP (ISP-8A/500).
+    pub fn scmp() -> Self {
+        Self {
+            name: "SCMP:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "P2",
+            gp_regs: &["PC", "P0", "P1", "P2", "P3", "AC", "E", "CY", "OV", "SRX"],
+            cc: Box::new(ScmpCc),
+        }
+    }
+
+    /// Xilinx PicoBlaze KCPSM3 / KCPSM6 8-bit soft cores.
+    pub fn picoblaze(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "s0",
+                "s1",
+                "s2",
+                "s3",
+                "s4",
+                "s5",
+                "s6",
+                "s7",
+                "s8",
+                "s9",
+                "sA",
+                "sB",
+                "sC",
+                "sD",
+                "sE",
+                "sF",
+                "s0_b",
+                "s1_b",
+                "s2_b",
+                "s3_b",
+                "s4_b",
+                "s5_b",
+                "s6_b",
+                "s7_b",
+                "s8_b",
+                "s9_b",
+                "sA_b",
+                "sB_b",
+                "sC_b",
+                "sD_b",
+                "sE_b",
+                "sF_b",
+                "SP",
+                "Z",
+                "C",
+                "INT_ENABLE",
+                "Z_SAVED",
+                "C_SAVED",
+                "PC",
+            ],
+            cc: Box::new(PicoblazeCc),
+        }
+    }
+
+    /// Sanyo LC8670 (Sega Dreamcast VMU), default and dynamic bank variants.
+    pub fn vmu(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "pc", "acc", "psw", "b", "c", "trl", "trh", "sp", "pcon", "ie", "ip",
+            ],
+            cc: Box::new(VmuCc),
+        }
+    }
+
+    /// Zilog Z8000 (Z8001 segmented / Z8002 non-segmented).
+    pub fn z8000(name: &'static str, segmented: bool) -> Self {
+        Self {
+            name,
+            pointer_size: if segmented { 4 } else { 2 },
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: if segmented { "RR14" } else { "R15" },
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "RR0", "RR2", "RR4", "RR6", "RR8", "RR10", "RR12", "RR14",
+                "C", "Z", "S", "V", "D", "H",
+            ],
+            cc: if segmented {
+                Box::new(Z8001Cc)
+            } else {
+                Box::new(Z8002Cc)
+            },
+        }
+    }
+
+    /// NEC 78K/0 / 78K/0S 8-bit microcontroller cores.
+    pub fn nec78k0(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "X", "A", "C", "B", "E", "D", "L", "H", "AX", "BC", "DE", "HL", "PC", "SP", "CY",
+                "Z", "AC", "IE", "PSWO", "PSW",
+            ],
+            cc: Box::new(Nec78k0Cc),
+        }
+    }
+
+    /// Hudson Soft HuC6280 (PC Engine / TurboGrafx-16).
+    pub fn huc6280() -> Self {
+        Self {
+            name: "HuC6280:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "P", "MPR0", "MPR1", "MPR2", "MPR3", "MPR4", "MPR5", "MPR6", "MPR7",
+                "PC", "SP", "SPL", "SPH", "N", "V", "T", "B", "D", "I", "Z", "C",
+            ],
+            cc: Box::new(Huc6280Cc),
+        }
+    }
+
+    /// STMicroelectronics ST7 / ST72 8-bit cores.
+    pub fn st7(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "CC", "EXTI", "PC", "SP", "PCH", "PCL", "S", "H", "I", "N", "Z",
+                "C", "I0", "I1",
+            ],
+            cc: Box::new(St7Cc),
+        }
+    }
+
+    /// Mitsubishi MELPS 740 (M507xx / M3xxxx) 8-bit core.
+    pub fn melps740(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "PC", "SP", "S", "SPH", "N", "V", "T", "B", "D", "I", "Z", "C",
+            ],
+            cc: Box::new(Melps740Cc),
+        }
+    }
+
+    /// STMicroelectronics STM8 (large or medium memory model).
+    pub fn stm8(name: &'static str, pointer_size: u8) -> Self {
+        Self {
+            name,
+            pointer_size,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["CC", "A", "XH", "XL", "YH", "YL", "X", "Y", "SP", "PC"],
+            cc: Box::new(Stm8Cc),
+        }
+    }
+
+    /// Konami CPU (6809-derived gate-array CPU).
+    pub fn konami() -> Self {
+        Self {
+            name: "KONAMI:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "S",
+            gp_regs: &[
+                "A", "B", "D", "X", "Y", "U", "S", "PC", "XFER", "DP", "CC", "E", "F", "H", "I",
+                "N", "Z", "V", "C",
+            ],
+            cc: Box::new(KonamiCc),
+        }
+    }
+
+    /// Zilog Z380 (Z80-compatible 32-bit core).
+    pub fn z380() -> Self {
+        Self {
+            name: "Z380:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "F", "B", "C", "D", "E", "H", "L", "AF", "BC", "DE", "HL", "IX", "IY", "SP",
+                "PC", "BCX", "DEX", "HLX", "IXX", "IYX", "SPX", "SR", "I", "R", "S_flag", "Z_flag",
+                "H_flag", "PV_flag", "N_flag", "C_flag",
+            ],
+            cc: Box::new(Z380Cc),
+        }
+    }
+
+    /// Seiko Epson S1C6200 / E0C6200 4-bit core.
+    pub fn s1c6200() -> Self {
+        Self {
+            name: "S1C6200:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "B", "XP", "XHL", "YP", "YHL", "SP", "PC", "I", "D", "Z", "C",
+            ],
+            cc: Box::new(S1c6200Cc),
+        }
+    }
+
+    /// XaviX 6502-derived microcontroller.
+    pub fn xavix() -> Self {
+        Self {
+            name: "XaviX:LE:24:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "P", "PC", "SP", "PCL", "PCH", "S", "SH", "N", "V", "B", "D", "I",
+                "Z", "C", "SSP",
+            ],
+            cc: Box::new(XavixCc),
+        }
+    }
+
+    /// Toshiba TLCS-90 (TMP90C840 family).
+    pub fn tlcs90() -> Self {
+        Self {
+            name: "TLCS90:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "F", "A", "C", "B", "E", "D", "L", "H", "AF", "BC", "DE", "HL", "IX", "IY", "SP",
+                "PC", "fS", "fZ", "fI", "fH", "fX", "fV", "fN", "fC",
+            ],
+            cc: Box::new(Tlcs90Cc),
+        }
+    }
+
+    /// Fujitsu F2MC-16LX (MB90 series).
+    pub fn f2mc16() -> Self {
+        Self {
+            name: "F2MC:LE:24:default",
+            pointer_size: 3,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "AL", "AH", "ALb", "ALh", "AHb", "AHh", "SP", "USP", "SSP", "UPC", "PC",
+                "PCB", "DTB", "ADB", "USB", "SSB", "SPB", "DPR", "C", "V", "Z", "N", "T", "S", "I",
+                "ILM", "RP", "RL0", "RL1", "RL2", "RL3", "RW0", "RW1", "RW2", "RW3", "RW4", "RW5",
+                "RW6", "RW7", "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "nC", "nV", "nZ",
+                "nN", "nT",
+            ],
+            cc: Box::new(F2mc16Cc),
+        }
+    }
+
+    /// Mitsubishi / Renesas 7700 Family CPU.
+    pub fn m7700(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "S",
+            gp_regs: &[
+                "A", "B", "X", "Y", "S", "DPR", "PC", "PS", "PG", "DT", "AL", "AH", "BL", "BH",
+                "XL", "XH", "YL", "YH", "fN", "fV", "fm", "fx", "fD", "fI", "fZ", "fC", "IPL",
+            ],
+            cc: Box::new(Mitsubishi7700Cc),
+        }
+    }
+
+    /// Mitsubishi / Renesas 7900 Series CPU.
+    pub fn m7900(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "S",
+            gp_regs: &[
+                "A", "B", "X", "Y", "E", "S", "DPR0", "DPR1", "DPR2", "DPR3", "PC", "PS", "PG",
+                "DT", "AL", "AH", "BL", "BH", "XL", "XH", "YL", "YH", "fN", "fV", "fm", "fx", "fD",
+                "fI", "fZ", "fC", "IPL",
+            ],
+            cc: Box::new(Mitsubishi7700Cc),
+        }
+    }
+
+    /// STMicroelectronics ST9 / ST9+ 8/16-bit MCU family.
+    pub fn st9(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SSPR",
+            gp_regs: &[
+                "RRE0", "RRE2", "RRE4", "RRE6", "RPR", "RREA", "USPR", "SSPR", "PC", "CSR", "CF",
+                "ZF", "SF", "VF", "DF", "HF", "RP0R", "RP1R", "PPR", "MODER", "FLAGR", "P0DR",
+                "P1DR", "P2DR", "P3DR", "P4DR", "P5DR", "CICR", "USPHR", "USPLR", "SSPHR", "SSPLR",
+            ],
+            cc: Box::new(St9Cc),
+        }
+    }
+
+    /// Fairchild F8 / Mostek MK3870 8-bit core.
+    pub fn f8(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC0",
+            sp_reg: "PC1",
+            gp_regs: &["A", "W", "IS", "PC0", "PC1", "DC0", "DC1"],
+            cc: Box::new(F8Cc),
+        }
+    }
+
+    /// Toshiba TLCS-900/H 32-bit core.
+    pub fn tlcs900h() -> Self {
+        Self {
+            name: "TLCS900H:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "XSP",
+            gp_regs: &[
+                "XWA", "XBC", "XDE", "XHL", "XIX", "XIY", "XIZ", "XSP", "PC", "WA", "QWA", "BC",
+                "QBC", "DE", "QDE", "HL", "QHL", "IX", "QIX", "IY", "QIY", "IZ", "QIZ", "SP",
+                "QSP", "A", "W", "QA", "QW", "C", "B", "QC", "QB", "E", "D", "QE", "QD", "L", "H",
+                "QL", "QH", "IXL", "IXH", "IYL", "IYH", "IZL", "IZH", "SPL", "SPH", "SR", "F",
+                "SF", "ZF", "HF", "VF", "NF", "CF",
+            ],
+            cc: Box::new(Tlcs900hCc),
+        }
+    }
+
+    /// NEC uCOM-87AD (uPD78C1x) 8-bit core.
+    pub fn upd78() -> Self {
+        Self {
+            name: "upd78:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "V", "C", "B", "E", "D", "L", "H", "EAL", "EAH", "VA", "BC", "DE", "HL", "EA",
+                "PC", "SP", "CY", "Z", "HC", "SK", "L0", "L1",
+            ],
+            cc: Box::new(Upd78Cc),
+        }
+    }
+
+    /// NEC uPD7810 / uPD7811 / uPD78C10 / uPD78C11 8-bit core.
+    pub fn upd7810() -> Self {
+        Self {
+            name: "uPD7810:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "V", "C", "B", "E", "D", "L", "H", "EAL", "EAH", "VA", "BC", "DE", "HL", "EA",
+                "SP", "PC", "Z", "HC", "CY",
+            ],
+            cc: Box::new(Upd7810Cc),
+        }
+    }
+
+    /// Texas Instruments TMS320C1x DSP (big- or little-endian word order).
+    pub fn tms320c1x(name: &'static str, big_endian: bool) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "ACC", "PREG", "ACCH", "ACCL", "PH", "PL", "TREG", "AR0", "AR1", "STK0", "STK1",
+                "STK2", "STK3", "SP", "PC", "ARP", "DP", "OV", "OVM", "INTM",
+            ],
+            cc: Box::new(Tms320c1xCc),
+        }
+    }
+
+    /// Toshiba TLCS-870 / TLCS-870C 8-bit microcontroller.
+    pub fn tlcs870(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "W", "C", "B", "E", "D", "L", "H", "WA", "BC", "DE", "HL", "IX", "IY", "SP",
+                "PC", "JF", "ZF", "CF", "HF", "RBS",
+            ],
+            cc: Box::new(Tlcs870Cc),
+        }
+    }
+
+    /// Parallax Propeller 1 (P8X32A) cog.
+    pub fn propeller() -> Self {
+        Self {
+            name: "propeller:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["res", "RA", "SP", "PC", "Z", "C", "zf", "cf"],
+            cc: Box::new(PropellerCc),
+        }
+    }
+
+    /// Hitachi H8/500 (minimum or maximum mode).
+    pub fn h8500(name: &'static str, pointer_size: u8) -> Self {
+        Self {
+            name,
+            pointer_size,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "R7",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R0H", "R0L", "R1H", "R1L", "R2H",
+                "R2L", "R3H", "R3L", "R4H", "R4L", "R5H", "R5L", "R6H", "R6L", "R7H", "R7L", "RR0",
+                "RR2", "RR4", "RR6", "PC", "SR", "CCR", "CP", "DP", "EP", "TP", "BR", "fN", "fZ",
+                "fV", "fC", "fT",
+            ],
+            cc: Box::new(H8500Cc),
+        }
+    }
+
+    /// Philips/NXP XA (51XA) 16-bit microcontroller core.
+    pub fn xa(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "R7",
+            gp_regs: &[
+                "R0",
+                "R1",
+                "R2",
+                "R3",
+                "R4",
+                "R5",
+                "R6",
+                "R7",
+                "R0L",
+                "R0H",
+                "R1L",
+                "R1H",
+                "R2L",
+                "R2H",
+                "R3L",
+                "R3H",
+                "R4L",
+                "R4H",
+                "R5L",
+                "R5H",
+                "R6L",
+                "R6H",
+                "R7L",
+                "R7H",
+                "R1R0",
+                "R3R2",
+                "R5R4",
+                "R7R6",
+                "C",
+                "AC",
+                "V",
+                "N",
+                "Z",
+                "PSWL",
+                "PSWH",
+                "PSW51",
+                "SSEL",
+                "PSW",
+                "PSW51_SSEL",
+                "SCR",
+                "DS",
+                "ES",
+                "CS",
+                "SCR_DS",
+                "ES_CS",
+                "USP",
+                "PC",
+            ],
+            cc: Box::new(XaCc),
+        }
+    }
+
+    /// Nintendo SuperFX (GSU-1 / GSU-2) co-processor.
+    pub fn superfx() -> Self {
+        Self {
+            name: "SuperFX:LE:24:default",
+            pointer_size: 3,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "R15",
+            sp_reg: "R10",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "SFR", "PBR", "ROMBR", "RAMBR", "CBR", "SCBR", "SCMR", "COLR",
+                "POR", "BRAMR", "CFGR", "flagZ", "flagCY", "flagS", "flagOV", "flagG", "flagR",
+                "flagALT1", "flagALT2", "flagIL", "flagIH", "flagB", "flagIRQ", "RAMADDR",
+            ],
+            cc: Box::new(SuperFxCc),
+        }
+    }
+
+    /// NXP S12Z 16/32-bit microcontroller core.
+    pub fn s12z() -> Self {
+        Self {
+            name: "S12Z:BE:24:default",
+            pointer_size: 3,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "D2", "D3", "D4", "D5", "D0", "D1", "D6", "D7", "X", "Y", "SP", "PC", "CCW", "CCH",
+                "CCL", "CCR", "fC", "fV", "fZ", "fN", "fI", "fH", "fX", "fU", "fS",
+            ],
+            cc: Box::new(S12zCc),
+        }
+    }
+
+    /// Cortus APS3 32-bit RISC core.
+    pub fn cortus() -> Self {
+        Self {
+            name: "Cortus:LE:32:APS3",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "r1",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "rtt", "psr", "pc", "ZF", "NF", "CF", "VF",
+            ],
+            cc: Box::new(CortusCc),
+        }
+    }
+
+    /// Adapteva Epiphany (E16/E64) 32-bit core.
+    pub fn epiphany() -> Self {
+        Self {
+            name: "epiphany:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "fp", "ip",
+                "sp", "lr", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24",
+                "r25", "r26", "r27", "r28", "r29", "r30", "r31", "r32", "r33", "r34", "r35", "r36",
+                "r37", "r38", "r39", "r40", "r41", "r42", "r43", "r44", "r45", "r46", "r47", "r48",
+                "r49", "r50", "r51", "r52", "r53", "r54", "r55", "r56", "r57", "r58", "r59", "r60",
+                "r61", "r62", "r63", "pc", "AZ", "AN", "AC", "AV", "BZ", "BN", "LC", "LS", "LE",
+            ],
+            cc: Box::new(EpiphanyCc),
+        }
+    }
+
+    /// FTDI FT32 (FT900 family) 32-bit core.
+    pub fn ft32() -> Self {
+        Self {
+            name: "ft32:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24",
+                "r25", "r26", "r27", "r28", "fp", "cc", "sp", "pc", "fz", "fc", "fo", "fs", "fge",
+                "fgt", "fa",
+            ],
+            cc: Box::new(Ft32Cc),
+        }
+    }
+
+    /// Fujitsu FR family (FR30/FR60/FR80) 32-bit core.
+    pub fn fr() -> Self {
+        Self {
+            name: "FR:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "r15",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "tbr", "rp", "ssp", "usp", "mdh", "mdl", "rs6", "rs7", "rs8",
+                "rs9", "rs10", "rs11", "rs12", "rs13", "rs14", "rs15", "pc", "ps", "md", "N", "Z",
+                "V", "C", "D0", "D1", "cr0", "cr1", "cr2", "cr3", "cr4", "cr5", "cr6", "cr7",
+                "cr8", "cr9", "cr10", "cr11", "cr12", "cr13", "cr14", "cr15",
+            ],
+            cc: Box::new(FrCc),
+        }
+    }
+
     /// Xilinx MicroBlaze 32-bit ELF
     pub fn microblaze32(big_endian: bool) -> Self {
         Self {
@@ -1947,6 +2725,67 @@ impl ArchInfo {
             s if s.starts_with("TMS9900:BE:16") => ArchInfo::tms9900(),
             s if s.starts_with("moxie:BE:32") => ArchInfo::moxie(true),
             s if s.starts_with("moxie:LE:32") => ArchInfo::moxie(false),
+            s if s.starts_with("SAM8:BE:16") => ArchInfo::sam8("SAM8:BE:16:default"),
+            s if s.starts_with("SAM88RCRI:BE:16") => ArchInfo::sam8("SAM88RCRI:BE:16:default"),
+            s if s.starts_with("SCMP:LE:16") => ArchInfo::scmp(),
+            s if s.starts_with("KCPSM3:BE:24") => ArchInfo::picoblaze("KCPSM3:BE:24:default"),
+            s if s.starts_with("KCPSM6:BE:24") => ArchInfo::picoblaze("KCPSM6:BE:24:default"),
+            s if s.starts_with("LC8670:LE:8:VMU-dynamic") => {
+                ArchInfo::vmu("LC8670:LE:8:VMU-dynamic")
+            }
+            s if s.starts_with("LC8670:LE:8") => ArchInfo::vmu("LC8670:LE:8:VMU"),
+            s if s.starts_with("Z8001:BE:32") => ArchInfo::z8000("Z8001:BE:32:segmented", true),
+            s if s.starts_with("Z8002:BE:16") => ArchInfo::z8000("Z8002:BE:16:default", false),
+            s if s.starts_with("78K0S:LE:16") => ArchInfo::nec78k0("78K0S:LE:16:default"),
+            s if s.starts_with("78K0:LE:16") => ArchInfo::nec78k0("78K0:LE:16:default"),
+            s if s.starts_with("HuC6280:LE:16") => ArchInfo::huc6280(),
+            s if s.starts_with("ST72:BE:16") => ArchInfo::st7("ST72:BE:16:default"),
+            s if s.starts_with("ST7:BE:16") => ArchInfo::st7("ST7:BE:16:default"),
+            s if s.starts_with("MELPS740:LE:16:muldiv") => {
+                ArchInfo::melps740("MELPS740:LE:16:muldiv")
+            }
+            s if s.starts_with("MELPS740:LE:16:wit") => ArchInfo::melps740("MELPS740:LE:16:wit"),
+            s if s.starts_with("MELPS740:LE:16") => ArchInfo::melps740("MELPS740:LE:16:default"),
+            s if s.starts_with("STM8:BE:24") => ArchInfo::stm8("STM8:BE:24:default", 3),
+            s if s.starts_with("STM8:BE:16") => ArchInfo::stm8("STM8:BE:16:default", 2),
+            s if s.starts_with("KONAMI:BE:16") => ArchInfo::konami(),
+            s if s.starts_with("Z380:LE:32") => ArchInfo::z380(),
+            s if s.starts_with("S1C6200:BE:16") => ArchInfo::s1c6200(),
+            s if s.starts_with("XaviX:LE:24") => ArchInfo::xavix(),
+            s if s.starts_with("TLCS90:LE:16") => ArchInfo::tlcs90(),
+            s if s.starts_with("F2MC:LE:24") => ArchInfo::f2mc16(),
+            s if s.starts_with("M7700:LE:24") => ArchInfo::m7700("M7700:LE:24:default"),
+            s if s.starts_with("M7900:LE:24:DPR4") => ArchInfo::m7900("M7900:LE:24:DPR4"),
+            s if s.starts_with("M7900:LE:24") => ArchInfo::m7900("M7900:LE:24:default"),
+            s if s.starts_with("ST9:BE:24") => ArchInfo::st9("ST9:BE:24:ST9+"),
+            s if s.starts_with("ST9:BE:16") => ArchInfo::st9("ST9:BE:16:default"),
+            s if s.starts_with("F8:BE:16:F3850") => ArchInfo::f8("F8:BE:16:F3850"),
+            s if s.starts_with("F8:BE:16:MK3870") => ArchInfo::f8("F8:BE:16:MK3870"),
+            s if s.starts_with("F8:BE:16:F3870") => ArchInfo::f8("F8:BE:16:F3870"),
+            s if s.starts_with("F8:BE:16:MK3873") => ArchInfo::f8("F8:BE:16:MK3873"),
+            s if s.starts_with("F8:BE:16") => ArchInfo::f8("F8:BE:16:default"),
+            s if s.starts_with("TLCS900H:LE:32") => ArchInfo::tlcs900h(),
+            s if s.starts_with("upd78:LE:16") => ArchInfo::upd78(),
+            s if s.starts_with("uPD7810:LE:16") => ArchInfo::upd7810(),
+            s if s.starts_with("TMS320C1x:BE:16") => {
+                ArchInfo::tms320c1x("TMS320C1x:BE:16:default", true)
+            }
+            s if s.starts_with("TMS320C1x:LE:16") => {
+                ArchInfo::tms320c1x("TMS320C1x:LE:16:default", false)
+            }
+            s if s.starts_with("TLCS870C:LE:16") => ArchInfo::tlcs870("TLCS870C:LE:16:default"),
+            s if s.starts_with("TLCS870:LE:16") => ArchInfo::tlcs870("TLCS870:LE:16:default"),
+            s if s.starts_with("propeller:LE:16") => ArchInfo::propeller(),
+            s if s.starts_with("H8500:BE:24") => ArchInfo::h8500("H8500:BE:24:maximum", 4),
+            s if s.starts_with("H8500:BE:16") => ArchInfo::h8500("H8500:BE:16:minimum", 2),
+            s if s.starts_with("XA:LE:24:page0") => ArchInfo::xa("XA:LE:24:page0"),
+            s if s.starts_with("XA:LE:24") => ArchInfo::xa("XA:LE:24:default"),
+            s if s.starts_with("SuperFX:LE:24") => ArchInfo::superfx(),
+            s if s.starts_with("S12Z:BE:24") => ArchInfo::s12z(),
+            s if s.starts_with("Cortus:LE:32") => ArchInfo::cortus(),
+            s if s.starts_with("epiphany:LE:32") => ArchInfo::epiphany(),
+            s if s.starts_with("ft32:LE:32") => ArchInfo::ft32(),
+            s if s.starts_with("FR:BE:32") => ArchInfo::fr(),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),

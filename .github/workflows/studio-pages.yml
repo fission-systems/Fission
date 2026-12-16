@@ -108,7 +108,7 @@ jobs:
           node crates/fission-wasm/tests/node/smoke.mjs \
             "target/wasm32-wasip1/$PROFILE/fission_wasm.wasm" \
             crates/fission-dir/fixtures/ground_truth_fixture.elf \
-            crates/fission-loader/testdata/go_hello_linux_amd64.elf
+            crates/fission-loader/fixtures/go_hello_linux_amd64.elf
       - name: Assemble the site
         env:
           CHANNEL: ${{ inputs.channel }}
@@ -122,7 +122,7 @@ jobs:
           cp "target/wasm32-wasip1/$PROFILE/fission_wasm.wasm" _site/
           # The two samples the landing page opens.
           cp crates/fission-dir/fixtures/ground_truth_fixture.elf _site/sample.elf
-          cp crates/fission-loader/testdata/go_hello_linux_amd64.elf _site/sample-go.elf
+          cp crates/fission-loader/fixtures/go_hello_linux_amd64.elf _site/sample-go.elf
           if [[ "$CHANNEL" == nightly ]]; then
             # A build of main, served beside the release: kept out of search.
             sed -i 's|<head>|<head>\n<meta name="robots" content="noindex">|' _site/index.html

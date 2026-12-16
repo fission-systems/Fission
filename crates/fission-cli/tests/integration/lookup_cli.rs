@@ -17,7 +17,7 @@ fn json(args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).expect("json")
 }
 
-const DWARF5: &str = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
+const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
 
 /// `struct point { int horizontal; long vertical; }` comes from DWARF.
 #[test]
@@ -52,7 +52,7 @@ fn types_lists_the_dwarf_struct_with_its_fields() {
 fn types_lists_cpp_rtti_classes() {
     let types = json(&[
         "types",
-        "crates/fission-loader/testdata/x64_cpp_methods_a.elf",
+        "crates/fission-loader/fixtures/x64_cpp_methods_a.elf",
         "--source",
         "cpp_rtti",
         "--json",
@@ -137,7 +137,7 @@ fn db_records_and_forgets_a_watchpoint() {
 fn info_identity_carries_the_codeview_record() {
     let body = json(&[
         "info",
-        "crates/fission-loader/testdata/x64_pdb_struct_test.exe",
+        "crates/fission-loader/fixtures/x64_pdb_struct_test.exe",
         "--identity",
         "--json",
         "--no-db",

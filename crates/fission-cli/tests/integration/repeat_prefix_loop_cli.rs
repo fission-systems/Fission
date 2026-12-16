@@ -10,7 +10,7 @@ use std::process::Command;
 
 fn decompile_all(fixture: &str) -> HashMap<String, String> {
     let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata")
+        .join("../fission-loader/fixtures")
         .join(fixture);
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(["--no-db", "decomp"])

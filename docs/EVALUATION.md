@@ -55,7 +55,7 @@ The most mature product surface today is the CLI. Rust crate integration is poss
 ## Evaluation Sample Set
 
 Use the checked-in Windows x64 PE fixture
-[`x64_pdb_struct_test.exe`](https://github.com/fission-systems/Fission/blob/main/crates/fission-loader/testdata/x64_pdb_struct_test.exe).
+[`x64_pdb_struct_test.exe`](https://github.com/fission-systems/Fission/blob/main/crates/fission-loader/fixtures/x64_pdb_struct_test.exe).
 Use the entry at `0x140001040` for the first disassembly and decompilation.
 These commands inspect the file from any supported host.
 
@@ -75,7 +75,7 @@ From the repository root, set these paths in your shell:
 
 ```bash
 cli=${FISSION_DOC_CLI:-./target/release/fission_cli}
-sample=crates/fission-loader/testdata/x64_pdb_struct_test.exe
+sample=crates/fission-loader/fixtures/x64_pdb_struct_test.exe
 ```
 
 On Windows, use the `fission_cli.exe` suffix.

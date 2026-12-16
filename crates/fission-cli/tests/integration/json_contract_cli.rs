@@ -49,8 +49,8 @@ use std::process::Command;
 const A64: &str = "crates/fission-sleigh/testdata/a64_csel_select.so";
 const GROUND_TRUTH: &str = "crates/fission-dir/fixtures/ground_truth_fixture.elf";
 const CONCOLIC: &str = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf";
-const DWARF5: &str = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
-const PDB_EXE: &str = "crates/fission-loader/testdata/x64_pdb_struct_test.exe";
+const DWARF5: &str = "crates/fission-loader/fixtures/x64_dwarf5_strx.elf";
+const PDB_EXE: &str = "crates/fission-loader/fixtures/x64_pdb_struct_test.exe";
 const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
 const QUOTIENT: &str = "crates/fission-quotient/fixtures/quotient_fixture.elf";
 

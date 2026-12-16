@@ -39,9 +39,9 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
 - `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
 - `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
   `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
-  Promotion is per entry: the other entries of a listed processor stay compile-only. 119 entries
-  across 51 processors are listed (see the file for the exact rows); the manifest has 269
-  `executable_candidate` and 125 `registered_compile_only` entries. Some promoted entries have no
+  Promotion is per entry: the other entries of a listed processor stay compile-only. 167 entries
+  across 85 processors are listed (see the file for the exact rows); the manifest has 317
+  `executable_candidate` and 77 `registered_compile_only` entries. Some promoted entries have no
   loader opinion path and are reached only by naming the language explicitly (for example Alpha
   NT/VMS siblings, AMDGPU wave64 variants, PRU revisions V0-V3, xCORE XS1/XS2, and several raw
   bytecode/firmware targets).
