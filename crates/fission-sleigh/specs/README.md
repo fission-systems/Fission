@@ -143,6 +143,7 @@ and logged here.
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | this PR |
+| 2026-12-16 | `x86/x86`, `x86/x86-64` | Scalar VEX instructions ignore VEX.L (`VEX.LIG`, `avx.sinc`); AMD XOP vector instructions (`8F` prefix in `ia.sinc`, new `xop.sinc` included by `x86-64.slaspec`, `scripts/sleigh/apply_x86_xop.py`). `x86/x86` moves only for the `ia.sinc`/`avx.sinc` edits (it does not include `xop.sinc`); the previous streams were reproduced before modification | this PR |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -194,8 +195,14 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   general register had no source operand and an empty pcodeop. Re-apply with
   `scripts/sleigh/apply_x86_decode_gaps.py`. Encodings are checked against GNU as/objdump and iced-x86; the FMA4
   semantics (scalar forms clear the destination above the result) follow the AMD APM and GCC's `fma4i_vmfmadd` and
-  were not run on FMA4 hardware. Not covered: AMD XOP (`8F` prefix, maps 8-10), which still fails with
-  `DecodeNoMatch`. Tests: `crates/fission-sleigh/tests/integration/x86_decode_gaps.rs`.
+  were not run on FMA4 hardware. Scalar VEX instructions (`VADDSD`, `VSQRTSS`, `VCOMISD`, `VCVTSI2SD`, ...) now ignore VEX.L, as the SDM's VEX.LIG
+  says, through `avx.sinc` (same script). AMD XOP's vector instructions are new: the `8F` prefix goes in `ia.sinc`, the
+  instructions in the generated `xop.sinc` (`scripts/sleigh/apply_x86_xop.py`; the encoding table is iced-x86's opcode
+  info, checked against GNU as/objdump, because Ghidra has no XOP). `VPCMOV`, `VPROT*`/`VPSHL*`/`VPSHA*`, `VPCOM*`,
+  `VPHADD*`/`VPHSUB*` and the lane-wise `VPMACSWW`/`VPMACSDD` have explicit p-code; `VPPERM`, `VFRCZ*` and the
+  saturating or lane-selecting `VPMACS*`/`VPMADCS*` are opaque user ops that take every input. Not covered: the
+  general-register XOP forms (TBM, `BEXTR` with an immediate, LWP), which still fail with `DecodeNoMatch`.
+  Tests: `crates/fission-sleigh/tests/integration/x86_decode_gaps.rs`.
 - `x86/x86-64-swift.cspec` and its `<compiler id="swift">` entry in `x86/x86.ldefs`:
   Ghidra 12.2 removed them (Swift moved to cspec extensions under
   `Ghidra/Features/Swift/data/extensions`). They are kept from 12.0.4 so Swift x86-64

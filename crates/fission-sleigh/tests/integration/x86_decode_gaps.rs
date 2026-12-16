@@ -276,3 +276,141 @@ fn evex_broadcast_from_a_general_register_copies_the_source_to_every_lane() {
         .count();
     assert!(lane_copies >= 3, "temporary plus two lane writes: {ops:#?}");
 }
+
+#[test]
+fn scalar_vex_ignores_the_l_bit() {
+    // VEX.LIG: the hardware ignores L for scalar operations, so L = 1 still decodes.
+    for (bytes, name) in [
+        (&[0xc5, 0x2f, 0x58, 0xd1][..], "vaddsd"),
+        (&[0xc5, 0x96, 0x5e, 0x39][..], "vdivss"),
+        (&[0xc5, 0xce, 0x5a, 0xff][..], "vcvtss2sd"),
+        (&[0xc4, 0xe1, 0xfb, 0x2a, 0xc0][..], "vcvtsi2sd"),
+        (&[0xc5, 0xfc, 0x2e, 0xc1][..], "vucomiss"),
+    ] {
+        let inst = decode(bytes);
+        assert_eq!(inst.mnemonic.to_lowercase(), name, "{bytes:02x?}");
+        assert_eq!(inst.length, bytes.len(), "{bytes:02x?}");
+    }
+}
+
+#[test]
+fn xop_prefix_decodes_and_pop_is_unaffected() {
+    for (bytes, name, ops) in [
+        (
+            &[0x8f, 0xe8, 0x78, 0xc2, 0xec, 0x0e][..],
+            "vprotd",
+            "xmm5,xmm4,0xe",
+        ),
+        (
+            &[0x8f, 0xe8, 0x68, 0xa2, 0xcb, 0x40][..],
+            "vpcmov",
+            "xmm1,xmm2,xmm3,xmm4",
+        ),
+        (
+            &[0x8f, 0xe8, 0x6c, 0xa2, 0xcc, 0x30][..],
+            "vpcmov",
+            "ymm1,ymm2,ymm4,ymm3",
+        ),
+        (
+            &[0x8f, 0xe8, 0x68, 0xa3, 0xcb, 0x40][..],
+            "vpperm",
+            "xmm1,xmm2,xmm3,xmm4",
+        ),
+        (
+            &[0x8f, 0xe8, 0x68, 0x95, 0xcb, 0x40][..],
+            "vpmacsww",
+            "xmm1,xmm2,xmm3,xmm4",
+        ),
+        (
+            &[0x8f, 0xe8, 0x68, 0xcc, 0xcb, 0x00][..],
+            "vpcomltb",
+            "xmm1,xmm2,xmm3",
+        ),
+        (
+            &[0x8f, 0xe8, 0x68, 0xec, 0xcb, 0x04][..],
+            "vpcomequb",
+            "xmm1,xmm2,xmm3",
+        ),
+        (
+            &[0x8f, 0xe8, 0x68, 0xef, 0xcb, 0x07][..],
+            "vpcomtrueuq",
+            "xmm1,xmm2,xmm3",
+        ),
+        (
+            &[0x8f, 0xe9, 0x68, 0x98, 0xcb][..],
+            "vpshab",
+            "xmm1,xmm3,xmm2",
+        ),
+        (
+            &[0x8f, 0xe9, 0x60, 0x98, 0xca][..],
+            "vpshab",
+            "xmm1,xmm2,xmm3",
+        ),
+        (
+            &[0x8f, 0xe9, 0x78, 0xd3, 0xcb][..],
+            "vphaddubq",
+            "xmm1,xmm3",
+        ),
+        (&[0x8f, 0xe9, 0x7c, 0x80, 0xcb][..], "vfrczps", "ymm1,ymm3"),
+        (&[0x8f, 0xe9, 0x78, 0x83, 0xcb][..], "vfrczsd", "xmm1,xmm3"),
+    ] {
+        let inst = decode(bytes);
+        assert_eq!(inst.mnemonic.to_lowercase(), name, "{bytes:02x?}");
+        assert_eq!(inst.length, bytes.len(), "{bytes:02x?}");
+        assert_eq!(operands(&inst), ops, "{bytes:02x?}");
+    }
+    // `8F /0` is still POP: its ModRM reg field is 0, so the XOP map bits never reach 8.
+    let pop = decode(&[0x8f, 0xc0]);
+    assert_eq!((pop.mnemonic.to_lowercase(), pop.length), ("pop".into(), 2));
+    let pop_mem = decode(&[0x8f, 0x00]);
+    assert_eq!(
+        (pop_mem.mnemonic.to_lowercase(), pop_mem.length),
+        ("pop".into(), 2)
+    );
+}
+
+#[test]
+fn xop_rotate_and_shift_semantics_have_the_expected_shape() {
+    // vprotd xmm5, xmm4, 14: four lanes, each (x << k) | (x >> (32 - k)) with k = imm & 31.
+    let ops = lift(&[0x8f, 0xe8, 0x78, 0xc2, 0xec, 0x0e]);
+    assert_eq!(count(&ops, PcodeOpcode::IntLeft), 4);
+    assert_eq!(count(&ops, PcodeOpcode::IntRight), 4);
+    assert_eq!(count(&ops, PcodeOpcode::IntOr), 4);
+
+    // vpshab: sixteen byte lanes, each a left shift and an arithmetic right shift picked by the
+    // sign of the count byte (slice writes add more IntLeft, so only a lower bound there).
+    let ops = lift(&[0x8f, 0xe9, 0x68, 0x98, 0xcb]);
+    assert!(count(&ops, PcodeOpcode::IntLeft) >= 16);
+    assert_eq!(count(&ops, PcodeOpcode::IntSRight), 16);
+    // vpshlb is the same with a logical right shift: no arithmetic shift at all.
+    let ops = lift(&[0x8f, 0xe9, 0x68, 0x94, 0xcb]);
+    assert!(count(&ops, PcodeOpcode::IntLeft) >= 16);
+    assert_eq!(count(&ops, PcodeOpcode::IntSRight), 0);
+}
+
+#[test]
+fn xop_compare_and_horizontal_ops_have_the_expected_shape() {
+    // vpcomltb compares signed (a < b and b < a per lane); vpcomltub compares unsigned.
+    let signed = lift(&[0x8f, 0xe8, 0x68, 0xcc, 0xcb, 0x00]);
+    assert_eq!(count(&signed, PcodeOpcode::IntSLess), 32);
+    assert_eq!(count(&signed, PcodeOpcode::IntEqual), 16);
+    let unsigned = lift(&[0x8f, 0xe8, 0x68, 0xec, 0xcb, 0x00]);
+    assert_eq!(count(&unsigned, PcodeOpcode::IntLess), 32);
+    assert_eq!(count(&unsigned, PcodeOpcode::IntSLess), 0);
+
+    // vphaddbw: eight word lanes, each the sum of two sign-extended bytes.
+    let ops = lift(&[0x8f, 0xe9, 0x78, 0xc1, 0xcb]);
+    assert_eq!(count(&ops, PcodeOpcode::IntSExt), 16);
+    assert_eq!(count(&ops, PcodeOpcode::IntAdd), 8);
+    // vphaddubw widens by zero extension; vphsubbw subtracts.
+    let ops = lift(&[0x8f, 0xe9, 0x78, 0xd1, 0xcb]);
+    assert_eq!(count(&ops, PcodeOpcode::IntZExt), 16 + 1);
+    let ops = lift(&[0x8f, 0xe9, 0x78, 0xe1, 0xcb]);
+    assert_eq!(count(&ops, PcodeOpcode::IntSub), 8);
+
+    // vpcmov: (a & c) | (b & ~c), once.
+    let ops = lift(&[0x8f, 0xe8, 0x68, 0xa2, 0xcb, 0x40]);
+    assert_eq!(count(&ops, PcodeOpcode::IntAnd), 2);
+    assert_eq!(count(&ops, PcodeOpcode::IntNegate), 1);
+    assert_eq!(count(&ops, PcodeOpcode::IntOr), 1);
+}

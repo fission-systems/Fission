@@ -29,7 +29,11 @@ length of every compiler-emitted instruction. What differed:
    take the register, replicate its low element across the lanes and merge through the
    opmask like the other EVEX forms.
 
-Usage: apply_x86_decode_gaps.py SPEC_X86_DIR   (the directory holding ia.sinc, fma.sinc, avx512.sinc)
+5. Scalar VEX instructions (VADDSD, VSUBSS, VCOMISD, VCVTSI2SD, VSQRTSS, ...) required VEX.L = 0, so
+   an encoding with L = 1 failed with `DecodeNoMatch`. The Intel SDM lists them as VEX.LIG: the
+   hardware ignores L. Their `$(VEX_L128)` is now `$(VEX_LIG)`.
+
+Usage: apply_x86_decode_gaps.py SPEC_X86_DIR   (the directory holding ia.sinc, fma.sinc, avx512.sinc, avx.sinc)
 It is idempotent. Recompile x86.slaspec and x86-64.slaspec with `fission-slacomp`, update their
 digests in `compiled.sha256` and refresh MANIFEST.sha256.json (see specs/README.md).
 """
@@ -215,11 +219,30 @@ def patch_avx512(text: str) -> str:
     return "\n".join(lines)
 
 
+# ---- avx.sinc ------------------------------------------------------------------------------
+
+SCALAR_VEX = (
+    "VADDSD VADDSS VCOMISD VCOMISS VCVTSD2SS VCVTSI2SD VCVTSI2SS VCVTSS2SD VDIVSD VDIVSS "
+    "VMAXSD VMAXSS VMINSD VMINSS VMULSD VMULSS VSQRTSD VSQRTSS VSUBSD VSUBSS VUCOMISD VUCOMISS"
+).split()
+
+
+def patch_avx(text: str) -> str:
+    lines = text.split("\n")
+    changed = 0
+    for i, line in enumerate(lines):
+        head = line.split(" ", 1)[0]
+        if head.startswith(":") and head[1:] in SCALAR_VEX and "$(VEX_L128)" in line:
+            lines[i] = line.replace("$(VEX_L128)", "$(VEX_LIG)", 1)
+            changed += 1
+    return "\n".join(lines)
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     root = Path(sys.argv[1])
-    for name, patch in (("ia.sinc", patch_ia), ("fma.sinc", patch_fma), ("avx512.sinc", patch_avx512)):
+    for name, patch in (("ia.sinc", patch_ia), ("fma.sinc", patch_fma), ("avx512.sinc", patch_avx512), ("avx.sinc", patch_avx)):
         path = root / name
         old = path.read_text()
         new = patch(old)
