@@ -3,8 +3,9 @@
 //!
 //! There is no backward execution. The TTD recording holds snapshots; the
 //! search replays the stretch between consecutive snapshots, newest first,
-//! with the watchpoints armed, and takes the last write it sees before the
-//! step it started from. The machine then seeks to that write's step.
+//! with the watchpoints armed, and takes the last write it sees up to the
+//! step it started from (that step's own write included, unless the stop
+//! already reported it). The machine then seeks to that write's step.
 //!
 //! The replays are the search's own business: when it returns, the machine is
 //! exactly what a seek to the landed step (or, with no write found, back to
@@ -18,8 +19,9 @@ use anyhow::Result;
 /// Where [`Emulator::reverse_continue`] ended up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReverseOutcome {
-    /// The last write before the starting step; `hit.step` is the write's
-    /// step. Where the machine lands depends on who wrote:
+    /// The last write up to the starting step, other than the one the stop
+    /// reported; `hit.step` is the write's step. Where the machine lands
+    /// depends on who wrote:
     /// - the guest's own store (`hit.procedure` is `None`): at `hit.step`,
     ///   the write just made, as a forward watch stop leaves it;
     /// - an HLE stub (`hit.procedure` names it): on the guest call that
@@ -59,13 +61,29 @@ pub enum ReverseContinueRefused {
     BudgetSpent { budget: u64, searched_back_to: u64 },
 }
 
+/// Whether `hit` is the write `stop_hit` already reported. The run loop
+/// records one hit per step, so a write is its step, address and size; the
+/// watch it names may differ (the search arms write-only copies).
+fn is_same_write(hit: &WatchHit, stop_hit: Option<&WatchHit>) -> bool {
+    stop_hit.is_some_and(|stop| {
+        stop.write && (stop.step, stop.address, stop.size) == (hit.step, hit.address, hit.size)
+    })
+}
+
 /// How many steps before a stub's write [`Emulator::reverse_continue`]
 /// looks for the call that entered the stub.
 const STUB_CALL_SEARCH_STEPS: u64 = 64;
 
 impl Emulator {
     /// Run backwards to the most recent write to an armed write watchpoint,
-    /// strictly before the current step.
+    /// up to and including the current step, except the hit the current stop
+    /// itself reported.
+    ///
+    /// The current step counts because a write belongs to the step of the
+    /// instruction that made it: stopped at a callee's first instruction, the
+    /// `call` that pushed the return address produced the current step. The
+    /// stop's own hit does not count, so from a forward watch stop (or a
+    /// landed write) the command goes to the write before.
     ///
     /// The recording is searched newest snapshot first: seek to the snapshot,
     /// replay to the start of the stretch searched before it (the current
@@ -128,7 +146,7 @@ impl Emulator {
             })
             .collect();
         let armed = self.swap_watchpoints(write_only);
-        let found = self.search_back(now, &starts, budget);
+        let found = self.search_back(now, stop_hit.as_ref(), &starts, budget);
         // Back to the start, whatever the search did: an error must not
         // leave the machine in the middle of the recording.
         let target = match &found {
@@ -175,14 +193,17 @@ impl Emulator {
         })
     }
 
-    /// The last write before `now` in the newest stretch of the recording
-    /// that has one; `None` if no stretch does.
+    /// The last write at or before `now`, other than `stop_hit`, in the
+    /// newest stretch of the recording that has one; `None` if no stretch
+    /// does.
     fn search_back(
         &mut self,
         now: u64,
+        stop_hit: Option<&WatchHit>,
         starts: &[u64],
         budget: Option<u64>,
     ) -> Result<Option<WatchHit>> {
+        let searched = |hit: &WatchHit| hit.step <= now && !is_same_write(hit, stop_hit);
         let mut end = now;
         let mut spent = 0u64;
         for &start in starts.iter().rev() {
@@ -209,11 +230,11 @@ impl Emulator {
             self.quiet_seek(start)?;
             if let Some(hit) = self.replace_watch_hit(None)
                 && hit.write
-                && hit.step < now
+                && searched(&hit)
             {
                 hits.push(hit);
             }
-            self.replay_collecting_writes(end, now, &mut hits)?;
+            self.replay_collecting_writes(end, searched, &mut hits)?;
             if let Some(last) = hits.pop() {
                 return Ok(Some(last));
             }

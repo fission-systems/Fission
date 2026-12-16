@@ -334,15 +334,16 @@ pub fn execution_progress(
 
 /// What `reverse_continue` answers: [`execution_progress`] for where the
 /// machine is now, plus `outcome` (`hit`, `no_write`, `history_truncated`),
-/// `hit` (the write landed on, else null) and `first_step` (where the
-/// recording starts, for `history_truncated`; else null).
+/// `hit` (the write landed on, else null), `first_step` (where the
+/// recording starts, for `history_truncated`; else null) and `searched_from`
+/// (the step the search started from, for `no_write`; else null).
 pub fn reverse_continue_json(
     backend: &mut dyn ExecutionBackend,
     thread_id: u32,
     outcome: &ReverseOutcome,
 ) -> FissionResult<Value> {
     let mut value = execution_progress(backend, thread_id, "reverse_continue")?;
-    let (name, hit, first_step) = match outcome {
+    let (name, hit, first_step, searched_from) = match outcome {
         ReverseOutcome::Hit(hit) => (
             "hit",
             json!({
@@ -354,15 +355,22 @@ pub fn reverse_continue_json(
                 "procedure": hit.procedure,
             }),
             Value::Null,
+            Value::Null,
         ),
-        ReverseOutcome::NoWrite { .. } => ("no_write", Value::Null, Value::Null),
-        ReverseOutcome::HistoryTruncated { first_step } => {
-            ("history_truncated", Value::Null, json!(first_step))
+        ReverseOutcome::NoWrite { searched_from } => {
+            ("no_write", Value::Null, Value::Null, json!(searched_from))
         }
+        ReverseOutcome::HistoryTruncated { first_step } => (
+            "history_truncated",
+            Value::Null,
+            json!(first_step),
+            Value::Null,
+        ),
     };
     value["outcome"] = json!(name);
     value["hit"] = hit;
     value["first_step"] = first_step;
+    value["searched_from"] = searched_from;
     Ok(value)
 }
 
