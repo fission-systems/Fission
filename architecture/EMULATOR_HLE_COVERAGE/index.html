@@ -1847,14 +1847,14 @@ records how many calls had no implementation. Windows API misses keep the
 imported API name. The process exit status is a separate field: a clean exit
 does not erase an unsupported operation observed earlier.</p>
 <h2 id="safe-corpus-report">Safe corpus report<a class="headerlink" href="#safe-corpus-report" title="Permanent link">&para;</a></h2>
-<p><code>crates/fission-emulator/tests/corpus_dev_sweep.rs</code> is the full measurement
+<p><code>crates/fission-emulator/tests/integration/corpus_dev_sweep.rs</code> is the full measurement
 lane. It only executes Fission's source-built dev binaries. Do not point it at
 FreshBench, evalkit, malware, or another corpus that is intended for static
 analysis only.</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">FISSION_SWEEP_ROOT</span><span class="o">=</span>~/fission-benchmark/corpus/dev/binaries<span class="w"> </span><span class="se">\</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="nv">FISSION_HLE_REPORT_PATH</span><span class="o">=</span>/tmp/fission-hle-coverage.json<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--release<span class="w"> </span>-p<span class="w"> </span>fission-emulator<span class="w"> </span>--test<span class="w"> </span>corpus_dev_sweep<span class="w"> </span><span class="se">\</span>
-</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span>--<span class="w"> </span>--ignored<span class="w"> </span>--nocapture
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--release<span class="w"> </span>-p<span class="w"> </span>fission-emulator<span class="w"> </span>--test<span class="w"> </span>integration<span class="w"> </span><span class="se">\</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span>--<span class="w"> </span>corpus_dev_sweep::<span class="w"> </span>--ignored<span class="w"> </span>--nocapture
 </span></code></pre></div>
 <p><code>FISSION_HLE_REPORT_PATH</code> writes deterministic JSON with schema version 1.
 Each binary row contains <code>guest_os</code>, <code>guest_abi</code>, <code>process_status</code>,
@@ -1863,7 +1863,7 @@ per-syscall <code>unhandled_count</code>, and named API misses/counts. Binary pa
 relative to the selected corpus root. Rows and counters are ordered so the
 same input and emulator revision produce byte-stable JSON.</p>
 <h2 id="bounded-ci-smoke">Bounded CI smoke<a class="headerlink" href="#bounded-ci-smoke" title="Permanent link">&para;</a></h2>
-<p><code>crates/fission-emulator/testdata/hle_smoke_manifest.json</code> defines the small
+<p><code>crates/fission-emulator/fixtures/hle_smoke_manifest.json</code> defines the small
 CI lane and per-binary limits for instructions, unknown syscalls, and API
 misses. The AArch64 fixture calls generic-table <code>readlinkat(78)</code> for
 <code>/proc/self/exe</code>, checks its return value, and stores the result buffer for the

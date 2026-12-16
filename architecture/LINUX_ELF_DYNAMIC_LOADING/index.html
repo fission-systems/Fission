@@ -1809,7 +1809,7 @@ not open host libraries by soname and does not load a guest <code>PT_INTERP</cod
 <code>FISSION_ENABLE_DYNLINK=1</code> for an AArch64 image with <code>PT_INTERP</code> returns an
 explicit unsupported-mode diagnostic. A guest filesystem root and AArch64
 interpreter execution are future work.</p>
-<p>The checked-in <code>crates/fission-emulator/testdata/aarch64_dyn_import.elf</code> fixture
+<p>The checked-in <code>crates/fission-emulator/fixtures/aarch64_dyn_import.elf</code> fixture
 contains one relative data pointer and one imported <code>puts</code> call. The test runs
 that fixture only in Fission and checks that the HLE import and exit syscall
 were handled.</p>

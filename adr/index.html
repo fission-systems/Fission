@@ -1889,6 +1889,10 @@
 <td><a href="0030-constant-pool-resolution-contract/">0030</a></td>
 <td>Constant-pool (<code>cpool</code>) resolution contract: the lifter keeps <code>CPOOLREF</code>; pool entries are typed analysis-db facts supplied by the loaders, resolved through one per-language tag table; the JVM/Dalvik decompile gate stays until a value model exists (Accepted 2026-12-16)</td>
 </tr>
+<tr>
+<td><a href="0031-stack-and-frame-value-model-for-bytecode-languages/">0031</a></td>
+<td>Value model for operand-stack and frame-register bytecode (JVM, Dalvik): measured first-wrong-facts (dropped injected calls, folded local/parameter spaces, no ABI), per-owner decisions (injection table over pool facts, static-depth stack/frame canonicalization, cspec entries) and the evidence needed to remove the decompile gate; ADR 0030 phase 5 (Accepted 2026-12-16)</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>

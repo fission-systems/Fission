@@ -2064,8 +2064,8 @@
 <h2 id="pr-a-honest-libc-for-compress">PR A: honest libc for <code>compress</code><a class="headerlink" href="#pr-a-honest-libc-for-compress" title="Permanent link">&para;</a></h2>
 <h3 id="task-1-the-compress-acceptance-fixture-and-failing-test">Task 1: The <code>compress</code> acceptance fixture and failing test<a class="headerlink" href="#task-1-the-compress-acceptance-fixture-and-failing-test" title="Permanent link">&para;</a></h3>
 <p><strong>Files:</strong>
-- Create: <code>crates/fission-emulator/testdata/compress_o2_stripped.elf</code> (copy of the blog's <code>compress</code>, sha256 <code>e5750a5e…05fb</code>, 19,976 bytes)
-- Create: <code>crates/fission-emulator/testdata/compress_o2_stripped.PROVENANCE.md</code> (source: ncompress 4.2.4 public domain; the exact <code>zig cc</code> line and <code>llvm-objcopy --strip-all</code> from the blog's <code>build.sh</code>; sha256)
+- Create: <code>crates/fission-emulator/fixtures/compress_o2_stripped.elf</code> (copy of the blog's <code>compress</code>, sha256 <code>e5750a5e…05fb</code>, 19,976 bytes)
+- Create: <code>crates/fission-emulator/fixtures/compress_o2_stripped.PROVENANCE.md</code> (source: ncompress 4.2.4 public domain; the exact <code>zig cc</code> line and <code>llvm-objcopy --strip-all</code> from the blog's <code>build.sh</code>; sha256)
 - Create: <code>crates/fission-emulator/tests/integration/compress_debug.rs</code> (register in the integration <code>main.rs</code>/<code>mod</code> list)</p>
 <p><strong>Interfaces:</strong>
 - Produces: helper <code>fn launch_compress(args: &amp;[&amp;str], stdin: Option&lt;&amp;[u8]&gt;) -&gt; Emulator</code> in <code>tests/common/</code> using <code>os::linux::loader::load_elf_with_args</code> exactly as <code>EmulatorBackend::launch_loaded</code> does.</p>
@@ -2248,7 +2248,7 @@
 <li>[ ] <strong>Step 1: Tests</strong> — in <code>integration.rs</code>, one per op comparing the module's <code>result</code> to the CLI's <code>--json</code> payload for the same session steps (the existing contract pattern), plus <code>create_with_stdin_feeds_read</code>. In <code>smoke.mjs</code>, the acceptance sequence on the compress fixture: create with <code>args:[1500×"A"]</code> → <code>emu.continue</code> (budget 5,000,000) → stop reason <code>signal:11</code> → <code>emu.backtrace</code> → <code>emu.set_watchpoint</code> on the saved return slot → <code>emu.reverse_continue</code> → <code>hit.procedure === "strcpy"</code>.</li>
 <li>[ ] <strong>Step 2: Run, expect FAIL</strong> — <code>cargo nextest run -p fission-wasm</code>.</li>
 <li>[ ] <strong>Step 3: Implement.</strong></li>
-<li>[ ] <strong>Step 4: Run</strong> native tests, then build <code>cargo build --release -p fission-wasm --target wasm32-wasip1</code> (README's <code>CFLAGS_wasm32_wasip1</code>) and <code>node crates/fission-wasm/tests/node/smoke.mjs target/wasm32-wasip1/release/fission_wasm.wasm crates/fission-dir/testdata/ground_truth_fixture.elf crates/fission-emulator/testdata/compress_o2_stripped.elf</code> → PASS. Record module size before/after in the PR (spec: should not grow noticeably).</li>
+<li>[ ] <strong>Step 4: Run</strong> native tests, then build <code>cargo build --release -p fission-wasm --target wasm32-wasip1</code> (README's <code>CFLAGS_wasm32_wasip1</code>) and <code>node crates/fission-wasm/tests/node/smoke.mjs target/wasm32-wasip1/release/fission_wasm.wasm crates/fission-dir/testdata/ground_truth_fixture.elf crates/fission-emulator/fixtures/compress_o2_stripped.elf</code> → PASS. Record module size before/after in the PR (spec: should not grow noticeably).</li>
 <li>[ ] <strong>Step 5: Commit; open PR E.</strong></li>
 </ul>
 <h2 id="pr-f-docs">PR F: docs<a class="headerlink" href="#pr-f-docs" title="Permanent link">&para;</a></h2>

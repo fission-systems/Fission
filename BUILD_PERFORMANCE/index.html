@@ -1994,6 +1994,10 @@ links. That is the part this change shrinks.</p>
 <li>sets a process-wide environment variable it documents no other test reads:
   <code>linux_guest_abi</code> (<code>FISSION_LIB_PATH</code>).</li>
 </ul>
+<p>(ADR 0029 later moved <code>corpus_dev_sweep</code> into <code>fission-emulator</code>'s
+<code>integration</code> binary, run as <code>--test integration -- corpus_dev_sweep::
+--ignored</code>, and renamed <code>linux_guest_abi</code> to <code>compatibility</code>, still a binary of
+its own for the same reason.)</p>
 <p><code>fission-plugin</code> (4 files) was left alone: its security tests set
 host-secret environment variables for worker processes. (The crate was
 removed on 2026-12-08; its event-bus tests moved to
