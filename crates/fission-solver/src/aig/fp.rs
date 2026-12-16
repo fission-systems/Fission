@@ -761,8 +761,13 @@ impl AigManager {
         let max_shift = 2 * bias + p - 1;
         let width = p + 2;
         let stages = (usize::BITS - max_shift.leading_zeros()) as usize;
-        let division = (max_shift + p) * width * 13;
-        let exponent = stages * width * width * 22;
+        // Measured: 81k / 1.17M AIG nodes for binary32 / binary64 division,
+        // 55k / 315k / 678k / 1.90M for modular exponent on binary32 / 64 /
+        // extended80 / binary128 (`(squarings + 2) * width^2 * 14`, plus the
+        // one-hot word).
+        let prefix = Self::rem_prefix_bits(width, stages);
+        let division = (max_shift + p) * width * 10;
+        let exponent = (stages - prefix + 2) * width * width * 14 + (1usize << prefix) * width * 10;
         if exponent < division {
             RemStrategy::ModularExponent
         } else {
@@ -873,6 +878,12 @@ impl AigManager {
     /// `2^d' mod N` is square-and-multiply over the bits of `d'`, so the
     /// cost is `log2(range)` modular squarings of `p + 2` bits, not one step
     /// per binade. This is what makes binary128 and extended80 possible.
+    ///
+    /// The top bits of `d'` need no squaring: `2^v` for a small `v` is a
+    /// one-hot word, one barrel shift, and reducing it modulo `N` takes one
+    /// doubling step per bit above `N`'s width. How many bits to take this
+    /// way is where those steps cost about as much as the squaring they
+    /// replace.
     fn rem_modular_exponent(
         &mut self,
         sig: &[AigLit],
@@ -884,13 +895,14 @@ impl AigManager {
         // `doubled` has p + 1 significant bits, so N = 2B' has p + 2.
         let mut n = vec![F];
         n.extend_from_slice(&doubled[..width - 1]);
-        let mut power = vec![F; width];
-        power[0] = T;
-        for k in (0..stages).rev() {
+
+        let prefix = Self::rem_prefix_bits(width, stages);
+        let mut power = self.rem_power_of_two(&shift[stages - prefix..stages], &n);
+        for k in (0..stages - prefix).rev() {
             if self.call_budget_exceeded.is_some() {
                 break;
             }
-            let squared = self.fp_mod_mul(&power, &power, &n);
+            let squared = self.fp_mod_square(&power, &n);
             let mut twice = vec![F];
             twice.extend_from_slice(&squared);
             let (reduced, no_borrow) = self.add_subtracter(&twice, &n);
@@ -899,21 +911,127 @@ impl AigManager {
         }
         let mut dividend = sig.to_vec();
         dividend.resize(width, F);
-        let residue = self.fp_mod_mul(&dividend, &power, &n);
+        let product = self.fp_product(&dividend, &power);
+        let residue = self.fp_mod_reduce(&product, &n);
         let (reduced, no_borrow) = self.add_subtracter(&residue, doubled);
         let rem = self.mux_bits(no_borrow, &reduced, &residue);
         (rem, no_borrow)
     }
 
-    /// `a * b mod n` for `width`-bit operands below `n` (`n` has its top bit
-    /// set): the exact product, then one restoring step per low bit. The
-    /// high half of the product is already below `n`, so it is the first
-    /// remainder.
-    fn fp_mod_mul(&mut self, a: &[AigLit], b: &[AigLit], n: &[AigLit]) -> Vec<AigLit> {
+    /// How many top bits of `d'` become a one-hot word instead of squarings:
+    /// each extra bit doubles the word and its doubling steps, and saves one
+    /// squaring, so it pays while the word is under about `1.25 * width`.
+    fn rem_prefix_bits(width: usize, stages: usize) -> usize {
+        let mut prefix = 1;
+        while prefix < stages && (1usize << prefix) * 4 < width * 5 {
+            prefix += 1;
+        }
+        prefix
+    }
+
+    /// `2^v mod n` for the `v` the bits spell (least significant first),
+    /// `n` having its top bit set: a one-hot word of `2^bits` positions,
+    /// whose top `width - 1` bits are already below `n`, then one doubling
+    /// step per remaining bit.
+    fn rem_power_of_two(&mut self, bits: &[AigLit], n: &[AigLit]) -> Vec<AigLit> {
         let width = n.len();
-        let mut wide = a.to_vec();
-        wide.resize(2 * width, F);
-        let product = self.add_multiplier(&wide, b);
+        let size = 1usize << bits.len();
+        let mut one_hot = vec![F; size];
+        one_hot[0] = T;
+        for (stage, &bit) in bits.iter().enumerate() {
+            let by = 1usize << stage;
+            let mut moved = vec![F; by];
+            moved.extend_from_slice(&one_hot[..size - by]);
+            one_hot = self.mux_bits(bit, &moved, &one_hot);
+        }
+        if size < width {
+            one_hot.resize(width, F);
+            return one_hot;
+        }
+        let mut rem = one_hot[size - (width - 1)..].to_vec();
+        rem.push(F);
+        for bit in (0..size - (width - 1)).rev() {
+            if self.call_budget_exceeded.is_some() {
+                break;
+            }
+            let mut next = vec![one_hot[bit]];
+            next.extend_from_slice(&rem);
+            let (reduced, no_borrow) = self.add_subtracter(&next, n);
+            rem = self.mux_bits(no_borrow, &reduced, &next)[..width].to_vec();
+        }
+        rem
+    }
+
+    /// `a^2 mod n` for a `width`-bit operand below `n`.
+    fn fp_mod_square(&mut self, a: &[AigLit], n: &[AigLit]) -> Vec<AigLit> {
+        let product = self.fp_square(a);
+        self.fp_mod_reduce(&product, n)
+    }
+
+    /// The exact `2 * width`-bit product of two `width`-bit values: row `i`
+    /// is `a * b_i` added at offset `i`, over the `width` positions it can
+    /// reach (what is above is still zero, so the carry out is the next bit
+    /// and nothing needs to ripple further).
+    fn fp_product(&mut self, a: &[AigLit], b: &[AigLit]) -> Vec<AigLit> {
+        let width = a.len();
+        let mut product = vec![F; 2 * width];
+        for (i, &multiplier) in b.iter().enumerate() {
+            if self.call_budget_exceeded.is_some() {
+                break;
+            }
+            let mut carry = F;
+            for j in 0..width {
+                let partial = self.add_and(a[j], multiplier);
+                let (sum, next) = self.add_full_adder(product[i + j], partial, carry);
+                product[i + j] = sum;
+                carry = next;
+            }
+            product[i + width] = carry;
+        }
+        product
+    }
+
+    /// The exact square: `a^2 = sum of a_i * 2^(2i) * (1 + 2 * (a >> (i + 1)))`,
+    /// each cross product `a_i * a_j` once, so about half the partial
+    /// products of [`Self::fp_product`]. The running sum after row `i` is at
+    /// most `2 * a * (a mod 2^(i+1))`, below `2^(width + i + 2)`, so row `i`
+    /// reaches position `width + i + 1` and no further (the last square is
+    /// below `2^(2 * width)`, so nothing carries out of the top).
+    fn fp_square(&mut self, a: &[AigLit]) -> Vec<AigLit> {
+        let width = a.len();
+        let mut product = vec![F; 2 * width];
+        for i in 0..width {
+            if self.call_budget_exceeded.is_some() {
+                break;
+            }
+            let mut carry = F;
+            // Position 2i holds a_i; 2i+1 is empty; position i+j+1 holds
+            // a_i * a_j for j > i.
+            for position in 2 * i..=width + i {
+                let bit = if position == 2 * i {
+                    a[i]
+                } else if position == 2 * i + 1 {
+                    F
+                } else {
+                    let j = position - i - 1;
+                    self.add_and(a[i], a[j])
+                };
+                let (sum, next) = self.add_full_adder(product[position], bit, carry);
+                product[position] = sum;
+                carry = next;
+            }
+            if width + i + 1 < 2 * width {
+                product[width + i + 1] = carry;
+            }
+        }
+        product
+    }
+
+    /// `product mod n` for a `2 * width`-bit product of values below `n`
+    /// (`n` has its top bit set): the high half is already below `n`, so it
+    /// is the first remainder, then one restoring step per low bit.
+    fn fp_mod_reduce(&mut self, product: &[AigLit], n: &[AigLit]) -> Vec<AigLit> {
+        let width = n.len();
         let mut rem = product[width..].to_vec();
         for bit in (0..width).rev() {
             if self.call_budget_exceeded.is_some() {
@@ -2638,6 +2756,50 @@ mod rem_host_tests {
             if y.is_finite() && y.is_normal() && y < 1e300 {
                 if let Some(a) = near_multiple(&mut seed, y, &from_f64) {
                     check(&c, a, b, &to_f64, 51, 64);
+                }
+            }
+        }
+    }
+
+    /// The modular pieces of the exponent strategy, on constants (which fold
+    /// to constants): `2^v mod n`, and the exact product and square.
+    #[test]
+    fn rem_modular_pieces_match_integers() {
+        fn lits(value: u128, width: usize) -> Vec<AigLit> {
+            (0..width)
+                .map(|i| if value >> i & 1 == 1 { T } else { F })
+                .collect()
+        }
+        fn read(bits: &[AigLit]) -> u128 {
+            bits.iter().enumerate().fold(0, |acc, (i, &bit)| {
+                assert!(bit == T || bit == F, "folded to a constant");
+                acc | (u128::from(bit == T) << i)
+            })
+        }
+        let mut aig = AigManager::new();
+        // Words wider than `n` (here 8 to 10 bits, one-hot words of 16 to
+        // 64 positions), so the top of the word is nonzero.
+        for width in [8usize, 9, 10] {
+            for n in [
+                1u128 << (width - 1),
+                (1u128 << width) - 1,
+                (3u128 << (width - 2)) | 5,
+            ] {
+                let n_bits = lits(n, width);
+                for bits in [3usize, 4, 5, 6] {
+                    for v in 0..1u128 << bits {
+                        let power = aig.rem_power_of_two(&lits(v, bits), &n_bits);
+                        let expect = (0..v).fold(1u128, |acc, _| acc * 2 % n);
+                        assert_eq!(read(&power), expect, "2^{v} mod {n}, width {width}");
+                    }
+                }
+                for a in (0..n).step_by(7) {
+                    let square = aig.fp_square(&lits(a, width));
+                    assert_eq!(read(&square), a * a, "{a}^2");
+                    let product = aig.fp_product(&lits(a, width), &lits(n - 1 - a, width));
+                    assert_eq!(read(&product), a * (n - 1 - a), "{a}*(n-1-a)");
+                    let reduced = aig.fp_mod_reduce(&product, &n_bits);
+                    assert_eq!(read(&reduced), a * (n - 1 - a) % n, "mod {n}");
                 }
             }
         }

@@ -361,14 +361,22 @@ Two circuits compute `A * 2^(d+1) mod 2B` and the quotient's last bit (`A`,
 `B` the integer significands, `d` the exponent distance); the smaller is
 chosen per format. The long division does one `p + 2` bit subtract-and-select
 per bit of the shifted dividend, so it is linear in the exponent range (about
-97k AIG nodes for binary32, 1.4M for binary64). The modular exponentiation
+81k AIG nodes for binary32, 1.17M for binary64). The modular exponentiation
 computes `2^(d+1) mod 4B` by square-and-multiply over the bits of `d + 1`, one
 modular squaring per bit, so it is logarithmic in the range and quadratic in
-the significand: binary64 0.82M nodes, extended80 1.5M, binary128 4.7M. z3's
-circuit is a `urem` as wide as the whole exponent range, and a symbolic
+the significand. The top bits of `d + 1` need no squaring: `2^v` for those
+bits is a one-hot word (a barrel shift) reduced modulo `4B` by one doubling
+step per bit above `4B`'s width (8 of the 16 bits for binary128, chosen while
+the word stays under 1.25 times the width); the remaining bits are modular
+squarings with a dedicated squarer (each cross product once), and the
+adders are the 7-gate full adder (see `add_full_adder`). Measured: binary32
+55k nodes, binary64 315k, extended80 0.68M, binary128 1.90M (it was 4.7M).
+z3's circuit is a `urem` as wide as the whole exponent range, and a symbolic
 binary128 query was killed after 70 seconds on this machine, so these two
-widths are beyond it for symbolic operands; here extended80 fits the default 2M-node budget and binary128
-needs `set_lowering_budget` raised unless an operand is constant.
+widths are beyond it for symbolic operands; here extended80 and binary128 fit
+the default 2M-node budget (binary128 with both operands free has 5% to
+spare, about 35 s to solve unoptimized; a second free binary128 `fp.rem` in
+one assertion does not).
 
 Independent checks: 5,184 z3 process cases over binary16/32/64, extended80
 and binary128 (`fp_rem_matches_z3`, ignored: every edge-pattern pair, random
@@ -381,8 +389,10 @@ cores on each; the invalid flag is compared too). Query-level checks cover
 ties to even, the identity `x rem 1 = x - roundToIntegral(RNE, x)` over every
 finite binary16, the half-divisor bound for a concrete divisor, the special
 values and the sign of a zero result, binary128 on concrete and
-constant-divisor operands, and (ignored, 4.7M nodes) a fully symbolic binary128
-query under a raised budget; extended80 is read as `(_ FloatingPoint 15 64)`
+constant-divisor operands, and (ignored, 1.9M nodes) a fully symbolic binary128
+query under the default budget, and `Unknown` under a smaller one; the
+modular pieces (`2^v mod n`, exact product and square, reduction) against
+integers on constants; extended80 is read as `(_ FloatingPoint 15 64)`
 (see below).
 
 ## Uninterpreted functions

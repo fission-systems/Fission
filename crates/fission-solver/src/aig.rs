@@ -838,13 +838,17 @@ impl AigManager {
     }
 
     pub fn add_full_adder(&mut self, a: AigLit, b: AigLit, cin: AigLit) -> (AigLit, AigLit) {
-        // sum = a ^ b ^ cin
-        let a_xor_b = self.add_xor(a, b);
-        let sum = self.add_xor(a_xor_b, cin);
-        // cout = (a & b) | (cin & (a ^ b))
-        let a_and_b = self.add_and(a, b);
-        let cin_and_axorb = self.add_and(cin, a_xor_b);
-        let cout = self.add_or(a_and_b, cin_and_axorb);
+        // Seven gates, not nine: `a ^ b` is built from `a & b` and `!a & !b`
+        // so the carry reuses `a & b`, and `(a ^ b) ^ cin` is built from
+        // `(a ^ b) & cin` so the carry reuses that too.
+        let both = self.add_and(a, b);
+        let neither = self.add_and(a.not(), b.not());
+        let a_xor_b = self.add_and(both.not(), neither.not());
+        let carried = self.add_and(a_xor_b, cin);
+        let cleared = self.add_and(a_xor_b.not(), cin.not());
+        let sum = self.add_and(carried.not(), cleared.not());
+        // cout = (a & b) | ((a ^ b) & cin)
+        let cout = self.add_and(both.not(), carried.not()).not();
         (sum, cout)
     }
 

@@ -182,11 +182,8 @@ fn binary128_works_on_concrete_operands_which_z3_cannot_do_symbolically() {
 }
 
 #[test]
-fn a_symbolic_binary128_remainder_is_solved() {
-    // x rem 3 = -1 for a binary128 x: with the divisor a constant the circuit
-    // fits the default budget; with both operands free it is about 4.7M AIG
-    // nodes, so the default answers Unknown (a raised budget solves it, see
-    // below).
+fn a_binary128_remainder_with_a_constant_divisor_is_solved() {
+    // x rem 3 = -1 for a binary128 x.
     let one = "((_ to_fp 15 113) RNE (- 1.0))";
     let three = "((_ to_fp 15 113) RNE 3.0)";
     let fixed = format!(
@@ -194,23 +191,29 @@ fn a_symbolic_binary128_remainder_is_solved() {
          (assert (fp.eq (fp.rem x {three}) {one}))"
     );
     assert_eq!(run(&fixed).0, SatResult::Sat);
-    let free = format!(
-        "(declare-const x (_ FloatingPoint 15 113))(declare-const y (_ FloatingPoint 15 113))\
-         (assert (fp.eq y {three}))(assert (fp.eq (fp.rem x y) {one}))"
-    );
-    assert_eq!(run(&free).0, SatResult::Unknown);
 }
 
-/// The raised-budget half of the above: 4.7M AIG nodes, about half a minute
-/// unoptimized.
+/// Both operands free: about 1.9M AIG nodes, just under the default budget
+/// (it was 4.7M, over it, before the exponent's top bits became a one-hot
+/// word and the squarings got a squarer), about half a minute to solve.
 #[test]
-#[ignore = "about 30 s: a 4.7M-node circuit"]
-fn a_symbolic_binary128_remainder_is_solved_with_a_raised_budget() {
+#[ignore = "about 35 s: a 1.9M-node circuit"]
+fn a_symbolic_binary128_remainder_is_solved() {
     let one = "((_ to_fp 15 113) RNE (- 1.0))";
     let three = "((_ to_fp 15 113) RNE 3.0)";
     let free = format!(
         "(declare-const x (_ FloatingPoint 15 113))(declare-const y (_ FloatingPoint 15 113))\
          (assert (fp.eq y {three}))(assert (fp.eq (fp.rem x y) {one}))"
     );
-    assert_eq!(run_with_budget(&free, 20_000_000), SatResult::Sat);
+    assert_eq!(run(&free).0, SatResult::Sat);
+}
+
+/// A budget under the circuit's size answers `Unknown`, never a verdict:
+/// the free binary128 remainder is about 1.9M nodes.
+#[test]
+fn a_binary128_remainder_over_the_budget_is_unknown() {
+    let free =
+        "(declare-const x (_ FloatingPoint 15 113))(declare-const y (_ FloatingPoint 15 113))\
+                (declare-const z (_ FloatingPoint 15 113))(assert (fp.gt (fp.rem x y) z))";
+    assert_eq!(run_with_budget(free, 1_500_000), SatResult::Unknown);
 }
