@@ -1874,6 +1874,10 @@
 <td>Csmith semantic fuzzing is an external xtask harness: generated programs and their recompiled decompilation run natively only inside a sandbox, verdicts stay apart from <code>verify</code>, and the printed C is never repaired (Accepted 2026-12-11)</td>
 </tr>
 <tr>
+<td><a href="0027-library-sdk-over-the-embed-seam/">0027</a></td>
+<td>A Rust library SDK starts as an experimental 0.x facade over the CLI's embed seam: <code>fission-sdk</code> depends on <code>fission-cli</code> and hides every internal type, ships as a git dependency on release tags (not crates.io), and states that it has no crash isolation; the CLI stays the only stable surface (Accepted 2026-12-15; design only)</td>
+</tr>
+<tr>
 <td><a href="0028-presentation-crate-extraction/">0028</a></td>
 <td>HIR presentation is its own crate <code>fission-presentation</code> over <code>fission-midend-core</code> only; a pure move, byte-identical output; new readability passes go there, no second post-print layer (amends 0011; Accepted 2026-12-15)</td>
 </tr>

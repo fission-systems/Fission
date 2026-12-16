@@ -237,6 +237,10 @@
          <lastmod>2026-12-16</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0027-library-sdk-over-the-embed-seam/</loc>
+         <lastmod>2026-12-16</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/adr/0028-presentation-crate-extraction/</loc>
          <lastmod>2026-12-16</lastmod>
     </url>
