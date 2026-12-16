@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           rustup target add i686-pc-windows-msvc
           cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_) | binary(windows_live)'
-          cargo nextest run --locked --no-tests=fail -p fission-cli --test debug_session_cli -E 'test(windows_native_)'
+          cargo nextest run --locked --no-tests=fail -p fission-cli --test compatibility -E 'test(windows_native_)'
       - name: macOS live debugger
         if: runner.os == 'macOS'
         run: |
