@@ -1353,7 +1353,7 @@ impl<'a> Evaluator<'a> {
     /// The handle `op` (a `CPOOLREF`) resolves to, or `None` when the pool
     /// does not answer it.
     fn cpool_handle(&mut self, op: &PcodeOp) -> Result<Option<u64>> {
-        use fission_cspec::cpool_tags::{CpoolOutcome, resolve_cpool};
+        use fission_loader::loader::cpool::{CpoolOutcome, resolve_cpool};
         let Some(ctx) = self.cpool else {
             return Ok(None);
         };

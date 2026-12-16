@@ -13,9 +13,9 @@
 
 use std::path::PathBuf;
 
-use fission_cspec::cpool_tags::{handle_of_record, record_of_handle};
 use fission_emulator::MachineState;
 use fission_emulator::pcode::eval::{CpoolContext, Evaluator};
+use fission_loader::loader::cpool::{handle_of_record, record_of_handle};
 use fission_loader::loader::{LoadedBinary, PoolKind, PoolRecord, PoolSpace};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 use fission_solver::Solver;

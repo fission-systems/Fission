@@ -19,6 +19,7 @@ mod cfb_members;
 mod coff_malformed_headers;
 mod coff_relocations;
 mod container_members;
+mod cpool;
 mod detector_gcc_version;
 mod detector_wrapper_evidence;
 mod dex_loader;
