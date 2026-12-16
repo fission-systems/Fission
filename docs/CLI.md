@@ -766,6 +766,14 @@ Changing the machine by hand (`set-reg`, `write`) discards what was recorded
 after the current step, so a later `seek` forward executes the changed machine
 instead of replaying the old run. `--record-interval` must be at least 1.
 
+A session restores the breakpoints and watchpoints saved with `db bp` /
+`db watch` from the database the global `--db` names (default: beside the
+binary); `--no-db` restores none. The session's JSON lists them under
+`restored`. Every
+`step`, `continue`, `back-step` and `seek` result carries `step`, the
+instruction count `seek` takes. Without `--record`, and outside a session,
+`back-step` and `seek` fail and say so; native backends do not implement them.
+
 Seeking replays recorded history up to the furthest step the session has
 executed to. Breakpoints and watchpoints do not stop that replay, so a seek
 across one reaches its target. Past that step the machine runs new code and
@@ -800,9 +808,12 @@ experimental.
 | `rm-mem-bp ADDR` | Removes the watchpoint at `ADDR` |
 | `reverse-continue` | Runs backwards to the last write to a watched range (needs `--record` and a write watchpoint) |
 
-`reverse-continue` searches strictly before the current step, for writes only;
-reads do not count. Its answer is `{ action, pc, step, stop, outcome, hit,
-first_step }`:
+`reverse-continue` searches back from the current step, for writes only;
+reads do not count. The current step's own write counts (stopped on a
+function's first instruction, the `call` that pushed the return address made
+the current step), except the write the current stop already reported, so
+from a watchpoint stop it goes to the write before. Its answer is `{ action,
+pc, step, stop, outcome, hit, first_step, searched_from }`:
 
 - `outcome` `hit`: `hit` is `{ address, size, value, pc, step, procedure }`
   and the machine is at that write, as a forward watch stop leaves it. When a
@@ -812,8 +823,9 @@ first_step }`:
   for in the 64 steps before the write; if none is there the machine stays at
   the write's step and `pc` differs from `hit.pc`. Running the command again
   walks back to the write before.
-- `outcome` `no_write`: nothing in the whole recording wrote the range; the
-  machine is back where it started.
+- `outcome` `no_write`: nothing in the whole recording, up to step
+  `searched_from` (where the search started), wrote the range; the machine is
+  back where it started.
 - `outcome` `history_truncated`: nothing in the recording wrote it, but the
   recording starts at `first_step` (older snapshots were evicted), so an
   earlier write is not ruled out; the machine is back where it started.
@@ -822,14 +834,6 @@ The search re-executes at most 100,000,000 instructions of the recording. A
 search that needs more is an error naming the budget, and the machine stays
 where it was. It also works after the program has exited or crashed. Without
 `--record`, or with no write watchpoint armed, it fails and says so.
-
-A session restores the breakpoints and watchpoints saved with `db bp` /
-`db watch` from the database the global `--db` names (default: beside the
-binary); `--no-db` restores none. The session's JSON lists them under
-`restored`. Every
-`step`, `continue`, `back-step` and `seek` result carries `step`, the
-instruction count `seek` takes. Without `--record`, and outside a session,
-both commands fail and say so; native backends do not implement them.
 
 `debug hw-bp` fails on every host: hardware breakpoints are not part of the
 debugger interface (it used to exit 0 off Windows without setting anything).
