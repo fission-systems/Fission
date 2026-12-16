@@ -15,6 +15,7 @@
 
 mod affine_lowering_equivalence;
 mod arith;
+mod array_element_sorts;
 mod array_sort_contract;
 mod assertion_store_consistency;
 mod bit_width_contract;

@@ -674,7 +674,7 @@ enum Term {
         inner_width: u32,
         k: u32,
     },
-    Array(SymExpr, u32, u32),
+    Array(SymExpr, u32, u32, Kinds),
     Fp(SymExpr, u32),
     Rm(SymExpr),
     /// An element of a `declare-sort` sort, encoded as a bitvector.
@@ -684,6 +684,95 @@ enum Term {
     /// A linear term over free `Int` and `Real` variables, and whether it is
     /// Real (see `arith_terms`).
     Arith(Poly, bool),
+}
+
+/// What an array index or element is, beyond its width: the array theory
+/// holds bits, and these say how to read them back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Elem {
+    #[default]
+    Bv,
+    Bool,
+    Fp,
+}
+
+/// The index and element kinds of an array.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Kinds {
+    index: Elem,
+    value: Elem,
+}
+
+impl Kinds {
+    /// Whether array equality (extensionality over bit patterns) is exact:
+    /// not with a float, whose NaNs are one value in many bit patterns.
+    fn bitwise_equality_is_exact(self) -> bool {
+        self.index != Elem::Fp && self.value != Elem::Fp
+    }
+}
+
+/// The bits an array holds for `term`, which must be of `kind` and `width`.
+/// A float index has one pattern for every NaN, so a NaN reads and writes
+/// one entry.
+fn array_bits(
+    term: Term,
+    kind: Elem,
+    width: u32,
+    canonical_nan: bool,
+    at: usize,
+) -> Result<SymExpr, ReadError> {
+    match (kind, term) {
+        (Elem::Bool, Term::Bool(e)) => Ok(e),
+        (Elem::Fp, Term::Fp(e, w)) if w == width => Ok(if canonical_nan {
+            canonical_nan_bits(e, w)
+        } else {
+            bitcast(e, false)
+        }),
+        (Elem::Bv, term) => match term.into_bv() {
+            Some((e, w)) if w == width => Ok(e),
+            _ => error(at, "array index or element is not of the array's sort"),
+        },
+        _ => error(at, "array index or element is not of the array's sort"),
+    }
+}
+
+/// An array's bits read as a term of `kind`.
+fn array_term(kind: Elem, width: u32, bits: SymExpr) -> Term {
+    match kind {
+        Elem::Bv => Term::Bv(bits, width),
+        Elem::Bool => Term::Bool(bits),
+        Elem::Fp => Term::Fp(bitcast(bits, true), width),
+    }
+}
+
+/// The bits of the float `e`, with the quiet NaN for every NaN.
+fn canonical_nan_bits(e: SymExpr, w: u32) -> SymExpr {
+    let exp_bits = match w {
+        16 => 5,
+        32 => 8,
+        64 => 11,
+        _ => 15,
+    };
+    // The x87 layout stores the integer bit before the fraction.
+    let fraction = w - 1 - exp_bits - u32::from(w == 80);
+    let head = SymExpr::Concat(
+        Box::new(SymExpr::new_const(0, 1)),
+        Box::new(SymExpr::new_const((1 << exp_bits) - 1, exp_bits)),
+    );
+    let head = if w == 80 {
+        SymExpr::Concat(Box::new(head), Box::new(SymExpr::new_const(1, 1)))
+    } else {
+        head
+    };
+    let tail = SymExpr::Concat(
+        Box::new(SymExpr::new_const(1, 1)),
+        Box::new(SymExpr::new_const(0, fraction - 1)),
+    );
+    SymExpr::Ite {
+        cond: Box::new(SymExpr::FIsNan(Box::new(e.clone()))),
+        t: Box::new(SymExpr::Concat(Box::new(head), Box::new(tail))),
+        f: Box::new(bitcast(e, false)),
+    }
 }
 
 /// A sort declared with `declare-sort`: the bit width that stands for it.
@@ -730,7 +819,7 @@ enum TermSort {
     Rm,
     Bv(u32),
     Fp(u32),
-    Array(u32, u32),
+    Array(u32, u32, Kinds),
     Opaque(OpaqueSort),
     /// A term, a declared constant or a `define-fun` parameter or result;
     /// not a function argument or result.
@@ -744,7 +833,7 @@ impl TermSort {
             Term::Bool(_) => Self::Bool,
             Term::Rm(_) => Self::Rm,
             Term::Fp(_, width) => Self::Fp(*width),
-            Term::Array(_, d, r) => Self::Array(*d, *r),
+            Term::Array(_, d, r, k) => Self::Array(*d, *r, *k),
             Term::Opaque(_, sort) => Self::Opaque(*sort),
             Term::Real(_) => Self::Real,
             Term::Arith(_, real) => {
@@ -777,9 +866,9 @@ impl TermSort {
                 let v = SymExpr::new_float_var(name, width);
                 (v.clone(), Term::Fp(v, width))
             }
-            Self::Array(d, r) => {
+            Self::Array(d, r, k) => {
                 let v = SymExpr::new_array_var(name, d, r);
-                (v.clone(), Term::Array(v, d, r))
+                (v.clone(), Term::Array(v, d, r, k))
             }
             Self::Opaque(sort) => {
                 let v = SymExpr::new_var(name, sort.width);
@@ -1868,7 +1957,11 @@ impl Reader {
         };
         // The array theory's equality machinery works on 1..=64-bit arrays.
         let array_ok = |sort: TermSort, at: usize| match sort {
-            TermSort::Array(d, r) if !(1..=64).contains(&d) || !(1..=64).contains(&r) => error(
+            TermSort::Array(_, _, k) if !k.bitwise_equality_is_exact() => error(
+                at,
+                "a function over arrays with FloatingPoint indices or elements is not supported",
+            ),
+            TermSort::Array(d, r, _) if !(1..=64).contains(&d) || !(1..=64).contains(&r) => error(
                 at,
                 "an array argument or result needs 1..=64-bit indices and elements",
             ),
@@ -1947,43 +2040,13 @@ impl Reader {
                 return error(arg.offset(), "function argument sort mismatch");
             }
             let part = match term {
-                Term::Array(e, d, r) => {
+                Term::Array(e, d, r, _) => {
                     parts.push(Arg::Array(e, d, r));
                     continue;
                 }
                 Term::Bool(e) | Term::Rm(e) | Term::Opaque(e, _) => e,
-                Term::Fp(e, w) => {
-                    // One pattern for every NaN, so `a = b` implies `f(a) = f(b)`.
-                    let quiet_nan = {
-                        let exp_bits = match w {
-                            16 => 5,
-                            32 => 8,
-                            64 => 11,
-                            _ => 15,
-                        };
-                        // The x87 layout stores the integer bit before the fraction.
-                        let fraction = w - 1 - exp_bits - u32::from(w == 80);
-                        let head = SymExpr::Concat(
-                            Box::new(SymExpr::new_const(0, 1)),
-                            Box::new(SymExpr::new_const((1 << exp_bits) - 1, exp_bits)),
-                        );
-                        let head = if w == 80 {
-                            SymExpr::Concat(Box::new(head), Box::new(SymExpr::new_const(1, 1)))
-                        } else {
-                            head
-                        };
-                        let tail = SymExpr::Concat(
-                            Box::new(SymExpr::new_const(1, 1)),
-                            Box::new(SymExpr::new_const(0, fraction - 1)),
-                        );
-                        SymExpr::Concat(Box::new(head), Box::new(tail))
-                    };
-                    SymExpr::Ite {
-                        cond: Box::new(SymExpr::FIsNan(Box::new(e.clone()))),
-                        t: Box::new(quiet_nan),
-                        f: Box::new(bitcast(e, false)),
-                    }
-                }
+                // One pattern for every NaN, so `a = b` implies `f(a) = f(b)`.
+                Term::Fp(e, w) => canonical_nan_bits(e, w),
                 other => match other.into_bv() {
                     Some((e, _)) => e,
                     None => return error(arg.offset(), "unsupported function argument"),
@@ -2007,9 +2070,9 @@ impl Reader {
             }
             let fresh = format!("{name}!g{}", applications.len());
             let (result, term) = match function.result {
-                TermSort::Array(d, r) => {
+                TermSort::Array(d, r, k) => {
                     let var = SymExpr::new_array_var(&fresh, d, r);
-                    (Arg::Array(var.clone(), d, r), Term::Array(var, d, r))
+                    (Arg::Array(var.clone(), d, r), Term::Array(var, d, r, k))
                 }
                 sort => {
                     let var = SymExpr::new_var(&fresh, function.range);
@@ -2163,12 +2226,23 @@ impl Reader {
                     Ok(TermSort::Fp(fp_width(e, m)?))
                 }
                 [array, domain, range] if is_atom(array, "Array") => {
-                    let (TermSort::Bv(d), TermSort::Bv(r)) =
-                        (self.sort_in(domain, env)?, self.sort_in(range, env)?)
-                    else {
-                        return error(*at, "arrays must map bitvectors to bitvectors");
+                    let scalar = |sort: TermSort| match sort {
+                        TermSort::Bv(w) => Some((w, Elem::Bv)),
+                        TermSort::Bool => Some((1, Elem::Bool)),
+                        // The x87 layout has encodings no value of the sort has.
+                        TermSort::Fp(w) if w != 80 => Some((w, Elem::Fp)),
+                        _ => None,
                     };
-                    Ok(TermSort::Array(d, r))
+                    let (Some((d, index)), Some((r, value))) = (
+                        scalar(self.sort_in(domain, env)?),
+                        scalar(self.sort_in(range, env)?),
+                    ) else {
+                        return error(
+                            *at,
+                            "an array index and element must each be Bool, BitVec or FloatingPoint (not extended80)",
+                        );
+                    };
+                    Ok(TermSort::Array(d, r, Kinds { index, value }))
                 }
                 [head, args @ ..] if head.atom().is_some_and(|n| self.sorts.contains_key(n)) => {
                     let name = head.atom().unwrap_or_default();
@@ -2289,9 +2363,9 @@ impl Reader {
         }
     }
 
-    fn array(&self, sexp: &Sexp) -> Result<(SymExpr, u32, u32), ReadError> {
+    fn array(&self, sexp: &Sexp) -> Result<(SymExpr, u32, u32, Kinds), ReadError> {
         match self.term(sexp)? {
-            Term::Array(expr, d, r) => Ok((expr, d, r)),
+            Term::Array(expr, d, r, k) => Ok((expr, d, r, k)),
             _ => error(sexp.offset(), "expected an array term"),
         }
     }
@@ -2668,29 +2742,24 @@ impl Reader {
             }
             "select" => {
                 let (array, index) = binary(args)?;
-                let (array, domain, range) = self.array(array)?;
-                let (index, index_width) = self.bv(index)?;
-                if index_width != domain {
-                    return error(at, "select index is not the array's index sort");
-                }
-                Ok(Term::Bv(
+                let (array, domain, range, kinds) = self.array(array)?;
+                let index = array_bits(self.term(index)?, kinds.index, domain, true, at)?;
+                Ok(array_term(
+                    kinds.value,
+                    range,
                     ArraySelect {
                         array: Box::new(array),
                         index: Box::new(index),
                     },
-                    range,
                 ))
             }
             "store" => {
                 let [array, index, value] = args else {
                     return error(at, "store takes three arguments");
                 };
-                let (array, domain, range) = self.array(array)?;
-                let (index, index_width) = self.bv(index)?;
-                let (value, value_width) = self.bv(value)?;
-                if index_width != domain || value_width != range {
-                    return error(at, "store index or value is not the array's sort");
-                }
+                let (array, domain, range, kinds) = self.array(array)?;
+                let index = array_bits(self.term(index)?, kinds.index, domain, true, at)?;
+                let value = array_bits(self.term(value)?, kinds.value, range, false, at)?;
                 Ok(Term::Array(
                     ArrayStore {
                         array: Box::new(array),
@@ -2699,6 +2768,7 @@ impl Reader {
                     },
                     domain,
                     range,
+                    kinds,
                 ))
             }
             "ite" => self.ite(args, at),
@@ -2873,7 +2943,10 @@ impl Reader {
                 let (a, b, _) = align(a, b, at)?;
                 Ok(Term::Bool(SymExpr::Eq(Box::new(a), Box::new(b))))
             }
-            (Term::Array(a, d, r), Term::Array(b, d2, r2)) if (d, r) == (d2, r2) => {
+            (Term::Array(a, d, r, k), Term::Array(b, d2, r2, k2)) if (d, r, k) == (d2, r2, k2) => {
+                if !k.bitwise_equality_is_exact() {
+                    return error(at, "equality of arrays with FloatingPoint indices or elements is not supported");
+                }
                 if !(1..=64).contains(&d) || !(1..=64).contains(&r) {
                     return error(at, "array equality requires supported scalar array widths");
                 }
@@ -2912,9 +2985,9 @@ impl Reader {
                     width,
                 ))
             }
-            Term::Array(t_expr, d, r) => {
-                let (f_expr, f_d, f_r) = self.array(f)?;
-                if (d, r) != (f_d, f_r) {
+            Term::Array(t_expr, d, r, k) => {
+                let (f_expr, f_d, f_r, f_k) = self.array(f)?;
+                if (d, r, k) != (f_d, f_r, f_k) {
                     return error(at, "ite of two array sorts");
                 }
                 Ok(Term::Array(
@@ -2925,6 +2998,7 @@ impl Reader {
                     },
                     d,
                     r,
+                    k,
                 ))
             }
             Term::Fp(t, w) => {
@@ -3629,7 +3703,10 @@ mod tests {
                 "(declare-const a (Byte Byte))",
                 "sort Byte takes no arguments",
             ),
-            ("(declare-const a (Vec Bool))", "arrays must map bitvectors"),
+            (
+                "(declare-const a (Vec (Vec Bool)))",
+                "must each be Bool, BitVec",
+            ),
             ("(declare-const a (Vec Nope))", "unsupported sort Nope"),
         ] {
             let full = format!("{defs}{text}");

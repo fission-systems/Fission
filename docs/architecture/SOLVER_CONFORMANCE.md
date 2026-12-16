@@ -690,6 +690,31 @@ and answer `unknown` at `n = 7` (z3: under 0.1 s), and an unbounded system
 whose integer infeasibility needs a cut instead of a split (no bound ever
 closes the search) answers `unknown` when the round budget ends.
 
+## Array index and element sorts
+
+`(Array I E)` takes `Bool`, `(_ BitVec n)` and `FloatingPoint` (binary16/32/64/128)
+for `I` and `E`, in any combination. The array theory is unchanged: `Bool` is
+one bit and a float is its IEEE bits, and the reader keeps a note of how to
+read each side back (`select` of a `Bool` array is a `Bool` term, of a float
+array a float term). A float index goes through one canonical quiet NaN, so
+every NaN is the same index, as in SMT-LIB, while `+0` and `-0` stay two.
+
+Array equality (and so `distinct`, and the congruence axioms of functions over
+arrays) compares bit patterns. That is exact for `Bool` and bitvectors and not
+for floats: two NaN payloads are one value, and an index no canonical read can
+reach could be the witness of a difference. Those are read errors, not
+approximations; so are nested arrays, `Int`/`Real`, `RoundingMode` (reserved
+codes alias nearest-even, the same problem), declared sorts (their encoding
+width counts ground terms, which a free array's elements would change) and
+x87 extended precision.
+
+Independent checks: 600 random scripts over `Bool`, `BitVec 2` and `Float16`
+indices (stores, selects, array equality for the non-float ones, NaN and
+signed-zero indices) agree with z3 (422 sat, 178 unsat; `random_scripts_agree_with_z3`,
+ignored, `FISSION_Z3`), and named tests pin read-over-write, mixed sorts,
+congruence over `Bool` arrays, push/pop and the refusals. Negative control: a
+float index without the canonical NaN fails both.
+
 ## Assertions, unsat cores and proofs
 
 `get-assertions` prints the asserted terms in force, as written, one per
@@ -742,9 +767,11 @@ gap covers, not by effort.
   propagation, so some integer problems answer `unknown` where z3 decides them.
 - Quantifiers (`forall`, `exists`), datatypes (`declare-datatypes`), strings,
   sequences and regular expressions.
-- Arrays are bitvector-to-bitvector only: no array of `Bool`, `FloatingPoint`,
-  a declared sort, or another array; index and element widths 1..=64 for
-  extensionality and for functions over arrays.
+- Arrays index and hold `Bool`, `BitVec` and `FloatingPoint` (not x87); no
+  array of `Int`/`Real`, `RoundingMode`, a declared sort, or another array.
+  Equality of arrays and functions over arrays are refused when an index or
+  element is a float (see "Array index and element sorts"). Index and element
+  widths 1..=64 for extensionality and for functions over arrays.
 - Bitvectors are at most 512 bits wide (z3: any width).
 - Floating-point sorts are `Float16/32/64/128` and x87 `(_ FloatingPoint 15 64)`
   only (z3: any `eb >= 2`, `sb >= 2`, for example `(_ FloatingPoint 3 5)`).

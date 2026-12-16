@@ -208,9 +208,9 @@ fn sorts_stay_apart() {
         refused(&format!("{decl}(declare-fun f (T) T)(assert (= (f a) t))"))
             .contains("argument sort mismatch")
     );
-    // arrays are bitvector to bitvector
+    // an array indexed or filled by a declared sort is refused
     assert!(refused("(declare-sort S 0)(declare-const m (Array S S))")
-        .contains("arrays must map bitvectors"));
+        .contains("must each be Bool, BitVec"));
 }
 
 #[test]
