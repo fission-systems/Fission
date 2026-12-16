@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn apply_spec_overrides_carries_alloca_probe_targets_into_render_options() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe");
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
         let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
         let mut options = crate::seed_nir_render_options(&binary);
 
@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn apply_spec_overrides_keeps_an_existing_sla_register_map() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe");
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
         let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
         let mut options = crate::seed_nir_render_options(&binary);
         let mut map = options.sla_register_map.take().unwrap_or_default();

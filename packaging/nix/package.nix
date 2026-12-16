@@ -2,7 +2,7 @@
 # pipeline reads (ADR 0022), so the package is `$out/bin/fission_cli` and its
 # licences in `$out/share/doc/fission-cli`.
 #
-# nixpkgs-style: `callPackage ./nix/package.nix { }`. No release archive or
+# nixpkgs-style: `callPackage ./packaging/nix/package.nix { }`. No release archive or
 # hash to bump per release: the version comes from crates/fission-cli's
 # manifest and the dependencies from Cargo.lock.
 {
@@ -13,8 +13,8 @@
 }:
 
 let
-  root = ../.;
-  manifest = lib.importTOML ../crates/fission-cli/Cargo.toml;
+  root = ../../.;
+  manifest = lib.importTOML ../../crates/fission-cli/Cargo.toml;
 in
 rustPlatform.buildRustPackage {
   pname = "fission-cli";
@@ -28,28 +28,28 @@ rustPlatform.buildRustPackage {
   src = lib.fileset.toSource {
     inherit root;
     fileset = lib.fileset.unions [
-      ../Cargo.toml
-      ../Cargo.lock
-      ../.cargo/config.toml
-      ../crates
-      ../xtask
-      ../skills
-      ../docs/schemas
-      ../docs/CLI.md
-      ../docs/CRACKME_WORKFLOW.md
-      ../docs/EVALUATION.md
-      ../docs/VERIFY_REPLAY.md
-      ../LICENSE
-      ../NOTICE
-      ../THIRD_PARTY.md
-      ../README.md
-      ../README.ja.md
-      ../README.ko.md
-      ../README.zh-CN.md
+      ../../Cargo.toml
+      ../../Cargo.lock
+      ../../.cargo/config.toml
+      ../../crates
+      ../../xtask
+      ../../skills
+      ../../docs/schemas
+      ../../docs/CLI.md
+      ../../docs/CRACKME_WORKFLOW.md
+      ../../docs/EVALUATION.md
+      ../../docs/VERIFY_REPLAY.md
+      ../../LICENSE
+      ../../NOTICE
+      ../../THIRD_PARTY.md
+      ../../README.md
+      ../../README.ja.md
+      ../../README.ko.md
+      ../../README.zh-CN.md
     ];
   };
 
-  cargoLock.lockFile = ../Cargo.lock;
+  cargoLock.lockFile = ../../Cargo.lock;
 
   cargoBuildFlags = [
     "--package"

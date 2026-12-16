@@ -74,6 +74,11 @@ jobs:
           lfs: false
           submodules: false
 
+      - name: Repository layout (ADR 0032)
+        run: |
+          python3 scripts/check/repo_layout.py --self-test
+          python3 scripts/check/repo_layout.py
+
       - name: Classify changed paths
         id: filter
         shell: bash
@@ -116,6 +121,10 @@ jobs:
             base="$(git rev-parse HEAD)"
           fi
           python scripts/ci/check_docs.py --base "$base"
+      # A docs-only change skips the pass-gate job, which runs this for code
+      # changes; run it here too so editing the spec alone is checked.
+      - name: Phase spec anchors (docs-only changes)
+        run: python3 scripts/check/phase_spec_anchors.py
       - uses: ./.github/actions/setup-utils
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -292,6 +301,9 @@ jobs:
       - name: Resource path literal guard (ADR 0022)
         run: bash scripts/test/check_resource_path_literals.sh
 
+      - name: Phase spec anchors (docs/architecture/PHASES.md)
+        run: python3 scripts/check/phase_spec_anchors.py
+
       # CI-only PRs also exercise this shallow-checkout comparison.
       - name: Collect PR changes for scoped gates
         id: pr_changes
@@ -422,7 +434,7 @@ jobs:
             target/wasm32-wasip1/quick-release/fission_wasm.wasm \
             crates/fission-dir/fixtures/ground_truth_fixture.elf \
             crates/fission-loader/fixtures/go_hello_linux_amd64.elf \
-            crates/fission-emulator/testdata/compress_o2_stripped.elf
+            crates/fission-emulator/fixtures/compress_o2_stripped.elf
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         run: sccache --show-stats || true

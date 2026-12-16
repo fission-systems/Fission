@@ -1,10 +1,10 @@
-# Emulator testdata sources
+# Emulator fixture sources
 
 ## Dyn HLE fixtures (checked in, CI)
 
 ```bash
 zig cc -target x86_64-linux-musl -Os -dynamic -s \
-  -o testdata/x64_dyn_printf_malloc.elf testdata/src/printf_malloc.c
+  -o fixtures/x64_dyn_printf_malloc.elf fixtures/src/printf_malloc.c
 ```
 
 `x64_dyn_open_read_close.elf` imports libc `open`, `fstat`, `lseek`, `read`,
@@ -13,7 +13,7 @@ test seeds `pass.txt` in the guest VFS, so it does not read a host file.
 
 ```bash
 zig cc -target x86_64-linux-musl -Os -dynamic -s \
-  -o testdata/x64_dyn_open_read_close.elf testdata/src/open_read_close.c
+  -o fixtures/x64_dyn_open_read_close.elf fixtures/src/open_read_close.c
 ```
 
 The AArch64 dynamic fixture is a safe shared-object image that calls the HLE
@@ -23,21 +23,21 @@ is not intended to run on the host.
 ```bash
 zig cc -target aarch64-linux-musl -nostdlib -fPIC -shared \
   -Wl,-e,_start -Wl,--build-id=none \
-  -o testdata/aarch64_dyn_import.elf testdata/src/aarch64_dyn_import.S
+  -o fixtures/aarch64_dyn_import.elf fixtures/src/aarch64_dyn_import.S
 ```
 
 ## Static musl (opt-in: `--run-ignored only smoke_static`)
 
 ```bash
 zig cc -target x86_64-linux-musl -O1 -static -s \
-  -o testdata/x64_static_printf_malloc.elf testdata/src/printf_malloc.c
+  -o fixtures/x64_static_printf_malloc.elf fixtures/src/printf_malloc.c
 ```
 
 ## Tiny syscall-only concolic fixture
 
 `x64_concolic_branch_sys.elf` is a freestanding hand-built ELF (read/cmp/exit).
 Regenerate with the Python snippet in the smoke test history or:
-`testdata/src/build_concolic_sys.py` (if present).
+`fixtures/src/build_concolic_sys.py` (if present).
 
 # Linux guest task fixture
 
@@ -126,7 +126,7 @@ gcc -nostdlib -nostartfiles -pie -fPIE -Wl,-e,_start -Wl,--build-id=none \
 `aarch64_control_flow.elf` and `x86_control_flow.exe` are run in
 `tests/interpreter_golden.rs`, which pins their instruction path; the program
 returns 27. `tests/ttd_travel.rs`
-also time-travels the AArch64 one. From `testdata/`:
+also time-travels the AArch64 one. From `fixtures/`:
 
 ```sh
 zig cc -target aarch64-linux-musl -O0 -static -s -o aarch64_control_flow.elf src/control_flow.c

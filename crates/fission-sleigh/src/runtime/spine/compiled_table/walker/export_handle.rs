@@ -14,6 +14,22 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         let value = self
             .display_operand_from_exported_display_template(handles)
             .transpose()?;
+        // An operand that computes a register's offset (`reg = (n * 4) +
+        // 0x1000; export *[register]:4 reg`) displays as that number. What it
+        // exports is a register varnode, and Ghidra prints a listing operand
+        // from its exported varnode: the register's name. Only a bare number
+        // is replaced; a name the spec attached already is the name.
+        let value = match value {
+            Some(BoundOperand::Immediate { .. }) => match self.exported_register_name(&fixed) {
+                Some((name, size)) => Some(BoundOperand::NamedVarnode {
+                    name,
+                    display_index: None,
+                    size,
+                }),
+                None => value,
+            },
+            value => value,
+        };
         let spec = constructor.export_handle_spec.get_or_init(|| {
             CompiledOperandSpec::SubtableEvaluation {
                 table_name: constructor.source.clone(),
@@ -29,6 +45,23 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             debug_value: value,
             subtable_state: None,
         }))
+    }
+
+    /// The register `.sla` names at the static varnode `fixed`, with its size.
+    fn exported_register_name(
+        &self,
+        fixed: &RuntimeFixedHandle,
+    ) -> Option<(std::sync::Arc<str>, u32)> {
+        let space = fixed.space.as_ref()?;
+        if fixed.offset_space.is_some() {
+            return None;
+        }
+        let key = (space.index, fixed.offset_offset, fixed.size);
+        let names = &self.compiled.sla_register_names;
+        let at = names
+            .binary_search_by(|(s, o, z, _)| (*s, *o, *z).cmp(&key))
+            .ok()?;
+        Some((std::sync::Arc::clone(&names[at].3), fixed.size))
     }
 
     fn display_operand_from_exported_display_template(

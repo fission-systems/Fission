@@ -74,9 +74,9 @@ says so instead of failing.
 
 ### Nix
 
-`flake.nix` builds `nix/package.nix` from source with
+`flake.nix` builds `packaging/nix/package.nix` from source with
 `rustPlatform.buildRustPackage` (dependencies from `Cargo.lock`) and installs
-the binary with its licence files, so there is no hash to bump per release. `nix/package.nix` is nixpkgs-style
+the binary with its licence files, so there is no hash to bump per release. `packaging/nix/package.nix` is nixpkgs-style
 (`callPackage`); upstreaming it to nixpkgs would need its source pinned to a
 release tag with `fetchFromGitHub`. `distribution-smoke.yml` runs
 `nix flake check --no-build`, `nix build` and the install smoke on

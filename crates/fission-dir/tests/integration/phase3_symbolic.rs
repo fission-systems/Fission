@@ -10,13 +10,13 @@ use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_static::analysis::decomp::facts::FactStore;
 use std::path::PathBuf;
 
-/// A MinGW x64 PE built from `fission-emulator/testdata/src/
+/// A MinGW x64 PE built from `fission-emulator/fixtures/src/
 /// mingw_control_flow.c`. These tests read `control_flow_gcc_O0.exe` from a
 /// local dev corpus and skipped when it was absent -- which was everywhere,
 /// CI included, so none of them had run.
 fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata/x64_mingw_control_flow.exe")
+        .join("../fission-emulator/fixtures/x64_mingw_control_flow.exe")
 }
 
 /// A function's entry, from the fixture's COFF symbols.
