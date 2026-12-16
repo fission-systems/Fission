@@ -2156,8 +2156,8 @@ Still refused, and what each needs before it can be added honestly:</p>
 </tr>
 <tr>
 <td>JVM / Dalvik constant pool</td>
-<td>the class and DEX loaders map the code and name each pool operand, but the SLEIGH <code>cpool</code> operation still has no loader-provided answer</td>
-<td><a href="../../adr/0030-constant-pool-resolution-contract/">ADR 0030</a> (proposed): typed pool facts from the loaders, one tag table per language; the decompile value model is <a href="../../adr/0031-stack-and-frame-value-model-for-bytecode-languages/">ADR 0031</a> (proposed)</td>
+<td>the class and DEX loaders map the code and name each pool operand, but the SLEIGH <code>cpool</code> operation still has no loader-provided answer; <code>decomp</code> refuses both languages by name until it does (<code>fission-decompiler</code> <code>language_support.rs</code>)</td>
+<td><a href="../../adr/0030-constant-pool-resolution-contract/">ADR 0030</a>: typed pool facts from the loaders, one tag table per language; then a value model for operand-stack / frame-register machines (<a href="../../adr/0031-stack-and-frame-value-model-for-bytecode-languages/">ADR 0031</a>)</td>
 </tr>
 <tr>
 <td>RAR; CAB LZX/Quantum; 7z BZip2/PPMd/AES and branch filters other than x86; xz filters other than x86</td>

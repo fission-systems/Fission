@@ -2008,10 +2008,13 @@ offset (CFB), the switch padding of the JVM walker, the OMF fixup value, the
 component section id, an inflate length table (ZIP, 3 of 7 tests).</p>
 <p>Defects and limits found on the way, not fixed here:</p>
 <ul>
-<li><code>decomp</code> on a JVM or Dalvik program prints x86-looking text: those languages
-  have no readiness gate, so the pipeline runs and produces nonsense. The
-  loader maps the code and names the operands; the SLEIGH <code>cpool</code> operation is
-  still unanswered.</li>
+<li><code>decomp</code> on a JVM or Dalvik program is refused (<code>nir_unsupported</code>, typed
+  <code>nir_architecture_unsupported</code>) and prints the assembly listing under the
+  reason: the value model has no slot for an operand stack or a frame's virtual
+  registers, and the SLEIGH <code>cpool</code> operation is still unanswered by the
+  loader. Before the gate <code>Hello.add(a, b) { return a + b; }</code> decompiled to a
+  function returning an unassigned variable (JVM) or <code>return sp;</code> (Dalvik).
+  <code>disasm</code>, <code>pcode</code> and the emulator are unaffected.</li>
 <li>OMF libraries (<code>LIB</code>), <code>COMDEF</code>, OMF-51 and OMF-166 are not read.</li>
 <li>7z members in a folder larger than 512 MiB, multi-volume cabinets, encrypted
   7z, 7z BZip2/PPMd/BCJ2/ARM filters, xz other than LZMA2 (+ x86), concatenated
