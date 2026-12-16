@@ -1,11 +1,11 @@
 //! `fission_cli quotient` (experimental, RFC #1093) against the step
-//! functions in `crates/fission-quotient/testdata/quotient_fixture.S`.
+//! functions in `crates/fission-quotient/fixtures/quotient_fixture.S`.
 
 use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-const FIXTURE: &str = "crates/fission-quotient/testdata/quotient_fixture.elf";
+const FIXTURE: &str = "crates/fission-quotient/fixtures/quotient_fixture.elf";
 
 fn repo_root() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))

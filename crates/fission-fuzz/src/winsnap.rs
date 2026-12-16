@@ -2286,7 +2286,7 @@ mod tests {
     #[test]
     fn a_restore_puts_the_delegated_environment_back() {
         let snapshot = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join("winsnap_fixture.snap");
         let image = SnapImage::load(&snapshot).expect("fixture snapshot");
         let mut harness =
