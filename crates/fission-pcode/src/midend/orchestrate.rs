@@ -67,10 +67,6 @@ pub(crate) fn render_mechanical_preview_with_context(
         .expect("a successful render records its mechanical print"))
 }
 
-pub fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    super::builder::test_refine_partitions(accesses)
-}
-
 /// Typed result for one successful NIR/MLIL render.
 ///
 /// The legacy render functions still return only their primary code for API

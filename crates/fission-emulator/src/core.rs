@@ -2273,6 +2273,20 @@ impl Emulator {
         result
     }
 
+    /// Override the SLEIGH decode context used for subsequent instructions.
+    ///
+    /// Most targets never need this: the loader derives the context from the
+    /// image (for example a stripped Cortex-M image decodes as Thumb). A raw
+    /// image whose language keeps all instruction selection in context bits
+    /// (CIL's loader-painted `ok`/`sd` fields) has no container fact to derive
+    /// them from, so a caller can supply the override explicitly.
+    pub fn set_decode_context(
+        &mut self,
+        context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    ) {
+        self.decode_context = context;
+    }
+
     pub fn with_max_inst(mut self, max: Option<u64>) -> Self {
         self.max_inst = max;
         self

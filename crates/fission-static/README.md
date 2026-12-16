@@ -45,8 +45,9 @@ cargo bench --profile quick-release -p fission-static
 
 - Most tests are `#[cfg(test)]` modules beside the code in `src/`.
 - `tests/integration/` is one binary (`main.rs`) with a module per concern:
-  the program fact join, VSA fact accumulation and SCC scheduling, the CFG
-  fact coverage fixtures, and the in-house bench harness.
+  the program fact join, VSA fact accumulation and SCC scheduling,
+  per-function control-flow facts on a real image
+  (`fact_coverage_fixtures`), and the in-house bench harness.
   `every_file_is_a_module` fails when a file there is not declared in
   `main.rs`.
 - `fixtures/` holds `armv7m_thumb_leaf.elf`, a Cortex-M image with one leaf
@@ -54,6 +55,10 @@ cargo bench --profile quick-release -p fission-static
   `src/analysis/decomp/facts.rs` reads it (it returns early when no FID packs
   are installed), and so does a Thumb decode test in `fission-decompiler`
   (`src/pipeline/rust_sleigh/decode.rs`).
+- `fixtures/x64_cfg_facts.elf` is assembled from `x64_cfg_facts.S` beside it
+  (the build command is in the source). Its expected control-flow facts
+  follow from the assembly alone; `tests/integration/fact_coverage_fixtures.rs`
+  and fission-sleigh's `tests/integration/cfg_snapshot_fixture.rs` read it.
 - The call-lead unit tests embed their own assembled snippets from
   `src/analysis/call_leads/testdata/` (`include_bytes!`), and some unit
   tests read fixtures that `fission-loader` owns.

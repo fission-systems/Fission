@@ -12,8 +12,8 @@ from unittest import mock
 
 import verify_gate as vg
 
-BIN = "crates/fission-dir/testdata/metamorphic_x64_o2.elf"
-OTHER = "crates/fission-sleigh/testdata/x64_stale_arg_register.elf"
+BIN = "crates/fission-dir/fixtures/metamorphic_x64_o2.elf"
+OTHER = "crates/fission-sleigh/fixtures/x64_stale_arg_register.elf"
 
 
 def record(address, concrete="equivalent", ground_truth="equivalent", symbolic="unsupported"):

@@ -9,7 +9,7 @@ fn decompile(function: &str) -> String {
 
 fn decompile_fixture(fixture: &str, function: &str) -> String {
     let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-sleigh/testdata")
+        .join("../fission-sleigh/fixtures")
         .join(fixture);
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(["decomp"])

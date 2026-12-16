@@ -120,8 +120,8 @@ fn patch_refuses_an_archive_member() {
     );
 }
 
-const ZIP: &str = "crates/fission-loader/tests/fixtures/containers/members.zip";
-const GZIP: &str = "crates/fission-loader/tests/fixtures/containers/named.obj.gz";
+const ZIP: &str = "crates/fission-loader/fixtures/containers/members.zip";
+const GZIP: &str = "crates/fission-loader/fixtures/containers/named.obj.gz";
 
 #[test]
 fn info_on_a_zip_lists_its_members_like_an_archive() {
@@ -167,7 +167,7 @@ fn a_zip_without_a_member_or_with_a_text_member_is_refused_by_name() {
     assert!(stderr(&out).contains("notes.txt"), "{}", stderr(&out));
 }
 
-const COMPONENT: &str = "crates/fission-loader/tests/fixtures/wasm_component/comp.wasm";
+const COMPONENT: &str = "crates/fission-loader/fixtures/wasm_component/comp.wasm";
 
 #[test]
 fn a_wasm_component_lists_and_loads_its_modules() {
@@ -200,7 +200,7 @@ fn a_wasm_component_lists_and_loads_its_modules() {
     );
 }
 
-const CAB: &str = "crates/fission-loader/tests/fixtures/cab/mszip_gcab.cab";
+const CAB: &str = "crates/fission-loader/fixtures/cab/mszip_gcab.cab";
 
 #[test]
 fn a_cabinet_lists_and_loads_its_files() {
@@ -218,7 +218,7 @@ fn a_cabinet_lists_and_loads_its_files() {
     assert!(stderr(&out).contains("notes.txt"), "{}", stderr(&out));
 }
 
-const MSI: &str = "crates/fission-loader/tests/fixtures/cfb/t.msi";
+const MSI: &str = "crates/fission-loader/fixtures/cfb/t.msi";
 
 #[test]
 fn a_compound_file_lists_its_streams_and_loads_an_object_stream() {
@@ -236,7 +236,7 @@ fn a_compound_file_lists_its_streams_and_loads_an_object_stream() {
     assert_eq!(loaded["format"], "ELF64");
 }
 
-const XZ: &str = "crates/fission-loader/tests/fixtures/xz/riscv_crc64.xz";
+const XZ: &str = "crates/fission-loader/fixtures/xz/riscv_crc64.xz";
 
 #[test]
 fn an_xz_file_loads_its_payload_without_a_member_name() {
@@ -245,7 +245,7 @@ fn an_xz_file_loads_its_payload_without_a_member_name() {
     assert_eq!(loaded["format"], "ELF64");
 }
 
-const SEVENZ: &str = "crates/fission-loader/tests/fixtures/sevenz/bcj.7z";
+const SEVENZ: &str = "crates/fission-loader/fixtures/sevenz/bcj.7z";
 
 #[test]
 fn a_7z_lists_and_loads_its_files_including_a_bcj_filtered_executable() {

@@ -2,7 +2,7 @@
 //! ordinary `RELA`: the `RELATIVE` sites, the `GLOB_DAT` slot that names a
 //! symbol, and the `JUMP_SLOT` that names an import.
 //!
-//! `tests/fixtures/android/*.so` are real clang/lld images (see its README);
+//! `fixtures/android/*.so` are real clang/lld images (see its README);
 //! each table is `llvm-readelf --relocs`, whose offsets are the oracle.
 
 use fission_loader::loader::LoadedBinary;
@@ -10,7 +10,7 @@ use std::path::Path;
 
 fn load(name: &str) -> LoadedBinary {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/android")
+        .join("fixtures/android")
         .join(name);
     LoadedBinary::from_file(&path).expect("load fixture")
 }
@@ -162,7 +162,7 @@ fn no_packed_image_reports_more_relocations_than_readelf_lists() {
 fn a_packed_section_claiming_more_than_it_holds_is_cut_off_at_the_data() {
     let mut bytes = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/android")
+            .join("fixtures/android")
             .join("aarch64_packed_android.so"),
     )
     .expect("read fixture");

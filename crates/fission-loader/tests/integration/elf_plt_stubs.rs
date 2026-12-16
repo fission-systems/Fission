@@ -1,7 +1,7 @@
 //! A call through the `.plt` of an AArch64, ARM or RISC-V image lands on an
 //! entry the loader names, as it already did on x86.
 //!
-//! `tests/fixtures/plt/*.so` are real clang/lld images. The GOT slot of each
+//! `fixtures/plt/*.so` are real clang/lld images. The GOT slot of each
 //! entry is the `JUMP_SLOT` offset `readelf -r` prints; the entry addresses
 //! are the `.plt` addresses `llvm-objdump -d` shows for the instructions that
 //! compute that slot (worked out by hand in the comments).
@@ -11,7 +11,7 @@ use std::path::Path;
 
 fn load(name: &str) -> LoadedBinary {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/plt")
+        .join("fixtures/plt")
         .join(name);
     LoadedBinary::from_file(&path).expect("load fixture")
 }

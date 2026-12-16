@@ -1551,9 +1551,9 @@ mod tests {
         let imported = manifest
             .entries
             .iter()
-            .find(|entry| entry.processor == "A29K" && entry.entry_id == "a29k_be")
-            .expect("imported A29K manifest entry");
-        assert_eq!(imported.runtime_status, "registered_compile_only");
+            .find(|entry| entry.processor == "C7x" && entry.entry_id == "c7120")
+            .expect("imported C7x c7120 manifest entry");
+        assert_eq!(imported.runtime_status, "executable_candidate");
     }
 
     #[test]

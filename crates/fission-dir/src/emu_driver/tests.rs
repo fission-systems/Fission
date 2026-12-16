@@ -122,7 +122,7 @@ fn encode_word_respects_endianness_and_pointer_width() {
 fn a_call_does_not_see_the_time_stamp_reads_of_the_call_before() {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/testdata/ground_truth_fixture.elf"
+        "/fixtures/ground_truth_fixture.elf"
     );
     let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(1000))
         .expect("build harness from fixture");
