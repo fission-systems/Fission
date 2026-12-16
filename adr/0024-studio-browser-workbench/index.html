@@ -1780,6 +1780,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#update-2026-12-16-studio-is-a-whole-program-emulator-debugger" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Update (2026-12-16): Studio is a whole-program emulator debugger
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1802,7 +1813,7 @@
 
 <h1 id="adr-0024-fission-studio-is-a-browser-workbench-over-fission-wasm">ADR 0024: Fission Studio is a browser workbench over fission-wasm<a class="headerlink" href="#adr-0024-fission-studio-is-a-browser-workbench-over-fission-wasm" title="Permanent link">&para;</a></h1>
 <p><strong>Status:</strong> Accepted
-<strong>Last verified:</strong> 2026-12-05
+<strong>Last verified:</strong> 2026-12-16
 <strong>Related:</strong> <a href="../0001-cli-first-external-surface/">ADR 0001</a> (the CLI is the
 primary surface), <a href="../0010-typed-program-metadata-substrate/">ADR 0010</a> (one
 owner for program metadata), <a href="../0021-dir-is-a-verification-tool/">ADR 0021</a>
@@ -1859,6 +1870,32 @@ browser UI over the wasm module is in scope.</p>
   the module's limits (<code>crates/fission-wasm/README.md</code>, "Limits"). A feature
   that needs a host (live debugging, FID packs, a project beside the binary's
   path) stays CLI-only.</li>
+</ul>
+<h2 id="update-2026-12-16-studio-is-a-whole-program-emulator-debugger">Update (2026-12-16): Studio is a whole-program emulator debugger<a class="headerlink" href="#update-2026-12-16-studio-is-a-whole-program-emulator-debugger" title="Permanent link">&para;</a></h2>
+<p>Studio's emulator pane is to become a debugger for a whole x86/x86-64 program
+(design: <code>docs/superpowers/specs/2026-12-16-studio-debugger-design.md</code>). The
+decisions above hold; this records what they cover.</p>
+<ul>
+<li><strong>Same rule, new ops.</strong> A visitor runs the program from its entry point with
+  chosen arguments and standard input. The module's <code>emu.*</code> ops (<code>backtrace</code>,
+  <code>output</code>, <code>maps</code>, <code>reverse_continue</code>, memory watchpoints, <code>step_out</code>,
+  <code>read_mem</code> with <code>partial</code>) answer the objects <code>fission_cli debug --emulator
+  session</code> prints, built by <code>fission_dynamic::debug::session_json</code>. The
+  capability reached Studio as a CLI command first; a test in <code>fission-cli</code>
+  compares the module's answer with the command's <code>--json</code>.</li>
+<li><strong>Strict HLE in debug sessions.</strong> A debug session runs with strict libc
+  emulation: a call to a function with no stub stops the session with
+  <code>unimplemented:&lt;name&gt;</code> at the guest <code>call</code> instead of returning 0, so a
+  made-up value is never debugged as the program's own. This applies to
+  debug sessions (CLI and module); other users of the emulator keep their
+  policy.</li>
+<li><strong>The "stays CLI-only" line is narrowed.</strong> Live debugging of an OS process
+  (ptrace, Win32, Mach) stays CLI-only. Debugging in Fission's own emulator is
+  not live OS debugging, and is in scope for the page.</li>
+<li><strong>Scope of the claim.</strong> x86-64 Linux is the tested debugger configuration;
+  other architectures and formats run on the same code but are experimental.
+  The page's debugger interface is pending the GUI overhaul; until then the
+  ops are reachable through the module and the CLI.</li>
 </ul>
 
 

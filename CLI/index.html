@@ -946,6 +946,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#library-calls-with-no-stub-emulator-sessions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Library calls with no stub (emulator sessions)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#inspecting-an-emulator-session" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inspecting an emulator session
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2564,6 +2586,28 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#library-calls-with-no-stub-emulator-sessions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Library calls with no stub (emulator sessions)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#inspecting-an-emulator-session" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inspecting an emulator session
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3267,7 +3311,8 @@ breakpoints; <code>continue</code> or step that thread first.</p>
 <p>With <code>--emulator</code>, <code>stop</code> is one of <code>stepped</code>, <code>breakpoint:0x&lt;addr&gt;</code>,
 <code>watchpoint:0x&lt;addr&gt;</code>, <code>returned</code> (the function under <code>run-until</code>/<code>step-out</code>
 returned), <code>exited</code>, <code>signal:&lt;signo&gt;</code>, <code>halted</code>, <code>instruction-budget</code>,
-<code>symbolic-gate</code>, <code>no-more-code</code> and <code>interrupted</code>. <code>signal:&lt;signo&gt;</code> means a
+<code>symbolic-gate</code>, <code>no-more-code</code>, <code>interrupted</code> and <code>unimplemented:&lt;name&gt;</code> (see
+"Library calls with no stub" below). <code>signal:&lt;signo&gt;</code> means a
 fault the guest did not handle killed it, as the kernel would (<code>signal:11</code> for
 an unmapped access): it did not exit and has no exit code, even where the
 process-exit event carries <code>exit_code</code> 0. <code>instruction-budget</code> is the
@@ -3317,7 +3362,9 @@ on its standard input. An empty file is an immediate end-of-file; without
 <code>--stdin</code> the program's standard input is empty. <code>--stdin</code> is refused on a
 native backend and <code>--stdin -</code> is refused everywhere (a session reads its own
 commands from standard input). <code>debug init --emulator --stdin FILE PATH</code> takes
-the same flag, placed before <code>PATH</code>.</p>
+the same flag, placed before <code>PATH</code>: everything after <code>PATH</code> is the program's
+own arguments, so <code>debug init --emulator PATH --stdin FILE</code> passes <code>--stdin</code> and
+<code>FILE</code> to the guest as arguments and gives it no standard input.</p>
 <h3 id="stepping-back-emulator-sessions">Stepping back (emulator sessions)<a class="headerlink" href="#stepping-back-emulator-sessions" title="Permanent link">&para;</a></h3>
 <p>An emulator session started with <code>--record</code> keeps a snapshot every
 <code>--record-interval</code> instructions (default 64) and one at launch, so it can move
@@ -3337,7 +3384,90 @@ binary); <code>--no-db</code> restores none. The session's JSON lists them under
 <code>restored</code>. Every
 <code>step</code>, <code>continue</code>, <code>back-step</code> and <code>seek</code> result carries <code>step</code>, the
 instruction count <code>seek</code> takes. Without <code>--record</code>, and outside a session,
-both commands fail and say so; native backends do not implement them.</p>
+<code>back-step</code> and <code>seek</code> fail and say so; native backends do not implement them.</p>
+<p>Seeking replays recorded history up to the furthest step the session has
+executed to. Breakpoints and watchpoints do not stop that replay, so a seek
+across one reaches its target. Past that step the machine runs new code and
+stops as <code>continue</code> does, at a breakpoint, a watchpoint or the end of the
+program.</p>
+<h3 id="library-calls-with-no-stub-emulator-sessions">Library calls with no stub (emulator sessions)<a class="headerlink" href="#library-calls-with-no-stub-emulator-sessions" title="Permanent link">&para;</a></h3>
+<p>A debug session runs the program with strict libc emulation. A call to a
+library function the emulator has no stub for does not return a made-up 0: the
+session stops with <code>stop</code> = <code>unimplemented:&lt;name&gt;</code> and queues an
+<code>unimplemented_call</code> event (<code>name</code>, <code>address</code>). <code>address</code> is the guest <code>call</code>
+instruction that made the call, not the PLT stub it went through. Continuing
+stops again at the same call. Other uses of the emulator (<code>sandbox</code>, <code>verify</code>,
+scripts) keep their own policy.</p>
+<h3 id="inspecting-an-emulator-session">Inspecting an emulator session<a class="headerlink" href="#inspecting-an-emulator-session" title="Permanent link">&para;</a></h3>
+<p>These session commands answer JSON like the rest of <code>debug session</code> (the
+<code>fission-wasm</code> module's <code>emu.*</code> ops print the same objects). They are refused
+as stand-alone <code>debug</code> subcommands, because an emulated machine lives only
+inside one session. x86-64 is the tested architecture; other ISAs are
+experimental.</p>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>backtrace</code></td>
+<td><code>{ action, total, frames }</code>. <code>frames</code> is the call stack, innermost first, at most 256 entries, each with <code>index</code>, <code>callee</code>, <code>call_site</code>, <code>return_address</code>, <code>symbol</code> (a symbol that starts exactly at <code>callee</code>, else <code>null</code>), <code>procedure</code> (the emulator's own stub when the callee is one, else <code>null</code>) and <code>origin</code> (<code>call</code> or <code>start</code>). <code>total</code> is the real depth, so a deep recursion reads as deep. The emulator holds at most 131,072 frames; <code>total</code> also counts the older frames it dropped past that bound, and a stack that lost frames is not exact</td>
+</tr>
+<tr>
+<td><code>output</code></td>
+<td><code>{ action, stdout, stderr }</code>, each <code>{ text, hex, bytes }</code>: the bytes the program has written up to the current step. <code>text</code> is lossy UTF-8 and <code>hex</code> is exact</td>
+</tr>
+<tr>
+<td><code>maps</code></td>
+<td><code>{ action, mappings }</code>, sorted by <code>start</code>, each <code>{ start, end, perms, anon }</code> with <code>perms</code> as <code>r</code>/<code>w</code>/<code>x</code> or <code>-</code></td>
+</tr>
+<tr>
+<td><code>read ADDR --size N [--partial]</code></td>
+<td><code>{ action, address, size, bytes }</code>. With <code>--partial</code> an unmapped byte is <code>??</code> in <code>bytes</code> and <code>unmapped</code> lists the <code>[start, end)</code> ranges; without it an unmapped byte is an error. A <code>--size</code> over 1 MiB (1,048,576) is refused before anything is read</td>
+</tr>
+<tr>
+<td><code>mem-bp ADDR [--size N] [--kind read\|write\|access]</code></td>
+<td>Arms a watchpoint (<code>--size</code> defaults to 1, <code>--kind</code> to <code>access</code>). A write made by a libc stub counts, and the stop names it: the <code>watchpoint_hit</code> event carries <code>procedure</code> (for example <code>strcpy</code>), <code>null</code> for the guest's own store. <code>--kind execute</code> is refused; use <code>bp</code></td>
+</tr>
+<tr>
+<td><code>rm-mem-bp ADDR</code></td>
+<td>Removes the watchpoint at <code>ADDR</code></td>
+</tr>
+<tr>
+<td><code>reverse-continue</code></td>
+<td>Runs backwards to the last write to a watched range (needs <code>--record</code> and a write watchpoint)</td>
+</tr>
+</tbody>
+</table>
+<p><code>reverse-continue</code> searches back from the current step, for writes only;
+reads do not count. The current step's own write counts (stopped on a
+function's first instruction, the <code>call</code> that pushed the return address made
+the current step), except the write the current stop already reported, so
+from a watchpoint stop it goes to the write before. Its answer is <code>{ action,
+pc, step, stop, outcome, hit, first_step, searched_from }</code>:</p>
+<ul>
+<li><code>outcome</code> <code>hit</code>: <code>hit</code> is <code>{ address, size, value, pc, step, procedure }</code>
+  and the machine is at that write, as a forward watch stop leaves it. When a
+  libc stub wrote, the machine instead stands on the guest <code>call</code> that entered
+  the stub, before the call runs and before the stub's frame exists (a stub
+  runs inside one step), and <code>procedure</code> names the stub. The call is looked
+  for in the 64 steps before the write; if none is there the machine stays at
+  the write's step and <code>pc</code> differs from <code>hit.pc</code>. Running the command again
+  walks back to the write before.</li>
+<li><code>outcome</code> <code>no_write</code>: nothing in the whole recording, up to step
+  <code>searched_from</code> (where the search started), wrote the range; the machine is
+  back where it started.</li>
+<li><code>outcome</code> <code>history_truncated</code>: nothing in the recording wrote it, but the
+  recording starts at <code>first_step</code> (older snapshots were evicted), so an
+  earlier write is not ruled out; the machine is back where it started.</li>
+</ul>
+<p>The search re-executes at most 100,000,000 instructions of the recording. A
+search that needs more is an error naming the budget, and the machine stays
+where it was. It also works after the program has exited or crashed. Without
+<code>--record</code>, or with no write watchpoint armed, it fails and says so.</p>
 <p><code>debug hw-bp</code> fails on every host: hardware breakpoints are not part of the
 debugger interface (it used to exit 0 off Windows without setting anything).</p>
 <hr />
