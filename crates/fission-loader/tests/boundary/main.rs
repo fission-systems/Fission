@@ -1,0 +1,11 @@
+//! Malformed-input tests: a damaged ELF, Mach-O, PE or TE image must be
+//! refused or loaded, never panicked on, hung on, or over-allocated for.
+//!
+//! A binary of its own, apart from `tests/integration/`: `mutation.rs`
+//! installs a counting global allocator and a panic hook for the process.
+
+mod mutation;
+
+mod elf_malformed_headers;
+mod macho_malformed_headers;
+mod pe_te_malformed_headers;

@@ -66,6 +66,7 @@ nav:
   - Architecture: architecture/ARCHITECTURE.md
   - Benchmarks:
     - FreshBench: BENCHMARK_FRESHBENCH.md
+    - Microbenchmarks: BENCHMARK_MICRO.md
     - Quality metrics: QUALITY_METRICS.md
   - Evaluation: EVALUATION.md
   - Semantic fuzzing: SEMANTIC_FUZZ.md

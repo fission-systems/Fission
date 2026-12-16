@@ -601,7 +601,7 @@ mod jump_table_tests {
     use fission_loader::loader::LoadedBinary;
     use std::path::Path;
 
-    /// `testdata/refuted_switch.s`: `route` has a loop whose table address is
+    /// `fixtures/refuted_switch.s`: `route` has a loop whose table address is
     /// set before the loop -- the dispatch block reads it from a register,
     /// a fact from the rest of the CFG that case 0 then refutes -- and a second
     /// switch whose block loads its own table. The listing has no complete-CFG
@@ -610,7 +610,7 @@ mod jump_table_tests {
     #[test]
     fn the_listing_follows_only_tables_their_dispatch_block_names() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join("refuted_switch_x86_64.elf");
         let binary = LoadedBinary::from_file(&path)
             .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()));

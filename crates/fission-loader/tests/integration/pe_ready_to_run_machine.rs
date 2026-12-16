@@ -6,7 +6,7 @@ use fission_loader::LoadedBinary;
 use std::path::PathBuf;
 
 fn fixture() -> Vec<u8> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_seh_guarded_test.exe");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_seh_guarded_test.exe");
     std::fs::read(path).expect("fixture")
 }
 

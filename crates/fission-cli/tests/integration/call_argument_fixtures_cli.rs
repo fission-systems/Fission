@@ -80,7 +80,7 @@ fn fwritex_keeps_its_three_declared_arguments() {
     // arguments; the spill of r10 is not a fourth, and the unnamed merge of
     // rdi must not drop the other two or pass rdi's entry value.
     let code = decompile(
-        "fission-loader/testdata",
+        "fission-loader/fixtures",
         "x64_dyn_split_debug_test.elf",
         "0x400900",
     );
@@ -98,7 +98,7 @@ fn conditional_overwrite_condition_reads_no_flag_variables() {
     // mov rdi, rax; 1: call __copy_tls` -- the argument is a select on the
     // branch's condition, which must not make CF/ZF variables.
     let code = decompile(
-        "fission-loader/testdata",
+        "fission-loader/fixtures",
         "x64_dyn_split_debug_test.elf",
         "0x402dc0",
     );

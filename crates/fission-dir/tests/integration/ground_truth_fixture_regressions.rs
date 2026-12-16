@@ -158,7 +158,7 @@ fn unrolled_inner_loop_remainder_starts_from_the_zeroed_counter() {
 #[test]
 fn return_only_join_of_a_planned_register_is_not_left_unbound() {
     for (fixture, address) in [(
-        "../../fission-loader/testdata/x64_dyn_split_debug_test.elf",
+        "../../fission-loader/fixtures/x64_dyn_split_debug_test.elf",
         0x403480,
     )] {
         let (outcome, checked, planned) = ground_truth_at(fixture, address);

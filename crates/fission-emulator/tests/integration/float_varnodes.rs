@@ -1428,7 +1428,7 @@ fn trunc_out_of_range_follows_the_arch_rule_at_four_bytes() {
 /// register names are the v7 frontend's). Runs exactly one instruction.
 fn one_insn_machine(language: &str, arch: ArchInfo, insn: [u8; 4], pad: [u8; 4]) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata/arm_mixed_mode.elf");
+        .join("../fission-loader/fixtures/arm_mixed_mode.elf");
     let mut binary = LoadedBinary::from_file(&path).expect("load");
     // The emulator names registers and userops after the binary's own
     // language; point it at the frontend under test instead.

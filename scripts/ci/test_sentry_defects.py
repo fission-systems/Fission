@@ -201,7 +201,7 @@ class SchemaTests(unittest.TestCase):
         ):
             with self.subTest(bad=bad):
                 self.assertRejected("repro_id", repro_id=bad)
-        for good in ("fixture:crates/fission-loader/testdata/x64_password.elf@0x401000",
+        for good in ("fixture:crates/fission-loader/fixtures/x64_password.elf@0x401000",
                      "fixture:crates/fission-dir/testdata/ground_truth_fixture.elf",
                      f"run:{RUN_ID}/defect-evidence-native-diff-ubuntu-24.04"):
             sd.build_event(defect(repro_id=good, kind="verify_diverged", category="confirmed_semantic_defect"), CTX)
