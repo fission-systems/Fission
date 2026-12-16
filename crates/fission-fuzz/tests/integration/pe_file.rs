@@ -3,7 +3,7 @@
 //! Windows HLE's VFS-backed file handles.
 //!
 //! The fixture is `planted.c` built with `FISSION_FUZZ_INPUT_FILE` set to
-//! `input.bin` (`testdata/src/build.sh`): the same planted bug as
+//! `input.bin` (`fixtures/src/build.sh`): the same planted bug as
 //! `planted_x64.exe`, at the same addresses, read from that file instead of
 //! standard input. Every number below is an execution or instruction
 //! budget; none is wall-clock time.
@@ -20,7 +20,7 @@ const BUDGET: u64 = 20_000;
 
 fn path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(FIXTURE)
 }
 

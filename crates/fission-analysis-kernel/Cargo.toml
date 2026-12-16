@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Thin orchestration over Fission engines: runtime evidence capture, import and evidence-aware views"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 
 # Only surfaces depend on this crate; engines never do (ADR 0020).
 [features]
@@ -33,3 +33,6 @@ fission-util = { path = "../fission-util" }
 [[bench]]
 name = "throughput"
 harness = false
+
+[lints]
+workspace = true

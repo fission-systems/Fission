@@ -1,5 +1,5 @@
 //! The acceptance tests, on fixtures built from one source in this crate
-//! (`testdata/src/planted.c`, rebuilt by `testdata/src/build.sh`) for each
+//! (`fixtures/src/planted.c`, rebuilt by `fixtures/src/build.sh`) for each
 //! target the fuzzer claims: ELF on x86-64 and x86-32 (gcc) and AArch64
 //! (clang), PE on x86-64 and x86-32 (clang, lld-link). Every test runs on
 //! each; the harness has no per-ISA code, so what differs is only the
@@ -70,7 +70,7 @@ const BUDGET: u64 = 20_000;
 
 fn path(fixture: Fixture) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture.file)
 }
 

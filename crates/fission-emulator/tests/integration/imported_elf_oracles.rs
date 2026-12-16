@@ -2547,6 +2547,232 @@ fn wave7_sm83_v810_cdp1802_8008_4004_match_oracles() {
     assert_eq!(emu.read_register_u64("R1").unwrap(), 9);
 }
 
+#[test]
+fn wave8_uxn_ez80_z8_spc700_s1c88_match_oracles() {
+    // 1. Uxn stack VM: LIT 10, LIT 32, ADD (=42); LIT 5, SUB (=37);
+    //    LIT 3, EOR (=38); LIT 4, MUL (=152); LIT2 0x0040, STA.
+    let uxn_code: [u8; 21] = [
+        0x80, 0x0A, // LIT 10
+        0x80, 0x20, // LIT 32
+        0x18, // ADD
+        0x80, 0x05, // LIT 5
+        0x19, // SUB
+        0x80, 0x03, // LIT 3
+        0x1E, // EOR
+        0x80, 0x04, // LIT 4
+        0x1A, // MUL
+        0xA0, 0x00, 0x40, // LIT2 0x0040
+        0x15, // STA
+        0x40, 0x00, 0xEB, // JMI 0x0200
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&uxn_code, "Uxn:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Uxn");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(
+        emu.state
+            .read_space(emu.state.ram_space(), 0x40, 1)
+            .unwrap(),
+        [152]
+    );
+    assert_eq!(emu.read_register_u64("WP").unwrap(), 0);
+
+    // 2. Zilog eZ80, ADL and Z80 modes: LD A,10; ADD A,32; SUB 5; XOR 3;
+    //    ADD A,A; ADD A,A (=152); JR next.
+    let ez80_code: [u8; 12] = [
+        0x3E, 0x0A, // LD A, 10
+        0xC6, 0x20, // ADD A, 32
+        0xD6, 0x05, // SUB 5
+        0xEE, 0x03, // XOR 3
+        0x87, // ADD A, A
+        0x87, // ADD A, A
+        0x18, 0x00, // JR next
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&ez80_code, "eZ80:LE:24:ADL", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + ez80_code.len() as u64)
+        .expect("eZ80 ADL");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&ez80_code, "eZ80:LE:24:Z80", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + ez80_code.len() as u64)
+        .expect("eZ80 Z80");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 3. Z8 (internal and external stack): LD R4,#10; ADD R4,#32; SUB R4,#5;
+    //    XOR R4,#3; ADD R4,#0x72 (=152); JP 0x0200.
+    let z8_code: [u8; 18] = [
+        0xE6, 0x04, 0x0A, // LD R4, #10
+        0x06, 0x04, 0x20, // ADD R4, #32
+        0x26, 0x04, 0x05, // SUB R4, #5
+        0xB6, 0x04, 0x03, // XOR R4, #3
+        0x06, 0x04, 0x72, // ADD R4, #0x72
+        0x8D, 0x02, 0x00, // JP 0x0200
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&z8_code, "Z8:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Z8 default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
+    let mut emu = build_raw_emulator_at(&z8_code, "Z8:BE:16:extstack", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Z8 extstack");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
+
+    // 4. SPC700 native and 65816 mnemonic variants: MOV A,#10; MOV X,#32;
+    //    MOV Y,#5; MOV A,#19; ASL A x3 (=152); BRA next.
+    let spc700_code: [u8; 13] = [
+        0xE8, 0x0A, // MOV A, #10
+        0xCD, 0x20, // MOV X, #32
+        0x8D, 0x05, // MOV Y, #5
+        0xE8, 0x13, // MOV A, #19
+        0x1C, // ASL A
+        0x1C, // ASL A
+        0x1C, // ASL A
+        0x2F, 0x00, // BRA next
+    ];
+    let entry = 0x200u64;
+    let mut emu = build_raw_emulator_at(&spc700_code, "spc700:LE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + spc700_code.len() as u64)
+        .expect("spc700");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("X").unwrap(), 32);
+    assert_eq!(emu.read_register_u64("Y").unwrap(), 5);
+    let mut emu = build_raw_emulator_at(&spc700_code, "spc700:LE:16:65816", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + spc700_code.len() as u64)
+        .expect("spc700 65816");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("X").unwrap(), 32);
+    assert_eq!(emu.read_register_u64("Y").unwrap(), 5);
+
+    // 5. Seiko Epson S1C88: LD A,#10; ADD A,#32; SUB A,#5; XOR A,#3;
+    //    ADD A,A; ADD A,A (=152); JRL next.
+    let s1c88_code: [u8; 13] = [
+        0xB0, 0x0A, // LD A, #10
+        0x02, 0x20, // ADD A, #32
+        0x12, 0x05, // SUB A, #5
+        0x3A, 0x03, // XOR A, #3
+        0x00, // ADD A, A
+        0x00, // ADD A, A
+        0xF3, 0x01, 0x00, // JRL next
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&s1c88_code, "S1C88:LE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + s1c88_code.len() as u64)
+        .expect("S1C88");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 6. Signetics 2650: LODI R0,#10; ADDI R0,#32; SUBI R0,#5; EORI R0,#3
+    //    (=38); RRL R0 x2 (=152); BCTR un,relD +0 (next).
+    let s2650_code: [u8; 12] = [
+        0x04, 0x0A, // LODI R0, #10
+        0x84, 0x20, // ADDI R0, #32
+        0xA4, 0x05, // SUBI R0, #5
+        0x24, 0x03, // EORI R0, #3
+        0xD0, // RRL R0
+        0xD0, // RRL R0
+        0x1B, 0x00, // BCTR un, relD +0
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&s2650_code, "2650:BE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + s2650_code.len() as u64)
+        .expect("2650");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 152);
+}
+
+#[test]
+fn wave8_tms9900_match_oracle() {
+    // TMS9900: LI R0,#10; AI R0,#32 (=42); AI R0,#110 (=152); B @0x0200.
+    // Each instruction is 16-bit big-endian; LI/AI take one extension word.
+    let words: [u16; 8] = [
+        0x0200, 0x000A, // LI R0, 10
+        0x0220, 0x0020, // AI R0, 32
+        0x0220, 0x006E, // AI R0, 110
+        0x0460, 0x0200, // B @0x0200
+    ];
+    let code: Vec<u8> = words.into_iter().flat_map(|w| w.to_be_bytes()).collect();
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&code, "TMS9900:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("TMS9900");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 152);
+}
+
+#[test]
+fn wave8_moxie_match_oracles() {
+    // Moxie: LDI r0,10; LDI r1,32; ADD r0,r1 (=42); LDI r2,5; SUB r0,r2
+    // (=37); LDI r3,3; XOR r0,r3 (=38); LDI r4,2; ASHL r0,r4 (=152);
+    // JMPA 0x0200.
+    let build_code = |big_endian: bool| -> Vec<u8> {
+        let mut code = Vec::new();
+        let push16 = |code: &mut Vec<u8>, v: u16| {
+            code.extend_from_slice(&if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            });
+        };
+        let push32 = |code: &mut Vec<u8>, v: u32| {
+            code.extend_from_slice(&if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            });
+        };
+        // Register fields index the attach table [fp sp r0 r1 r2 r3 ...],
+        // so r0..r4 are encoded as 2..6.
+        let ldi = |code: &mut Vec<u8>, reg: u16, imm: u32| {
+            push16(code, 0x0100 | (reg << 4));
+            push32(code, imm);
+        };
+        ldi(&mut code, 2, 10); // r0
+        ldi(&mut code, 3, 32); // r1
+        push16(&mut code, 0x0523); // ADD r0, r1
+        ldi(&mut code, 4, 5); // r2
+        push16(&mut code, 0x2924); // SUB r0, r2
+        ldi(&mut code, 5, 3); // r3
+        push16(&mut code, 0x2E25); // XOR r0, r3
+        ldi(&mut code, 6, 2); // r4
+        push16(&mut code, 0x2826); // ASHL r0, r4
+        push16(&mut code, 0x1A00); // JMPA target
+        push32(&mut code, 0x0200);
+        code
+    };
+    let check_regs = |emu: &mut Emulator, language_id: &str| {
+        for (reg, want) in [("r0", 152), ("r1", 32), ("r2", 5), ("r3", 3), ("r4", 2)] {
+            assert_eq!(
+                emu.read_register_u64(reg).unwrap(),
+                want,
+                "{language_id} {reg}"
+            );
+        }
+    };
+    let entry = 0x100u64;
+    let be_code = build_code(true);
+    let mut emu = build_raw_emulator_at(&be_code, "moxie:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("moxie:BE:32:default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    check_regs(&mut emu, "moxie:BE:32:default");
+    let le_code = build_code(false);
+    let mut emu = build_raw_emulator_at(&le_code, "moxie:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("moxie:LE:32:default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    check_regs(&mut emu, "moxie:LE:32:default");
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS

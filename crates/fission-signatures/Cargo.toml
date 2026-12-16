@@ -26,3 +26,6 @@ tracing = "0.1"
 [[bench]]
 name = "throughput"
 harness = false
+
+[lints]
+workspace = true

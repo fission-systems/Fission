@@ -34,3 +34,6 @@ fission-sleigh-specs = { path = "../fission-sleigh/specs" }
 [[bench]]
 name = "throughput"
 harness = false
+
+[lints]
+workspace = true

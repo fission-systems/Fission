@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "In-house replacements for small external crates (SHA-256, BLAKE3, LRU cache, platform directories)"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["fission", "util"]
 categories = ["development-tools"]
 
@@ -19,3 +19,6 @@ windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_UI_Shel
 [[bench]]
 name = "throughput"
 harness = false
+
+[lints]
+workspace = true

@@ -56,3 +56,6 @@ fission-loader = { path = "../fission-loader" }
 [[bench]]
 name = "throughput"
 harness = false
+
+[lints]
+workspace = true

@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Experimental CSIC: counterfactual machine-state interventions on reproducible emulator replays (RFC #1101, Track B). No production crate depends on this."
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["fission", "causality", "counterfactual", "emulator"]
 categories = ["development-tools::debugging"]
 publish = false
@@ -31,3 +31,6 @@ libc = "0.2"
 [[bench]]
 name = "throughput"
 harness = false
+
+[lints]
+workspace = true

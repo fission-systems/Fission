@@ -31,7 +31,8 @@ pub trait CallingConvention: Send + Sync {
 
     /// The callee returns to `return_addr_reg() + return_addr_offset()`.
     /// MicroBlaze `brlid r15` leaves the call's own address in r15 and
-    /// `rtsd r15, 8` returns past the call and its delay slot; link-register
+    /// `rtsd r15, 8` returns past the call and its delay slot; SPARC `call`
+    /// leaves it in `%o7` and `ret`/`retl` jump to `%o7 + 8`. Link-register
     /// ABIs that hold the return address itself, and stack-return ones, use 0.
     fn return_addr_offset(&self) -> u64 {
         0
@@ -54,6 +55,20 @@ pub trait CallingConvention: Send + Sync {
     /// may overwrite every one.
     fn killed_by_call(&self) -> &[&'static str] {
         &[]
+    }
+
+    /// Constant the ABI subtracts from the stack pointer: the frame lives at
+    /// `sp + stack_bias()`. SPARC V9 uses 2047 (0x7ff); every other ABI 0.
+    fn stack_bias(&self) -> u64 {
+        0
+    }
+
+    /// Bytes above the (biased) stack pointer that the ABI reserves for
+    /// the register-window save area, which the process entry's argument
+    /// block starts past: glibc's sparc64 `_start` reads argc at
+    /// `%sp + STACK_BIAS + 16*8`. Zero for ABIs without register windows.
+    fn register_window_save_bytes(&self) -> u64 {
+        0
     }
 
     /// Extra stack bytes popped by the callee on return (e.g. x86-32 `stdcall` `ret N`).
@@ -1120,6 +1135,97 @@ impl CallingConvention for LoongArch64Cc {
     }
 }
 
+/// LoongArch 32-bit ILP32 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
+pub struct LoongArch32Cc;
+impl CallingConvention for LoongArch32Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // LoongArch procedure call standard (la-abi-specs `lapcs.adoc`, which
+        // covers LA32): a value returns as the first named argument of its
+        // type would be passed, and a scalar of up to 2×GRLEN bits is passed
+        // in adjacent GARs with the low-order GRLEN bits in the lower-numbered
+        // one. So a 64-bit integer on LA32 returns low word in a0, high in a1.
+        Some(["a0", "a1"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "a0", "a1", "a2", "a3",
+            "a4", "a5", "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// SPARC 64-bit V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
+pub struct Sparc64Cc;
+impl CallingConvention for Sparc64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "G1", "G2", "G3", "G4", "G5", "O0", "O1", "O2", "O3", "O4", "O5", "O7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["O0", "O1", "O2", "O3", "O4", "O5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "O0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("O7")
+    }
+    /// SPARC V9 (SCD 2.4.1 / Linux): above the biased `%sp` sit the 16-word
+    /// register-window save area (128 B) and six 8-byte home slots for the
+    /// register arguments (48 B), so the 7th argument is at
+    /// `%sp + 0x7ff + 0xb0` (clang emits `ldx [%sp+0x8af]`).
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        self.stack_bias() + 0xb0 + (n as u64) * 8
+    }
+    fn stack_bias(&self) -> u64 {
+        0x7ff
+    }
+    fn return_addr_offset(&self) -> u64 {
+        8
+    }
+    fn register_window_save_bytes(&self) -> u64 {
+        16 * 8
+    }
+}
+
+/// SPARC 32-bit V8/V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
+pub struct Sparc32Cc;
+impl CallingConvention for Sparc32Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "G1", "G2", "G3", "G4", "G5", "O0", "O1", "O2", "O3", "O4", "O5", "O7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["O0", "O1", "O2", "O3", "O4", "O5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "O0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("O7")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        0x5c + (n as u64) * 4
+    }
+    fn return_addr_offset(&self) -> u64 {
+        8
+    }
+}
+
 /// DEC Alpha Windows NT ABI (`alphant.cspec`)
 pub struct AlphaNtCc;
 impl CallingConvention for AlphaNtCc {
@@ -1628,6 +1734,194 @@ impl CallingConvention for Intel4004Cc {
     }
 }
 
+/// Uxn stack VM (`uxn.cspec`): values pass on the working/return stacks.
+pub struct UxnCc;
+impl CallingConvention for UxnCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["WP", "RP"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // Stack VM has no register return; the stack pointer is the only
+        // standing result carrier this table can name.
+        "WP"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// Zilog eZ80 24-bit ADL mode (`ez80_adl.cspec`).
+pub struct Ez80AdlCc;
+impl CallingConvention for Ez80AdlCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "BC", "DE", "HL"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64 * 3
+    }
+}
+
+/// Zilog eZ80 16-bit Z80 mode (`ez80_z80.cspec`).
+pub struct Ez80Z80Cc;
+impl CallingConvention for Ez80Z80Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "BCs", "DEs", "HLs"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Zilog Z8 assembly convention (`z8.cspec` / `z8_extstack.cspec`).
+pub struct Z8Cc;
+impl CallingConvention for Z8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["C", "Z", "S", "V", "D", "H"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // The __asm prototype has no register output; SP is the frame carrier.
+        "SP"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// SPC700 bare-metal convention (`spc700.cspec`).
+pub struct Spc700Cc;
+impl CallingConvention for Spc700Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y", "YA"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Seiko Epson S1C88 bare-metal convention (`s1c88.cspec`).
+pub struct S1c88Cc;
+impl CallingConvention for S1c88Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "A", "B", "L", "H", "BA", "HL", "IX", "IY", "Z", "C", "V", "N",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "L", "H", "IX", "IY"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Signetics 2650 bare-metal convention (`2650.cspec`).
+pub struct S2650Cc;
+impl CallingConvention for S2650Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "CC", "C"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Texas Instruments TMS9900 workspace-register convention (`tms9900.cspec`).
+pub struct Tms9900Cc;
+impl CallingConvention for Tms9900Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R11", "R12", "R13", "R14",
+            "R15",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Moxie `__stdcall` convention (`moxie.cspec`).
+pub struct MoxieCc;
+impl CallingConvention for MoxieCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r12", "r13"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        12 + n as u64 * 4
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -1732,7 +2026,10 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 57] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 68] = [
+            (&LoongArch32Cc, &[]),
+            (&Sparc64Cc, &[]),
+            (&Sparc32Cc, &[]),
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -1790,6 +2087,14 @@ mod killed_by_call_tests {
             (&Cdp1802Cc, &[]),
             (&Intel8008Cc, &[]),
             (&Intel4004Cc, &[]),
+            (&UxnCc, &[]),
+            (&Ez80AdlCc, &[]),
+            (&Ez80Z80Cc, &[]),
+            (&Spc700Cc, &[]),
+            (&S1c88Cc, &[]),
+            (&S2650Cc, &[]),
+            (&Tms9900Cc, &[]),
+            (&MoxieCc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -2018,6 +2323,21 @@ mod cspec_parity_tests {
             ),
             (ArchInfo::intel8008(), "8008:LE:16:default"),
             (ArchInfo::intel4004(), "4004:LE:16:default"),
+            (ArchInfo::uxn(), "Uxn:BE:16:default"),
+            (ArchInfo::ez80_adl(), "eZ80:LE:24:ADL"),
+            (ArchInfo::ez80_z80(), "eZ80:LE:24:Z80"),
+            (ArchInfo::z8("Z8:BE:16:default", false), "Z8:BE:16:default"),
+            (ArchInfo::z8("Z8:BE:16:extstack", true), "Z8:BE:16:extstack"),
+            (
+                ArchInfo::spc700("spc700:LE:16:default"),
+                "spc700:LE:16:default",
+            ),
+            (ArchInfo::spc700("spc700:LE:16:65816"), "spc700:LE:16:65816"),
+            (ArchInfo::s1c88(), "S1C88:LE:16:default"),
+            (ArchInfo::s2650(), "2650:BE:16:default"),
+            (ArchInfo::tms9900(), "TMS9900:BE:16:default"),
+            (ArchInfo::moxie(true), "moxie:BE:32:default"),
+            (ArchInfo::moxie(false), "moxie:LE:32:default"),
         ];
         for (arch, language_id) in cases {
             let doc = cspec_doc(language_id);

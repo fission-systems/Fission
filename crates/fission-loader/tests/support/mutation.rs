@@ -41,17 +41,27 @@ struct CountingAllocator;
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         LARGEST_REQUEST.fetch_max(layout.size(), Ordering::Relaxed);
+        // SAFETY: `layout` is the caller's, passed on unchanged. `GlobalAlloc::alloc`'s caller
+        // already guarantees the non-zero size that `System.alloc` requires.
         unsafe { System.alloc(layout) }
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         LARGEST_REQUEST.fetch_max(layout.size(), Ordering::Relaxed);
+        // SAFETY: `layout` is the caller's, passed on unchanged; its non-zero size is guaranteed by
+        // `GlobalAlloc::alloc_zeroed`'s caller.
         unsafe { System.alloc_zeroed(layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         LARGEST_REQUEST.fetch_max(new_size, Ordering::Relaxed);
+        // SAFETY: `ptr`, `layout` and `new_size` are the caller's, passed on unchanged: `ptr` came
+        // from this allocator (that is, from `System`) with `layout`, and `GlobalAlloc::realloc`'s
+        // caller guarantees `new_size` is non-zero and does not overflow when rounded up to
+        // `layout`'s alignment.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` and `layout` are the pair the caller got from this allocator, which only
+        // forwards to `System`, so they are valid for `System.dealloc`.
         unsafe { System.dealloc(ptr, layout) }
     }
 }

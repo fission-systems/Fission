@@ -126,18 +126,18 @@
 #0x001b8000	0xffff8000	r0:5,r5:5,r10:5	['reg0_5_s0', 'reg5_5_s0', 'reg10_5_s0']
 :rotr.d RD, RJsrc, RKsrc              is op15_31=0x37 & RD & RJsrc & RKsrc {
 	local shift:1 = RKsrc(0) & 0x3f;
-	local tmp1:8 = RJsrc s>> shift;
+	local tmp1:8 = RJsrc >> shift;
 	local tmp2:8 = RJsrc << (64 - shift);
-	RD = tmp1 + tmp2;
+	RD = tmp1 | tmp2;
 }
 
 #la-base-64.txt rotri.d mask=0x004d0000	[@qemu]
 #0x004d0000	0xffff0000	r0:5,r5:5,u10:6	['reg0_5_s0', 'reg5_5_s0', 'imm10_6_s0']
 :rotri.d RD, RJsrc, imm10_6           is op16_31=0x4d & RD & RJsrc & imm10_6 {
 	local shift:1 = imm10_6 & 0x3f;
-	local tmp1:8 = RJsrc s>> shift;
+	local tmp1:8 = RJsrc >> shift;
 	local tmp2:8 = RJsrc << (64 - shift);
-	RD = tmp1 + tmp2;
+	RD = tmp1 | tmp2;
 }
 
 
@@ -151,7 +151,7 @@
 #la-base-64.txt slli.d mask=0x00410000	[@qemu]
 #0x00410000	0xffff0000	r0:5,r5:5,u10:6	['reg0_5_s0', 'reg5_5_s0', 'imm10_6_s0']
 :slli.d RD, RJsrc, imm10_6            is op16_31=0x41 & RD & RJsrc & imm10_6 {
-	local shift:1 = imm10_6 & 0x1f;
+	local shift:1 = imm10_6 & 0x3f;
 	RD = RJsrc << shift;
 }
 
@@ -166,7 +166,7 @@
 #la-base-64.txt srai.d mask=0x00490000	[@qemu]
 #0x00490000	0xffff0000	r0:5,r5:5,u10:6	['reg0_5_s0', 'reg5_5_s0', 'imm10_6_s0']
 :srai.d RD, RJsrc, imm10_6            is op16_31=0x49 & RD & RJsrc & imm10_6 {
-	local shift:1 = imm10_6 & 0x1f;
+	local shift:1 = imm10_6 & 0x3f;
 	RD = RJsrc s>> shift;
 }
 
@@ -181,7 +181,7 @@
 #la-base-64.txt srli.d mask=0x00450000	[@qemu]
 #0x00450000	0xffff0000	r0:5,r5:5,u10:6	['reg0_5_s0', 'reg5_5_s0', 'imm10_6_s0']
 :srli.d RD, RJsrc, imm10_6            is op16_31=0x45 & RD & RJsrc & imm10_6 {
-	local shift:1 = imm10_6 & 0x1f;
+	local shift:1 = imm10_6 & 0x3f;
 	RD = RJsrc >> shift;
 }
 
@@ -669,10 +669,10 @@ define pcodeop crcc.w.d.w;
 	local msb:1 = imm16_6;
 	local lsb:1 = imm10_6;
 	local len:1 = msb + 1 - lsb;
-	local mask:8 = (1 << len) - 1;
-	local repl:8 = (RJsrc & (mask << lsb)) >> lsb;
+	local mask:8 = 0xffffffffffffffff:8 >> (64 - len);
+	local repl:8 = (RJsrc & mask) << lsb;
 
-	RD = (RD & (~mask)) | repl;
+	RD = (RD & (~(mask << lsb))) | repl;
 }
 
 

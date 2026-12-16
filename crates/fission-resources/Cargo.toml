@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Signature data compiled into the Fission binary: type libraries, ordinals, DIE and function-start patterns"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["fission", "signatures"]
 categories = ["development-tools"]
 build = "build.rs"
@@ -14,3 +14,6 @@ build = "build.rs"
 [[bench]]
 name = "throughput"
 harness = false
+
+[lints]
+workspace = true
