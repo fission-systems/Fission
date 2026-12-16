@@ -1664,6 +1664,15 @@ mod resource_limits_tests {
             ("TMS320c24x:BE:16:default", false, true),
             ("teak:LE:16:default", false, false),
             ("teak:LE:16:modulo", false, false),
+            ("C7x:LE:64:C7120", false, false),
+            ("C7x:LE:64:C7504", false, false),
+            ("C7x:LE:64:C7524", false, false),
+            ("DSP56000:BE:16:DSP56156", false, true),
+            ("KVX:LE:64:kv3-2", true, false),
+            ("NS32016:LE:32:NS32532", false, false),
+            ("propeller2:LE:32:default", false, false),
+            ("S1C33:LE:32:default", false, false),
+            ("tms34020:LE:32:default", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(options.language_id.as_deref(), Some(lang_id));
@@ -1690,8 +1699,6 @@ mod resource_limits_tests {
             ("Hexagon:LE:32:default", false, false),
             // Siblings of a promoted entry that no oracle has run.
             ("sh2:BE:32:default", false, true),
-            ("C7x:LE:64:C7120", false, false),
-            ("propeller2:LE:32:default", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(

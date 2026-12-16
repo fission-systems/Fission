@@ -172,8 +172,8 @@ fn runtime_registry_covers_all_ghidra_processors() {
         .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
         .count();
     let compile_only = registry.frontends().len() - executable_candidates;
-    assert_eq!(executable_candidates, 385);
-    assert_eq!(compile_only, 9);
+    assert_eq!(executable_candidates, 394);
+    assert_eq!(compile_only, 0);
 
     for language_id in [
         "s390x:BE:64:default",
@@ -422,6 +422,15 @@ fn runtime_registry_covers_all_ghidra_processors() {
         "TMS320c24x:BE:16:default",
         "teak:LE:16:default",
         "teak:LE:16:modulo",
+        "C7x:LE:64:C7120",
+        "C7x:LE:64:C7504",
+        "C7x:LE:64:C7524",
+        "DSP56000:BE:16:DSP56156",
+        "KVX:LE:64:kv3-2",
+        "NS32016:LE:32:NS32532",
+        "propeller2:LE:32:default",
+        "S1C33:LE:32:default",
+        "tms34020:LE:32:default",
     ] {
         let frontend = RuntimeSleighFrontend::new_for_language(language_id)
             .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -432,19 +441,10 @@ fn runtime_registry_covers_all_ghidra_processors() {
         );
     }
 
-    // Sibling entries of promoted processors with no oracle stay compile-only.
-    for compile_only_id in ["C7x:LE:64:C7120", "propeller2:LE:32:default"] {
-        let entry = registry
-            .frontends()
-            .iter()
-            .find(|entry| entry.language_ids.iter().any(|id| id == compile_only_id))
-            .unwrap_or_else(|| panic!("expected compile-only entry for {compile_only_id}"));
-        assert_eq!(
-            entry.status,
-            RuntimeFrontendStatus::RegisteredCompileOnly,
-            "{compile_only_id} must remain RegisteredCompileOnly"
-        );
-    }
+    assert!(registry
+        .frontends()
+        .iter()
+        .all(|entry| entry.status == RuntimeFrontendStatus::ExecutableCandidate));
 }
 
 #[test]

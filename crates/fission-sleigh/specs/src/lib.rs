@@ -530,10 +530,10 @@ mod tests {
         assert_eq!(lines, listed.len(), "a line is not <processor>/<entry_id>");
     }
 
-    /// Promotion is per entry: an imported processor with one tested entry
-    /// does not promote its siblings.
+    /// The policy allowlist still decides per entry; every imported entry is
+    /// listed once its oracle exists.
     #[test]
-    fn an_untested_sibling_of_a_promoted_entry_stays_compile_only() {
+    fn promoted_imported_entries_match_the_policy_allowlist() {
         assert!(is_executable_entry("Alpha", "21264UNIX"));
         assert!(is_executable_entry("Alpha", "21264NT"));
         assert!(is_promoted_imported_language("21264:LE:64:unix"));
@@ -547,9 +547,14 @@ mod tests {
         assert!(is_promoted_imported_processor("nanoMIPS"));
         assert!(is_executable_entry("ARC", "arcv2_le"));
         assert!(is_executable_entry("nanoMIPS", "nanomips32le"));
-        // A sibling entry with no oracle still stays compile-only.
-        assert!(!is_executable_entry("C7x", "c7120"));
-        assert!(!is_promoted_imported_language("C7x:LE:64:C7120"));
+        // Every imported entry now has an oracle and is listed.
+        assert!(is_promoted_imported_processor("C7x"));
+        assert!(is_executable_entry("C7x", "c7120"));
+        assert!(is_promoted_imported_language("C7x:LE:64:C7120"));
+        assert!(is_promoted_imported_processor("Propeller"));
+        assert!(is_promoted_imported_language("propeller2:LE:32:default"));
+        // An imported processor entry not in the allowlist is still refused.
+        assert!(!is_executable_entry("C7x", "not_an_entry"));
         // Not imported: the policy does not touch it.
         assert!(is_executable_entry("x86", "x86-64"));
     }

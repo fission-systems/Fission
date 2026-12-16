@@ -1719,6 +1719,23 @@ impl ArchInfo {
         }
     }
 
+    /// Parallax Propeller 2 (P2X8C4M64P), hub execution.
+    pub fn propeller2() -> Self {
+        Self {
+            name: "propeller2:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["r0", "res", "Q", "RA", "SP", "PC", "C", "Z", "cf", "zf"],
+            cc: Box::new(Propeller2Cc),
+        }
+    }
+
     /// Hitachi H8/500 (minimum or maximum mode).
     pub fn h8500(name: &'static str, pointer_size: u8) -> Self {
         Self {
@@ -2825,10 +2842,10 @@ impl ArchInfo {
         }
     }
 
-    /// C7x selected entry convention.
-    pub fn c7x() -> Self {
+    /// C7x selected entry convention, named by its own language id.
+    pub fn c7x(name: &'static str) -> Self {
         Self {
-            name: "C7x:LE:64:C7100",
+            name,
             pointer_size: 8,
             endian: Endianness::Little,
             nan_policy: NanPolicy::Unverified,
@@ -2872,10 +2889,10 @@ impl ArchInfo {
         }
     }
 
-    /// DSP56000 selected entry convention.
-    pub fn dsp56000() -> Self {
+    /// DSP56000/DSP56156 selected entry convention, named by its own language id.
+    pub fn dsp56000(name: &'static str) -> Self {
         Self {
-            name: "DSP56000:BE:16:default",
+            name,
             pointer_size: 2,
             endian: Endianness::Big,
             nan_policy: NanPolicy::Unverified,
@@ -2889,7 +2906,11 @@ impl ArchInfo {
                 "C", "V", "Z", "N", "U", "E", "SP", "M0", "M1", "M2", "M3", "M4", "M5", "M6", "M7",
                 "PC",
             ],
-            cc: Box::new(Dsp56000Cc),
+            cc: if name == "DSP56000:BE:16:DSP56156" {
+                Box::new(Dsp56156Cc)
+            } else {
+                Box::new(Dsp56000Cc)
+            },
         }
     }
 
@@ -2993,10 +3014,10 @@ impl ArchInfo {
         }
     }
 
-    /// KVX selected entry convention.
-    pub fn kvx() -> Self {
+    /// KVX selected entry convention, named by its own language id.
+    pub fn kvx(name: &'static str) -> Self {
         Self {
-            name: "KVX:LE:64:kv3-1",
+            name,
             pointer_size: 8,
             endian: Endianness::Little,
             nan_policy: NanPolicy::Unverified,
@@ -3105,10 +3126,10 @@ impl ArchInfo {
         }
     }
 
-    /// NS32000 selected entry convention.
-    pub fn ns32000() -> Self {
+    /// NS32000 selected entry convention, named by its own language id.
+    pub fn ns32000(name: &'static str) -> Self {
         Self {
-            name: "NS32016:LE:32:default",
+            name,
             pointer_size: 4,
             endian: Endianness::Little,
             nan_policy: NanPolicy::Unverified,
@@ -3217,6 +3238,27 @@ impl ArchInfo {
                 "r0", "r1", "r2", "r3", "C", "V", "Z", "N", "r4", "r5", "r6", "r7", "sp", "pc",
             ],
             cc: Box::new(S1cCc),
+        }
+    }
+
+    /// Epson S1C33 selected entry convention.
+    pub fn s1c33() -> Self {
+        Self {
+            name: "S1C33:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "sp", "pc", "psr", "alr", "ahr", "C", "V", "Z", "N", "IE",
+                "DS", "MO", "IL",
+            ],
+            cc: Box::new(S1c33Cc),
         }
     }
 
@@ -3442,10 +3484,10 @@ impl ArchInfo {
         }
     }
 
-    /// TMS34010 selected entry convention.
-    pub fn tms34010() -> Self {
+    /// TMS34010/TMS34020 selected entry convention, named by its own language id.
+    pub fn tms34010(name: &'static str) -> Self {
         Self {
-            name: "tms34010:LE:32:default",
+            name,
             pointer_size: 4,
             endian: Endianness::Little,
             nan_policy: NanPolicy::Unverified,
@@ -3756,6 +3798,7 @@ impl ArchInfo {
             }
             s if s.starts_with("TLCS870C:LE:16") => ArchInfo::tlcs870("TLCS870C:LE:16:default"),
             s if s.starts_with("TLCS870:LE:16") => ArchInfo::tlcs870("TLCS870:LE:16:default"),
+            s if s == "propeller2:LE:32:default" => ArchInfo::propeller2(),
             s if s.starts_with("propeller:LE:16") => ArchInfo::propeller(),
             s if s.starts_with("H8500:BE:24") => ArchInfo::h8500("H8500:BE:24:maximum", 4),
             s if s.starts_with("H8500:BE:16") => ArchInfo::h8500("H8500:BE:16:minimum", 2),
@@ -3824,16 +3867,21 @@ impl ArchInfo {
             s if s.starts_with("M32R:BE:32") => ArchInfo::m32r32(),
             s if s.starts_with("SPU:BE:32") => ArchInfo::cellspu(),
             s if s == "ADSP218x:BE:16:default" => ArchInfo::adsp218x(),
-            s if s == "C7x:LE:64:C7100" => ArchInfo::c7x(),
+            s if s == "C7x:LE:64:C7100" => ArchInfo::c7x("C7x:LE:64:C7100"),
+            s if s == "C7x:LE:64:C7120" => ArchInfo::c7x("C7x:LE:64:C7120"),
+            s if s == "C7x:LE:64:C7504" => ArchInfo::c7x("C7x:LE:64:C7504"),
+            s if s == "C7x:LE:64:C7524" => ArchInfo::c7x("C7x:LE:64:C7524"),
             s if s == "CIL:LE:64:default" => ArchInfo::cil(),
-            s if s == "DSP56000:BE:16:default" => ArchInfo::dsp56000(),
+            s if s == "DSP56000:BE:16:default" => ArchInfo::dsp56000("DSP56000:BE:16:default"),
+            s if s == "DSP56000:BE:16:DSP56156" => ArchInfo::dsp56000("DSP56000:BE:16:DSP56156"),
             s if s == "DSP56300:LE:24:default" => ArchInfo::dsp56300("DSP56300:LE:24:default"),
             s if s == "DSP56300:LE:24:modulo" => ArchInfo::dsp56300("DSP56300:LE:24:modulo"),
             s if s == "ESR-L:LE:20:default" => ArchInfo::esrl(),
             s if s == "FRV:BE:32:default" => ArchInfo::frv_arch(),
             s if s == "JavaCard:BE:16:3.1" => ArchInfo::javacard(),
             s if s == "q32s:LE:32:default" => ArchInfo::jieli(),
-            s if s == "KVX:LE:64:kv3-1" => ArchInfo::kvx(),
+            s if s == "KVX:LE:64:kv3-1" => ArchInfo::kvx("KVX:LE:64:kv3-1"),
+            s if s == "KVX:LE:64:kv3-2" => ArchInfo::kvx("KVX:LE:64:kv3-2"),
             s if s == "68HC16:BE:24:cpu16" => ArchInfo::mc68hc16("68HC16:BE:24:cpu16"),
             s if s == "68HC16:BE:24:default" => ArchInfo::mc68hc16("68HC16:BE:24:default"),
             s if s == "68HC16:BE:24:JTEC" => ArchInfo::mc68hc16("68HC16:BE:24:JTEC"),
@@ -3841,13 +3889,15 @@ impl ArchInfo {
             s if s == "MULTOS:BE:16:MEL" => ArchInfo::multos(),
             s if s == "ND100:BE:16:default" => ArchInfo::nd100(),
             s if s == "NFP:LE:32:ME28" => ArchInfo::nfp(),
-            s if s == "NS32016:LE:32:default" => ArchInfo::ns32000(),
+            s if s == "NS32016:LE:32:default" => ArchInfo::ns32000("NS32016:LE:32:default"),
+            s if s == "NS32016:LE:32:NS32532" => ArchInfo::ns32000("NS32016:LE:32:NS32532"),
             s if s == "PIC-16:LE:16:PIC-16F153xx" => ArchInfo::pic16f153xx(),
             s if s == "PXF:BE:16:NSE-100" => ArchInfo::pxf(),
             s if s == "R32C:LE:32:default" => ArchInfo::r32c(),
             s if s == "F32:BE:64:default" => ArchInfo::radeon_f32(true),
             s if s == "F32:LE:64:default" => ArchInfo::radeon_f32(false),
             s if s == "S1C17:LE:24:default" => ArchInfo::s1c(),
+            s if s == "S1C33:LE:32:default" => ArchInfo::s1c33(),
             s if s == "SH5:BE:64:SHmedia" => ArchInfo::sh5(true),
             s if s == "SH5:LE:64:SHmedia" => ArchInfo::sh5(false),
             s if s == "SHARC:BE:32:214xx" => ArchInfo::sharc(),
@@ -3863,7 +3913,8 @@ impl ArchInfo {
             s if s == "TMS320C5x:LE:16:default" => ArchInfo::tms320c2x("TMS320C5x:LE:16:default"),
             s if s == "TMS320C3x:LE:32:default" => ArchInfo::tms320c3x(),
             s if s == "TMS320C54x:BE:16:default" => ArchInfo::tms320c54x(),
-            s if s == "tms34010:LE:32:default" => ArchInfo::tms34010(),
+            s if s == "tms34010:LE:32:default" => ArchInfo::tms34010("tms34010:LE:32:default"),
+            s if s == "tms34020:LE:32:default" => ArchInfo::tms34010("tms34020:LE:32:default"),
             s if s == "oakdsp:LE:16:default" => ArchInfo::teaklite("oakdsp:LE:16:default"),
             s if s == "oakdsp:LE:16:modulo" => ArchInfo::teaklite("oakdsp:LE:16:modulo"),
             s if s == "teak:LE:16:default" => ArchInfo::teaklite("teak:LE:16:default"),

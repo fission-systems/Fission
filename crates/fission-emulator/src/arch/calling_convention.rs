@@ -2338,6 +2338,26 @@ impl CallingConvention for PropellerCc {
     }
 }
 
+/// Parallax Propeller 2 assembly convention (`propeller2.cspec`).
+pub struct Propeller2Cc;
+impl CallingConvention for Propeller2Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["res", "cf", "zf"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "res"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("RA")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
 /// Hitachi H8/500 assembly convention (`h8500_max.cspec` / `h8500_min.cspec`).
 pub struct H8500Cc;
 impl CallingConvention for H8500Cc {
@@ -2894,6 +2914,26 @@ impl CallingConvention for Dsp56000Cc {
     }
 }
 
+/// DSP56156 selected entry convention.
+pub struct Dsp56156Cc;
+impl CallingConvention for Dsp56156Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["C", "V", "Z", "N", "U", "E"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "X0", "X1", "Y0", "Y1", "R0", "R1", "R2", "R3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
 /// DSP56300 selected entry convention.
 pub struct Dsp56300Cc;
 impl CallingConvention for Dsp56300Cc {
@@ -3242,6 +3282,28 @@ impl CallingConvention for S1cCc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         3 + n as u64 * 3
+    }
+}
+
+/// Epson S1C33 selected entry convention (`s1c33.cspec`).
+pub struct S1c33Cc;
+impl CallingConvention for S1c33Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "alr", "ahr", "C", "V", "Z", "N",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r6", "r7", "r8", "r9"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r4"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
     }
 }
 
@@ -3710,7 +3772,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 113] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 115] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -3802,6 +3864,8 @@ mod killed_by_call_tests {
             (&Tms320c1xCc, &[]),
             (&Tlcs870Cc, &[]),
             (&PropellerCc, &[]),
+            (&Propeller2Cc, &[]),
+            (&S1c33Cc, &[]),
             (&H8500Cc, &[]),
             (&XaCc, &[]),
             (&SuperFxCc, &[]),
@@ -4167,6 +4231,7 @@ mod cspec_parity_tests {
                 "TLCS870C:LE:16:default",
             ),
             (ArchInfo::propeller(), "propeller:LE:16:default"),
+            (ArchInfo::propeller2(), "propeller2:LE:32:default"),
             (
                 ArchInfo::h8500("H8500:BE:24:maximum", 4),
                 "H8500:BE:24:maximum",
@@ -4207,9 +4272,19 @@ mod cspec_parity_tests {
             (ArchInfo::mn102(), "MN102:BE:24:default"),
             (ArchInfo::kr1878(), "KR1878:LE:16:default"),
             (ArchInfo::adsp218x(), "ADSP218x:BE:16:default"),
-            (ArchInfo::c7x(), "C7x:LE:64:C7100"),
+            (ArchInfo::c7x("C7x:LE:64:C7100"), "C7x:LE:64:C7100"),
+            (ArchInfo::c7x("C7x:LE:64:C7120"), "C7x:LE:64:C7120"),
+            (ArchInfo::c7x("C7x:LE:64:C7504"), "C7x:LE:64:C7504"),
+            (ArchInfo::c7x("C7x:LE:64:C7524"), "C7x:LE:64:C7524"),
             (ArchInfo::cil(), "CIL:LE:64:default"),
-            (ArchInfo::dsp56000(), "DSP56000:BE:16:default"),
+            (
+                ArchInfo::dsp56000("DSP56000:BE:16:default"),
+                "DSP56000:BE:16:default",
+            ),
+            (
+                ArchInfo::dsp56000("DSP56000:BE:16:DSP56156"),
+                "DSP56000:BE:16:DSP56156",
+            ),
             (
                 ArchInfo::dsp56300("DSP56300:LE:24:default"),
                 "DSP56300:LE:24:default",
@@ -4222,7 +4297,8 @@ mod cspec_parity_tests {
             (ArchInfo::frv_arch(), "FRV:BE:32:default"),
             (ArchInfo::javacard(), "JavaCard:BE:16:3.1"),
             (ArchInfo::jieli(), "q32s:LE:32:default"),
-            (ArchInfo::kvx(), "KVX:LE:64:kv3-1"),
+            (ArchInfo::kvx("KVX:LE:64:kv3-1"), "KVX:LE:64:kv3-1"),
+            (ArchInfo::kvx("KVX:LE:64:kv3-2"), "KVX:LE:64:kv3-2"),
             (
                 ArchInfo::mc68hc16("68HC16:BE:24:cpu16"),
                 "68HC16:BE:24:cpu16",
@@ -4236,13 +4312,21 @@ mod cspec_parity_tests {
             (ArchInfo::multos(), "MULTOS:BE:16:MEL"),
             (ArchInfo::nd100(), "ND100:BE:16:default"),
             (ArchInfo::nfp(), "NFP:LE:32:ME28"),
-            (ArchInfo::ns32000(), "NS32016:LE:32:default"),
+            (
+                ArchInfo::ns32000("NS32016:LE:32:default"),
+                "NS32016:LE:32:default",
+            ),
+            (
+                ArchInfo::ns32000("NS32016:LE:32:NS32532"),
+                "NS32016:LE:32:NS32532",
+            ),
             (ArchInfo::pic16f153xx(), "PIC-16:LE:16:PIC-16F153xx"),
             (ArchInfo::pxf(), "PXF:BE:16:NSE-100"),
             (ArchInfo::r32c(), "R32C:LE:32:default"),
             (ArchInfo::radeon_f32(true), "F32:BE:64:default"),
             (ArchInfo::radeon_f32(false), "F32:LE:64:default"),
             (ArchInfo::s1c(), "S1C17:LE:24:default"),
+            (ArchInfo::s1c33(), "S1C33:LE:32:default"),
             (ArchInfo::sh5(true), "SH5:BE:64:SHmedia"),
             (ArchInfo::sh5(false), "SH5:LE:64:SHmedia"),
             (ArchInfo::sharc(), "SHARC:BE:32:214xx"),
@@ -4270,7 +4354,14 @@ mod cspec_parity_tests {
             ),
             (ArchInfo::tms320c3x(), "TMS320C3x:LE:32:default"),
             (ArchInfo::tms320c54x(), "TMS320C54x:BE:16:default"),
-            (ArchInfo::tms34010(), "tms34010:LE:32:default"),
+            (
+                ArchInfo::tms34010("tms34010:LE:32:default"),
+                "tms34010:LE:32:default",
+            ),
+            (
+                ArchInfo::tms34010("tms34020:LE:32:default"),
+                "tms34020:LE:32:default",
+            ),
             (
                 ArchInfo::teaklite("oakdsp:LE:16:default"),
                 "oakdsp:LE:16:default",

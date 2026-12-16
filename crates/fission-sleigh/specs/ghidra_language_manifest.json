@@ -2524,7 +2524,7 @@
         "c7x_regs_7504.sinc",
         "c7x_regs_7524.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2561,7 +2561,7 @@
         "c7x_regs_7504.sinc",
         "c7x_regs_7524.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2598,7 +2598,7 @@
         "c7x_regs_7504.sinc",
         "c7x_regs_7524.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3079,7 +3079,7 @@
         "dsp56156.pspec",
         "dsp56156_gen.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4267,7 +4267,7 @@
         "kvx.ldefs",
         "kvx.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -5764,7 +5764,7 @@
         "NS32016.ldefs",
         "NS32016.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8028,7 +8028,7 @@
         "propeller2.cspec",
         "propeller2.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8550,7 +8550,7 @@
         "s1c33.cspec",
         "s1c33.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9764,7 +9764,7 @@
         "tms34020.pspec",
         "tms34020.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

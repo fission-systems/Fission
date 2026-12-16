@@ -1963,6 +1963,9 @@ mod tests {
                 "Allegrex:LE:32:default",
                 "Blackfin:LE:32:default",
                 "C7x:LE:64:C7100",
+                "C7x:LE:64:C7120",
+                "C7x:LE:64:C7504",
+                "C7x:LE:64:C7524",
                 "CDP1802:BE:16:SCRT",
                 "CDP1802:BE:16:default",
                 "CHIP8:BE:16:SCHIP",
@@ -1976,6 +1979,7 @@ mod tests {
                 "CSKY:LE:32:v1",
                 "CSKY:LE:32:v2",
                 "Cortus:LE:32:APS3",
+                "DSP56000:BE:16:DSP56156",
                 "DSP56000:BE:16:default",
                 "DSP56300:LE:24:default",
                 "DSP56300:LE:24:modulo",
@@ -2003,6 +2007,7 @@ mod tests {
                 "KONAMI:BE:16:default",
                 "KR1878:LE:16:default",
                 "KVX:LE:64:kv3-1",
+                "KVX:LE:64:kv3-2",
                 "LC8670:LE:8:VMU",
                 "LC8670:LE:8:VMU-dynamic",
                 "Lua:LE:32:5.1",
@@ -2031,6 +2036,7 @@ mod tests {
                 "MicroBlaze:LE:64:default",
                 "ND100:BE:16:default",
                 "NFP:LE:32:ME28",
+                "NS32016:LE:32:NS32532",
                 "NS32016:LE:32:default",
                 "Nova:BE:16:default",
                 "PDP-11:LE:16:default",
@@ -2055,6 +2061,7 @@ mod tests {
                 "Rabbit6000:LE:16:default",
                 "S12Z:BE:24:default",
                 "S1C17:LE:24:default",
+                "S1C33:LE:32:default",
                 "S1C6200:BE:16:default",
                 "S1C88:LE:16:default",
                 "SAM88RCRI:BE:16:default",
@@ -2139,6 +2146,7 @@ mod tests {
                 "pms132:LE:16:default",
                 "pms134:LE:16:default",
                 "pms152:LE:16:default",
+                "propeller2:LE:32:default",
                 "propeller:LE:16:default",
                 "q32s:LE:32:default",
                 "r5900:LE:32:default",
@@ -2155,6 +2163,7 @@ mod tests {
                 "teak:LE:16:default",
                 "teak:LE:16:modulo",
                 "tms34010:LE:32:default",
+                "tms34020:LE:32:default",
                 "topsm:LE:16:default",
                 "uPD7725:LE:16:default",
                 "uPD7810:LE:16:default",
@@ -2174,7 +2183,10 @@ mod tests {
         assert!(is_promoted_imported_language("Rabbit2000:LE:16:default"));
         assert!(is_promoted_imported_language("pdk13:LE:16:default"));
         assert!(is_promoted_imported_language("nanoMIPS:LE:32:default"));
-        assert!(!is_promoted_imported_language("C7x:LE:64:C7120"));
+        assert!(is_promoted_imported_language("C7x:LE:64:C7120"));
+        assert!(is_promoted_imported_language("propeller2:LE:32:default"));
+        assert!(is_promoted_imported_language("S1C33:LE:32:default"));
+        assert!(is_promoted_imported_language("tms34020:LE:32:default"));
         assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
     }
 
@@ -2542,5 +2554,14 @@ mod tests {
         assert!(known.contains("TMS320c24x:BE:16:default"));
         assert!(known.contains("teak:LE:16:default"));
         assert!(known.contains("teak:LE:16:modulo"));
+        assert!(known.contains("C7x:LE:64:C7120"));
+        assert!(known.contains("C7x:LE:64:C7504"));
+        assert!(known.contains("C7x:LE:64:C7524"));
+        assert!(known.contains("DSP56000:BE:16:DSP56156"));
+        assert!(known.contains("KVX:LE:64:kv3-2"));
+        assert!(known.contains("NS32016:LE:32:NS32532"));
+        assert!(known.contains("propeller2:LE:32:default"));
+        assert!(known.contains("S1C33:LE:32:default"));
+        assert!(known.contains("tms34020:LE:32:default"));
     }
 }

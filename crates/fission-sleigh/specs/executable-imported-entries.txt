@@ -46,6 +46,9 @@ Alpha/21464UNIX              # wave4_alpha_pru_and_xcore_siblings_match_oracles
 Alpha/21464VMS               # wave5_alpha_nt_vms_and_microblaze64_match_oracles
 Blackfin/blackfin            # wave3_pe_ebc_and_elf_architectures_match_oracles
 C7x/c7100 # wave22_c7x_match_oracle
+C7x/c7120 # wave25_c7x_variants_match_oracle
+C7x/c7504 # wave25_c7x_variants_match_oracle
+C7x/c7524 # wave25_c7x_variants_match_oracle
 CDP1802/1802                 # wave7_sm83_v810_cdp1802_8008_4004_match_oracles
 CHIP8/chip8_schip            # wave7_chip8_vip_and_schip_match_oracles
 CHIP8/chip8_vip              # wave7_chip8_vip_and_schip_match_oracles
@@ -61,6 +64,7 @@ CellSPU/spu                  # wave3_pe_ebc_and_elf_architectures_match_oracles
 Clipper/clipper               # wave21_clipper_romp_mn102_and_kr1878_match_oracles
 Cortus/aps3                  # wave17_cortus_epiphany_ft32_and_fr_match_oracles
 DSP56000/dsp56000 # wave22_dsp56000_match_oracle
+DSP56000/dsp56156 # wave25_dsp56156_match_oracle
 DSP56300/dsp56300 # wave22_dsp56300_match_oracle
 DSP56300/dsp56300_modulo # wave24_dsp56300_modulo_match_oracle
 EBC/EBC                      # wave3_pe_ebc_and_elf_architectures_match_oracles
@@ -82,6 +86,7 @@ JavaCard/javacard # wave22_javacard_match_oracle
 JieLi/q32s # wave22_jieli_match_oracle
 KR1878/kr1878                # wave21_clipper_romp_mn102_and_kr1878_match_oracles
 KVX/kvx_kv3_1 # wave22_kvx_match_oracle
+KVX/kvx_kv3_2 # wave25_kvx_kv3_2_match_oracle
 KonamiCPU/konami            # wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles
 LM32/lm32_be                 # wave5_lm32_evm_65816_and_m6800_match_oracles
 LM32/lm32_le                 # wave5_lm32_evm_65816_and_m6800_match_oracles
@@ -121,6 +126,7 @@ N64RSP/rsp                   # wave7_v30mz_and_n64rsp_match_unicorn_oracles
 ND100/nd100 # wave22_nd100_match_oracle
 NFP/nfp # wave22_nfp_match_oracle
 NS32000/NS32016 # wave22_ns32000_match_oracle
+NS32000/NS32532 # wave25_ns32532_match_oracle
 NiosII/nios2_be              # wave4_promoted_variants_and_mmix_match_oracles
 NiosII/nios2_le              # microblaze_be32_and_nios2_le32_match_qemu
 Nova/nova                  # wave18_a29k_nova_and_topsm_match_oracles
@@ -140,6 +146,7 @@ PXF/pxf # wave22_pxf_match_oracle
 PicoBlaze/KCPSM3          # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
 PicoBlaze/KCPSM6          # wave10_picoblaze_vmu_z8000_and_78k0_match_oracles
 Propeller/propeller             # wave15_tms320c1x_tlcs870_and_propeller_match_oracles
+Propeller/propeller2 # wave25_propeller2_match_oracle
 R32C/r32c # wave22_r32c_match_oracle
 RL78/rl78                    # wave3_pe_ebc_and_elf_architectures_match_oracles
 RL78/rl78_s2                 # wave4_promoted_variants_and_mmix_match_oracles
@@ -155,6 +162,7 @@ RadeonF32/f32be # wave22_radeonf32_match_oracle
 RadeonF32/f32le # wave24_radeonf32_le_match_oracle
 S12Z/s12z                  # wave16_h8500_xa_superfx_and_s12z_match_oracles
 S1C/s1c17 # wave22_s1c_match_oracle
+S1C/s1c33 # wave25_s1c33_match_oracle
 S1C6200/s1c6200             # wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles
 S1C88/s1c88                  # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 SAM8/sam8                  # wave9_sam8_and_scmp_match_oracles
@@ -201,6 +209,7 @@ TMS320C2x/tms320c5x_le # wave24_tms320_variants_match_oracle
 TMS320C3x/tms320c3x # wave22_tms320c3x_match_oracle
 TMS320C54x/TMS320C54x # wave22_tms320c54x_match_oracle
 TMS34010/tms34010 # wave22_tms34010_match_oracle
+TMS34010/tms34020 # wave25_tms34020_match_oracle
 TMS9900/tms9900              # wave8_tms9900_match_oracle
 TeakLite/oakdsp # wave22_teaklite_match_oracle
 TeakLite/teak # wave24_teaklite_match_oracle
