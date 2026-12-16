@@ -2517,10 +2517,10 @@ mod disasm_discovery_tests {
             "fission-loader/testdata/arm_mixed_mode_stripped.elf"
         )));
         assert!(!disasm_needs_function_discovery(&fixture(
-            "fission-causal/testdata/x64_password.elf"
+            "fission-causal/fixtures/x64_password.elf"
         )));
         assert!(!disasm_needs_function_discovery(&fixture(
-            "fission-causal/testdata/a64_password.elf"
+            "fission-causal/fixtures/a64_password.elf"
         )));
     }
 

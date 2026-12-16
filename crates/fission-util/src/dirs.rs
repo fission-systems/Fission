@@ -116,10 +116,13 @@ mod unix {
     pub fn passwd_home() -> Option<PathBuf> {
         let mut buf = vec![0u8; 1024];
         loop {
-            // SAFETY: getpwuid_r writes only into `pw` and `buf`, both sized
-            // as passed; `result` is null or points to `pw`.
+            // SAFETY: `libc::passwd` is a plain C struct; all-zero (null
+            // pointers, zero ids) is a valid value.
             let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
             let mut result: *mut libc::passwd = std::ptr::null_mut();
+            // SAFETY: getpwuid_r writes only into `pw` and `buf`, both sized
+            // as passed; `result` is null or points to `pw`. `buf` is not
+            // resized until the next iteration, which also rebuilds `pw`.
             let rc = unsafe {
                 libc::getpwuid_r(
                     libc::getuid(),
@@ -163,12 +166,22 @@ mod windows {
         // caller frees with CoTaskMemFree, which happens on every path below.
         let hr = unsafe { SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut raw) };
         let path = if hr == 0 && !raw.is_null() {
+            // SAFETY: `raw` is non-null and, because `hr == 0`, a NUL-terminated
+            // wide string; `take_while` stops at the terminator, so no read
+            // goes past it.
             let len = (0..).take_while(|&i| unsafe { *raw.add(i) } != 0).count();
+            // SAFETY: `raw[..len]` is initialised memory inside that string
+            // (a CoTaskMemAlloc block, aligned for `u16`), and it is not freed
+            // until after `PathBuf` has copied it.
             let wide = unsafe { std::slice::from_raw_parts(raw, len) };
             Some(PathBuf::from(OsString::from_wide(wide)))
         } else {
             None
         };
+        // SAFETY: `raw` is null or the buffer SHGetKnownFolderPath returned,
+        // which the caller must free whether or not the call succeeded;
+        // CoTaskMemFree accepts null, this is the only free, and `raw` is not
+        // used afterwards.
         unsafe { CoTaskMemFree(raw.cast()) };
         path
     }
