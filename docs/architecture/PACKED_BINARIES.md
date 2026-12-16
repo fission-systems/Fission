@@ -134,7 +134,7 @@ dump the image and analyse that dump as a derived image.
 
 ### Validation
 
-- Repo-built fixtures only, as in `tests/fixtures/upx/build.sh`. Pack them,
+- Repo-built fixtures only, as in `fixtures/upx/build.sh`. Pack them,
   then compare against the static unpacker's output: emulated and static
   dumps must agree on code bytes and entry.
 - A negative test: a stub that never reaches its OEP must end in

@@ -3,7 +3,7 @@
 //!
 //! The functions are hand-built p-code in Rust-Sleigh's numbering (register
 //! space 4, unique 2, RAM 3), shaped like what the lifter emits for the
-//! hoisted-switch fixtures in `fission-decompiler/testdata/`.
+//! hoisted-switch fixtures in `fission-decompiler/fixtures/`.
 
 use super::*;
 

@@ -53,7 +53,7 @@ Local package smoke on Apple Silicon:
 cargo build -p fission-cli --locked --release
 scripts/release/package.sh binary aarch64-apple-darwin target/release/fission_cli dist
 scripts/release/smoke_package.sh dist/fission-aarch64-apple-darwin.tar.gz \
-  crates/fission-sleigh/testdata/a64_csel_select.so
+  crates/fission-sleigh/fixtures/a64_csel_select.so
 ```
 
 For a manual spot check, use the Windows x64 fixture in the

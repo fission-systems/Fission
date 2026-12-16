@@ -969,6 +969,17 @@ impl MachineState {
         }
     }
 
+    /// Store `data` in RAM as the loader or the emulator itself does, not as
+    /// the guest's program does: image and relocation writes, process setup
+    /// (auxv, PEB/TEB, CRT globals, stack guards), lazy GOT binding, the
+    /// emulator's own scratch. Watchpoints and memory observers do not see
+    /// it. A write a stub or syscall makes on the guest's behalf goes through
+    /// `Emulator::hle_write` instead, which they do see.
+    pub fn write_ram_unwatched(&mut self, addr: u64, data: &[u8]) -> Result<()> {
+        let ram = self.spaces_layout.ram;
+        self.write_space(ram, addr, data)
+    }
+
     /// Store `data` in RAM the way a kernel fills a page it is handing out --
     /// a file's bytes behind a new mapping -- which no page protection
     /// applies to: a read-only mapping of a file holds the file. Otherwise a

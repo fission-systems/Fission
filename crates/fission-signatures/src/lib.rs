@@ -26,6 +26,7 @@ pub mod api_types;
 pub mod fid;
 pub mod fidbf;
 pub mod fpk;
+pub mod functiondb;
 pub mod ghidra_patterns;
 pub mod golang_typeinfo;
 pub mod import_flat;
