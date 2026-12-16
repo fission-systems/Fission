@@ -55,6 +55,7 @@ This crate is a **dynamic analysis pillar**, not a decompiler semantic repair la
 | Task | Location |
 |---|---|
 | Implement a P-Code opcode | `src/pcode/eval.rs` |
+| `CPOOLREF` (JVM/Dalvik constant pool) | `Evaluator::cpool_handle` in `src/pcode/eval.rs`; the lookup is `fission_cspec::cpool_tags::resolve_cpool` (ADR 0030). Returns a nonzero handle for a constant `ref`; anything it cannot know is left unwritten and counted in `unimplemented_opcodes`, never `0` |
 | Block execution, userops (CallOther), dead-op skipping | `src/interp.rs` |
 | Block cache / SMC invalidation | `src/block_cache.rs`, `interp.rs` (`smc_write`) |
 | Guest page map / mmap / brk | `src/pcode/page_map.rs`, `src/os/linux/syscall.rs` |

@@ -19,7 +19,7 @@
 //! `token` argument must have the shape the table gives it. A tag with no
 //! entry is *unknown* (`None`), never defaulted.
 
-use fission_loader::loader::{PoolKind, PoolSpace};
+use fission_loader::loader::{PoolKind, PoolRecord, PoolSpace};
 
 /// What the `token` argument of a `cpool` call with this tag is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +156,94 @@ pub fn cpool_tags(language_id: &str) -> Option<&'static [CpoolTag]> {
 /// unknown tag or a language without one.
 pub fn cpool_tag(language_id: &str, tag: u32) -> Option<&'static CpoolTag> {
     cpool_tags(language_id)?.iter().find(|t| t.tag == tag)
+}
+
+/// Why a `cpool` operation could not be answered from the pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpoolUnresolved {
+    /// The language has no `cpool` tag table.
+    UnknownLanguage,
+    /// The tag is not in the language's table.
+    UnknownTag,
+    /// The tag does not name a pool entry (`arraylength`, `SUPER`, the JVM
+    /// `newarray` type code): there is nothing to look up.
+    NoPoolEntry,
+    /// The token indexes the tag's space, but the loader has no record there.
+    NoRecord,
+    /// A record exists but is of a kind the tag cannot ask about.
+    KindMismatch,
+}
+
+/// The answer to one `cpool(ref, token, tag)` operation (ADR 0030, items 4-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpoolOutcome<'a> {
+    /// `ref` is the constant `0`, so the operation asks only about the pool
+    /// entry. `handle` is the opaque, nonzero identity of `record`
+    /// ([`handle_of_record`]); it is neither an address nor the entry's value.
+    Entry { handle: u64, record: &'a PoolRecord },
+    /// `ref` is a runtime object. Only the *declared* entry is known; what the
+    /// operation yields (a dispatch target, a length, a test result) depends
+    /// on the run, so no value is produced.
+    RuntimeDependent { declared: &'a PoolRecord },
+    /// The pool does not answer.
+    Unresolved(CpoolUnresolved),
+}
+
+/// The handle of `records[index]`: its row index plus one, so it is never `0`
+/// (the value the emulator used to fabricate) and matches
+/// `fission_analysis_db::ConstantPoolId + 1` for the same table.
+pub fn handle_of_record(index: usize) -> u64 {
+    index as u64 + 1
+}
+
+/// The record a handle from [`handle_of_record`] names, or `None` for `0` and
+/// an out-of-range handle.
+pub fn record_of_handle(records: &[PoolRecord], handle: u64) -> Option<&PoolRecord> {
+    records.get(usize::try_from(handle.checked_sub(1)?).ok()?)
+}
+
+/// Resolve one `cpool(reference, token, tag)` operation against the loader's
+/// pool records. `records` must be in the loader's order (sorted by
+/// `(space, token)`, as `LoadedBinary::pool_records` is). The result depends
+/// only on the arguments: no clock, no address, no iteration over a hash map.
+pub fn resolve_cpool<'a>(
+    language_id: &str,
+    records: &'a [PoolRecord],
+    reference: u64,
+    token: u64,
+    tag: u64,
+) -> CpoolOutcome<'a> {
+    use CpoolOutcome::Unresolved;
+    let Some(table) = cpool_tags(language_id) else {
+        return Unresolved(CpoolUnresolved::UnknownLanguage);
+    };
+    let Some(info) = u32::try_from(tag)
+        .ok()
+        .and_then(|tag| table.iter().find(|t| t.tag == tag))
+    else {
+        return Unresolved(CpoolUnresolved::UnknownTag);
+    };
+    let CpoolOperand::Entry { space, kinds } = info.operand else {
+        return Unresolved(CpoolUnresolved::NoPoolEntry);
+    };
+    let Ok(token) = u32::try_from(token) else {
+        return Unresolved(CpoolUnresolved::NoRecord);
+    };
+    let Ok(index) = records.binary_search_by(|r| (r.space, r.token).cmp(&(space, token))) else {
+        return Unresolved(CpoolUnresolved::NoRecord);
+    };
+    let record = &records[index];
+    if !kinds.contains(&record.kind) {
+        return Unresolved(CpoolUnresolved::KindMismatch);
+    }
+    if reference == 0 {
+        CpoolOutcome::Entry {
+            handle: handle_of_record(index),
+            record,
+        }
+    } else {
+        CpoolOutcome::RuntimeDependent { declared: record }
+    }
 }
 
 #[cfg(test)]
@@ -337,5 +425,111 @@ mod tests {
             CpoolOperand::Entry { space: PoolSpace::ClassFilePool, kinds }
                 if kinds.contains(&PoolKind::InterfaceMethod)
         ));
+    }
+
+    fn rec(space: PoolSpace, token: u32, kind: PoolKind) -> PoolRecord {
+        PoolRecord {
+            space,
+            token,
+            kind,
+            owner: None,
+            name: Some(format!("e{token}")),
+            descriptor: None,
+            value: None,
+        }
+    }
+
+    /// Sorted like `LoadedBinary::pool_records`.
+    fn jvm_pool() -> Vec<PoolRecord> {
+        vec![
+            rec(PoolSpace::ClassFilePool, 2, PoolKind::Method),
+            rec(PoolSpace::ClassFilePool, 3, PoolKind::Class),
+            rec(PoolSpace::ClassFilePool, 7, PoolKind::Field),
+        ]
+    }
+
+    const JVM: &str = "JVM:BE:32:default";
+    const DALVIK: &str = "Dalvik:LE:32:DEX_Oreo";
+
+    #[test]
+    fn constant_reference_resolves_to_the_declared_entry() {
+        let pool = jvm_pool();
+        // INVOKEVIRTUAL (11) of #2 is the first row, CHECKCAST (1) of #3 the second.
+        let CpoolOutcome::Entry { handle, record } = resolve_cpool(JVM, &pool, 0, 2, 11) else {
+            panic!("expected an entry");
+        };
+        assert_eq!((handle, record.token), (1, 2));
+        let CpoolOutcome::Entry { handle, record } = resolve_cpool(JVM, &pool, 0, 3, 1) else {
+            panic!("expected an entry");
+        };
+        assert_eq!((handle, record.token), (2, 3));
+        assert!(std::ptr::eq(
+            record_of_handle(&pool, handle).unwrap(),
+            record
+        ));
+    }
+
+    #[test]
+    fn handles_are_nonzero_and_round_trip() {
+        let pool = jvm_pool();
+        assert_eq!(handle_of_record(0), 1);
+        assert!(record_of_handle(&pool, 0).is_none());
+        assert!(record_of_handle(&pool, 4).is_none());
+        for (i, r) in pool.iter().enumerate() {
+            assert_eq!(record_of_handle(&pool, handle_of_record(i)), Some(r));
+        }
+        assert!(record_of_handle(&pool, u64::MAX).is_none());
+    }
+
+    #[test]
+    fn runtime_reference_keeps_only_the_declared_entry() {
+        let pool = jvm_pool();
+        // `invokevirtual #2` on an object: the target depends on the object.
+        let out = resolve_cpool(JVM, &pool, 0x1000, 2, 11);
+        assert!(matches!(out, CpoolOutcome::RuntimeDependent { declared } if declared.token == 2));
+    }
+
+    #[test]
+    fn the_same_token_in_two_spaces_is_not_confused() {
+        let pool = vec![
+            rec(PoolSpace::DexStrings, 1, PoolKind::String),
+            rec(PoolSpace::DexTypes, 1, PoolKind::Class),
+            rec(PoolSpace::DexMethods, 1, PoolKind::Method),
+        ];
+        let CpoolOutcome::Entry { record, .. } = resolve_cpool(DALVIK, &pool, 0, 1, 5) else {
+            panic!("CLASSREF resolves in DexTypes");
+        };
+        assert_eq!(record.space, PoolSpace::DexTypes);
+        let CpoolOutcome::Entry { record, .. } = resolve_cpool(DALVIK, &pool, 0, 1, 0) else {
+            panic!("METHOD resolves in DexMethods");
+        };
+        assert_eq!(record.space, PoolSpace::DexMethods);
+    }
+
+    #[test]
+    fn what_the_pool_cannot_answer_is_unresolved_not_zero() {
+        use CpoolUnresolved::*;
+        let pool = jvm_pool();
+        let un = |out| match out {
+            CpoolOutcome::Unresolved(why) => why,
+            other => panic!("expected unresolved, got {other:?}"),
+        };
+        assert_eq!(
+            un(resolve_cpool("x86:LE:64:default", &pool, 0, 2, 11)),
+            UnknownLanguage
+        );
+        assert_eq!(un(resolve_cpool(JVM, &pool, 0, 2, 99)), UnknownTag);
+        assert_eq!(un(resolve_cpool(JVM, &pool, 0, 2, u64::MAX)), UnknownTag);
+        // arraylength (17) and newarray (14) take no pool entry.
+        assert_eq!(un(resolve_cpool(JVM, &pool, 0, 0, 17)), NoPoolEntry);
+        assert_eq!(un(resolve_cpool(JVM, &pool, 0, 10, 14)), NoPoolEntry);
+        assert_eq!(un(resolve_cpool(JVM, &pool, 0, 4, 11)), NoRecord);
+        assert_eq!(
+            un(resolve_cpool(JVM, &pool, 0, u64::from(u32::MAX) + 3, 11)),
+            NoRecord
+        );
+        // #3 is a Class: GETFIELD asks for a Field.
+        assert_eq!(un(resolve_cpool(JVM, &pool, 0, 3, 2)), KindMismatch);
+        assert_eq!(un(resolve_cpool(JVM, &[], 0, 2, 11)), NoRecord);
     }
 }

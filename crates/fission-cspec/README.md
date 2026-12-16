@@ -35,6 +35,12 @@ per-ISA copies of a decompiler rule.
   token). The tables are hand-written and checked against the `@define
   CPOOL_*` macros and every `cpool(...)` call of the spec source by tests
   (ADR 0030).
+  `resolve_cpool` is the one consumer lookup over them: against the loader's
+  `pool_records` it returns the declared entry's nonzero handle
+  (`handle_of_record`, row index + 1) when `ref` is the constant `0`, the
+  declared entry only when `ref` is a runtime value, and a reason
+  (`CpoolUnresolved`) when the pool does not answer. The emulator's `CPOOLREF`
+  is its first caller.
 - `test_maps`: helpers that populate the register map and cspec from the
   checked-in specs. Public because `fission-pcode`'s tests use them; no
   production code should.
