@@ -1926,17 +1926,20 @@ union of two targets:</p>
   <code>fission-sleigh-specs</code>, <code>xtask</code>. They could take the attribute.</li>
 </ul>
 <h3 id="12-checklist-item-2-today">1.2 Checklist item 2 today<a class="headerlink" href="#12-checklist-item-2-today" title="Permanent link">&para;</a></h3>
-<p><code>clippy::undocumented_unsafe_blocks</code> (production code, same two targets) reports
-<strong>0</strong> <code>unsafe</code> blocks without an adjacent <code>// SAFETY:</code> comment as of 2026-12-15.
-The figure was 103 before the comments were written: <code>fission-util</code>,
-<code>fission-cli</code> and <code>fission-wasm</code> (8), and <code>fission-dynamic</code> (95: the Windows
-debugger, memory, PE-reading, module, PEB/TEB, anti-debug, SEH, import and
-memory-map code and the Linux ptrace code). The lint covers <code>unsafe {}</code> blocks
-only; <code>unsafe fn</code> and <code>unsafe impl</code> sites (for example <code>ApiTypeDatabase</code>'s
-<code>Send</code>/<code>Sync</code>, and <code>fission-wasm</code>'s exports) are not checked by it. macOS-only
-code is not measured. <code>fission-emulator</code>'s test-only <code>unsafe</code> blocks were
-documented on 2026-12-15. The lint is not yet enabled workspace-wide, so a new
-undocumented block is caught only when it is run by hand as in §1.1.</p>
+<p><code>clippy::undocumented_unsafe_blocks</code> is <code>warn</code> in <code>[workspace.lints.clippy]</code>, so
+CI's <code>-D warnings</code> clippy run fails on a new <code>unsafe {}</code> block or <code>unsafe impl</code>
+without an adjacent <code>// SAFETY:</code> comment. As of 2026-12-15 it reports <strong>0</strong> on
+<code>--workspace --all-targets</code> (Linux) and on production code for
+<code>x86_64-pc-windows-gnu</code>. Before the comments were written the count was 103 in
+production code (<code>fission-util</code>, <code>fission-cli</code>, <code>fission-wasm</code>: 8; the
+Windows debugger, memory, PE, module, PEB/TEB, anti-debug, SEH, import and
+memory-map code and the Linux ptrace code in <code>fission-dynamic</code>: 95) and 52 more
+in tests, examples and <code>cfg(test)</code> modules (<code>GlobalAlloc</code> counters, env-var and
+file-descriptor tests, signal tests).</p>
+<p>Limits: the lint does not cover <code>unsafe fn</code> (for example <code>fission-wasm</code>'s
+exports), and CI's Linux job never compiles <code>#[cfg(windows)]</code> code, so a new
+undocumented block in the Windows debugger is caught only by running §1.1's
+Windows-target command by hand. macOS-only code is not measured.</p>
 <h2 id="2-verification-tooling-scope">2. Verification Tooling Scope<a class="headerlink" href="#2-verification-tooling-scope" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Miri</strong>: can run the emulator's pure-Rust paths; the remaining unsafe
