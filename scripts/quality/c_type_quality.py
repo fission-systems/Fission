@@ -56,7 +56,7 @@ DEFAULT_FIXTURES = [
     "crates/fission-loader/testdata/x64_dyn_puts.elf",
     "crates/fission-emulator/testdata/indirect_dispatch_x64.elf",
     "crates/fission-sleigh/testdata/x64_stale_arg_register.elf",
-    "crates/fission-decompiler/testdata/hoisted_switch_x86_64.elf",
+    "crates/fission-decompiler/fixtures/hoisted_switch_x86_64.elf",
 ]
 DEFAULT_MAX_FUNCTIONS = 25
 

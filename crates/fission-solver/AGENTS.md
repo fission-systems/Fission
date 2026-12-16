@@ -77,17 +77,17 @@ Scope: `crates/fission-solver`
 Bit-blasting and CDCL exist; constant folding exists for the common constructors. What is missing, roughly in order of what a benchmark would need first:
 
 1. **Sign extension and rotation nodes** — callers build sign extension from `Ite` today, which is correct but larger than a direct circuit (Z3 reference: `mk_sign_extend`, `mk_ext_rotate_left_right` in `src/ast/rewriter/bit_blaster/bit_blaster_tpl_def.h`). Unsupported FP layouts and malformed conversions return `Unknown`; the five supported layouts now have fixed-RNE arithmetic and typed conversions. Explicit symbolic rounding modes and five IEEE exception flags are supported; architectural integration and SMT-LIB arithmetic export remain future work.
-2. **An SMT-LIB QF_BV reader for standard benchmarks** — whose `:status` is the answer key. `smtlib::parse_script` reads the fragment the printer writes (`tests/integration/smtlib_round_trip.rs` holds it to being the printer's inverse), so a printed query can be solved again from its file; standard benchmarks also need `let`, the Bool connectives, `bvneg`, `sign_extend`, `rotate` and the remaining comparisons, none of which it reads yet. The other direction exists: `smtlib::script` prints a problem, and `tests/differential_z3.rs` (ignored; needs a `z3` binary) compares answers on random formulas. Its first run found the four defects in invariants 9 and 11-13; a disagreement is a bug in one of the two solvers. See *The z3 differential* below.
+2. **An SMT-LIB QF_BV reader for standard benchmarks** — whose `:status` is the answer key. `smtlib::parse_script` reads the fragment the printer writes (`tests/integration/smtlib_round_trip.rs` holds it to being the printer's inverse), so a printed query can be solved again from its file; standard benchmarks also need `let`, the Bool connectives, `bvneg`, `sign_extend`, `rotate` and the remaining comparisons, none of which it reads yet. The other direction exists: `smtlib::script` prints a problem, and `tests/differential.rs` (ignored; needs a `z3` binary) compares answers on random formulas. Its first run found the four defects in invariants 9 and 11-13; a disagreement is a bug in one of the two solvers. See *The z3 differential* below.
 3. **Word-level simplification before blasting** — Z3's `bv_rewriter.cpp` is the reference; add rules only where Fission's own queries show a cost.
 4. **Model extraction** — After `Sat`, extract concrete variable assignments from the learned model.
 
 ## The z3 differential
 
-`tests/differential_z3.rs` is the oracle for anything that touches `aig.rs`, `sat.rs`, `solver.rs`, `ast.rs` or `theory/`. z3 runs as a separate process; nothing is linked. Run all of it, in **both** profiles (overflow checks exist only in debug):
+`tests/differential.rs` is the oracle for anything that touches `aig.rs`, `sat.rs`, `solver.rs`, `ast.rs` or `theory/`. z3 runs as a separate process; nothing is linked. Run all of it, in **both** profiles (overflow checks exist only in debug):
 
 ```bash
 FISSION_Z3=/opt/homebrew/bin/z3 FISSION_DIFF_CASES=2000 \
-  cargo test --release -p fission-solver --test differential_z3 -- --ignored --nocapture --test-threads=1
+  cargo test --release -p fission-solver --test differential -- --ignored --nocapture --test-threads=1
 ```
 
 | Test | What it draws |
