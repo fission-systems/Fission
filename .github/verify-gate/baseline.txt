@@ -25,7 +25,7 @@ crates/fission-dir/fixtures/metamorphic_host_gcc13_x64_o2.elf 0x10c0 ground_trut
 
 # Divergences for the libc-shaped static fixture added to the manifest beside
 # these (x64_static_printf_malloc.elf, 68 functions: 20 diverged, 8 equivalent,
-# 19 inconclusive, 15 unsupported, 6 suspect). Untriaged on purpose: the lines
+# 20 inconclusive, 14 unsupported, 6 suspect). Untriaged on purpose: the lines
 # record what the tier sees today so a fix removes the line it fixes, and they
 # belong with the families in #1549. Generated from this PR's Linux
 # verify-gate-results artifact, the authority per the header above.
