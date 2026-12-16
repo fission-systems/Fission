@@ -239,6 +239,10 @@ pub struct Emulator {
     /// the guest runtime state like `errno_cell`.
     pub(crate) stdio_block: Option<u64>,
 
+    /// The shadow call stack ([`crate::call_stack`]). Captured with the
+    /// guest runtime state, so a TTD seek restores it.
+    pub(crate) call_stack: crate::call_stack::CallStack,
+
     /// Memory ranges the run loop stops on. See [`Self::set_watchpoint`].
     watchpoints: Vec<Watchpoint>,
     /// The access that tripped a watchpoint, waiting for the run loop to see
@@ -659,6 +663,7 @@ impl Emulator {
             scratch: None,
             errno_cell: None,
             stdio_block: None,
+            call_stack: crate::call_stack::CallStack::default(),
             watchpoints: Vec::new(),
             watch_hit: None,
             current_insn_pc: 0,
@@ -2157,9 +2162,21 @@ impl Emulator {
             0
         };
 
+        // The call that reached this stub (directly or through a PLT jump)
+        // left the stack pointer where it still is: that frame is the stub's.
+        let stub_frame = if func_name == "syscall" {
+            None
+        } else {
+            let sp = self.read_stack_pointer();
+            self.call_stack.enter_stub(sp, func_name)
+        };
+
         let hle_misses_before = self.metrics.hle_miss_count(func_name);
         let os_ref = Arc::clone(&self.os);
         let result = os_ref.dispatch_hle(self, func_name);
+        if let Ok(HleResult::JumpTo(target)) = &result {
+            self.note_stub_jump(stub_frame, *target);
+        }
 
         if observe_hle && event_id != 0 {
             let hle_missed = self.metrics.hle_miss_count(func_name) > hle_misses_before;
@@ -2530,6 +2547,90 @@ impl Emulator {
             // through here and reports the errno.
             Err(_) => Vec::new(),
         }
+    }
+
+    /// The live calls, outermost first ([`crate::call_stack`]).
+    pub fn call_stack(&self) -> &[crate::call_stack::CallFrame] {
+        self.call_stack.frames()
+    }
+
+    /// How many outermost frames [`Self::call_stack`] no longer holds because
+    /// the stack grew past [`crate::call_stack::MAX_CALL_STACK_FRAMES`]. The
+    /// stack's depth is `call_stack().len()` plus this.
+    pub fn call_stack_dropped(&self) -> u64 {
+        self.call_stack.dropped()
+    }
+
+    /// Whether this guest keeps a call's return address in a register (ARM,
+    /// AArch64, RISC-V) rather than on the stack (x86).
+    fn returns_through_link_register(&self) -> bool {
+        self.arch.cc.return_addr_reg().is_some()
+    }
+
+    /// A p-code `CALL`/`CALLIND` at `site` went to `target`.
+    pub(crate) fn note_call(&mut self, site: u64, return_address: u64, target: u64) {
+        let sp_after_call = self.read_stack_pointer();
+        self.call_stack.push(crate::call_stack::CallFrame {
+            callee: target,
+            call_site: site,
+            return_address,
+            sp_after_call,
+            procedure: None,
+            origin: crate::call_stack::FrameOrigin::Call,
+        });
+    }
+
+    /// Control was transferred to `target` other than by a call: a taken
+    /// branch, a return, a stub's simulated return.
+    pub(crate) fn note_transfer(&mut self, target: u64) {
+        if self.call_stack.is_empty() {
+            return;
+        }
+        let sp = self.read_stack_pointer();
+        let link_register = self.returns_through_link_register();
+        self.call_stack.transfer(target, sp, link_register);
+    }
+
+    /// Where a callee entered now would find its return address: the link
+    /// register (plus the ABI's offset), or the stack slot at the stack
+    /// pointer.
+    fn return_slot(&mut self) -> Option<u64> {
+        match self.arch.cc.return_addr_reg() {
+            Some(reg) => self
+                .read_register_u64(reg)
+                .ok()
+                .map(|link| link.wrapping_add(self.arch.cc.return_addr_offset())),
+            None => {
+                let sp = self.read_stack_pointer();
+                let width = usize::from(self.arch.pointer_size).min(8);
+                let ram = self.state.ram_space();
+                let bytes = self.state.read_space_readonly(ram, sp, width).ok()?;
+                Some(crate::pcode::state::decode_u64(
+                    &bytes,
+                    self.state.spaces_layout.big_endian,
+                ))
+            }
+        }
+    }
+
+    /// An HLE stub (its call's frame `stub_frame`) sent control to `target`.
+    fn note_stub_jump(&mut self, stub_frame: Option<usize>, target: u64) {
+        let sp = self.read_stack_pointer();
+        let return_slot = self.return_slot();
+        let link_register = self.returns_through_link_register();
+        let procedure = (target >= self.magic_range.0 && target < self.magic_range.1)
+            .then(|| self.os.resolve_stub(&self.binary, target))
+            .flatten();
+        let fallback_site = self.current_instruction_pc();
+        self.call_stack.stub_jump(
+            stub_frame,
+            target,
+            sp,
+            return_slot,
+            link_register,
+            fallback_site,
+            procedure,
+        );
     }
 
     /// Address of the guest's `errno` cell: one 4-byte, zero-initialised slot
@@ -4318,6 +4419,7 @@ impl Emulator {
                     }
                     HleResult::Continue => {
                         self.simulate_return_for(&func_name)?;
+                        self.note_transfer(self.pc);
                     }
                     HleResult::JumpTo(pc) => {
                         self.pc = pc;

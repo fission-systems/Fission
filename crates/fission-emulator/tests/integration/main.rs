@@ -15,6 +15,7 @@
 
 mod behavior_observation_fidelity;
 mod breakpoints;
+mod call_stack;
 mod compress_debug;
 mod const_space_load;
 mod cortex_m_system_registers;

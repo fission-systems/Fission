@@ -1178,6 +1178,13 @@ impl Emulator {
                             .map_or(0, |next| next.wrapping_sub(site) as u32);
                         self.notify_indirect(site, site_len, addr, kind);
                     }
+                    if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                        let site = self.current_instruction_pc();
+                        let return_address = self.current_instruction_fallthrough();
+                        self.note_call(site, return_address, addr);
+                    } else {
+                        self.note_transfer(addr);
+                    }
                     if self.halt_requested {
                         return Ok(InterpExit::Halt);
                     }
@@ -1252,6 +1259,7 @@ impl Emulator {
                         }
                         idx = rel;
                     } else if let Some(addr) = true_addr {
+                        self.note_transfer(addr);
                         return Ok(InterpExit::Branch(addr));
                     } else {
                         bail!(
