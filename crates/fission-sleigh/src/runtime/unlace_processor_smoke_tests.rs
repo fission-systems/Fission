@@ -1,4 +1,4 @@
-//! Unlace's processor smoke rows (`testdata/unlace_processors/rows.json`,
+//! Unlace's processor smoke rows (`fixtures/unlace_processors/rows.json`,
 //! imported by `scripts/sleigh/gen_unlace_processor_smoke.py`), check (a):
 //! the function at each row's address decodes and lifts, and no instruction
 //! it reaches selects an `unimpl` constructor.
@@ -38,12 +38,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const ROWS_JSON: &str = include_str!("../../testdata/unlace_processors/rows.json");
+const ROWS_JSON: &str = include_str!("../../fixtures/unlace_processors/rows.json");
 const SHARDS: u64 = 8;
 const INSTRUCTION_LIMIT: usize = 4096;
 
 fn testdata_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/unlace_processors")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/unlace_processors")
 }
 
 fn table() -> Value {

@@ -14,10 +14,11 @@ pub(super) fn emit_raw_pcode(
     max_bytes: usize,
     instruction_limit: usize,
     continue_past_indirect: bool,
+    optimize: bool,
     json: bool,
 ) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
-    let (decode_addr, lifted) = lift_raw_pcode(
+    let (decode_addr, mut lifted) = lift_raw_pcode(
         binary,
         addr,
         max_bytes,
@@ -25,8 +26,17 @@ pub(super) fn emit_raw_pcode(
         continue_past_indirect,
     )?;
 
+    let optimization_rewrites = if optimize {
+        let mut opt = fission_decompiler::PcodeOptimizer::new(
+            fission_decompiler::PcodeOptimizerConfig::default(),
+        );
+        Some(opt.optimize(&mut lifted.function))
+    } else {
+        None
+    };
+
     if json {
-        let result = serde_json::json!({
+        let mut result = serde_json::json!({
             "entry_address": format!("0x{:x}", addr),
             "decode_address": format!("0x{:x}", decode_addr),
             "decoded_instructions": lifted.decoded_instructions,
@@ -34,6 +44,15 @@ pub(super) fn emit_raw_pcode(
             "template_source_counts": lifted.template_source_counts,
             "pcode": lifted.function,
         });
+        if let Some(rewrites) = optimization_rewrites
+            && let Some(obj) = result.as_object_mut()
+        {
+            obj.insert("optimized".to_string(), serde_json::json!(true));
+            obj.insert(
+                "optimization_rewrites".to_string(),
+                serde_json::json!(rewrites),
+            );
+        }
         let json_output = serde_json::to_string_pretty(&result).map_err(|e| {
             io::Error::new(
                 io::ErrorKind::Other,
@@ -51,6 +70,7 @@ pub(super) fn emit_raw_pcode(
                 lifted.decoded_instructions,
                 lifted.stop_reason,
                 &lifted.template_source_counts,
+                optimization_rewrites,
                 &lifted.function,
             )
         )?;
@@ -121,11 +141,16 @@ fn render_pcode_text(
     decoded_instructions: usize,
     stop_reason: DecodeStopReason,
     template_source_counts: &BTreeMap<String, usize>,
+    optimization_rewrites: Option<usize>,
     pcode: &PcodeFunction,
 ) -> String {
     let mut out = String::new();
+    let opt_suffix = match optimization_rewrites {
+        Some(rewrites) => format!(" optimized={rewrites}"),
+        None => String::new(),
+    };
     out.push_str(&format!(
-        "// raw p-code entry=0x{entry_address:x} decode=0x{decode_address:x} instructions={decoded_instructions} stop={} template_sources={}\n",
+        "// raw p-code entry=0x{entry_address:x} decode=0x{decode_address:x} instructions={decoded_instructions} stop={} template_sources={}{opt_suffix}\n",
         decode_stop_reason_label(stop_reason),
         format_template_source_counts(template_source_counts)
     ));
@@ -203,6 +228,7 @@ mod tests {
             8,
             DecodeStopReason::InstructionLimit,
             &counts,
+            None,
             &PcodeFunction { blocks: Vec::new() },
         );
 

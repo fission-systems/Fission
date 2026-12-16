@@ -78,8 +78,10 @@ fn function_is_library_function(
 ) -> bool {
     target_ref.provenance == CallTargetProvenance::Import
         || fact_store.chosen_name_fact(address).is_some_and(|fact| {
-            fact.provenance == FactProvenance::StrongFid
-                && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
+            matches!(
+                fact.provenance,
+                FactProvenance::StrongFid | FactProvenance::StrongFunctionDb
+            ) && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
         })
 }
 

@@ -77,6 +77,9 @@ nothing is uploaded, and only Fission's own emulator runs it.
 
 ## Install
 
+All install options, with a picker for your platform:
+<https://fission-systems.dev/install/>
+
 **Homebrew** (macOS, Linux):
 
 ```bash
@@ -290,6 +293,30 @@ mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fiss
 
 For any other agent, add "Run `fission_cli skill` before using fission_cli" to
 its `AGENTS.md`.
+
+## Python SDK
+
+[`fission-python`](https://github.com/fission-systems/fission-python) is the
+official Python SDK for the same Rust engine. It supports Python 3.9+ and
+exposes loading, disassembly, p-code IR, CFGs and decompilation through typed
+objects, with thread-safe sessions and bounded caches:
+
+```bash
+pip install fission-python
+```
+
+```python
+import fission
+
+with fission.load("hello") as binary:
+    target = binary.function(name="sum_to")
+    print(binary.decompile(target.address).code)
+```
+
+The SDK calls Fission's Rust libraries directly instead of parsing CLI output.
+See the [SDK README](https://github.com/fission-systems/fission-python#readme)
+and [API reference](https://github.com/fission-systems/fission-python/blob/main/docs/api.md)
+for installation options, the full API and examples.
 
 ## Supported formats
 

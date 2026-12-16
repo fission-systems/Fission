@@ -5,7 +5,7 @@
 Family B in [#1549](https://github.com/fission-systems/Fission/issues/1549)
 includes `exit` at `0x1001851` in `x64_rfc_auth_o2.elf` and at
 `0x1001828` in `x64_xor_gate_o2.elf`, both in
-`crates/fission-causal/testdata/`.
+`crates/fission-causal/fixtures/`.
 The [hosted semantic gate](https://github.com/fission-systems/Fission/actions/runs/47284490972)
 at `5d0c6e24296454f956f3baf8dea782868704ce02` measured
 `Diverged` after 3/256 planned comparisons on each row. It attempted

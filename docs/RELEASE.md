@@ -53,7 +53,7 @@ Local package smoke on Apple Silicon:
 cargo build -p fission-cli --locked --release
 scripts/release/package.sh binary aarch64-apple-darwin target/release/fission_cli dist
 scripts/release/smoke_package.sh dist/fission-aarch64-apple-darwin.tar.gz \
-  crates/fission-sleigh/testdata/a64_csel_select.so
+  crates/fission-sleigh/fixtures/a64_csel_select.so
 ```
 
 For a manual spot check, use the Windows x64 fixture in the
@@ -80,6 +80,12 @@ For a manual spot check, use the Windows x64 fixture in the
 The publish job checks staged digests, generates GitHub build provenance,
 creates or updates the draft, downloads the attachments and checks them before
 publication.
+
+Once the release is public, [Release downstream](RELEASE_DOWNSTREAM.md)
+hands it to the studio site, the Homebrew tap, the homepage, the organization
+profile, the VS Code extension and the setup action, and reports each result
+in one run. A failed target there is retried alone; the release stays as it
+is.
 
 ## 4. Attach quality evidence when claiming an improvement
 

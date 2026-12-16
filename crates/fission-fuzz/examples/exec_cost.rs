@@ -11,7 +11,7 @@ fn main() {
         .map(|s| s.parse().unwrap())
         .unwrap_or(20_000);
     let fixture =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/planted_x64.elf");
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/planted_x64.elf");
     let opts = |edges: bool, cmplog: bool| HarnessOptions {
         edge_coverage: edges,
         cmplog,
