@@ -2583,7 +2583,9 @@ impl Emulator {
     /// Control was transferred to `target` other than by a call: a taken
     /// branch, a return, a stub's simulated return.
     pub(crate) fn note_transfer(&mut self, target: u64) {
-        if self.call_stack.is_empty() {
+        // Most taken branches return to no frame: answer those before
+        // reading the stack pointer, which runs on every one of them.
+        if !self.call_stack.may_return_to(target) {
             return;
         }
         let sp = self.read_stack_pointer();
