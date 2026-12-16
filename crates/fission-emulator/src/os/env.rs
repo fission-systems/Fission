@@ -17,6 +17,10 @@ pub enum HleResult {
     Halt(u32),
     /// Jump to `pc` without popping a return address (e.g. `__libc_start_main` → main).
     JumpTo(u64),
+    /// No stub answers the named import and strict HLE is on
+    /// ([`Emulator::set_strict_hle`]): the handler changed nothing, and the
+    /// run stops at the import instead of making up a return value.
+    Unimplemented(String),
 }
 
 /// Abstraction over an OS execution environment.
@@ -341,8 +345,7 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
             bytes[4..8].copy_from_slice(&ebx.to_le_bytes());
             bytes[8..12].copy_from_slice(&edx.to_le_bytes());
             bytes[12..16].copy_from_slice(&ecx.to_le_bytes());
-            let ram = emu.state.ram_space();
-            if emu.state.write_space(ram, address, &bytes).is_err() {
+            if emu.state.write_ram_unwatched(address, &bytes).is_err() {
                 return false;
             }
             emu.callother_result = address;

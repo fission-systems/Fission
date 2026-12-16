@@ -78,8 +78,10 @@ fn function_is_library_function(
 ) -> bool {
     target_ref.provenance == CallTargetProvenance::Import
         || fact_store.chosen_name_fact(address).is_some_and(|fact| {
-            fact.provenance == FactProvenance::StrongFid
-                && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
+            matches!(
+                fact.provenance,
+                FactProvenance::StrongFid | FactProvenance::StrongFunctionDb
+            ) && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
         })
 }
 
@@ -266,6 +268,12 @@ pub(crate) fn build_nir_type_context(
             .and_then(|tr| get_well_known_function_hints(&tr.symbol))
         {
             function_hints = Some(well_known);
+        } else if let Some(typedb_hints) = target_ref
+            .filter(|tr| function_is_library_function(tr, fact_store, address))
+            .and_then(|tr| crate::typedb::prototype_for_symbol(&tr.symbol))
+            .map(crate::typedb::prototype_hints)
+        {
+            function_hints = Some(typedb_hints);
         } else if let Some(go_hints) = get_go_function_hints(name, binary) {
             function_hints = Some(go_hints);
         }
@@ -819,6 +827,12 @@ fn build_nir_struct_type_hints(binary: &LoadedBinary) -> HashMap<String, NirStru
                     })
                     .collect(),
             });
+    }
+    for record in crate::typedb::aggregate_records() {
+        let Some(hint) = crate::typedb::aggregate_hint(record) else {
+            continue;
+        };
+        struct_types.entry(hint.name.clone()).or_insert(hint);
     }
     struct_types
 }
@@ -3060,8 +3074,26 @@ fn build_nir_function_hints(
     // just typed.
     let chosen = nir_hints_from_user_signature(binary, address);
     let debug_hints = merge_nir_function_hints(chosen, debug_hints.as_ref());
+    let typedb_hints = typedb_function_hints(fact_store, address);
+    let debug_hints = merge_nir_function_hints(debug_hints, typedb_hints.as_ref());
 
     merge_nir_function_hints(debug_hints, fact_store.structuring_hints(address))
+}
+
+fn typedb_function_hints(fact_store: &FactStore, address: u64) -> Option<NirFunctionHints> {
+    let fact = fact_store.chosen_name_fact(address)?;
+    if !matches!(
+        fact.provenance,
+        FactProvenance::StrongFunctionDb
+            | FactProvenance::StrongFid
+            | FactProvenance::BinarySymbol
+            | FactProvenance::ImportExport
+            | FactProvenance::PdbMetadata
+    ) {
+        return None;
+    }
+    let prototype = crate::typedb::prototype_for_symbol(&fact.name)?;
+    Some(crate::typedb::prototype_hints(prototype))
 }
 
 /// Resolve register-resident DWARF locals (`DW_OP_reg*` for the whole

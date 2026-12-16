@@ -5,6 +5,7 @@ edition = "2024"
 authors = ["Fission Dev Team"]
 license = "Apache-2.0"
 description = "Fission P-Code Execution Engine and OS HLE"
+readme = "README.md"
 
 [features]
 default = []

@@ -12,14 +12,14 @@ use std::process::Command;
 
 const I686_CMOV: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-sleigh/testdata/i686_cmov_default.elf"
+    "/../fission-sleigh/fixtures/i686_cmov_default.elf"
 );
 
 /// LoongArch32 functions that rewrite their first argument register in the
 /// entry block; decompiling them panicked with "validated entry input".
 const LOONGARCH32_SELECT: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-sleigh/testdata/loongarch32_select.elf"
+    "/../fission-sleigh/fixtures/loongarch32_select.elf"
 );
 
 fn cli(args: &[&str]) -> Vec<u8> {

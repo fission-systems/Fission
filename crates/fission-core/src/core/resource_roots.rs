@@ -492,6 +492,36 @@ pub fn resolve_signatures_base_from_roots(
         .find_map(|root| signatures_base_from_bundle_root(&root))
 }
 
+#[must_use]
+pub fn functions_dir_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
+    let dir = bundle_root.join("databases").join("functions");
+    dir.is_dir().then_some(dir)
+}
+
+#[must_use]
+pub fn resolve_functions_dir_from_roots(
+    roots: impl IntoIterator<Item = PathBuf>,
+) -> Option<PathBuf> {
+    roots
+        .into_iter()
+        .filter(|root| root.exists())
+        .find_map(|root| functions_dir_from_bundle_root(&root))
+}
+
+#[must_use]
+pub fn types_dir_from_bundle_root(bundle_root: &Path) -> Option<PathBuf> {
+    let dir = bundle_root.join("databases").join("types");
+    dir.is_dir().then_some(dir)
+}
+
+#[must_use]
+pub fn resolve_types_dir_from_roots(roots: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    roots
+        .into_iter()
+        .filter(|root| root.exists())
+        .find_map(|root| types_dir_from_bundle_root(&root))
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ResourceRootProbe {
     pub kind: String,
@@ -508,6 +538,10 @@ pub struct ResourceAvailability {
     pub win32_typeinfo_present: bool,
     pub fid_dir: Option<String>,
     pub fid_present: bool,
+    pub functions_dir: Option<String>,
+    pub functions_present: bool,
+    pub types_dir: Option<String>,
+    pub types_present: bool,
     pub fidb_java_dir: Option<String>,
     pub fidb_java_present: bool,
     pub die_dir: Option<String>,
@@ -636,6 +670,10 @@ pub fn resource_status_snapshot(build: BuildIdentity) -> ResourceStatusSnapshot 
         win32_typeinfo_dir,
         fid_dir: cfg.fid_dir.as_ref().map(path_display),
         fid_present: cfg.fid_dir.as_ref().is_some_and(|p| p.exists()),
+        functions_dir: cfg.functions_dir.as_ref().map(path_display),
+        functions_present: cfg.functions_dir.as_ref().is_some_and(|p| p.exists()),
+        types_dir: cfg.types_dir.as_ref().map(path_display),
+        types_present: cfg.types_dir.as_ref().is_some_and(|p| p.exists()),
         fidb_java_dir: cfg.fidb_java_dir.as_ref().map(path_display),
         fidb_java_present: cfg.fidb_java_dir.as_ref().is_some_and(|p| p.exists()),
         die_dir: cfg.die_dir.as_ref().map(path_display),

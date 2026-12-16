@@ -1,6 +1,6 @@
 //! A Mach-O whose filetype is `MH_KEXT_BUNDLE` takes the ordinary Mach-O path:
 //! symbols, imports and no entry point. The fixture is a linked bundle with its
-//! filetype patched, **not a real kext** (see `tests/fixtures/macho/README.md`),
+//! filetype patched, **not a real kext** (see `fixtures/macho/README.md`),
 //! so this is mechanical evidence about the filetype only.
 
 use fission_loader::loader::LoadedBinary;
@@ -8,8 +8,7 @@ use std::path::Path;
 
 #[test]
 fn a_kext_filetype_loads_with_the_symbols_llvm_nm_lists() {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/macho/kext_like_x86_64.kext");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/macho/kext_like_x86_64.kext");
     let bytes = std::fs::read(&path).expect("read fixture");
     assert_eq!(
         u32::from_le_bytes(bytes[12..16].try_into().unwrap()),

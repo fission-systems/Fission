@@ -1,7 +1,7 @@
 {
   "command": [
     "sandbox",
-    "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf",
+    "crates/fission-emulator/fixtures/x64_concolic_branch_sys.elf",
     "--stdin-mock",
     "B",
     "--sym-explore",

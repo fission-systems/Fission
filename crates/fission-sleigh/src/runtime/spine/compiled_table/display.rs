@@ -420,6 +420,9 @@ pub(super) fn render_operand_display(
         );
     };
     if let Some(child) = handle.subtable_state.as_deref() {
+        if let Some(name) = register_named_by_export(child) {
+            return Ok(name);
+        }
         let (mnemonic, body) = render_display_template_parts(child)?;
         return Ok(if body.is_empty() {
             mnemonic
@@ -433,6 +436,51 @@ pub(super) fn render_operand_display(
         .map(|operand| &operand.kind);
     let value = display_value_from_handle(handle, "display operand")?;
     Ok(format_operand_with_display_kind(&value, display_kind))
+}
+
+/// The register a subtable operand exports, when its own display is only the
+/// number that computes it.
+///
+/// `reg is A_BITS_0_3 [ reg = (A_BITS_0_3 * 4) + 0x1000; ] { export
+/// *[register]:4 reg; }` displays `reg` -- `0x1000` -- yet exports `v0`.
+/// Ghidra lists the exported varnode; so does this. A subtable whose display
+/// is anything but that one number (text around it, a name table) keeps its
+/// own.
+fn register_named_by_export(child: &RuntimeConstructState) -> Option<String> {
+    let template = &child.display_template;
+    let [crate::compiler::CompiledDisplayPiece::OperandRef(index)] = template.pieces.as_slice()
+    else {
+        return None;
+    };
+    // A bare number: its value is an immediate and no name table or value map
+    // stands between it and the printed text.
+    let shows_a_number = matches!(
+        child
+            .display_operands
+            .get(*index)
+            .map(|operand| &operand.kind),
+        Some(
+            crate::compiler::CompiledDisplayOperandKind::Generic
+                | crate::compiler::CompiledDisplayOperandKind::ValueHex
+        )
+    ) && matches!(
+        child
+            .handles
+            .get(*index)
+            .and_then(|handle| handle.debug_value.as_ref()),
+        Some(BoundOperand::Immediate { .. })
+    );
+    if !shows_a_number {
+        return None;
+    }
+    match child.exported_handle.as_ref()?.debug_value.as_ref()? {
+        BoundOperand::NamedVarnode {
+            name,
+            display_index: None,
+            ..
+        } => Some(name.to_string()),
+        _ => None,
+    }
 }
 
 pub(super) fn format_operand(operand: &BoundOperand) -> String {

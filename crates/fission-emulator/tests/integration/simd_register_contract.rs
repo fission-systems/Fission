@@ -21,7 +21,7 @@ const DATA: u64 = 0x5001_0000;
 
 fn x64_machine(code: &[u8], count: u64) -> Emulator {
     let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -51,7 +51,7 @@ fn x64_machine(code: &[u8], count: u64) -> Emulator {
 }
 
 fn aarch64_machine(code: &[u8], count: u64) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/aarch64_control_flow.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/aarch64_control_flow.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
     let mut state = MachineState::new();
     let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
@@ -223,6 +223,9 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
         0xBE,
     ];
     let mut native_ext_out = [0u8; 16];
+    // SAFETY: the asm reads 16 bytes from `in_ext` and writes 16 bytes to `native_ext_out`, both
+    // live 16-byte locals; `v0` is declared clobbered, the stack is untouched (`nostack`), and the
+    // NEON instructions need no privilege.
     unsafe {
         core::arch::asm!(
             "ldr q0, [{inp}]",
@@ -258,6 +261,9 @@ fn aarch64_native_host_matches_full_128bit_neon_views() {
         in_v2[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
     }
     let mut native_xtn_out = [0u8; 16];
+    // SAFETY: the asm reads 16 bytes from each of `in_v0`, `in_v1` and `in_v2` and writes 16 bytes
+    // to `native_xtn_out`, all live 16-byte locals; `v0`-`v2` are declared clobbered, and the
+    // saturating narrows may set FPSR.QC, which the default asm options allow.
     unsafe {
         core::arch::asm!(
             "ldr q0, [{v0}]",
