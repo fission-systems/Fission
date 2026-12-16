@@ -2185,10 +2185,11 @@ re-decoded once in strict mode (<code>pipeline/rust_sleigh/pipeline.rs</code>).<
 <li><strong>Between groups:</strong> the pipeline stops on cancellation or an exhausted work
   budget (<code>fission_core::work_budget</code>, stage <code>Normalize</code>).</li>
 <li><strong>Invariant checks:</strong> <code>PREHIR_BUILD_STAGE</code> before (after the build) and
-  <code>PREHIR_STAGE</code> after normalization, both in <code>orchestrate.rs</code>.
-  <strong>Gap:</strong> <code>run_normalize_pipeline</code> calls <code>ActionGroup::run</code>, which runs with
-  <code>ValidationMode::Off</code>, so <code>FISSION_VERIFY_IR=each</code> does not check normalize
-  passes one by one; only the two boundaries are checked.</li>
+  <code>PREHIR_STAGE</code> after normalization, both in <code>orchestrate.rs</code>. Under
+  <code>FISSION_VERIFY_IR=each</code>, <code>run_normalize_pipeline</code> drives the pipeline
+  through <code>Pipeline::run_with_mode</code>, so each pass's <code>PassContract</code> is checked
+  before and after it; the first violation is recorded without changing the
+  output, and cancellation or an exhausted budget stops between groups.</li>
 </ul>
 <h3 id="p7-control-flow-structuring">P7 — control-flow structuring<a class="headerlink" href="#p7-control-flow-structuring" title="Permanent link">&para;</a></h3>
 <ul>
@@ -2278,7 +2279,6 @@ costs the function its output.</p>
 <p>Known gaps, as of this revision:
 - <code>IrStage::Pcode</code> is never constructed; P2's output is checked by
   <code>PcodeFunction::validate</code>, which reports outside this framework.
-- P6 passes are not checked individually under <code>VerifyEach</code> (see P6).
 - These checks are <strong>structural</strong>. They are not semantic evidence; semantic
   equivalence is <code>fission_cli verify</code>'s call (ADR 0018, ADR 0021).</p>
 <h2 id="iterative-loops">Iterative loops<a class="headerlink" href="#iterative-loops" title="Permanent link">&para;</a></h2>
