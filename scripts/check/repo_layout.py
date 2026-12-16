@@ -43,7 +43,6 @@ STANDARD = {
 BASELINE = {
     "bench": "crates/fission-emulator/benches/differential/",
     "benchmark": "removed or moved with the tool that reads it",
-    "skills": "crates/fission-cli/ (the CLI embeds the skill)",
     "utils": "docs/RESOURCES.md; regeneration inputs to fission-data",
 }
 
