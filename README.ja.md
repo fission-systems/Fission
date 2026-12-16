@@ -278,6 +278,31 @@ mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fiss
 それ以外のエージェントには、`AGENTS.md` に「fission_cli を使う前に
 `fission_cli skill` を実行する」と書いてください。
 
+## Python SDK
+
+[`fission-python`](https://github.com/fission-systems/fission-python) は、同じ Rust
+エンジンを Python 3.9 以上から利用するための公式 SDK です。型付きオブジェクトで
+バイナリの読み込み、逆アセンブル、p-code IR、CFG、逆コンパイルを提供し、
+セッションはスレッドセーフでキャッシュは容量制限されます:
+
+```bash
+pip install fission-python
+```
+
+```python
+import fission
+
+with fission.load("hello") as binary:
+    target = binary.function(name="sum_to")
+    print(binary.decompile(target.address).code)
+```
+
+SDK は CLI の出力を解析せず、Fission の Rust ライブラリを直接呼び出します。
+インストール方法、API の詳細、例については
+[SDK README](https://github.com/fission-systems/fission-python#readme) と
+[API リファレンス](https://github.com/fission-systems/fission-python/blob/main/docs/api.md)を
+参照してください。
+
 ## 対応フォーマット
 
 ELF、PE、Mach-O、および `--language` と `--base` で読む raw イメージ
