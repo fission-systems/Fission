@@ -7,7 +7,8 @@
 //! external one, from the same file.
 //!
 //! Supports non-incremental Boolean, bitvector, array read/write, and IEEE
-//! binary16/32/64/128 terms. Unsupported operators and sorts are explicit errors.
+//! binary16/32/64/128 and x87 extended (`(_ FloatingPoint 15 64)`) terms. Unsupported
+//! operators and sorts are explicit errors.
 //! FP equality is abstract equality (NaNs equal, signed zeros distinct), not fp.eq.
 //! Sort aliases (nullary or parametric, `(define-sort Vec (X) (Array (_ BitVec 8) X))`)
 //! and nonrecursive, typed function definitions are accepted.
@@ -463,6 +464,9 @@ struct Reader {
 fn ieee_width(e: u32, m: u32, at: usize) -> Result<u32, ReadError> {
     match (e, m) {
         (5, 11) | (8, 24) | (11, 53) | (15, 113) => Ok(e + m),
+        // x87 extended precision: 79 interchange bits, stored here as the 80
+        // bits of the x87 layout, whose integer bit is explicit.
+        (15, 64) => Ok(80),
         _ => error(at, "unsupported IEEE FP format"),
     }
 }
@@ -485,7 +489,10 @@ fn real_to_fp(
     at: usize,
 ) -> Result<SymExpr, ReadError> {
     let constant = |mode: u8| {
-        let raw = real.round_to_ieee(eb, sb, mode);
+        let mut raw = real.round_to_ieee(eb, sb, mode);
+        if width == 80 {
+            raw = x87_from_interchange(raw);
+        }
         SymExpr::new_bv_from_le_bytes(&raw.to_le_bytes()[..width as usize / 8], width).ok_or(
             ReadError {
                 offset: at,
@@ -521,6 +528,50 @@ fn bitcast(a: SymExpr, to_float: bool) -> SymExpr {
         to_float,
     }
 }
+/// An FP value's bits from its SMT-LIB fields. The interchange layout has an
+/// implicit leading significand bit; the 80-bit x87 layout stores it, and it
+/// is set exactly when the exponent field is nonzero. That is the only
+/// encoding of each SMT-LIB value (no pseudo-denormal, no unnormal).
+fn fp_pack(sign: SymExpr, exp: SymExpr, frac: SymExpr, width: u32) -> SymExpr {
+    use SymExpr::*;
+    if width == 80 {
+        let exp_width = 15;
+        let leading = Neq(
+            Box::new(exp.clone()),
+            Box::new(SymExpr::new_const(0, exp_width)),
+        );
+        Concat(
+            Box::new(sign),
+            Box::new(Concat(
+                Box::new(exp),
+                Box::new(Concat(Box::new(leading), Box::new(frac))),
+            )),
+        )
+    } else {
+        Concat(
+            Box::new(sign),
+            Box::new(Concat(Box::new(exp), Box::new(frac))),
+        )
+    }
+}
+
+/// The 80 bits of an x87 pattern with its integer bit made the one SMT-LIB's
+/// sort has: set exactly when the exponent field is nonzero.
+fn x87_canonical(bits: SymExpr) -> SymExpr {
+    let field = |lsb, size| SymExpr::Extract {
+        expr: Box::new(bits.clone()),
+        lsb,
+        size,
+    };
+    fp_pack(field(79, 1), field(64, 15), field(0, 63), 80)
+}
+
+/// The interchange bits of a rounded real, as the x87 layout.
+fn x87_from_interchange(raw: u128) -> u128 {
+    let exp_field = raw >> 63 & 0x7fff;
+    (raw & ((1u128 << 63) - 1)) | u128::from(exp_field != 0) << 63 | (raw >> 63) << 64
+}
+
 fn fp_equal(a: SymExpr, b: SymExpr) -> SymExpr {
     use SymExpr::*;
     Or(
@@ -872,20 +923,23 @@ impl Reader {
                 Term::Fp(e, w) => {
                     // One pattern for every NaN, so `a = b` implies `f(a) = f(b)`.
                     let quiet_nan = {
-                        let exp_bits = if w == 16 {
-                            5
-                        } else if w == 32 {
-                            8
-                        } else if w == 64 {
-                            11
-                        } else {
-                            15
+                        let exp_bits = match w {
+                            16 => 5,
+                            32 => 8,
+                            64 => 11,
+                            _ => 15,
                         };
-                        let fraction = w - 1 - exp_bits;
+                        // The x87 layout stores the integer bit before the fraction.
+                        let fraction = w - 1 - exp_bits - u32::from(w == 80);
                         let head = SymExpr::Concat(
                             Box::new(SymExpr::new_const(0, 1)),
                             Box::new(SymExpr::new_const((1 << exp_bits) - 1, exp_bits)),
                         );
+                        let head = if w == 80 {
+                            SymExpr::Concat(Box::new(head), Box::new(SymExpr::new_const(1, 1)))
+                        } else {
+                            head
+                        };
                         let tail = SymExpr::Concat(
                             Box::new(SymExpr::new_const(1, 1)),
                             Box::new(SymExpr::new_const(0, fraction - 1)),
@@ -926,6 +980,8 @@ impl Reader {
         Ok(match function.result {
             TermSort::Bool => Term::Bool(select),
             TermSort::Bv(w) => Term::Bv(select, w),
+            // An x87 result is read as the value its bits stand for in the sort.
+            TermSort::Fp(80) => Term::Fp(bitcast(x87_canonical(select), true), 80),
             TermSort::Fp(w) => Term::Fp(bitcast(select, true), w),
             TermSort::Rm | TermSort::Array(..) => unreachable!("rejected at declaration"),
         })
@@ -950,6 +1006,17 @@ impl Reader {
                 self.script.assertions.push(SymExpr::Ule(
                     Box::new(var.clone()),
                     Box::new(FpRounding::Rtz.expr()),
+                ));
+            }
+            // An x87 variable ranges over the values of SMT-LIB's sort, which
+            // has one encoding each: without this it could also be a
+            // pseudo-denormal or an unnormal, neither NaN nor anything else
+            // the sort's predicates know, and `Sat` would follow.
+            TermSort::Fp(80) => {
+                let canonical = x87_canonical(bitcast(var.clone(), false));
+                self.script.assertions.push(SymExpr::Eq(
+                    Box::new(bitcast(var.clone(), false)),
+                    Box::new(canonical),
                 ));
             }
             _ => {}
@@ -1445,13 +1512,7 @@ impl Reader {
                     return error(at, "fp sign must have one bit");
                 }
                 let w = ieee_width(ew, mw + 1, at)?;
-                Ok(Term::Fp(
-                    bitcast(
-                        Concat(Box::new(s), Box::new(Concat(Box::new(e), Box::new(m)))),
-                        true,
-                    ),
-                    w,
-                ))
+                Ok(Term::Fp(bitcast(fp_pack(s, e, m, w), true), w))
             }
             "fp.add" | "fp.sub" | "fp.mul" | "fp.div" | "fp.sqrt" | "fp.neg" | "fp.abs"
             | "fp.min" | "fp.max" | "fp.rem" | "fp.roundToIntegral" | "fp.fma" | "fp.eq"
@@ -1961,8 +2022,23 @@ impl Reader {
                     match (op, args) {
                         ("to_fp", [a]) => {
                             let (a, v) = self.bv(a)?;
-                            if w != v {
+                            // x87 reads 79 interchange bits and stores 80.
+                            if v != if w == 80 { 79 } else { w } {
                                 return error(at, "to_fp bitcast width mismatch");
+                            }
+                            if w == 80 {
+                                let field = |lsb, size| SymExpr::Extract {
+                                    expr: Box::new(a.clone()),
+                                    lsb,
+                                    size,
+                                };
+                                return Ok(Term::Fp(
+                                    bitcast(
+                                        fp_pack(field(78, 1), field(63, 15), field(0, 63), 80),
+                                        true,
+                                    ),
+                                    80,
+                                ));
                             }
                             return Ok(Term::Fp(bitcast(a, true), w));
                         }
@@ -2023,16 +2099,7 @@ impl Reader {
                             } else {
                                 SymExpr::new_const(0, mw)
                             };
-                            return Ok(Term::Fp(
-                                bitcast(
-                                    SymExpr::Concat(
-                                        Box::new(sign),
-                                        Box::new(SymExpr::Concat(Box::new(exp), Box::new(frac))),
-                                    ),
-                                    true,
-                                ),
-                                w,
-                            ));
+                            return Ok(Term::Fp(bitcast(fp_pack(sign, exp, frac, w), true), w));
                         }
                         _ => return error(at, "invalid floating-point indexed application"),
                     }

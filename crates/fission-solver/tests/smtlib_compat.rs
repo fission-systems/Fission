@@ -57,7 +57,7 @@ fn circuit_export_round_trip() {
 #[test]
 fn unsupported_constructs_fail_closed() {
     for text in [
-        "(declare-const x (_ FloatingPoint 15 64))",
+        "(declare-const x (_ FloatingPoint 3 5))",
         "(assert (fp.eq (_ +zero 5 11) (_ +zero 8 24)))",
         "(assert (= (fp.to_real (_ +zero 5 11)) 0.0))",
         "(check-sat)(assert false)",

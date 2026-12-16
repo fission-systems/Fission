@@ -382,9 +382,8 @@ ties to even, the identity `x rem 1 = x - roundToIntegral(RNE, x)` over every
 finite binary16, the half-divisor bound for a concrete divisor, the special
 values and the sign of a zero result, binary128 on concrete and
 constant-divisor operands, and (ignored, 4.7M nodes) a fully symbolic binary128
-query under a raised budget. extended80 is not read by the SMT-LIB reader yet
-(`(_ FloatingPoint 15 64)` is an unsupported format there), so its circuit is
-checked through the AIG only.
+query under a raised budget; extended80 is read as `(_ FloatingPoint 15 64)`
+(see below).
 
 ## Uninterpreted functions
 
@@ -412,3 +411,32 @@ that the placeholder applications of a `define-fun` leave no axioms behind.
 Not covered: `declare-sort` (an uninterpreted sort has no finite model, so a
 bit-vector stand-in would make `Unsat` unsound), array-sorted arguments and
 results, a RoundingMode result.
+
+## x87 extended precision as `(_ FloatingPoint 15 64)`
+
+SMT-LIB's sort has 79 interchange bits (sign, 15 exponent, 63 fraction) with an
+implicit leading significand bit; the solver's 80-bit layout is x87's, with an
+explicit integer bit. The reader maps between them at every boundary: the `fp`
+constructor, `(_ +zero|-zero|+oo|-oo|NaN 15 64)`, `((_ to_fp 15 64) bv79)`
+(a 79-bit vector; 80 is an error) and Real literals set the integer bit
+exactly when the exponent field is nonzero. That is the only encoding of each
+SMT-LIB value, so:
+
+- a declared variable of the sort carries the constraint `bits = canonical(bits)`:
+  without it the solver's x87 domain also holds pseudo-denormals and
+  unnormals, which are neither NaN nor any other class, and a query such as
+  "not NaN, not infinite, not zero, not normal, not subnormal" would be `Sat`;
+- an uninterpreted function's result of this sort is read through the same
+  canonicalisation (its table holds arbitrary bits), and its NaN arguments
+  collapse to one pattern as for the other formats.
+
+Arithmetic, conversions and `fp.rem` are the circuits already checked against
+z3 in `src/aig/fp.rs`. Independent checks of the boundary: 600 random
+expressions (311 with a finite result) over literals, the five rounding modes,
+`fp.add/sub/mul/div/sqrt/rem/fma/roundToIntegral/neg/abs` and conversions
+through binary64, evaluated by z3's `simplify` and required to equal the
+reader's value (`random_extended_expressions_agree_with_z3`, ignored); the
+literals' exact encodings, subnormal, zero, infinity and NaN classes, widening
+from binary64, the 64-bit significand, and the domain constraint
+(`tests/integration/fp_extended80.rs`). Not covered: `fp.to_ieee_bv` (the
+reader has no such operator for any format).
