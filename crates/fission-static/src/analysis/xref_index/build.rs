@@ -435,6 +435,39 @@ pub(crate) fn sorted_function_ranges(functions: &[FunctionInfo]) -> Vec<(u64, u6
     ranges
 }
 
+/// Like [`sorted_function_ranges`], but a function whose size is unknown (0)
+/// gets an explicit extent that stops at the next function entry **and** at
+/// the end of the section holding its entry. Without the section bound a
+/// size-0 symbol such as `_init` swallows the following `.plt` stubs and every
+/// call to one is attributed to it.
+pub(crate) fn sorted_function_ranges_in_sections(binary: &LoadedBinary) -> Vec<(u64, u64)> {
+    let mut ranges = sorted_function_ranges(&binary.functions);
+    for i in 0..ranges.len() {
+        let (addr, size) = ranges[i];
+        if size != 0 {
+            continue;
+        }
+        let Some(section_end) = binary
+            .sections
+            .iter()
+            .filter(|s| addr >= s.virtual_address)
+            .filter_map(|s| {
+                let end = s.virtual_address.saturating_add(s.virtual_size);
+                (addr < end).then_some(end)
+            })
+            .min()
+        else {
+            continue;
+        };
+        let mut end = section_end;
+        if let Some(&(next, _)) = ranges.get(i + 1) {
+            end = end.min(next);
+        }
+        ranges[i].1 = end.saturating_sub(addr);
+    }
+    ranges
+}
+
 pub(crate) fn resolve_enclosing_function_ranges(
     ranges: &[(u64, u64)],
     addr: u64,

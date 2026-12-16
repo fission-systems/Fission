@@ -840,7 +840,7 @@ impl FactStore {
         });
         let call_graph = needs_relation_context.then(|| {
             let xrefs = XrefDatabase::build_from_binary(binary);
-            CallGraph::build_from_xrefs(&binary.functions, &xrefs, 0x40)
+            CallGraph::build_from_binary_xrefs(binary, &xrefs, 0x40)
         });
         let hash_by_address: HashMap<u64, (u64, u16)> = hashed_functions
             .iter()

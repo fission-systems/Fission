@@ -12,6 +12,7 @@ use fission_signatures::CallGraphView;
 use super::external_symbol::ExternalSymbolIndex;
 use super::xref_index::{
     XrefIndex, XrefKind, resolve_enclosing_function_ranges, sorted_function_ranges,
+    sorted_function_ranges_in_sections,
 };
 use super::xrefs::{XrefDatabase, XrefType};
 
@@ -212,7 +213,28 @@ impl CallGraph {
         xref_db: &XrefDatabase,
         fallback_range: u64,
     ) -> Self {
-        let func_ranges = sorted_function_ranges(functions);
+        Self::build_from_xrefs_in(sorted_function_ranges(functions), xref_db, fallback_range)
+    }
+
+    /// [`Self::build_from_xrefs`] with function extents bounded by the
+    /// binary's sections (see `sorted_function_ranges_in_sections`).
+    pub fn build_from_binary_xrefs(
+        binary: &LoadedBinary,
+        xref_db: &XrefDatabase,
+        fallback_range: u64,
+    ) -> Self {
+        Self::build_from_xrefs_in(
+            sorted_function_ranges_in_sections(binary),
+            xref_db,
+            fallback_range,
+        )
+    }
+
+    fn build_from_xrefs_in(
+        func_ranges: Vec<(u64, u64)>,
+        xref_db: &XrefDatabase,
+        fallback_range: u64,
+    ) -> Self {
         let fallback_range = fallback_range.max(1);
         let mut edge_counts: FxHashMap<(u64, u64), usize> = FxHashMap::default();
         let mut call_sites: FxHashMap<u64, Vec<CallSiteRef>> = FxHashMap::default();
@@ -261,7 +283,28 @@ impl CallGraph {
         index: &XrefIndex,
         fallback_range: u64,
     ) -> Self {
-        let func_ranges = sorted_function_ranges(functions);
+        Self::build_from_index_in(sorted_function_ranges(functions), index, fallback_range)
+    }
+
+    /// [`Self::build_from_xref_index`] with function extents bounded by the
+    /// binary's sections (see `sorted_function_ranges_in_sections`).
+    pub fn build_from_binary_index(
+        binary: &LoadedBinary,
+        index: &XrefIndex,
+        fallback_range: u64,
+    ) -> Self {
+        Self::build_from_index_in(
+            sorted_function_ranges_in_sections(binary),
+            index,
+            fallback_range,
+        )
+    }
+
+    fn build_from_index_in(
+        func_ranges: Vec<(u64, u64)>,
+        index: &XrefIndex,
+        fallback_range: u64,
+    ) -> Self {
         let fallback_range = fallback_range.max(1);
         let mut edge_counts: FxHashMap<(u64, u64), usize> = FxHashMap::default();
         let mut seen_call_sites: FxHashSet<(u64, u64)> = FxHashSet::default();
@@ -565,6 +608,67 @@ mod tests {
         assert_eq!(g.total_call_sites(), 1);
         assert_eq!(g.callees_of(0x1000)[0].count, 1);
         assert_eq!(g.callers_of(0x2000)[0].count, 1);
+    }
+
+    fn two_section_binary() -> LoadedBinary {
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+        let sec = |name: &str, va: u64, size: u64| SectionInfo {
+            name: name.to_string(),
+            virtual_address: va,
+            virtual_size: size,
+            file_offset: 0,
+            file_size: size,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        };
+        LoadedBinaryBuilder::new("unit.bin".to_string(), DataBuffer::Heap(vec![0; 0x3000]))
+            .format("ELF")
+            .image_base(0x1000)
+            .add_section(sec(".init", 0x1000, 0x20))
+            .add_section(sec(".plt", 0x1020, 0x40))
+            .add_section(sec(".text", 0x2000, 0x100))
+            .build()
+            .expect("synthetic binary")
+    }
+
+    /// A size-0 symbol (`_init`) must not claim the stubs of the section
+    /// behind it: a call into `.plt` is not a call to `_init`.
+    #[test]
+    fn size_zero_function_does_not_extend_past_its_section() {
+        use crate::analysis::xrefs::Xref;
+
+        let mut binary = two_section_binary();
+        binary.functions = vec![
+            FunctionInfo {
+                name: "_init".into(),
+                address: 0x1000,
+                size: 0,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "caller".into(),
+                address: 0x2000,
+                size: 0x20,
+                ..Default::default()
+            },
+        ];
+        let mut db = XrefDatabase::new();
+        db.add_xref(Xref {
+            from_addr: 0x2004,
+            to_addr: 0x1030,
+            xref_type: XrefType::Call,
+            operand_index: 0,
+            sleigh_kind: None,
+            flow_kind: None,
+        });
+        let g = CallGraph::build_from_binary_xrefs(&binary, &db, 0x40);
+        assert_eq!(g.callees_of(0x2000)[0].addr, 0x1030);
+        assert!(g.callers_of(0x1000).is_empty());
+
+        // Control: the section-blind builder keeps the old attribution.
+        let blind = CallGraph::build_from_xrefs(&binary.functions, &db, 0x40);
+        assert_eq!(blind.callees_of(0x2000)[0].addr, 0x1000);
     }
 
     #[test]

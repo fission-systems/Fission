@@ -17,7 +17,7 @@ pub(super) fn run_callgraph(cli: &OneShotArgs, binary: &LoadedBinary) -> Result<
         }
     }
     let index = build_xref_index(binary, true);
-    let graph = CallGraph::build_from_xref_index(&binary.functions, &index, 0x40);
+    let graph = CallGraph::build_from_binary_index(binary, &index, 0x40);
     let mut functions: Vec<_> = binary
         .functions
         .iter()
