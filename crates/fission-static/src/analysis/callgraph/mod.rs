@@ -15,6 +15,7 @@ use super::xref_index::{
     sorted_function_ranges_in_sections,
 };
 use super::xrefs::{XrefDatabase, XrefType};
+use fission_sleigh::runtime::DecodedFlowKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallEdge {
@@ -41,6 +42,12 @@ pub struct CallGraph {
     /// Callee -> its call sites, sorted by `(site, caller)`.
     call_sites: FxHashMap<u64, Vec<CallSiteRef>>,
     total_call_sites: usize,
+    /// Tail-call edges: an unconditional jump from one function to the exact
+    /// entry of another. Kept apart from `callers`/`callees`/`call_sites` so
+    /// consumers that count call *instructions* (argument provenance, call-site
+    /// totals) never see a jump.
+    tail_callers: FxHashMap<u64, Vec<CallEdge>>,
+    tail_callees: FxHashMap<u64, Vec<CallEdge>>,
 }
 
 /// Name-aware view over the canonical static-analysis call graph.
@@ -194,6 +201,22 @@ impl CallGraph {
         self.callees.get(&addr).map(|v| v.as_slice()).unwrap_or(&[])
     }
 
+    /// Functions that reach `addr` by an unconditional jump to its entry.
+    pub fn tail_callers_of(&self, addr: u64) -> &[CallEdge] {
+        self.tail_callers
+            .get(&addr)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
+    /// Functions whose entry `addr` jumps to unconditionally.
+    pub fn tail_callees_of(&self, addr: u64) -> &[CallEdge] {
+        self.tail_callees
+            .get(&addr)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
     pub fn total_call_sites(&self) -> usize {
         self.total_call_sites
     }
@@ -240,7 +263,22 @@ impl CallGraph {
         let mut call_sites: FxHashMap<u64, Vec<CallSiteRef>> = FxHashMap::default();
         let mut total_call_sites = 0usize;
 
+        let mut tail_counts: FxHashMap<(u64, u64), usize> = FxHashMap::default();
+        let mut seen_tail: FxHashSet<(u64, u64)> = FxHashSet::default();
+
         for xref in xref_db.iter() {
+            if xref.xref_type == XrefType::Jump
+                && xref.flow_kind == Some(DecodedFlowKind::Jump)
+                && seen_tail.insert((xref.from_addr, xref.to_addr))
+            {
+                record_tail_call(
+                    &func_ranges,
+                    fallback_range,
+                    xref.from_addr,
+                    xref.to_addr,
+                    &mut tail_counts,
+                );
+            }
             if xref.xref_type != XrefType::Call {
                 continue;
             }
@@ -263,12 +301,15 @@ impl CallGraph {
         }
 
         let (callers, callees) = finalize_pair_edges(edge_counts);
+        let (tail_callers, tail_callees) = finalize_pair_edges(tail_counts);
 
         Self {
             callers,
             callees,
             call_sites: finalize_call_sites(call_sites),
             total_call_sites,
+            tail_callers,
+            tail_callees,
         }
     }
 
@@ -311,7 +352,22 @@ impl CallGraph {
         let mut call_sites: FxHashMap<u64, Vec<CallSiteRef>> = FxHashMap::default();
         let mut total_call_sites = 0usize;
 
+        let mut tail_counts: FxHashMap<(u64, u64), usize> = FxHashMap::default();
+        let mut seen_tail: FxHashSet<(u64, u64)> = FxHashSet::default();
+
         for record in &index.refs {
+            if record.kind == XrefKind::Jump
+                && let Some(to_addr) = record.target.address
+                && seen_tail.insert((record.source.address, to_addr))
+            {
+                record_tail_call(
+                    &func_ranges,
+                    fallback_range,
+                    record.source.address,
+                    to_addr,
+                    &mut tail_counts,
+                );
+            }
             if record.kind != XrefKind::Call {
                 continue;
             }
@@ -341,13 +397,37 @@ impl CallGraph {
         }
 
         let (callers, callees) = finalize_pair_edges(edge_counts);
+        let (tail_callers, tail_callees) = finalize_pair_edges(tail_counts);
 
         Self {
             callers,
             callees,
             call_sites: finalize_call_sites(call_sites),
             total_call_sites,
+            tail_callers,
+            tail_callees,
         }
+    }
+}
+
+/// Records `site -> target` as a tail call when `target` is exactly the entry
+/// of a function other than the one containing `site`. A jump inside the
+/// caller, or to an address that is not a function entry, is not one.
+fn record_tail_call(
+    ranges: &[(u64, u64)],
+    fallback_range: u64,
+    site: u64,
+    target: u64,
+    tail_counts: &mut FxHashMap<(u64, u64), usize>,
+) {
+    if ranges.binary_search_by_key(&target, |&(a, _)| a).is_err() {
+        return;
+    }
+    let Some(caller) = resolve_enclosing_function_ranges(ranges, site, fallback_range) else {
+        return;
+    };
+    if caller != target {
+        *tail_counts.entry((caller, target)).or_default() += 1;
     }
 }
 
@@ -669,6 +749,49 @@ mod tests {
         // Control: the section-blind builder keeps the old attribution.
         let blind = CallGraph::build_from_xrefs(&binary.functions, &db, 0x40);
         assert_eq!(blind.callees_of(0x2000)[0].addr, 0x1000);
+    }
+
+    #[test]
+    fn tail_calls_are_jumps_to_another_function_entry_and_never_call_sites() {
+        use crate::analysis::xrefs::Xref;
+
+        let mut binary = two_section_binary();
+        binary.functions = vec![
+            FunctionInfo {
+                name: "a".into(),
+                address: 0x2000,
+                size: 0x20,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "b".into(),
+                address: 0x2020,
+                size: 0x20,
+                ..Default::default()
+            },
+        ];
+        let jump = |from, to, flow| Xref {
+            from_addr: from,
+            to_addr: to,
+            xref_type: XrefType::Jump,
+            operand_index: 0,
+            sleigh_kind: None,
+            flow_kind: Some(flow),
+        };
+        let mut db = XrefDatabase::new();
+        db.add_xref(jump(0x2010, 0x2020, DecodedFlowKind::Jump)); // a -> b entry: tail call
+        db.add_xref(jump(0x2012, 0x2008, DecodedFlowKind::Jump)); // inside a: not one
+        db.add_xref(jump(0x2014, 0x2024, DecodedFlowKind::Jump)); // into b's body: not an entry
+        db.add_xref(jump(0x2016, 0x2020, DecodedFlowKind::ConditionalJump)); // conditional
+        let g = CallGraph::build_from_binary_xrefs(&binary, &db, 0x40);
+        assert_eq!(g.tail_callees_of(0x2000).len(), 1);
+        assert_eq!(g.tail_callees_of(0x2000)[0].addr, 0x2020);
+        assert_eq!(g.tail_callees_of(0x2000)[0].count, 1);
+        assert_eq!(g.tail_callers_of(0x2020)[0].addr, 0x2000);
+        // A tail call is not a call instruction.
+        assert!(g.callees_of(0x2000).is_empty());
+        assert_eq!(g.total_call_sites(), 0);
+        assert!(g.call_sites_to(0x2020).is_empty());
     }
 
     #[test]
