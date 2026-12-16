@@ -15,6 +15,14 @@ samples, and work on it in the tab:
 - **Emulator**: Fission's p-code emulator started at the function (`emu.*`):
   step, step back, step over, run to return, continue, breakpoints, registers
   (editable) and memory. Keys: F11, Shift+F11, F10, F5.
+  The module also answers the debugger ops of a whole-program run (`emu.create`
+  with `args` and `stdin`, `emu.backtrace`, `emu.output`, `emu.maps`,
+  `emu.set_watchpoint`, `emu.step_out`, `emu.reverse_continue`, and
+  `emu.read_mem` with `partial`; see the module README), and a library call
+  with no stub stops the run as `unimplemented:<name>`. The page does not use
+  them yet: its panes for them wait for the GUI overhaul, and the page still
+  starts at the selected function. Tested on x86-64; other ISAs are
+  experimental.
 - **Project**: names, signatures, notes and breakpoints (`db.*`), with undo and
   redo. Decisions reach `list` and `decomp` the way `fission_cli` applies a
   `.fission.json` sidecar.
