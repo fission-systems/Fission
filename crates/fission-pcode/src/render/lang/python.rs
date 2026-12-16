@@ -21,7 +21,7 @@
 use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
 use super::PYTHON_RUNTIME_API;
 use super::common::{self, Prepared};
-use super::types::{Arith, Scalar, TypeEnv, arith, promote, wrap_constant};
+use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
 use super::walk::{Out, Stmt, lower};
 use fission_midend_core::ir::HirBinaryOp;
 use std::collections::{BTreeMap, HashMap};
@@ -70,6 +70,8 @@ struct V {
     /// The precedence of the outermost operator in `text`.
     prec: u8,
     literal: Option<i64>,
+    /// The value of a float constant (never used as a truth value: `-0.0`).
+    float_const: Option<f64>,
     /// Holds a value in range for `ty` (false: congruent modulo 2^n only, or
     /// an `f32` result not yet rounded).
     exact: bool,
@@ -82,6 +84,7 @@ impl V {
             ty,
             prec,
             literal: None,
+            float_const: None,
             exact,
         }
     }
@@ -155,8 +158,9 @@ impl<'a> PyEmitter<'a> {
         self.out.indent();
         for local in &function.locals {
             let ty = self.env.scalar(&local.ty);
+            let note = if is_x87(&local.ty) { X87_NOTE } else { "" };
             self.out.line(&format!(
-                "{}: {} = {}",
+                "{}: {} = {}{note}",
                 ident(&local.name),
                 type_name(ty),
                 zero(ty)
@@ -497,6 +501,7 @@ impl<'a> PyEmitter<'a> {
     /// `value`; the count keeps its own type.
     fn shift(&mut self, op: HirBinaryOp, left: V, right: V, view: Scalar, value: Scalar) -> V {
         let bits = value.bits(self.env.pointer_bits);
+        let left = self.bits(left);
         let left = self.conv(left, view);
         let left = if op == HirBinaryOp::Shl {
             self.conv(left, value)
@@ -538,6 +543,14 @@ impl<'a> PyEmitter<'a> {
 
     /// Ordinary arithmetic in `ty`.
     fn plain(&mut self, op: HirBinaryOp, left: V, right: V, ty: Scalar) -> V {
+        let (left, right) = if matches!(
+            op,
+            HirBinaryOp::And | HirBinaryOp::Or | HirBinaryOp::Xor | HirBinaryOp::Mod
+        ) {
+            (self.bits(left), self.bits(right))
+        } else {
+            (left, right)
+        };
         let left = self.conv(left, ty);
         let right = self.conv(right, ty);
         if !ty.is_int() {
@@ -612,6 +625,17 @@ impl<'a> PyEmitter<'a> {
     fn float_arith(&mut self, op: HirBinaryOp, left: V, right: V, ty: Scalar) -> V {
         let left = self.exact(left);
         let right = self.exact(right);
+        let rounded = !matches!(ty, Scalar::Float { bits: 32 });
+        // Python raises on a zero divisor where IEEE gives inf or NaN; only a
+        // nonzero constant divisor can use `/`.
+        if op == HirBinaryOp::Div && !right.float_const.is_some_and(|divisor| divisor != 0.0) {
+            return V::new(
+                format!("fdiv({}, {})", left.text, right.text),
+                ty,
+                prec::ATOM,
+                rounded,
+            );
+        }
         let (symbol, level) = match op {
             HirBinaryOp::Add => ("+", prec::ADD),
             HirBinaryOp::Sub => ("-", prec::ADD),
@@ -622,7 +646,7 @@ impl<'a> PyEmitter<'a> {
             format!("{} {symbol} {}", left.at(level), right.at(level + 1)),
             ty,
             level,
-            !matches!(ty, Scalar::Float { bits: 32 }),
+            rounded,
         )
     }
 
@@ -668,6 +692,29 @@ impl<'a> PyEmitter<'a> {
 
     // ---- conversions ----
 
+    /// A float or small aggregate as the unsigned integer with its bits.
+    fn bits(&mut self, value: V) -> V {
+        let Some(ty) = bits_view(value.ty) else {
+            return value;
+        };
+        let value = self.exact(value);
+        let text = match value.ty {
+            Scalar::Float { bits: 32 } => format!("f32_bits({})", value.text),
+            // An x87 value is held as an f64, so its bits are the f64's.
+            Scalar::Float { .. } => format!("f64_bits({})", value.text),
+            _ => format!(
+                "int.from_bytes({}, \"{}\")",
+                value.text,
+                if self.options.is_big_endian {
+                    "big"
+                } else {
+                    "little"
+                }
+            ),
+        };
+        V::atom(text, ty)
+    }
+
     /// `value` converted to `to` and held in range: what an assignment,
     /// argument, store, return or comparison operand sees.
     fn value_as(&mut self, value: V, to: Scalar) -> V {
@@ -703,10 +750,22 @@ impl<'a> PyEmitter<'a> {
         }
         let pointer_bits = self.env.pointer_bits;
         match (value.ty, to) {
-            (Scalar::Int { .. } | Scalar::Bool, Scalar::Int { .. } | Scalar::Float { .. })
+            (Scalar::Int { .. } | Scalar::Bool, Scalar::Int { .. }) if value.literal.is_some() => {
+                literal(value.literal.unwrap_or_default(), to)
+            }
+            (from @ (Scalar::Int { .. } | Scalar::Bool), Scalar::Float { bits })
                 if value.literal.is_some() =>
             {
-                literal(value.literal.unwrap_or_default(), to)
+                let constant = value.literal.unwrap_or_default();
+                let unsigned = matches!(from, Scalar::Int { signed: false, .. });
+                // C converts the integer's value, rounding once to the target.
+                let number = match (bits, unsigned) {
+                    (32, true) => f64::from(constant as u64 as f32),
+                    (32, false) => f64::from(constant as f32),
+                    (_, true) => constant as u64 as f64,
+                    (_, false) => constant as f64,
+                };
+                float_literal(number, to)
             }
             (_, Scalar::Bool) => self.truth(value),
             (Scalar::Bool, Scalar::Int { .. } | Scalar::Ptr { .. }) => {
@@ -738,14 +797,11 @@ impl<'a> PyEmitter<'a> {
                     ..value
                 }
             }
-            (Scalar::Int { .. } | Scalar::Ptr { .. }, Scalar::Float { .. }) => {
+            (Scalar::Int { .. } | Scalar::Ptr { .. }, Scalar::Float { bits }) => {
                 let value = self.exact(value);
-                V::new(
-                    format!("float({})", value.text),
-                    to,
-                    prec::ATOM,
-                    !matches!(to, Scalar::Float { bits: 32 }),
-                )
+                // `f32(x)` rounds the integer once, as C does.
+                let helper = if bits == 32 { "f32" } else { "float" };
+                V::atom(format!("{helper}({})", value.text), to)
             }
             (Scalar::Float { .. }, Scalar::Float { .. }) => V {
                 ty: to,
@@ -860,6 +916,13 @@ fn zero(value: Scalar) -> String {
     }
 }
 
+/// The note on an x87 value, which the runtime holds as an f64.
+const X87_NOTE: &str = "  # x87 80-bit held as f64";
+
+fn is_x87(ty: &NirType) -> bool {
+    matches!(ty, NirType::Float { bits } if *bits > 64)
+}
+
 fn py_bool(value: bool) -> &'static str {
     if value { "True" } else { "False" }
 }
@@ -875,13 +938,56 @@ fn literal(value: i64, ty: Scalar) -> V {
                 ty,
                 prec: level(wrapped < 0),
                 literal: Some(wrapped as i64),
+                float_const: None,
                 exact: true,
             }
         }
-        Scalar::Float { .. } => V::new(format!("{value}.0"), ty, level(value < 0), true),
+        // The HIR carries a float constant as its IEEE bits.
+        Scalar::Float { bits: 32 } => float_literal(f64::from(f32::from_bits(value as u32)), ty),
+        Scalar::Float { .. } => float_literal(f64::from_bits(value as u64), ty),
         Scalar::Bool => V::atom(py_bool(value != 0).into(), ty),
         Scalar::Ptr { .. } => V::atom(format!("0x{:x}", value as u64), ty),
         Scalar::Agg { size } => V::atom(format!("bytes({size})"), ty),
+    }
+}
+
+/// A float constant of type `ty` whose value `number` that type holds
+/// exactly.
+fn float_literal(number: f64, ty: Scalar) -> V {
+    let level = if number.is_sign_negative() {
+        prec::UNARY
+    } else {
+        prec::ATOM
+    };
+    let text = if number.is_nan() {
+        format!("f64_from_bits(0x{:x})", number.to_bits())
+    } else if number.is_infinite() {
+        let sign = if number < 0.0 { "-" } else { "" };
+        format!("{sign}float(\"inf\")")
+    } else if let Scalar::Float { bits: 32 } = ty {
+        // The shortest decimal that names the f32; when Python's f64 reading
+        // of it is not the f32 itself, `f32()` rounds it there.
+        let short = format!("{:?}", number as f32);
+        match short.parse::<f64>() {
+            Ok(read) if read == number => short,
+            Ok(read) if read as f32 == number as f32 => format!("f32({short})"),
+            _ => format!("f32({number:?})"),
+        }
+    } else {
+        format!("{number:?}")
+    };
+    let prec = if text.starts_with("f32(") || text.starts_with("f64_") {
+        prec::ATOM
+    } else {
+        level
+    };
+    V {
+        text,
+        ty,
+        prec,
+        literal: None,
+        float_const: Some(number),
+        exact: true,
     }
 }
 

@@ -434,3 +434,137 @@ fn an_overflowing_constant_prints_in_range() {
     ]);
     assert!(code.contains("    w = 0xffffffff\n"), "{code}");
 }
+
+// ---- float semantics (spec §3) ----
+
+fn float(bits: u32) -> NirType {
+    NirType::Float { bits }
+}
+
+/// A float constant: the HIR carries its IEEE bits, as the C print reads it.
+fn f64c(value: f64) -> HirExpr {
+    HirExpr::Const(value.to_bits() as i64, float(64))
+}
+
+/// `function(body)` plus `a, b: f32` and `d, e: f64` parameters and an x87
+/// local `t`.
+fn py_f(body: Vec<HirStmt>) -> String {
+    let mut function = function(body);
+    for (index, (name, bits)) in [("a", 32), ("b", 32), ("d", 64), ("e", 64)]
+        .into_iter()
+        .enumerate()
+    {
+        function.params.push(binding(
+            name,
+            float(bits),
+            NirBindingOrigin::ParamIndex(2 + index),
+        ));
+    }
+    function
+        .locals
+        .push(binding("t", float(80), NirBindingOrigin::StackOffset(-32)));
+    function.locals.push(binding(
+        "w",
+        int(32, false),
+        NirBindingOrigin::StackOffset(-40),
+    ));
+    py_function(&function, &MlilPreviewOptions::default())
+}
+
+fn fbin(op: HirBinaryOp, lhs: HirExpr, rhs: HirExpr, bits: u32) -> HirExpr {
+    bin(op, lhs, rhs, float(bits))
+}
+
+#[test]
+fn every_f32_operation_rounds() {
+    let code = py_f(vec![
+        assign(
+            "a",
+            fbin(
+                HirBinaryOp::Mul,
+                fbin(HirBinaryOp::Add, var("a"), var("b"), 32),
+                var("b"),
+                32,
+            ),
+        ),
+        ret(c32(0)),
+    ]);
+    assert!(code.contains("    a = f32(f32(a + b) * b)\n"), "{code}");
+}
+
+#[test]
+fn f64_arithmetic_is_plain_float() {
+    let code = py_f(vec![
+        assign("d", fbin(HirBinaryOp::Add, var("d"), var("e"), 64)),
+        ret(c32(0)),
+    ]);
+    assert!(code.contains("    d = d + e\n"), "{code}");
+}
+
+#[test]
+fn float_constants_are_decoded_from_their_bits() {
+    let code = py_f(vec![
+        assign("d", f64c(0.1)),
+        assign("e", f64c(f64::INFINITY)),
+        assign("a", HirExpr::Const(0.1f32.to_bits() as i64, float(32))),
+        assign("b", HirExpr::Const(0.5f32.to_bits() as i64, float(32))),
+        assign("d", cast(float(64), c32(3))),
+        ret(c32(0)),
+    ]);
+    assert!(code.contains("    d = 0.1\n"), "{code}");
+    assert!(code.contains("    e = float(\"inf\")\n"), "{code}");
+    assert!(code.contains("    a = f32(0.1)\n"), "{code}");
+    assert!(code.contains("    b = 0.5\n"), "{code}");
+    assert!(code.contains("    d = 3.0\n"), "{code}");
+}
+
+#[test]
+fn division_by_a_variable_returns_ieee_results() {
+    let code = py_f(vec![
+        assign("d", fbin(HirBinaryOp::Div, var("d"), var("e"), 64)),
+        assign("d", fbin(HirBinaryOp::Div, var("d"), f64c(2.0), 64)),
+        assign("d", fbin(HirBinaryOp::Div, var("d"), f64c(0.0), 64)),
+        ret(c32(0)),
+    ]);
+    assert!(code.contains("    d = fdiv(d, e)\n"), "{code}");
+    assert!(code.contains("    d = d / 2.0\n"), "{code}");
+    assert!(code.contains("    d = fdiv(d, 0.0)\n"), "{code}");
+}
+
+#[test]
+fn float_to_int_truncates_with_the_p_code_rule() {
+    let code = py_f(vec![assign("x", cast(s32(), var("d"))), ret(var("x"))]);
+    assert!(code.contains("    x = ftoi(d, 32, True)\n"), "{code}");
+}
+
+#[test]
+fn int_to_float_wraps_first() {
+    let code = py_f(vec![
+        assign("d", cast(float(64), add(var("n"), c32(1)))),
+        assign("a", cast(float(32), var("n"))),
+        ret(c32(0)),
+    ]);
+    assert!(code.contains("    d = float(s32(n + 1))\n"), "{code}");
+    assert!(code.contains("    a = f32(n)\n"), "{code}");
+}
+
+#[test]
+fn bit_operators_on_floats_read_their_bits() {
+    let u64t = int(64, false);
+    let code = py_f(vec![
+        assign("u", bin(HirBinaryOp::Xor, var("d"), var("u"), u64t)),
+        assign("w", bin(HirBinaryOp::And, var("a"), c32(1), int(32, false))),
+        ret(c32(0)),
+    ]);
+    assert!(code.contains("    u = f64_bits(d) ^ u\n"), "{code}");
+    assert!(code.contains("f32_bits(a) & 1"), "{code}");
+}
+
+#[test]
+fn x87_values_are_annotated() {
+    let code = py_f(vec![ret(c32(0))]);
+    assert!(
+        code.contains("    t: f80 = 0.0  # x87 80-bit held as f64\n"),
+        "{code}"
+    );
+}
