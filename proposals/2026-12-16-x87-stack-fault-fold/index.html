@@ -1802,7 +1802,7 @@ change itself is covered by the PR body and <code>crates/fission-sleigh/specs/RE
 <h2 id="1-baseline-row-anchor">1. Baseline Row Anchor<a class="headerlink" href="#1-baseline-row-anchor" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Binaries: <code>crates/fission-emulator/testdata/x86_mingw_control_flow.exe</code> (x86-32
-  PE, verify-gate manifest) and <code>crates/fission-causal/testdata/x64_rfc_auth.elf</code>
+  PE, verify-gate manifest) and <code>crates/fission-causal/fixtures/x64_rfc_auth.elf</code>
   (x86-64 ELF with libgcc long-double soft-float helpers).</li>
 <li>Functions: every function that executes an x87 instruction. The anchors are the
   mingw CRT's math-error reporter (<code>fld</code> x3, then a call through a pointer with

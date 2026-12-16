@@ -1824,7 +1824,7 @@ body and <code>crates/fission-sleigh/specs/README.md</code>.</p>
 <h2 id="1-baseline-row-anchor">1. Baseline Row Anchor<a class="headerlink" href="#1-baseline-row-anchor" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Binaries: <code>x86_mingw_control_flow.exe</code> (x86-32 PE, verify-gate manifest) and
-  <code>crates/fission-causal/testdata/x64_rfc_auth_o2.elf</code> (x86-64 ELF).</li>
+  <code>crates/fission-causal/fixtures/x64_rfc_auth_o2.elf</code> (x86-64 ELF).</li>
 <li>Functions: every function that executes an x87 instruction; the semantic anchor
   is the mingw CRT's FPU reset routine (<code>fninit; ret</code>).</li>
 <li>Corpus row or benchmark command: <code>fission_cli decomp --all</code> on both binaries,
