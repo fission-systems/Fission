@@ -2610,7 +2610,7 @@ fn static_switch_dispatch_case_bodies_become_reachable_blocks() {
     use std::path::Path;
 
     let binary_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_switch_no_reloc.elf");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_switch_no_reloc.elf");
     let binary = LoadedBinary::from_file(&binary_path).expect("load fixture");
     assert!(
         binary.inner().relocations.is_empty(),

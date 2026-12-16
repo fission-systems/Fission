@@ -1,5 +1,5 @@
 //! Unlace's processor smoke rows through `fission_cli`
-//! (`crates/fission-sleigh/testdata/unlace_processors/rows.json`; check (a),
+//! (`crates/fission-sleigh/fixtures/unlace_processors/rows.json`; check (a),
 //! decode and lift, is `fission-sleigh`'s `unlace_processor_smoke_tests`).
 //!
 //! (b) `decomp` of each row's raw image at its address, as a user runs it:
@@ -29,7 +29,7 @@ use std::process::Command;
 const SHARDS: u64 = 4;
 
 fn testdata() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fission-sleigh/testdata/unlace_processors")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../fission-sleigh/fixtures/unlace_processors")
 }
 
 fn table() -> Value {

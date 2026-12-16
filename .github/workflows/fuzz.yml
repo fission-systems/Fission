@@ -97,10 +97,13 @@ jobs:
           set -euo pipefail
           corpus="${CRATE_DIR}/fuzz/corpus/${TARGET}"
           mkdir -p "$corpus"
-          if [ -d "${CRATE_DIR}/testdata" ]; then
-            find "${CRATE_DIR}/testdata" -type f ! -name '*.c' ! -name '*.cpp' -size -2M \
-              -exec cp {} "$corpus"/ \;
-          fi
+          # fixtures/ is the ADR 0029 name; testdata/ covers crates not yet moved.
+          for seeds in "${CRATE_DIR}/fixtures" "${CRATE_DIR}/testdata"; do
+            if [ -d "$seeds" ]; then
+              find "$seeds" -type f ! -name '*.c' ! -name '*.cpp' -size -2M \
+                -exec cp {} "$corpus"/ \;
+            fi
+          done
           echo "seeds: $(find "$corpus" -type f | wc -l)"
 
       # Each run starts from what earlier runs found. The corpus used to be

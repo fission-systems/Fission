@@ -10,7 +10,7 @@ use std::process::Command;
 fn local_labels_are_not_functions_and_do_not_rename_one() {
     let fixture = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-sleigh/testdata/riscv64_llvm_local_labels.elf"
+        "/../fission-sleigh/fixtures/riscv64_llvm_local_labels.elf"
     );
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(["list", fixture, "--json", "--no-db"])

@@ -14,7 +14,9 @@ mod cfg_ghidra_parity_fixtures;
 mod decode_differential;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
+mod subtable_context_effects;
 mod unlace_provenance;
+mod word_addressed_branch_targets;
 mod x86_kuna_parity;
 
 #[test]
