@@ -13,6 +13,7 @@
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+mod aarch64_isa_semantics;
 mod behavior_observation_fidelity;
 mod breakpoints;
 mod const_space_load;

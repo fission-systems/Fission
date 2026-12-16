@@ -348,3 +348,77 @@ fn arm32_set_tls_clone_and_cp15_thread_pointer_read() {
             .is_ok()
     );
 }
+
+/// Guest-issued 32-bit syscalls through the real instructions (`int 0x80` on
+/// x86-32, `svc #0` on ARM32), not just direct HLE dispatch.
+#[test]
+fn guest_syscalls_use_the_32bit_syscall_abi() {
+    let code = 0x2000_0000u64;
+    let stop = 0x2000_0100u64;
+
+    // x86-32: int 0x80; ret, with set_tid_address(258) in EAX/EBX.
+    let (env, mut emu) = emulator_from("x86_32_dyn_pie.elf");
+    emu.state.page_map.map_region(code, 0x1000, prot::RWX, true);
+    write_bytes(&mut emu, code, &[0xCD, 0x80, 0xC3]);
+    let stack = emu.heap_alloc(0x100).unwrap();
+    let tidptr = emu.heap_alloc(4).unwrap();
+    let sp = stack + 0x80;
+    write_u32(&mut emu, sp, stop as u32, false);
+    emu.write_register_u64("ESP", sp).unwrap();
+    emu.write_register_u64("EAX", 258).unwrap();
+    emu.write_register_u64("EBX", tidptr).unwrap();
+    emu.pc = code;
+    let outcome = emu.run_until_pc(stop).expect("x86-32 int 0x80");
+    assert!(
+        matches!(outcome, fission_emulator::core::RunOutcome::Returned),
+        "{outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("EAX").unwrap(), 1000);
+    assert_eq!(emu.clear_child_tid, tidptr);
+    let _ = env;
+
+    // ARM32: svc #0 for set_tid_address(raw 256); bx lr.
+    let (_env, mut emu) = emulator_from("arm32_dyn_arm.elf");
+    emu.state.page_map.map_region(code, 0x1000, prot::RWX, true);
+    write_bytes(
+        &mut emu,
+        code,
+        &[0x00, 0x00, 0x00, 0xEF, 0x1E, 0xFF, 0x2F, 0xE1],
+    );
+    let tidptr = emu.heap_alloc(4).unwrap();
+    emu.write_register_u64("r7", 256).unwrap();
+    emu.write_register_u64("r0", tidptr).unwrap();
+    emu.write_register_u64("lr", stop).unwrap();
+    emu.pc = code;
+    let outcome = emu.run_until_pc(stop).expect("ARM32 svc");
+    assert!(
+        matches!(outcome, fission_emulator::core::RunOutcome::Returned),
+        "{outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 1000);
+    assert_eq!(emu.clear_child_tid, tidptr);
+
+    // ARM32 private set_tls (0x0f0005): svc #0 then mrc p15 read TPIDRURO.
+    let (_env, mut emu) = emulator_from("arm32_dyn_arm.elf");
+    emu.state.page_map.map_region(code, 0x1000, prot::RWX, true);
+    write_bytes(
+        &mut emu,
+        code,
+        &[
+            0x00, 0x00, 0x00, 0xEF, // svc #0
+            0x70, 0x0F, 0x1D, 0xEE, // mrc p15, 0, r0, c13, c0, 3
+            0x1E, 0xFF, 0x2F, 0xE1, // bx lr
+        ],
+    );
+    let tls = 0x2000_4000u64;
+    emu.write_register_u64("r7", 0x0f0005).unwrap();
+    emu.write_register_u64("r0", tls).unwrap();
+    emu.write_register_u64("lr", stop).unwrap();
+    emu.pc = code;
+    let outcome = emu.run_until_pc(stop).expect("ARM32 set_tls svc");
+    assert!(
+        matches!(outcome, fission_emulator::core::RunOutcome::Returned),
+        "{outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("r0").unwrap(), tls);
+}

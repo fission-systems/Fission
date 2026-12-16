@@ -142,6 +142,7 @@ and logged here.
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
+| 2026-12-16 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | AArch64 vector/FP fixes for BIF/BIT/BSL 64-bit zeroing, SABD `.4S` lane 2, FMOV half immediate and GPR↔H bit moves, FCVTXN round-to-odd, FJCVTZS NZCV, BFCVT/BFCVTN/BFCVTN2 BFloat16, and RMIF flag preservation (#1793, #1796–#1800, #1871); control: unchanged source reproduced all three pinned AARCH64 digests first | #2568 |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -273,6 +274,21 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   wrong 32-bit lane widths on `.4H`/`.8H` `FMLA`/`FMLS` with `2:1` half-precision lanes and
   fixes vector `.2D` `FMLS` reading `Rd` instead of `Rm` as the second factor. Re-apply with
   `scripts/sleigh/apply_aarch64_fpmuladd_fused.py`.
+- `AARCH64/AARCH64neon.sinc` and `AARCH64/AARCH64instructions.sinc` (and the three
+  `AARCH64*` digests in `compiled.sha256`): vector/FP fixes from the Apple M4 native
+  differential — `BIF`/`BIT`/`BSL` 64-bit (`.8B`) forms zero bits 127:64 (`zext_zd`) (#1793);
+  `SABD .4S` lane 2 reads `TMPQ2[64,32]` instead of `[94,32]` (#1800); `FMOV` vector
+  `.4H`/`.8H` immediate uses the half-precision immediate expansion `NeonImm_fmov16`, and
+  `FMOV` `W/X`↔`H` moves copy bits with `zext`/slice rather than `float2float` (#1799);
+  `FCVTXN`/`FCVTXN2` use `NEON_fcvtxn` round-to-odd (#1797); `FJCVTZS` uses
+  `NEON_fjcvtzs` and writes NZCV (`'0':Z:'00'`) (#1798); `BFCVT`/`BFCVTN`/`BFCVTN2` use
+  BFloat16 `NEON_bfcvt`/`NEON_bfcvtn` with the operand roles fixed and write the `.4H`
+  destination (#1796); and `RMIF`'s `set_NZCV` preserves each unselected flag instead of
+  copying `NG` into ZR/CY/OV (#1871). Scalar `UCVTF Xn` forms that pass through
+  `zext:9`/`int2float` keep the input's full signed width in the interpreter (#1800).
+  Evidence: Apple M4 Pro `native_differential` curated/directed cases and the
+  `aarch64_isa_semantics` integration tests. Re-apply with
+  `scripts/sleigh/apply_aarch64_vector_fp_fixes.py`.
 - `AARCH64/AARCH64neon.sinc` (and the three compiled `AARCH64*.sla`): the scalar
   `FMAX`/`FMIN`/`FMAXNM`/`FMINNM` (H, S, D) follow FPMax/FPMin/FPMaxNum/FPMinNum. Upstream
   copied Rn into Rd before comparing, so with Rd = Rm (`fmax d0, d1, d0`) the result was
