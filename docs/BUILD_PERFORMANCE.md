@@ -89,6 +89,11 @@ What did not move into the shared binary, and why:
 - sets a process-wide environment variable it documents no other test reads:
   `linux_guest_abi` (`FISSION_LIB_PATH`).
 
+(ADR 0029 later moved `corpus_dev_sweep` into `fission-emulator`'s
+`integration` binary, run as `--test integration -- corpus_dev_sweep::
+--ignored`, and renamed `linux_guest_abi` to `compatibility`, still a binary of
+its own for the same reason.)
+
 `fission-plugin` (4 files) was left alone: its security tests set
 host-secret environment variables for worker processes. (The crate was
 removed on 2026-12-08; its event-bus tests moved to

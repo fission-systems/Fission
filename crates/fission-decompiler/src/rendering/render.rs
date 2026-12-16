@@ -832,7 +832,7 @@ mod tests {
     #[test]
     fn nir_options_with_recovery_applies_spec_overrides() {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-emulator/testdata/win_x64_exit.exe");
+            .join("../fission-emulator/fixtures/win_x64_exit.exe");
         let binary = LoadedBinary::from_file(fixture).expect("load Win64 PE fixture");
         let options = nir_options_with_recovery(&binary, true, false);
         assert!(options.region_linearize_structuring);

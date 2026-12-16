@@ -2,9 +2,9 @@
  *
  * Rebuild:
  *   zig cc -target x86_64-linux-musl -Os -dynamic -s \
- *     -o testdata/x64_dyn_printf_malloc.elf testdata/src/printf_malloc.c
+ *     -o fixtures/x64_dyn_printf_malloc.elf fixtures/src/printf_malloc.c
  *   zig cc -target x86_64-linux-musl -O1 -static -s \
- *     -o testdata/x64_static_printf_malloc.elf testdata/src/printf_malloc.c
+ *     -o fixtures/x64_static_printf_malloc.elf fixtures/src/printf_malloc.c
  */
 #include <stdio.h>
 #include <stdlib.h>

@@ -35,8 +35,8 @@
 ### Task 1: The `compress` acceptance fixture and failing test
 
 **Files:**
-- Create: `crates/fission-emulator/testdata/compress_o2_stripped.elf` (copy of the blog's `compress`, sha256 `e5750a5e…05fb`, 19,976 bytes)
-- Create: `crates/fission-emulator/testdata/compress_o2_stripped.PROVENANCE.md` (source: ncompress 4.2.4 public domain; the exact `zig cc` line and `llvm-objcopy --strip-all` from the blog's `build.sh`; sha256)
+- Create: `crates/fission-emulator/fixtures/compress_o2_stripped.elf` (copy of the blog's `compress`, sha256 `e5750a5e…05fb`, 19,976 bytes)
+- Create: `crates/fission-emulator/fixtures/compress_o2_stripped.PROVENANCE.md` (source: ncompress 4.2.4 public domain; the exact `zig cc` line and `llvm-objcopy --strip-all` from the blog's `build.sh`; sha256)
 - Create: `crates/fission-emulator/tests/integration/compress_debug.rs` (register in the integration `main.rs`/`mod` list)
 
 **Interfaces:**
@@ -254,7 +254,7 @@ seek(now); return NoWrite{searched_from: now}
 - [ ] **Step 1: Tests** — in `integration.rs`, one per op comparing the module's `result` to the CLI's `--json` payload for the same session steps (the existing contract pattern), plus `create_with_stdin_feeds_read`. In `smoke.mjs`, the acceptance sequence on the compress fixture: create with `args:[1500×"A"]` → `emu.continue` (budget 5,000,000) → stop reason `signal:11` → `emu.backtrace` → `emu.set_watchpoint` on the saved return slot → `emu.reverse_continue` → `hit.procedure === "strcpy"`.
 - [ ] **Step 2: Run, expect FAIL** — `cargo nextest run -p fission-wasm`.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** native tests, then build `cargo build --release -p fission-wasm --target wasm32-wasip1` (README's `CFLAGS_wasm32_wasip1`) and `node crates/fission-wasm/tests/node/smoke.mjs target/wasm32-wasip1/release/fission_wasm.wasm crates/fission-dir/testdata/ground_truth_fixture.elf crates/fission-emulator/testdata/compress_o2_stripped.elf` → PASS. Record module size before/after in the PR (spec: should not grow noticeably).
+- [ ] **Step 4: Run** native tests, then build `cargo build --release -p fission-wasm --target wasm32-wasip1` (README's `CFLAGS_wasm32_wasip1`) and `node crates/fission-wasm/tests/node/smoke.mjs target/wasm32-wasip1/release/fission_wasm.wasm crates/fission-dir/testdata/ground_truth_fixture.elf crates/fission-emulator/fixtures/compress_o2_stripped.elf` → PASS. Record module size before/after in the PR (spec: should not grow noticeably).
 - [ ] **Step 5: Commit; open PR E.**
 
 ## PR F: docs
