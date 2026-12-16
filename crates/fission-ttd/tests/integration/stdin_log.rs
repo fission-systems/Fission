@@ -1,4 +1,4 @@
-//! Public-API tests for the recorded host stdin stream.
+//! Public-API tests for the recorded host stdin stream (`trace::StdinLog`).
 
 use fission_ttd::trace::{StdinLog, StdinOutcome, StdinPosition, StdinReplay};
 
