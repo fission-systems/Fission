@@ -102,6 +102,10 @@ pub struct EmulatorBackend {
     /// Record a time-travel snapshot every this many instructions, so the
     /// session can seek backwards; 0 records nothing.
     ttd_interval: u64,
+    /// Bytes the guest reads from standard input, applied at the next launch.
+    /// `None` leaves the machine's default (end-of-file); `Some` of an empty
+    /// vector is an explicit, immediate end-of-file.
+    stdin: Option<Vec<u8>>,
 }
 
 impl EmulatorBackend {
@@ -114,7 +118,14 @@ impl EmulatorBackend {
             stdout_reported: 0,
             deadline: None,
             ttd_interval: 0,
+            stdin: None,
         }
+    }
+
+    /// Standard input for the next launch: the guest's `read(0, ..)` returns
+    /// these bytes, then end-of-file. `None` keeps the default.
+    pub fn set_stdin(&mut self, bytes: Option<Vec<u8>>) {
+        self.stdin = bytes;
     }
 
     /// Record the launched machine's execution (a snapshot every `interval`
@@ -303,6 +314,9 @@ impl EmulatorBackend {
         // a made-up return value is a state the user would debug as the
         // program's own.
         emu.set_strict_hle(true);
+        if let Some(stdin) = &self.stdin {
+            emu.seed_stdin(stdin);
+        }
         match image {
             Ok(pe) => emu
                 .apply_windows_image(pe)
@@ -392,6 +406,14 @@ impl EmulatorBackend {
         )
     }
 
+    /// The machine for a read-only query; it answers after the program has
+    /// stopped for good, which is when its output is most wanted.
+    fn running(&self) -> FissionResult<&Emulator> {
+        self.emulator
+            .as_ref()
+            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))
+    }
+
     /// The emulator to run, or an error if the program already ended.
     ///
     /// `run_inner` clears `halt_requested` on entry, so resuming an exited
@@ -445,6 +467,11 @@ impl ExecutionBackend for EmulatorBackend {
                 DebugOperation::MemoryWrite,
                 DebugOperation::ThreadList,
                 DebugOperation::ThreadSwitch,
+                DebugOperation::Backtrace,
+                DebugOperation::ReverseContinue,
+                DebugOperation::Output,
+                DebugOperation::Maps,
+                DebugOperation::MemBp,
             ],
         )
         .conditionally_supporting(
@@ -615,6 +642,57 @@ impl ExecutionBackend for EmulatorBackend {
 
     fn reverse_continue(&mut self) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
         EmulatorBackend::reverse_continue(self)
+    }
+
+    fn output(&self) -> FissionResult<(Vec<u8>, Vec<u8>)> {
+        let emu = self.running()?;
+        Ok((emu.guest_stdout_bytes(), emu.guest_stderr_bytes()))
+    }
+
+    fn maps(&self) -> FissionResult<Vec<fission_emulator::pcode::page_map::GuestMapping>> {
+        // The page map keeps its mappings ordered by start; sorting here
+        // makes the payload's order a promise of this method, not of a
+        // field's current representation.
+        let mut maps = self.running()?.state.page_map.mappings().to_vec();
+        maps.sort_by_key(|m| m.start);
+        Ok(maps)
+    }
+
+    fn read_memory_masked(
+        &self,
+        address: u64,
+        size: usize,
+    ) -> FissionResult<(Vec<u8>, Vec<(u64, u64)>)> {
+        let emu = self.running()?;
+        let end = address.saturating_add(size as u64);
+        let mut bytes = Vec::with_capacity(size);
+        let mut unmapped: Vec<(u64, u64)> = Vec::new();
+        let mut cursor = address;
+        while cursor < end {
+            let want = usize::try_from(end - cursor).unwrap_or(usize::MAX);
+            let available = emu.state.page_map.readable_extent(cursor, want);
+            if available > 0 {
+                let chunk = emu
+                    .state
+                    .read_space_readonly(emu.state.ram_space(), cursor, available)
+                    .map_err(|e| {
+                        fission_core::err!(debug, "Memory read failed at 0x{:x}: {}", cursor, e)
+                    })?;
+                bytes.extend_from_slice(&chunk);
+                cursor += available as u64;
+            } else {
+                // Not readable here: skip to the page boundary, where
+                // readability can change, and note the gap.
+                let next = ((cursor | 0xfff).saturating_add(1)).min(end);
+                match unmapped.last_mut() {
+                    Some(last) if last.1 == cursor => last.1 = next,
+                    _ => unmapped.push((cursor, next)),
+                }
+                bytes.resize(bytes.len() + (next - cursor) as usize, 0);
+                cursor = next;
+            }
+        }
+        Ok((bytes, unmapped))
     }
 
     fn seek_step(&mut self, step: u64) -> FissionResult<()> {

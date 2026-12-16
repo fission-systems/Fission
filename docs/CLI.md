@@ -734,6 +734,17 @@ Treat a supported operation as an implementation capability, not as proof
 that a target exists, is accessible, or will execute successfully. Inspect the
 per-operation conditions and handle runtime errors and partial analysis.
 
+### Arguments and standard input (emulator sessions)
+
+`debug --emulator session ./prog.elf --arg NAME --arg -v --stdin input.bin`
+launches the program with `argv = [./prog.elf, NAME, -v]` (`--arg` is
+repeatable and takes values that start with `-`) and the bytes of `input.bin`
+on its standard input. An empty file is an immediate end-of-file; without
+`--stdin` the program's standard input is empty. `--stdin` is refused on a
+native backend and `--stdin -` is refused everywhere (a session reads its own
+commands from standard input). `debug init --emulator --stdin FILE PATH` takes
+the same flag, placed before `PATH`.
+
 ### Stepping back (emulator sessions)
 
 An emulator session started with `--record` keeps a snapshot every

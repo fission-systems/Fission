@@ -547,6 +547,12 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         }
 
         DebugCommand::Read(args) => {
+            if args.partial {
+                anyhow::bail!(
+                    "`read --partial` names the unmapped ranges of an emulated machine, which \
+                     exists only inside one session: run it in `debug --emulator session`"
+                );
+            }
             let (_, session) = attach_active()?;
             let mem = session.debugger.read_memory(args.addr, args.size)?;
             print_hex_dump(args.addr, &mem, args.json);
@@ -635,7 +641,18 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         }
 
         DebugCommand::Init(args) => {
-            let mut session = build_session();
+            let guest_stdin =
+                super::debug_session::read_guest_stdin(args.stdin.as_deref(), emulator)?;
+            let mut session = {
+                let mut builder = fission_dynamic::debug::DebugSession::new();
+                if emulator {
+                    builder = builder.with_emulator();
+                    if let Some(bytes) = guest_stdin {
+                        builder = builder.with_emulator_stdin(bytes);
+                    }
+                }
+                builder.build()
+            };
             let pid = session.launch(&args.path, &args.args)?;
 
             let state = DebugStateFile {
@@ -1130,6 +1147,14 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         DebugCommand::Backtrace(_) => anyhow::bail!(
             "`backtrace` reads the call stack of a live emulated machine, which exists only \
              inside one session: run it in `debug --emulator session`"
+        ),
+        DebugCommand::Output(_) => anyhow::bail!(
+            "`output` reads what the emulated program wrote, which exists only inside one \
+             session: run it in `debug --emulator session`"
+        ),
+        DebugCommand::Maps(_) => anyhow::bail!(
+            "`maps` lists the emulated machine's mappings, which exist only inside one \
+             session: run it in `debug --emulator session`"
         ),
         DebugCommand::ReverseContinue(_) => anyhow::bail!(
             "`reverse-continue` searches a recorded execution, which exists only inside one \

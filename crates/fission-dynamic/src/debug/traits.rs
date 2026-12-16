@@ -142,6 +142,42 @@ pub trait ExecutionBackend: Send {
         0
     }
 
+    /// What the target has written to its standard output and standard error
+    /// as of the current step (`(stdout, stderr)`), for a backend that keeps
+    /// them (the emulator's, which a `seek` rewinds with the rest of the
+    /// machine); the rest refuse.
+    fn output(&self) -> FissionResult<(Vec<u8>, Vec<u8>)> {
+        Err(fission_core::err!(
+            debug,
+            "this backend does not keep the target's output (`debug --emulator session` does)"
+        ))
+    }
+
+    /// The target's memory mappings, ordered by start address, for a backend
+    /// that knows its own layout; the rest refuse.
+    fn maps(&self) -> FissionResult<Vec<fission_emulator::pcode::page_map::GuestMapping>> {
+        Err(fission_core::err!(
+            debug,
+            "this backend does not list memory mappings (`debug --emulator session` does)"
+        ))
+    }
+
+    /// Read `size` bytes at `address`, with every unreadable stretch named:
+    /// the bytes (unreadable ones as zero) and the `[start, end)` ranges
+    /// that were not readable. A fully mapped range gives the bytes
+    /// [`Self::read_memory`] gives and no ranges. For a backend that knows
+    /// its own layout; the rest refuse.
+    fn read_memory_masked(
+        &self,
+        _address: u64,
+        _size: usize,
+    ) -> FissionResult<(Vec<u8>, Vec<(u64, u64)>)> {
+        Err(fission_core::err!(
+            debug,
+            "this backend cannot say which bytes are unmapped (`debug --emulator session` can)"
+        ))
+    }
+
     /// The program the backend runs, for naming addresses in a backtrace.
     fn loaded_binary(&self) -> Option<&fission_loader::loader::LoadedBinary> {
         None

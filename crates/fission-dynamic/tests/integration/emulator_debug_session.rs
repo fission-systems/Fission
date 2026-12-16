@@ -1030,3 +1030,160 @@ fn reverse_continue_payload_for_no_write() {
     assert!(cut["hit"].is_null());
     assert!(cut["searched_from"].is_null());
 }
+
+fn dyn_puts_fixture() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/x64_dyn_puts.elf"
+    )
+    .to_string()
+}
+
+/// A range that begins on a mapped page and runs off the end of the highest
+/// mapping: the bytes before the edge are the machine's, the rest are named
+/// as unmapped rather than zero-filled or dropped.
+#[test]
+fn read_partial_marks_unmapped_bytes() {
+    use fission_dynamic::debug::session_json::partial_read_json;
+
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    let maps = backend.maps().expect("maps");
+    let top = maps.last().expect("a mapping").end;
+    let (bytes, unmapped) = backend
+        .read_memory_masked(top - 4, 12)
+        .expect("a partly mapped range");
+    assert_eq!(bytes.len(), 12);
+    assert_eq!(unmapped, vec![(top, top + 8)]);
+    let exact = backend.read_memory(top - 4, 4).expect("the mapped part");
+    assert_eq!(&bytes[..4], &exact[..]);
+
+    let json = partial_read_json(top - 4, 12, &bytes, &unmapped);
+    assert_eq!(json["action"], "read");
+    assert_eq!(json["address"], format!("0x{:x}", top - 4));
+    assert_eq!(json["size"], 12);
+    let hex = json["bytes"].as_str().expect("hex");
+    assert_eq!(hex.len(), 24);
+    assert!(hex.ends_with("????????????????"), "{hex}");
+    assert_eq!(
+        json["unmapped"],
+        serde_json::json!([[format!("0x{:x}", top), format!("0x{:x}", top + 8)]])
+    );
+}
+
+/// Unmapped space at the start and in the middle, not only the tail.
+#[test]
+fn read_partial_of_a_fully_mapped_range_matches_a_plain_read() {
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    let sp = backend.fetch_registers(1).unwrap().get("RSP").expect("RSP");
+    let plain = backend.read_memory(sp, 64).expect("read");
+    let (bytes, unmapped) = backend.read_memory_masked(sp, 64).expect("masked");
+    assert_eq!(bytes, plain);
+    assert!(unmapped.is_empty());
+    let (_, nothing) = backend.read_memory_masked(0x10, 16).expect("all unmapped");
+    assert_eq!(nothing, vec![(0x10, 0x20)]);
+}
+
+/// Output is the VFS at the current step: after a seek back to before the
+/// program wrote, it is empty again, and a seek forward restores it.
+#[test]
+fn output_after_seek_excludes_later_writes() {
+    let mut backend = EmulatorBackend::new();
+    backend.set_ttd_recording(64);
+    backend.launch(&dyn_puts_fixture(), &[]).expect("launch");
+    backend.continue_execution().expect("run to the end");
+    let end = backend.execution_step().expect("a step count");
+    let (out, err) = backend.output().expect("output");
+    assert!(!out.is_empty(), "the fixture prints with puts");
+    assert!(err.is_empty());
+
+    backend.seek_step(1).expect("seek to the start");
+    let (early, _) = backend.output().expect("output");
+    assert!(
+        early.is_empty(),
+        "later writes leaked into step 1: {early:?}"
+    );
+
+    backend.seek_step(end).expect("seek forward again");
+    assert_eq!(backend.output().expect("output").0, out);
+}
+
+#[test]
+fn output_hex_round_trips_binary() {
+    use fission_dynamic::debug::session_json::output_json;
+    let stdout = [0x68, 0x69, 0x00, 0xff, 0xfe, 0x0a];
+    let json = output_json(&stdout, b"oops");
+    assert_eq!(json["action"], "output");
+    assert_eq!(json["stdout"]["bytes"], 6);
+    assert_eq!(json["stdout"]["hex"], "686900fffe0a");
+    assert!(json["stdout"]["text"].as_str().unwrap().starts_with("hi\0"));
+    assert_eq!(json["stderr"]["text"], "oops");
+    assert_eq!(json["stderr"]["hex"], "6f6f7073");
+    assert_eq!(json["stderr"]["bytes"], 4);
+}
+
+#[test]
+fn maps_lists_image_stack_sorted_with_perms() {
+    use fission_dynamic::debug::session_json::maps_json;
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    let json = maps_json(&backend.maps().expect("maps"));
+    assert_eq!(json["action"], "maps");
+    let maps = json["mappings"].as_array().expect("mappings");
+    assert!(maps.len() >= 2, "{json:#}");
+    let starts: Vec<u64> = maps
+        .iter()
+        .map(|m| {
+            u64::from_str_radix(m["start"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap()
+        })
+        .collect();
+    assert!(
+        starts.windows(2).all(|w| w[0] < w[1]),
+        "unsorted: {starts:?}"
+    );
+    assert!(maps.iter().all(|m| m["perms"].as_str().unwrap().len() == 3));
+    assert!(
+        maps.iter().any(|m| m["perms"] == "r-x"),
+        "no code: {json:#}"
+    );
+    let sp = backend.fetch_registers(1).unwrap().get("RSP").expect("RSP");
+    let stack = maps
+        .iter()
+        .find(|m| {
+            let s = u64::from_str_radix(m["start"].as_str().unwrap().trim_start_matches("0x"), 16)
+                .unwrap();
+            let e = u64::from_str_radix(m["end"].as_str().unwrap().trim_start_matches("0x"), 16)
+                .unwrap();
+            s <= sp && sp < e
+        })
+        .expect("a mapping holds the stack pointer");
+    assert_eq!(stack["perms"], "rw-");
+    assert_eq!(stack["anon"], true);
+}
+
+#[test]
+fn capabilities_list_new_ops() {
+    use fission_dynamic::debug::{DebugOperation, OperationSupport};
+    let report = EmulatorBackend::new().capabilities();
+    for op in [
+        DebugOperation::Backtrace,
+        DebugOperation::ReverseContinue,
+        DebugOperation::Output,
+        DebugOperation::Maps,
+        DebugOperation::MemBp,
+    ] {
+        let support = &report.operation(op).expect("listed").support;
+        assert_eq!(support, &OperationSupport::Supported, "{op:?}");
+    }
+    let json = serde_json::to_value(&report).unwrap();
+    let names: Vec<&str> = json["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["operation"].as_str().unwrap())
+        .collect();
+    for name in ["backtrace", "reverse_continue", "output", "maps", "mem_bp"] {
+        assert!(names.contains(&name), "{name} missing: {names:?}");
+    }
+}
