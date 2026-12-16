@@ -100,7 +100,7 @@ mod tests {
 
     fn fixture(relative: &str) -> LoadedBinary {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-loader/tests/fixtures")
+            .join("../fission-loader/fixtures")
             .join(relative);
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         LoadedBinary::from_bytes(bytes, relative.into())
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn a_machine_language_program_is_not_refused() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-loader/testdata/x64_dyn_puts.elf");
+            .join("../fission-loader/fixtures/x64_dyn_puts.elf");
         let binary = LoadedBinary::from_bytes(std::fs::read(&path).unwrap(), "x64".into()).unwrap();
         assert!(refusal_for(&binary).is_none());
     }
