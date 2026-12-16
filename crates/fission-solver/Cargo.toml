@@ -9,7 +9,7 @@ anyhow = "1.0"
 tracing = "0.1"
 
 [[bench]]
-name = "solver_bench"
+name = "throughput"
 harness = false
 
 [lints]

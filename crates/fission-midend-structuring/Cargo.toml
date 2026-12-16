@@ -17,7 +17,7 @@ fission-midend-prehir = { path = "../fission-midend-prehir" }
 rustc-hash = "2.1"
 
 [[bench]]
-name = "midend_structuring_bench"
+name = "throughput"
 harness = false
 
 [lints]
