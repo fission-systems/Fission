@@ -37,6 +37,7 @@ mod interp_block_cache;
 mod interpreter_golden;
 mod interpreter_shadow;
 mod intra_instruction_branch;
+mod jvm_dalvik_machine;
 mod linux_guest_tasks;
 mod linux_libc_compare;
 mod linux_libc_files;
