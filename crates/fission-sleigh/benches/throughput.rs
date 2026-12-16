@@ -1,6 +1,8 @@
 //! Microbenchmarks for `fission-sleigh` compiler helpers, packed context
 //! operations, CFG construction, and packed decode round-trips on synthetic
 //! in-code data (zero external deps/fixtures/spec compilation).
+//!
+//! Run with: `cargo bench --profile quick-release -p fission-sleigh --bench throughput`
 
 use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use fission_sleigh::compiler::{

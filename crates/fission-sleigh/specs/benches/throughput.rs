@@ -1,5 +1,7 @@
 //! Microbenchmarks for `fission-sleigh-specs` manifest parsing, policy
 //! checks, and pinned digest lookups (zero external deps/fixtures).
+//!
+//! Run with: `cargo bench --profile quick-release -p fission-sleigh-specs --bench throughput`
 
 use fission_sleigh_specs::{
     imported_languages, is_compile_only_processor, is_executable_entry,

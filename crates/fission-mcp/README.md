@@ -44,7 +44,7 @@ commands.
 
 ```bash
 cargo nextest run -p fission-mcp
-cargo bench --profile quick-release -p fission-mcp --bench mcp_bench
+cargo bench --profile quick-release -p fission-mcp --bench throughput
 ```
 
 The unit tests (`src/tests.rs`) drive the server through its message loop:
@@ -58,6 +58,6 @@ test runs the real `fission_cli mcp` end to end.
 |---|---|
 | L0 | `cargo fmt --check`, `cargo clippy -p fission-mcp --all-targets`, `cargo check` |
 | L1 | unit tests in `src/tests.rs`; `fission-cli`'s `mcp_cli` integration test |
-| L2 | `benches/mcp_bench.rs`: protocol, session and child-wakeup latency |
+| L2 | `benches/throughput.rs`: protocol, session and child-wakeup latency |
 | L3 | the message parser reads untrusted input; no fuzz target yet |
 | L4 | the MCP bundle built by `scripts/release/build_mcpb.py` lists its tools from `tools/list` at release time |

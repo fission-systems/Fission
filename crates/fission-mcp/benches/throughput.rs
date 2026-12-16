@@ -4,7 +4,7 @@
 //! Includes scaling cases across tool/response sizes and heap allocation
 //! accounting via a counting global allocator.
 //!
-//! Run with: `cargo bench -p fission-mcp`
+//! Run with: `cargo bench --profile quick-release -p fission-mcp --bench throughput`
 
 use fission_mcp::{
     ArgvError, ChildCommand, CompletionArgument, CompletionRef, CompletionResult, Prompt,

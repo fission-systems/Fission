@@ -2,7 +2,7 @@
 //! `apply_hir_presentation` on synthetic HirFunction trees (zero external
 //! deps).
 //!
-//! Run with: `cargo bench -p fission-presentation --bench throughput`
+//! Run with: `cargo bench --profile quick-release -p fission-presentation --bench throughput`
 
 use fission_midend_core::ir::{
     HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, NirBinding, NirBindingOrigin, NirType,

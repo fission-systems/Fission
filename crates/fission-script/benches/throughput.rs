@@ -2,7 +2,7 @@
 //! a tiny synthetic `LoadedBinary`, binary-view helpers, and result JSON
 //! serialization.
 //!
-//! Run with: `cargo bench -p fission-script --bench throughput`
+//! Run with: `cargo bench --profile quick-release -p fission-script --bench throughput`
 
 use fission_loader::loader::{
     DataBuffer, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, SectionInfo,

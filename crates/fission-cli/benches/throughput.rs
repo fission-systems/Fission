@@ -3,7 +3,7 @@
 //! escaping, build identity, and one-shot JSON response helpers over a tiny
 //! synthetic binary.
 //!
-//! Run with: `cargo bench -p fission-cli --bench throughput`
+//! Run with: `cargo bench --profile quick-release -p fission-cli --bench throughput`
 
 use fission_cli::cli::build_identity::long_version;
 use fission_cli::cli::contract::{ERROR_CODES, classify_error};

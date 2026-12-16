@@ -1,6 +1,6 @@
 //! Microbenchmarks for `fission-util` hashing, hex encoding and LRU cache.
 //!
-//! Run with: `cargo bench -p fission-util --bench throughput`
+//! Run with: `cargo bench --profile quick-release -p fission-util --bench throughput`
 
 use fission_util::{blake3, hex, lru::LruCache, sha256};
 use std::alloc::{GlobalAlloc, Layout, System};

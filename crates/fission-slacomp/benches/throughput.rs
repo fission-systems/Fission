@@ -1,5 +1,7 @@
 //! Microbenchmarks for `fission-slacomp` compiling tiny in-memory `.slaspec`
 //! sources through the public reader API (zero external deps/fixtures).
+//!
+//! Run with: `cargo bench --profile quick-release -p fission-slacomp --bench throughput`
 
 use fission_slacomp::{compile_slaspec_stream_with_reader, compile_slaspec_with_reader};
 use std::alloc::{GlobalAlloc, Layout, System};

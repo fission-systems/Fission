@@ -1,14 +1,17 @@
-//! Benchmarks for static analysis hot paths (in-house harness: `support/harness.rs`).
+//! Scaling benchmarks for static analysis hot paths (in-house harness:
+//! `common/mod.rs`): `structuring_cfg_edges` across CFG sizes and shapes, and
+//! binary loading across corpus size classes, plus allocations per call.
+//!
+//! Run with: `cargo bench --profile quick-release -p fission-static --bench scaling`
 //!
 //! PE/binary loading benchmarks run only when **`FISSION_BENCH_PE_CORPUS`** is set to an existing
 //! directory with `small`/`medium`/`large` subdirectories (plus an optional `commercial_binary`).
 //! Without it, those benches are skipped, so the crate depends on no external corpus.
 
-#[path = "support/harness.rs"]
-mod harness;
+mod common;
 
+use common::{BenchmarkId, Criterion, black_box};
 use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
-use harness::{BenchmarkId, Criterion, black_box};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fs;
 use std::path::PathBuf;

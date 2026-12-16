@@ -1,5 +1,7 @@
 //! Microbenchmarks for `fission-fuzz` RNG, mutation, edge coverage, cmp-log,
 //! and helper parsing on synthetic in-code data (zero external deps/fixtures).
+//!
+//! Run with: `cargo bench --profile quick-release -p fission-fuzz --bench throughput`
 
 use fission_emulator::Observer;
 use fission_fuzz::coverage::{CmpLogObserver, EdgeObserver, GlobalCoverage, bucket};

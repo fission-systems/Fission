@@ -2,7 +2,7 @@
 //! expression keys, logical folds, label cleanup and a synthetic action
 //! pipeline pass on PreHIR (zero external deps).
 //!
-//! Run with: `cargo bench -p fission-midend-prehir --bench throughput`
+//! Run with: `cargo bench --profile quick-release -p fission-midend-prehir --bench throughput`
 
 use fission_midend_core::ir::NirBindingOrigin;
 use fission_midend_prehir::action_pipeline::{

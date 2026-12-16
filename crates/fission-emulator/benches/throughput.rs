@@ -1,6 +1,8 @@
 //! Microbenchmarks for `fission-emulator` softfloat/float_ops dispatch,
 //! architecture lookup, tiny synthetic P-Code evaluation, memory access,
 //! metrics, and taint set operations (zero external deps/fixtures).
+//!
+//! Run with: `cargo bench --profile quick-release -p fission-emulator --bench throughput`
 
 use fission_emulator::arch::{ArchInfo, DefaultNan, MipsNanMode, NanPolicy};
 use fission_emulator::float_ops::{float_binop, float_trunc, float_unop, int_flag_op};

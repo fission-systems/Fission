@@ -1,24 +1,29 @@
 # Crate microbenchmarks
 
-Every workspace crate under `crates/` ships one standalone,
-zero-extra-dependency microbenchmark in `crates/<crate>/benches/throughput.rs`
-(`[[bench]] harness = false`; `crates/fission-sleigh/specs/` follows the same
-pattern). It
-complements [FreshBench](BENCHMARK_FRESHBENCH.md): FreshBench measures the
+Every workspace crate under `crates/` ships a standalone,
+zero-extra-dependency benchmark target named for what it measures
+([ADR 0029](adr/0029-standard-crate-layout.md)): `[[bench]] harness = false`,
+one of `throughput`, `latency`, `scaling`, `allocation`, `memory`,
+`cold_start` or `parallelism`. Today most crates have one target,
+`benches/throughput.rs`, that times micro cases, scales the main operation and
+counts allocations (`crates/fission-sleigh/specs/` follows the same pattern);
+`fission-static` has `benches/scaling.rs`, which runs its cases across input
+sizes through the harness in `benches/common/mod.rs`. They
+complement [FreshBench](BENCHMARK_FRESHBENCH.md): FreshBench measures the
 output-changing decompiler path on real binaries, while these targets measure
 one crate's hot functions in isolation with synthetic inputs.
 
 ## Running
 
 ```bash
-cargo bench --profile quick-release -p <crate> --bench throughput
+cargo bench --profile quick-release -p <crate> --bench <name>   # e.g. throughput
 ```
 
 Use the same profile on both sides of a comparison. `quick-release` is the
 development loop (`-O3`, no LTO, 16 codegen units); a claim about shipped code
 needs `release` builds. Do not compare results across profiles or machines.
 
-The benchmark binary has three kinds of output:
+A `throughput` binary has three kinds of output:
 
 - `<case>` lines report `iters`, mean, p50, p95, min in ns and ops/s.
 - `scaling_<case>_n<size>` lines repeat one operation across synthetic input
@@ -26,7 +31,9 @@ The benchmark binary has three kinds of output:
 - `alloc_<case>` lines report average `allocs/op`, `bytes/op` and `deallocs/op`
   from a counting `GlobalAlloc` wrapper around the system allocator.
 
-`fission-static`'s PE loading cases are conditional: they run only when
+`fission-static`'s `scaling` target prints min / median / max per
+iteration for each `group/id` instead, plus `alloc_<case>` lines. Its PE
+loading cases are conditional: they run only when
 `FISSION_BENCH_PE_CORPUS` names an existing directory with `small`/`medium`/
 `large` subdirectories, and are skipped otherwise. They are never synthesized
 from repository fixtures.

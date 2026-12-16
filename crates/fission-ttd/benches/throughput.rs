@@ -1,5 +1,7 @@
 //! Microbenchmarks for `fission-ttd` register state, snapshots, and recorder
 //! primitives on synthetic in-code data (zero external deps/fixtures).
+//!
+//! Run with: `cargo bench --profile quick-release -p fission-ttd --bench throughput`
 
 use fission_ttd::{
     ExecutionSnapshot, MemoryDelta, RegisterState, ShadowDelta, TTDRecorder, aarch64_register_name,

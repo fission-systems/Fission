@@ -1,6 +1,6 @@
 //! Microbenchmarks for `fission-resources` embedded lookup and iteration.
 //!
-//! Run with: `cargo bench -p fission-resources --bench throughput`
+//! Run with: `cargo bench --profile quick-release -p fission-resources --bench throughput`
 
 use fission_resources::{all, entry, files_under, get};
 use std::alloc::{GlobalAlloc, Layout, System};

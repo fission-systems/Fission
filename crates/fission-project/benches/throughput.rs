@@ -1,7 +1,7 @@
 //! Microbenchmarks for `fission-project` JSON round-trips, apply, history and
 //! signature syntax.
 //!
-//! Run with: `cargo bench -p fission-project --bench throughput`
+//! Run with: `cargo bench --profile quick-release -p fission-project --bench throughput`
 
 use fission_loader::FunctionInfo;
 use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
