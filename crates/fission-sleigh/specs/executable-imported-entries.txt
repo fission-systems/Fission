@@ -62,6 +62,7 @@ Clipper/clipper               # wave21_clipper_romp_mn102_and_kr1878_match_oracl
 Cortus/aps3                  # wave17_cortus_epiphany_ft32_and_fr_match_oracles
 DSP56000/dsp56000 # wave22_dsp56000_match_oracle
 DSP56300/dsp56300 # wave22_dsp56300_match_oracle
+DSP56300/dsp56300_modulo # wave24_dsp56300_modulo_match_oracle
 EBC/EBC                      # wave3_pe_ebc_and_elf_architectures_match_oracles
 EBC/EBC32                    # wave4_promoted_variants_and_mmix_match_oracles
 ESRL/ESR-L # wave22_esrl_match_oracle
@@ -151,6 +152,7 @@ Rabbit/rabbit3000            # wave6_rabbit_and_pdk_match_oracles
 Rabbit/rabbit4000            # wave6_rabbit_and_pdk_match_oracles
 Rabbit/rabbit6000            # wave6_rabbit_and_pdk_match_oracles
 RadeonF32/f32be # wave22_radeonf32_match_oracle
+RadeonF32/f32le # wave24_radeonf32_le_match_oracle
 S12Z/s12z                  # wave16_h8500_xa_superfx_and_s12z_match_oracles
 S1C/s1c17 # wave22_s1c_match_oracle
 S1C6200/s1c6200             # wave12_konami_z380_s1c6200_xavix_and_tlcs90_match_oracles
@@ -166,6 +168,7 @@ SH/sh3e_le                   # rx_v1_and_sh_variants_match_qemu
 SH4ALDSP/sh4aldsp            # wave4_promoted_variants_and_mmix_match_oracles
 SH4ALDSP/sh4aldsp_le         # wave4_promoted_variants_and_mmix_match_oracles
 SH5/sh5_be # wave22_sh5_match_oracle
+SH5/sh5_le # wave24_sh5_le_match_oracle
 SHARC/sharc214xx # wave22_sharc_match_oracle
 SM83/sm83                    # wave7_sm83_v810_cdp1802_8008_4004_match_oracles
 SPC700/spc700-65816          # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
@@ -190,12 +193,17 @@ TLCS900H/tlcs900h           # wave14_f8_tlcs900h_upd78_and_upd7810_match_oracles
 TMS320C1x/tms320c1x             # wave15_tms320c1x_tlcs870_and_propeller_match_oracles
 TMS320C1x/tms320c1x_le          # wave15_tms320c1x_tlcs870_and_propeller_match_oracles
 TMS320C24x/tms320c24x # wave22_tms320c24x_match_oracle
+TMS320C24x/tms320c24x_be # wave24_tms320_variants_match_oracle
 TMS320C2x/tms320c2x # wave22_tms320c2x_match_oracle
+TMS320C2x/tms320c2x_le # wave24_tms320_variants_match_oracle
+TMS320C2x/tms320c5x # wave24_tms320_variants_match_oracle
+TMS320C2x/tms320c5x_le # wave24_tms320_variants_match_oracle
 TMS320C3x/tms320c3x # wave22_tms320c3x_match_oracle
 TMS320C54x/TMS320C54x # wave22_tms320c54x_match_oracle
 TMS34010/tms34010 # wave22_tms34010_match_oracle
 TMS9900/tms9900              # wave8_tms9900_match_oracle
 TeakLite/oakdsp # wave22_teaklite_match_oracle
+TeakLite/teak # wave24_teaklite_match_oracle
 TopSM/topsm                 # wave18_a29k_nova_and_topsm_match_oracles
 Uxn/uxn                      # wave8_uxn_ez80_z8_spc700_s1c88_match_oracles
 V60/v60 # wave22_v60_match_oracle

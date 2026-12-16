@@ -1978,12 +1978,14 @@ mod tests {
                 "Cortus:LE:32:APS3",
                 "DSP56000:BE:16:default",
                 "DSP56300:LE:24:default",
+                "DSP56300:LE:24:modulo",
                 "EBC:LE:32:default",
                 "EBC:LE:64:default",
                 "ESR-L:LE:20:default",
                 "EVM:BE:32:Cancun",
                 "F2MC:LE:24:default",
                 "F32:BE:64:default",
+                "F32:LE:64:default",
                 "F8:BE:16:F3850",
                 "F8:BE:16:F3870",
                 "F8:BE:16:MK3870",
@@ -2061,6 +2063,7 @@ mod tests {
                 "SH4ALDSP:BE:32:default",
                 "SH4ALDSP:LE:32:default",
                 "SH5:BE:64:SHmedia",
+                "SH5:LE:64:SHmedia",
                 "SHARC:BE:32:214xx",
                 "SM83:LE:16:default",
                 "SPU:BE:32:default",
@@ -2083,8 +2086,12 @@ mod tests {
                 "TMS320C1x:BE:16:default",
                 "TMS320C1x:LE:16:default",
                 "TMS320C2x:BE:16:default",
+                "TMS320C2x:LE:16:default",
                 "TMS320C3x:LE:32:default",
                 "TMS320C54x:BE:16:default",
+                "TMS320C5x:BE:16:default",
+                "TMS320C5x:LE:16:default",
+                "TMS320c24x:BE:16:default",
                 "TMS320c24x:LE:16:default",
                 "TMS9900:BE:16:default",
                 "Uxn:BE:16:default",
@@ -2145,6 +2152,8 @@ mod tests {
                 "sh3e:LE:32:default",
                 "spc700:LE:16:65816",
                 "spc700:LE:16:default",
+                "teak:LE:16:default",
+                "teak:LE:16:modulo",
                 "tms34010:LE:32:default",
                 "topsm:LE:16:default",
                 "uPD7725:LE:16:default",
@@ -2308,9 +2317,6 @@ mod tests {
             select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 2, 0).expect("sBPF v2 ELF");
         assert_eq!(sbpf_v2.pair.language_id.as_str(), "sBPF:LE:64:v2");
 
-        let not_selected = |selected: ArchitectureSelectionResult, id: &str| {
-            selected.map_or(true, |(_, spec)| spec.pair.language_id.as_str() != id)
-        };
         let (_, ebc64) = select_pe_load_spec(0x0EBC, true, 0).expect("EBC64 PE");
         assert_eq!(ebc64.pair.language_id.as_str(), "EBC:LE:64:default");
         let (_, ebc32) = select_pe_load_spec(0x0EBC, false, 0).expect("EBC32 PE");
@@ -2527,5 +2533,14 @@ mod tests {
         assert!(known.contains("sh3:BE:32:default"));
         assert!(known.contains("sh3e:BE:32:default"));
         assert!(known.contains("sh3e:LE:32:default"));
+        assert!(known.contains("SH5:LE:64:SHmedia"));
+        assert!(known.contains("F32:LE:64:default"));
+        assert!(known.contains("DSP56300:LE:24:modulo"));
+        assert!(known.contains("TMS320C2x:LE:16:default"));
+        assert!(known.contains("TMS320C5x:BE:16:default"));
+        assert!(known.contains("TMS320C5x:LE:16:default"));
+        assert!(known.contains("TMS320c24x:BE:16:default"));
+        assert!(known.contains("teak:LE:16:default"));
+        assert!(known.contains("teak:LE:16:modulo"));
     }
 }

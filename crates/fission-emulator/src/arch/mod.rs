@@ -2893,10 +2893,10 @@ impl ArchInfo {
         }
     }
 
-    /// DSP56300 selected entry convention.
-    pub fn dsp56300() -> Self {
+    /// DSP56300 selected entry convention, named by its own language id.
+    pub fn dsp56300(name: &'static str) -> Self {
         Self {
-            name: "DSP56300:LE:24:default",
+            name,
             pointer_size: 3,
             endian: Endianness::Little,
             nan_policy: NanPolicy::Unverified,
@@ -3177,11 +3177,19 @@ impl ArchInfo {
     }
 
     /// RadeonF32 selected entry convention.
-    pub fn radeon_f32() -> Self {
+    pub fn radeon_f32(big_endian: bool) -> Self {
         Self {
-            name: "F32:BE:64:default",
+            name: if big_endian {
+                "F32:BE:64:default"
+            } else {
+                "F32:LE:64:default"
+            },
             pointer_size: 8,
-            endian: Endianness::Big,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
             nan_policy: NanPolicy::Unverified,
             default_nan: DefaultNan::Unverified,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
@@ -3213,11 +3221,19 @@ impl ArchInfo {
     }
 
     /// SH5 selected entry convention.
-    pub fn sh5() -> Self {
+    pub fn sh5(big_endian: bool) -> Self {
         Self {
-            name: "SH5:BE:64:SHmedia",
+            name: if big_endian {
+                "SH5:BE:64:SHmedia"
+            } else {
+                "SH5:LE:64:SHmedia"
+            },
             pointer_size: 8,
-            endian: Endianness::Big,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
             nan_policy: NanPolicy::Unverified,
             default_nan: DefaultNan::Unverified,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
@@ -3344,11 +3360,19 @@ impl ArchInfo {
     }
 
     /// TMS320C24x selected entry convention.
-    pub fn tms320c24x() -> Self {
+    pub fn tms320c24x(big_endian: bool) -> Self {
         Self {
-            name: "TMS320c24x:LE:16:default",
+            name: if big_endian {
+                "TMS320c24x:BE:16:default"
+            } else {
+                "TMS320c24x:LE:16:default"
+            },
             pointer_size: 2,
-            endian: Endianness::Little,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
             nan_policy: NanPolicy::Unverified,
             default_nan: DefaultNan::Unverified,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
@@ -3360,12 +3384,16 @@ impl ArchInfo {
         }
     }
 
-    /// TMS320C2x selected entry convention.
-    pub fn tms320c2x() -> Self {
+    /// TMS320C2x/C5x selected entry convention, named by its own language id.
+    pub fn tms320c2x(name: &'static str) -> Self {
         Self {
-            name: "TMS320C2x:BE:16:default",
+            name,
             pointer_size: 2,
-            endian: Endianness::Big,
+            endian: if name.contains(":BE:") {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
             nan_policy: NanPolicy::Unverified,
             default_nan: DefaultNan::Unverified,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
@@ -3799,7 +3827,8 @@ impl ArchInfo {
             s if s == "C7x:LE:64:C7100" => ArchInfo::c7x(),
             s if s == "CIL:LE:64:default" => ArchInfo::cil(),
             s if s == "DSP56000:BE:16:default" => ArchInfo::dsp56000(),
-            s if s == "DSP56300:LE:24:default" => ArchInfo::dsp56300(),
+            s if s == "DSP56300:LE:24:default" => ArchInfo::dsp56300("DSP56300:LE:24:default"),
+            s if s == "DSP56300:LE:24:modulo" => ArchInfo::dsp56300("DSP56300:LE:24:modulo"),
             s if s == "ESR-L:LE:20:default" => ArchInfo::esrl(),
             s if s == "FRV:BE:32:default" => ArchInfo::frv_arch(),
             s if s == "JavaCard:BE:16:3.1" => ArchInfo::javacard(),
@@ -3816,21 +3845,29 @@ impl ArchInfo {
             s if s == "PIC-16:LE:16:PIC-16F153xx" => ArchInfo::pic16f153xx(),
             s if s == "PXF:BE:16:NSE-100" => ArchInfo::pxf(),
             s if s == "R32C:LE:32:default" => ArchInfo::r32c(),
-            s if s == "F32:BE:64:default" => ArchInfo::radeon_f32(),
+            s if s == "F32:BE:64:default" => ArchInfo::radeon_f32(true),
+            s if s == "F32:LE:64:default" => ArchInfo::radeon_f32(false),
             s if s == "S1C17:LE:24:default" => ArchInfo::s1c(),
-            s if s == "SH5:BE:64:SHmedia" => ArchInfo::sh5(),
+            s if s == "SH5:BE:64:SHmedia" => ArchInfo::sh5(true),
+            s if s == "SH5:LE:64:SHmedia" => ArchInfo::sh5(false),
             s if s == "SHARC:BE:32:214xx" => ArchInfo::sharc(),
             s if s == "8051:BE:24:si4440" => ArchInfo::si4440(),
             s if s == "StarCore:LE:32:SC140" => ArchInfo::starcore(),
             s if s == "TILEGX:LE:64:default" => ArchInfo::tilegx(),
             s if s == "TILEPRO:LE:32:default" => ArchInfo::tilepro(),
-            s if s == "TMS320c24x:LE:16:default" => ArchInfo::tms320c24x(),
-            s if s == "TMS320C2x:BE:16:default" => ArchInfo::tms320c2x(),
+            s if s == "TMS320c24x:LE:16:default" => ArchInfo::tms320c24x(false),
+            s if s == "TMS320c24x:BE:16:default" => ArchInfo::tms320c24x(true),
+            s if s == "TMS320C2x:BE:16:default" => ArchInfo::tms320c2x("TMS320C2x:BE:16:default"),
+            s if s == "TMS320C2x:LE:16:default" => ArchInfo::tms320c2x("TMS320C2x:LE:16:default"),
+            s if s == "TMS320C5x:BE:16:default" => ArchInfo::tms320c2x("TMS320C5x:BE:16:default"),
+            s if s == "TMS320C5x:LE:16:default" => ArchInfo::tms320c2x("TMS320C5x:LE:16:default"),
             s if s == "TMS320C3x:LE:32:default" => ArchInfo::tms320c3x(),
             s if s == "TMS320C54x:BE:16:default" => ArchInfo::tms320c54x(),
             s if s == "tms34010:LE:32:default" => ArchInfo::tms34010(),
             s if s == "oakdsp:LE:16:default" => ArchInfo::teaklite("oakdsp:LE:16:default"),
             s if s == "oakdsp:LE:16:modulo" => ArchInfo::teaklite("oakdsp:LE:16:modulo"),
+            s if s == "teak:LE:16:default" => ArchInfo::teaklite("teak:LE:16:default"),
+            s if s == "teak:LE:16:modulo" => ArchInfo::teaklite("teak:LE:16:modulo"),
             s if s == "V60:LE:32:default" => ArchInfo::v60(),
             s if s == "V8Ignition:LE:32:13.6" => ArchInfo::v8ignition(),
             s if s == "WE32100:BE:32:default" => ArchInfo::we32100(),

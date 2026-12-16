@@ -1655,6 +1655,15 @@ mod resource_limits_tests {
             ("CSKY:BE:32:v2", false, true),
             ("PRU:LE:32:v0", false, false),
             ("RL78:LE:16:S2", false, false),
+            ("DSP56300:LE:24:modulo", false, false),
+            ("F32:LE:64:default", true, false),
+            ("SH5:LE:64:SHmedia", true, false),
+            ("TMS320C2x:LE:16:default", false, false),
+            ("TMS320C5x:BE:16:default", false, true),
+            ("TMS320C5x:LE:16:default", false, false),
+            ("TMS320c24x:BE:16:default", false, true),
+            ("teak:LE:16:default", false, false),
+            ("teak:LE:16:modulo", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(options.language_id.as_deref(), Some(lang_id));

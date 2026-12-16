@@ -3119,7 +3119,7 @@
         "dsp56300.pspec",
         "dsp56300.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8489,7 +8489,7 @@
         "f32.pspec",
         "f32.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8857,7 +8857,7 @@
         "sh5.pspec",
         "sh5.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9580,7 +9580,7 @@
         "tms320c24x.pspec",
         "tms320c24x.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9628,7 +9628,7 @@
         "tms320c5x.pspec",
         "tms320c5x.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9652,7 +9652,7 @@
         "tms320c5x.pspec",
         "tms320c5x.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9676,7 +9676,7 @@
         "tms320c5x.pspec",
         "tms320c5x.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9837,7 +9837,7 @@
         "teak_tables.sinc",
         "teak_tokens.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

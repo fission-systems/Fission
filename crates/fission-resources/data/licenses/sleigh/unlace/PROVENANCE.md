@@ -271,7 +271,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## DSP56300
 
 - Runtime status: `executable_candidate`
-- Executable entries: `dsp56300` (every other entry is compile-only)
+- Executable entries: `dsp56300`, `dsp56300_modulo` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/DSP56300`
 - Licence texts: `LICENSE`, `DSP56300/LICENSE`
 - NOTICE section: yes
@@ -894,7 +894,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## RadeonF32
 
 - Runtime status: `executable_candidate`
-- Executable entries: `f32be` (every other entry is compile-only)
+- Executable entries: `f32be`, `f32le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/RadeonF32`
 - Licence texts: `LICENSE`, `RadeonF32/LICENSE`, `RadeonF32/LICENSE.txt`
 - NOTICE section: yes
@@ -1056,7 +1056,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## SH5
 
 - Runtime status: `executable_candidate`
-- Executable entries: `sh5_be` (every other entry is compile-only)
+- Executable entries: `sh5_be`, `sh5_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/SH5`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1181,7 +1181,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## TeakLite
 
 - Runtime status: `executable_candidate`
-- Executable entries: `oakdsp` (every other entry is compile-only)
+- Executable entries: `oakdsp`, `teak` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TeakLite`
 - Licence texts: `LICENSE`, `TeakLite/LICENSE`
 - NOTICE section: yes
@@ -1264,7 +1264,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## TMS320C24x
 
 - Runtime status: `executable_candidate`
-- Executable entries: `tms320c24x` (every other entry is compile-only)
+- Executable entries: `tms320c24x`, `tms320c24x_be` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TMS320C24x`
 - Licence texts: `LICENSE`, `TMS320C24x/LICENSE`
 - NOTICE section: yes
@@ -1274,7 +1274,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## TMS320C2x
 
 - Runtime status: `executable_candidate`
-- Executable entries: `tms320c2x` (every other entry is compile-only)
+- Executable entries: `tms320c2x`, `tms320c2x_le`, `tms320c5x`, `tms320c5x_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TMS320C2x`
 - Licence texts: `LICENSE`, `TMS320C2x/LICENSE`
 - NOTICE section: yes

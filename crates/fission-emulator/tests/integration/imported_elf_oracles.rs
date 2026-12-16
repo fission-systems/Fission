@@ -4458,3 +4458,83 @@ fn wave23_nanomips_match_oracle() {
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     assert_eq!(emu.read_register_u64("a0").unwrap(), 152);
 }
+
+#[test]
+fn wave24_radeonf32_le_match_oracle() {
+    // RadeonF32 little endian: mov r2,#10; add r2,r2,#32; add r2,r2,#110; b +0x80 words.
+    let code: [u8; 16] = [
+        0x0A, 0x00, 0x08, 0x04, 0x20, 0x00, 0x88, 0x04, 0x6E, 0x00, 0x88, 0x04, 0x80, 0x00, 0x00,
+        0x80,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "F32:LE:64:default", 0x100, 64);
+    let outcome = emu.run_until_pc(0x200).expect("RadeonF32 LE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 152);
+}
+
+#[test]
+fn wave24_sh5_le_match_oracle() {
+    // SH5 LE: movi #42,r2; addi r2,#110,r2; blink tr0,r63 (tr0 = 0x200).
+    let code: [u8; 12] = [
+        0x20, 0xA8, 0x00, 0xCC, 0x20, 0xB8, 0x21, 0xD0, 0xF0, 0xFF, 0x01, 0x44,
+    ];
+    let mut emu = build_raw_emulator_at(&code, "SH5:LE:64:SHmedia", 0x100, 64);
+    emu.write_register_u64("tr0", 0x200).unwrap();
+    let outcome = emu.run_until_pc(0x200).expect("SH5 LE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 152);
+}
+
+#[test]
+fn wave24_dsp56300_modulo_match_oracle() {
+    // DSP56300 modulo: add #10,a; add #32,a; jmp 0x103.
+    let code: [u8; 9] = [0x80, 0x4A, 0x01, 0x80, 0x60, 0x01, 0x03, 0x01, 0x0C];
+    let mut emu = build_raw_emulator_at(&code, "DSP56300:LE:24:modulo", 0x300, 64);
+    let outcome = emu.run_until_pc(0x309).expect("DSP56300 modulo");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("a").unwrap(), 0x2A00_0000);
+}
+
+#[test]
+fn wave24_teaklite_match_oracle() {
+    // Teak: mov #5,a0; add #3,a0; brr +12 words to word 0x110.
+    let code: [u8; 8] = [0x18, 0x5e, 0x05, 0x00, 0x03, 0xc6, 0xc0, 0x50];
+    let mut emu = build_raw_emulator_at(&code, "teak:LE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x220).expect("teak default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("a0").unwrap(), 8);
+    let mut emu = build_raw_emulator_at(&code, "teak:LE:16:modulo", 0x200, 64);
+    let outcome = emu.run_until_pc(0x220).expect("teak modulo");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("a0").unwrap(), 8);
+}
+
+#[test]
+fn wave24_tms320_variants_match_oracle() {
+    // TMS320C24x BE: LACL #10; ADD #32; ADD #110; B word 0x105.
+    let code: [u8; 10] = [0xB9, 0x0A, 0xB8, 0x20, 0xB8, 0x6E, 0x79, 0x80, 0x01, 0x05];
+    let mut emu = build_raw_emulator_at(&code, "TMS320c24x:BE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x20A).expect("TMS320c24x BE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 152);
+
+    // TMS320C2x LE: LACK #10; ADDK #32; ADDK #110; B word 0x105.
+    let code: [u8; 10] = [0x0A, 0xCA, 0x20, 0xCC, 0x6E, 0xCC, 0x80, 0xFF, 0x05, 0x01];
+    let mut emu = build_raw_emulator_at(&code, "TMS320C2x:LE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x20A).expect("TMS320C2x LE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 152);
+
+    // TMS320C5x BE/LE: LACL #10; ADD #32; ADD #110; B word 0x105.
+    let be_code: [u8; 10] = [0xB9, 0x0A, 0xB8, 0x20, 0xB8, 0x6E, 0x79, 0x80, 0x01, 0x05];
+    let mut emu = build_raw_emulator_at(&be_code, "TMS320C5x:BE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x20A).expect("TMS320C5x BE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 152);
+
+    let le_code: [u8; 10] = [0x0A, 0xB9, 0x20, 0xB8, 0x6E, 0xB8, 0x80, 0x79, 0x05, 0x01];
+    let mut emu = build_raw_emulator_at(&le_code, "TMS320C5x:LE:16:default", 0x200, 64);
+    let outcome = emu.run_until_pc(0x20A).expect("TMS320C5x LE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("ACC").unwrap(), 152);
+}
