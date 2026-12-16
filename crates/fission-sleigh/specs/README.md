@@ -142,6 +142,7 @@ and logged here.
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
 | 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
 | 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
+| 2026-12-16 | `x86/x86`, `x86/x86-64` | Decode gaps found against iced-x86 (`scripts/sleigh/apply_x86_decode_gaps.py`): `PREFETCHh` no longer shadowed by the reserved NOP, a REX before a REX is ignored, `x86-64` gains AMD FMA4 (`fma.sinc`), EVEX `VPBROADCAST{B,W,D,Q}` from a general register gets its source and semantics (`avx512.sinc`); unchanged source reproduced both pinned streams first. `x86/x86` moves only for the `ia.sinc` edits (it does not include `fma.sinc`) | this PR |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -186,6 +187,15 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   build a new flag table, `thSBIT_SCZN`, whose `s` form also does `CY = shift_carry`, so the
   forms without S keep upstream's p-code exactly. Re-apply with
   `scripts/sleigh/apply_thumb2_logical_carry.py`. Upstream: NationalSecurityAgency/ghidra#10274.
+- `x86/ia.sinc`, `x86/fma.sinc`, `x86/avx512.sinc` (and the two compiled `x86*.sla`): four decode gaps found by
+  decoding system x86-64 libraries with Fission and iced-x86 side by side (about 2.5M instructions; lengths agreed
+  on every compiler-emitted instruction). `PREFETCHNTA/T0/T1/T2` (`0F 18 /0..3`) were shadowed by the reserved
+  `NOP rm32`; a REX followed by a REX failed to decode; AMD FMA4 was missing; and EVEX `VPBROADCAST{B,W,D,Q}` from a
+  general register had no source operand and an empty pcodeop. Re-apply with
+  `scripts/sleigh/apply_x86_decode_gaps.py`. Encodings are checked against GNU as/objdump and iced-x86; the FMA4
+  semantics (scalar forms clear the destination above the result) follow the AMD APM and GCC's `fma4i_vmfmadd` and
+  were not run on FMA4 hardware. Not covered: AMD XOP (`8F` prefix, maps 8-10), which still fails with
+  `DecodeNoMatch`. Tests: `crates/fission-sleigh/tests/integration/x86_decode_gaps.rs`.
 - `x86/x86-64-swift.cspec` and its `<compiler id="swift">` entry in `x86/x86.ldefs`:
   Ghidra 12.2 removed them (Swift moved to cspec extensions under
   `Ghidra/Features/Swift/data/extensions`). They are kept from 12.0.4 so Swift x86-64

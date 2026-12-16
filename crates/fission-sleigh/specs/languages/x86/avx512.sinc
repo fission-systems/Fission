@@ -10046,151 +10046,339 @@ define pcodeop vpblendmq_avx512f ;
 	ZmmReg1 = ZmmResult;
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110617
-# WARNING: did not recognize operand "reg" (encoding ModRM:r/m (r)) for "VPBROADCASTB xmm1 {k1}{z}, reg"
-#TODO: fix
+# VPBROADCASTB/W/D/Q 5-328 PAGE 2152: broadcast of a general-purpose register (EVEX.66.0F38 7A/7B/7C).
+# Upstream left these without their source operand and without any semantics; each now broadcasts
+# the low element of the register and merges through the opmask like the other EVEX forms.
+# The pcodeops are kept: the xmm/m forms below still use them.
 define pcodeop vpbroadcastb_avx512vl ;
-:VPBROADCASTB XmmReg1^XmmOpMask8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7A; (XmmReg1 & ZmmReg1 & XmmOpMask8)
+define pcodeop vpbroadcastb_avx512bw ;
+define pcodeop vpbroadcastw_avx512vl ;
+define pcodeop vpbroadcastw_avx512bw ;
+define pcodeop vpbroadcastd_avx512vl ;
+define pcodeop vpbroadcastd_avx512f ;
+define pcodeop vpbroadcastq_avx512vl ;
+define pcodeop vpbroadcastq_avx512f ;
+:VPBROADCASTB XmmReg1^XmmOpMask8, Rmr32  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7a; (XmmReg1 & ZmmReg1 & XmmOpMask8) & mod=3 & Rmr32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	local tmp:16 = vpbroadcastb_avx512vl(  );
+	local elem:1 = Rmr32[0,8];
+	XmmResult[0,8] = elem;
+	XmmResult[8,8] = elem;
+	XmmResult[16,8] = elem;
+	XmmResult[24,8] = elem;
+	XmmResult[32,8] = elem;
+	XmmResult[40,8] = elem;
+	XmmResult[48,8] = elem;
+	XmmResult[56,8] = elem;
+	XmmResult[64,8] = elem;
+	XmmResult[72,8] = elem;
+	XmmResult[80,8] = elem;
+	XmmResult[88,8] = elem;
+	XmmResult[96,8] = elem;
+	XmmResult[104,8] = elem;
+	XmmResult[112,8] = elem;
+	XmmResult[120,8] = elem;
+	XmmMask = XmmReg1;
 	build XmmOpMask8;
-	ZmmReg1 = zext(tmp);
+	ZmmReg1 = zext(XmmResult);
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110619
-# WARNING: did not recognize operand "reg" (encoding ModRM:r/m (r)) for "VPBROADCASTB ymm1 {k1}{z}, reg"
-:VPBROADCASTB YmmReg1^YmmOpMask8  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7A; (YmmReg1 & ZmmReg1 & YmmOpMask8)
+:VPBROADCASTB YmmReg1^YmmOpMask8, Rmr32  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7a; (YmmReg1 & ZmmReg1 & YmmOpMask8) & mod=3 & Rmr32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpbroadcastb_avx512vl(  );
+	local elem:1 = Rmr32[0,8];
+	YmmResult[0,8] = elem;
+	YmmResult[8,8] = elem;
+	YmmResult[16,8] = elem;
+	YmmResult[24,8] = elem;
+	YmmResult[32,8] = elem;
+	YmmResult[40,8] = elem;
+	YmmResult[48,8] = elem;
+	YmmResult[56,8] = elem;
+	YmmResult[64,8] = elem;
+	YmmResult[72,8] = elem;
+	YmmResult[80,8] = elem;
+	YmmResult[88,8] = elem;
+	YmmResult[96,8] = elem;
+	YmmResult[104,8] = elem;
+	YmmResult[112,8] = elem;
+	YmmResult[120,8] = elem;
+	YmmResult[128,8] = elem;
+	YmmResult[136,8] = elem;
+	YmmResult[144,8] = elem;
+	YmmResult[152,8] = elem;
+	YmmResult[160,8] = elem;
+	YmmResult[168,8] = elem;
+	YmmResult[176,8] = elem;
+	YmmResult[184,8] = elem;
+	YmmResult[192,8] = elem;
+	YmmResult[200,8] = elem;
+	YmmResult[208,8] = elem;
+	YmmResult[216,8] = elem;
+	YmmResult[224,8] = elem;
+	YmmResult[232,8] = elem;
+	YmmResult[240,8] = elem;
+	YmmResult[248,8] = elem;
 	YmmMask = YmmReg1;
 	build YmmOpMask8;
 	ZmmReg1 = zext(YmmResult);
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110621
-# WARNING: did not recognize operand "reg" (encoding ModRM:r/m (r)) for "VPBROADCASTB zmm1 {k1}{z}, reg"
-define pcodeop vpbroadcastb_avx512bw ;
-:VPBROADCASTB ZmmReg1^ZmmOpMask8  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7A; ZmmReg1 & ZmmOpMask8
+:VPBROADCASTB ZmmReg1^ZmmOpMask8, Rmr32  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7a; (ZmmReg1 & ZmmOpMask8) & mod=3 & Rmr32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vpbroadcastb_avx512bw(  );
+	local elem:1 = Rmr32[0,8];
+	ZmmResult[0,8] = elem;
+	ZmmResult[8,8] = elem;
+	ZmmResult[16,8] = elem;
+	ZmmResult[24,8] = elem;
+	ZmmResult[32,8] = elem;
+	ZmmResult[40,8] = elem;
+	ZmmResult[48,8] = elem;
+	ZmmResult[56,8] = elem;
+	ZmmResult[64,8] = elem;
+	ZmmResult[72,8] = elem;
+	ZmmResult[80,8] = elem;
+	ZmmResult[88,8] = elem;
+	ZmmResult[96,8] = elem;
+	ZmmResult[104,8] = elem;
+	ZmmResult[112,8] = elem;
+	ZmmResult[120,8] = elem;
+	ZmmResult[128,8] = elem;
+	ZmmResult[136,8] = elem;
+	ZmmResult[144,8] = elem;
+	ZmmResult[152,8] = elem;
+	ZmmResult[160,8] = elem;
+	ZmmResult[168,8] = elem;
+	ZmmResult[176,8] = elem;
+	ZmmResult[184,8] = elem;
+	ZmmResult[192,8] = elem;
+	ZmmResult[200,8] = elem;
+	ZmmResult[208,8] = elem;
+	ZmmResult[216,8] = elem;
+	ZmmResult[224,8] = elem;
+	ZmmResult[232,8] = elem;
+	ZmmResult[240,8] = elem;
+	ZmmResult[248,8] = elem;
+	ZmmResult[256,8] = elem;
+	ZmmResult[264,8] = elem;
+	ZmmResult[272,8] = elem;
+	ZmmResult[280,8] = elem;
+	ZmmResult[288,8] = elem;
+	ZmmResult[296,8] = elem;
+	ZmmResult[304,8] = elem;
+	ZmmResult[312,8] = elem;
+	ZmmResult[320,8] = elem;
+	ZmmResult[328,8] = elem;
+	ZmmResult[336,8] = elem;
+	ZmmResult[344,8] = elem;
+	ZmmResult[352,8] = elem;
+	ZmmResult[360,8] = elem;
+	ZmmResult[368,8] = elem;
+	ZmmResult[376,8] = elem;
+	ZmmResult[384,8] = elem;
+	ZmmResult[392,8] = elem;
+	ZmmResult[400,8] = elem;
+	ZmmResult[408,8] = elem;
+	ZmmResult[416,8] = elem;
+	ZmmResult[424,8] = elem;
+	ZmmResult[432,8] = elem;
+	ZmmResult[440,8] = elem;
+	ZmmResult[448,8] = elem;
+	ZmmResult[456,8] = elem;
+	ZmmResult[464,8] = elem;
+	ZmmResult[472,8] = elem;
+	ZmmResult[480,8] = elem;
+	ZmmResult[488,8] = elem;
+	ZmmResult[496,8] = elem;
+	ZmmResult[504,8] = elem;
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask8;
 	ZmmReg1 = ZmmResult;
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110623
-# WARNING: did not recognize operand "reg" (encoding ModRM:r/m (r)) for "VPBROADCASTW xmm1 {k1}{z}, reg"
-define pcodeop vpbroadcastw_avx512vl ;
-:VPBROADCASTW XmmReg1^XmmOpMask16  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7B; (XmmReg1 & ZmmReg1 & XmmOpMask16)
+:VPBROADCASTW XmmReg1^XmmOpMask16, Rmr32  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7b; (XmmReg1 & ZmmReg1 & XmmOpMask16) & mod=3 & Rmr32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpbroadcastw_avx512vl(  );
+	local elem:2 = Rmr32[0,16];
+	XmmResult[0,16] = elem;
+	XmmResult[16,16] = elem;
+	XmmResult[32,16] = elem;
+	XmmResult[48,16] = elem;
+	XmmResult[64,16] = elem;
+	XmmResult[80,16] = elem;
+	XmmResult[96,16] = elem;
+	XmmResult[112,16] = elem;
 	XmmMask = XmmReg1;
 	build XmmOpMask16;
 	ZmmReg1 = zext(XmmResult);
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110625
-# WARNING: did not recognize operand "reg" (encoding ModRM:r/m (r)) for "VPBROADCASTW ymm1 {k1}{z}, reg"
-:VPBROADCASTW YmmReg1^YmmOpMask16  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7B; (YmmReg1 & ZmmReg1 & YmmOpMask16)
+:VPBROADCASTW YmmReg1^YmmOpMask16, Rmr32  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7b; (YmmReg1 & ZmmReg1 & YmmOpMask16) & mod=3 & Rmr32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpbroadcastw_avx512vl(  );
+	local elem:2 = Rmr32[0,16];
+	YmmResult[0,16] = elem;
+	YmmResult[16,16] = elem;
+	YmmResult[32,16] = elem;
+	YmmResult[48,16] = elem;
+	YmmResult[64,16] = elem;
+	YmmResult[80,16] = elem;
+	YmmResult[96,16] = elem;
+	YmmResult[112,16] = elem;
+	YmmResult[128,16] = elem;
+	YmmResult[144,16] = elem;
+	YmmResult[160,16] = elem;
+	YmmResult[176,16] = elem;
+	YmmResult[192,16] = elem;
+	YmmResult[208,16] = elem;
+	YmmResult[224,16] = elem;
+	YmmResult[240,16] = elem;
 	YmmMask = YmmReg1;
 	build YmmOpMask16;
 	ZmmReg1 = zext(YmmResult);
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110627
-# WARNING: did not recognize operand "reg" (encoding ModRM:r/m (r)) for "VPBROADCASTW zmm1 {k1}{z}, reg"
-define pcodeop vpbroadcastw_avx512bw ;
-:VPBROADCASTW ZmmReg1^ZmmOpMask16  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7B; ZmmReg1 & ZmmOpMask16
+:VPBROADCASTW ZmmReg1^ZmmOpMask16, Rmr32  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7b; (ZmmReg1 & ZmmOpMask16) & mod=3 & Rmr32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vpbroadcastw_avx512bw(  );
+	local elem:2 = Rmr32[0,16];
+	ZmmResult[0,16] = elem;
+	ZmmResult[16,16] = elem;
+	ZmmResult[32,16] = elem;
+	ZmmResult[48,16] = elem;
+	ZmmResult[64,16] = elem;
+	ZmmResult[80,16] = elem;
+	ZmmResult[96,16] = elem;
+	ZmmResult[112,16] = elem;
+	ZmmResult[128,16] = elem;
+	ZmmResult[144,16] = elem;
+	ZmmResult[160,16] = elem;
+	ZmmResult[176,16] = elem;
+	ZmmResult[192,16] = elem;
+	ZmmResult[208,16] = elem;
+	ZmmResult[224,16] = elem;
+	ZmmResult[240,16] = elem;
+	ZmmResult[256,16] = elem;
+	ZmmResult[272,16] = elem;
+	ZmmResult[288,16] = elem;
+	ZmmResult[304,16] = elem;
+	ZmmResult[320,16] = elem;
+	ZmmResult[336,16] = elem;
+	ZmmResult[352,16] = elem;
+	ZmmResult[368,16] = elem;
+	ZmmResult[384,16] = elem;
+	ZmmResult[400,16] = elem;
+	ZmmResult[416,16] = elem;
+	ZmmResult[432,16] = elem;
+	ZmmResult[448,16] = elem;
+	ZmmResult[464,16] = elem;
+	ZmmResult[480,16] = elem;
+	ZmmResult[496,16] = elem;
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask16;
 	ZmmReg1 = ZmmResult;
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110629
-# WARNING: did not recognize operand "r32" (encoding ModRM:r/m (r)) for "VPBROADCASTD xmm1 {k1}{z}, r32"
-define pcodeop vpbroadcastd_avx512vl ;
-:VPBROADCASTD XmmReg1^XmmOpMask32  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7C; (XmmReg1 & ZmmReg1 & XmmOpMask32)
+:VPBROADCASTD XmmReg1^XmmOpMask32, Rmr32  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7c; (XmmReg1 & ZmmReg1 & XmmOpMask32) & mod=3 & Rmr32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpbroadcastd_avx512vl(  );
+	local elem:4 = Rmr32[0,32];
+	XmmResult[0,32] = elem;
+	XmmResult[32,32] = elem;
+	XmmResult[64,32] = elem;
+	XmmResult[96,32] = elem;
 	XmmMask = XmmReg1;
 	build XmmOpMask32;
 	ZmmReg1 = zext(XmmResult);
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110631
-# WARNING: did not recognize operand "r32" (encoding ModRM:r/m (r)) for "VPBROADCASTD ymm1 {k1}{z}, r32"
-:VPBROADCASTD YmmReg1^YmmOpMask32  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7C; (YmmReg1 & ZmmReg1 & YmmOpMask32)
+:VPBROADCASTD YmmReg1^YmmOpMask32, Rmr32  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7c; (YmmReg1 & ZmmReg1 & YmmOpMask32) & mod=3 & Rmr32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpbroadcastd_avx512vl(  );
+	local elem:4 = Rmr32[0,32];
+	YmmResult[0,32] = elem;
+	YmmResult[32,32] = elem;
+	YmmResult[64,32] = elem;
+	YmmResult[96,32] = elem;
+	YmmResult[128,32] = elem;
+	YmmResult[160,32] = elem;
+	YmmResult[192,32] = elem;
+	YmmResult[224,32] = elem;
 	YmmMask = YmmReg1;
 	build YmmOpMask32;
 	ZmmReg1 = zext(YmmResult);
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110633
-# WARNING: did not recognize operand "r32" (encoding ModRM:r/m (r)) for "VPBROADCASTD zmm1 {k1}{z}, r32"
-define pcodeop vpbroadcastd_avx512f ;
-:VPBROADCASTD ZmmReg1^ZmmOpMask32  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7C; ZmmReg1 & ZmmOpMask32
+:VPBROADCASTD ZmmReg1^ZmmOpMask32, Rmr32  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x7c; (ZmmReg1 & ZmmOpMask32) & mod=3 & Rmr32
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vpbroadcastd_avx512f(  );
+	local elem:4 = Rmr32[0,32];
+	ZmmResult[0,32] = elem;
+	ZmmResult[32,32] = elem;
+	ZmmResult[64,32] = elem;
+	ZmmResult[96,32] = elem;
+	ZmmResult[128,32] = elem;
+	ZmmResult[160,32] = elem;
+	ZmmResult[192,32] = elem;
+	ZmmResult[224,32] = elem;
+	ZmmResult[256,32] = elem;
+	ZmmResult[288,32] = elem;
+	ZmmResult[320,32] = elem;
+	ZmmResult[352,32] = elem;
+	ZmmResult[384,32] = elem;
+	ZmmResult[416,32] = elem;
+	ZmmResult[448,32] = elem;
+	ZmmResult[480,32] = elem;
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask32;
 	ZmmReg1 = ZmmResult;
 }
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110635
-# WARNING: did not recognize operand "r64" (encoding ModRM:r/m (r)) for "VPBROADCASTQ xmm1 {k1}{z}, r64"
-define pcodeop vpbroadcastq_avx512vl ;
 @ifdef IA64
-:VPBROADCASTQ XmmReg1^XmmOpMask64  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1); byte=0x7C; (XmmReg1 & ZmmReg1 & XmmOpMask64)
+:VPBROADCASTQ XmmReg1^XmmOpMask64, Rmr64  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1); byte=0x7c; (XmmReg1 & ZmmReg1 & XmmOpMask64) & mod=3 & Rmr64
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	XmmResult = vpbroadcastq_avx512vl(  );
+	local elem:8 = Rmr64[0,64];
+	XmmResult[0,64] = elem;
+	XmmResult[64,64] = elem;
 	XmmMask = XmmReg1;
 	build XmmOpMask64;
 	ZmmReg1 = zext(XmmResult);
 }
-@endif
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110637
-# WARNING: did not recognize operand "r64" (encoding ModRM:r/m (r)) for "VPBROADCASTQ ymm1 {k1}{z}, r64"
-@ifdef IA64
-:VPBROADCASTQ YmmReg1^YmmOpMask64  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1); byte=0x7C; (YmmReg1 & ZmmReg1 & YmmOpMask64)
+:VPBROADCASTQ YmmReg1^YmmOpMask64, Rmr64  is $(EVEX_NONE) & $(VEX_L256) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1); byte=0x7c; (YmmReg1 & ZmmReg1 & YmmOpMask64) & mod=3 & Rmr64
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	YmmResult = vpbroadcastq_avx512vl(  );
+	local elem:8 = Rmr64[0,64];
+	YmmResult[0,64] = elem;
+	YmmResult[64,64] = elem;
+	YmmResult[128,64] = elem;
+	YmmResult[192,64] = elem;
 	YmmMask = YmmReg1;
 	build YmmOpMask64;
 	ZmmReg1 = zext(YmmResult);
 }
-@endif
 
-# VPBROADCASTB/W/D/Q 5-328 PAGE 2152 LINE 110639
-# WARNING: did not recognize operand "r64" (encoding ModRM:r/m (r)) for "VPBROADCASTQ zmm1 {k1}{z}, r64"
-define pcodeop vpbroadcastq_avx512f ;
-@ifdef IA64
-:VPBROADCASTQ ZmmReg1^ZmmOpMask64  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1); byte=0x7C; ZmmReg1 & ZmmOpMask64
+:VPBROADCASTQ ZmmReg1^ZmmOpMask64, Rmr64  is $(EVEX_NONE) & $(EVEX_L512) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W1); byte=0x7c; (ZmmReg1 & ZmmOpMask64) & mod=3 & Rmr64
 [ evexD8Type = 1; evexTType = 3; ] # (TupleType T1S)
 {
-	ZmmResult = vpbroadcastq_avx512f(  );
+	local elem:8 = Rmr64[0,64];
+	ZmmResult[0,64] = elem;
+	ZmmResult[64,64] = elem;
+	ZmmResult[128,64] = elem;
+	ZmmResult[192,64] = elem;
+	ZmmResult[256,64] = elem;
+	ZmmResult[320,64] = elem;
+	ZmmResult[384,64] = elem;
+	ZmmResult[448,64] = elem;
 	ZmmMask = ZmmReg1;
 	build ZmmOpMask64;
 	ZmmReg1 = ZmmResult;
 }
+
 @endif
+
 
 # VPBROADCAST 5-331 PAGE 2155 LINE 110780
 :VPBROADCASTB XmmReg1^XmmOpMask8, XmmReg2_m8  is $(EVEX_NONE) & $(VEX_L128) & $(VEX_PRE_66) & $(VEX_0F38) & $(VEX_W0); byte=0x78; (XmmReg1 & ZmmReg1 & XmmOpMask8) ... & XmmReg2_m8

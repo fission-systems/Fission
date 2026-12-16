@@ -2467,6 +2467,10 @@ macro fucompe(val1, val2) {
 # ignores it (Intel SDM Vol. 2A, 2.2.1): undo it and decode on from the legacy prefix.  Its operand
 # size is 16 bits after a 0x66 and 32 bits otherwise.
 :^instruction is $(LONGMODE_ON) & instrPhase=1 & rexprefix=1 & (over=0x66 | over=0x67 | over=0xf2 | over=0xf3 | over=0xf0 | over=0x2e | over=0x36 | over=0x3e | over=0x26 | over=0x64 | over=0x65) & instruction [ instrPhase=0; rexprefix=0; opsize=1 $xor prefix_66; rexWprefix=0; rexRprefix=0; rexXprefix=0; rexBprefix=0; ] {}
+# A REX prefix followed by another REX prefix is likewise not the last prefix before the opcode, so the
+# CPU ignores the first (Intel SDM Vol. 2A, 2.2.1.1): undo it and decode on from the second.  0x40-0x4F
+# are never INC/DEC in 64-bit mode, so the next byte is always a REX here.
+:^instruction is $(LONGMODE_ON) & instrPhase=1 & rexprefix=1 & row=0x4 & instruction [ instrPhase=0; rexprefix=0; opsize=1 $xor prefix_66; rexWprefix=0; rexRprefix=0; rexXprefix=0; rexBprefix=0; ] {}
 # TODO I don't think the following line can really happen because the 66 67 prefix must come before REX prefix
 :^instruction is $(LONGMODE_ON) & instrPhase=0 & over=0x66 & opsize=2; instruction   [ opsize=0; mandover=mandover $xor 1; ] {} # Operand size override
 :^instruction is $(LONGMODE_ON) & instrPhase=0 & over=0x67 & addrsize=2; instruction [ addrsize=1; ] {} # Address size override
@@ -4503,10 +4507,10 @@ define pcodeop pconfig;
 :PREFETCHW    m8  is vexMode=0 & byte=0x0f; byte=0x0d; m8 & reg_opcode=1 ... { }
 :PREFETCHWT1  m8  is vexMode=0 & byte=0x0f; byte=0x0d; m8 & reg_opcode=2 ... { }
 
-:PREFETCHT0 m8  is vexMode=0 & byte=0x0f; byte=0x18; ( mod != 0b11 & reg_opcode=1 ) ... & m8 { }
-:PREFETCHT1 m8  is vexMode=0 & byte=0x0f; byte=0x18; ( mod != 0b11 & reg_opcode=2 ) ... & m8 { }
-:PREFETCHT2 m8  is vexMode=0 & byte=0x0f; byte=0x18; ( mod != 0b11 & reg_opcode=3 ) ... & m8 { }
-:PREFETCHNTA m8 is vexMode=0 & byte=0x0f; byte=0x18; ( mod != 0b11 & reg_opcode=0 ) ... & m8 { }
+:PREFETCHT0 m8 is vexMode=0 & (opsize=0 | opsize=1 | opsize=2) & byte=0x0f; byte=0x18; ( mod != 0b11 & reg_opcode=1 ) ... & m8 { }
+:PREFETCHT1 m8 is vexMode=0 & (opsize=0 | opsize=1 | opsize=2) & byte=0x0f; byte=0x18; ( mod != 0b11 & reg_opcode=2 ) ... & m8 { }
+:PREFETCHT2 m8 is vexMode=0 & (opsize=0 | opsize=1 | opsize=2) & byte=0x0f; byte=0x18; ( mod != 0b11 & reg_opcode=3 ) ... & m8 { }
+:PREFETCHNTA m8 is vexMode=0 & (opsize=0 | opsize=1 | opsize=2) & byte=0x0f; byte=0x18; ( mod != 0b11 & reg_opcode=0 ) ... & m8 { }
 
 define pcodeop ptwrite;
 

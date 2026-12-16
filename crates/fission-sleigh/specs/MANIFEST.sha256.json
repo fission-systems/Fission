@@ -9549,9 +9549,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/avx512.sinc",
-      "sha256": "deac7aa4a39a175185c70ec96144f474306e152e12bb3a9d785877da18013323",
-      "size": 782579,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/avx512.sinc"
+      "sha256": "7e002b7805aab39e54f63409d71eceae5fb0fa3837c66a9a1e1a44ba8dd8b480",
+      "size": 786678,
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/avx512.sinc + local decode gaps (scripts/sleigh/apply_x86_decode_gaps.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/avx512_manual.sinc",
@@ -9597,9 +9597,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/fma.sinc",
-      "sha256": "80b4640a5c10437400e436b006de7a14931ff5708ea31f2f1d77443d9a77911f",
-      "size": 55477,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/fma.sinc"
+      "sha256": "2e065878d2f62a95fe913cd006a1ea75a73a393021eb3be8b727f21ace5cc989",
+      "size": 93197,
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/fma.sinc + local decode gaps (scripts/sleigh/apply_x86_decode_gaps.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/gfni.sinc",
@@ -9609,9 +9609,9 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/ia.sinc",
-      "sha256": "b985ded3c751d5db0bf4ede3821940c19700bb597ef196cc4c09e4474c531b0b",
-      "size": 583497,
-      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/ia.sinc + local x87 stack state (scripts/sleigh/apply_x86_x87_stack_state.py)"
+      "sha256": "069c8609b4373cdc5be093808a194a66c270d253aa05b2727f628524a97410a2",
+      "size": 584117,
+      "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/x86/data/languages/ia.sinc + local x87 stack state (scripts/sleigh/apply_x86_x87_stack_state.py) + local decode gaps (scripts/sleigh/apply_x86_decode_gaps.py)"
     },
     {
       "path": "crates/fission-sleigh/specs/languages/x86/lockable.sinc",
