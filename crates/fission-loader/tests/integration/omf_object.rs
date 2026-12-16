@@ -1,6 +1,6 @@
 //! OMF-86 objects (NASM `-f obj`). Layout and symbol offsets are NASM's
 //! listing; the patched bytes were checked with `ndisasm`
-//! (`tests/fixtures/omf/README.md`).
+//! (`fixtures/omf/README.md`).
 
 use fission_loader::loader::LoadedBinary;
 use std::path::Path;
@@ -8,7 +8,7 @@ use std::path::Path;
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/omf")
+            .join("fixtures/omf")
             .join(name),
     )
     .expect("read fixture")

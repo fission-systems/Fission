@@ -98,10 +98,12 @@ jobs:
           corpus="${CRATE_DIR}/fuzz/corpus/${TARGET}"
           mkdir -p "$corpus"
           # `fixtures/` is the ADR 0029 name; `testdata/` until every fuzzed
-          # crate has moved.
+          # crate has moved. fission-loader's per-format subdirectories
+          # (`fixtures/<format>/`: containers, UPX, DEX, ...) are not seeds.
           for dir in "${CRATE_DIR}/fixtures" "${CRATE_DIR}/testdata"; do
             if [ -d "$dir" ]; then
-              find "$dir" -type f ! -name '*.c' ! -name '*.cpp' -size -2M \
+              find "$dir" -type f ! -path 'crates/fission-loader/fixtures/*/*' \
+                ! -name '*.c' ! -name '*.cpp' -size -2M \
                 -exec cp {} "$corpus"/ \;
             fi
           done
