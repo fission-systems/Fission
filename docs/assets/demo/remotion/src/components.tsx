@@ -29,7 +29,7 @@ export const Background: React.FC = () => {
   );
 };
 
-// image/fission-mark.svg, drawn in: the spine and spurs trace out, then the pads land.
+// docs/assets/branding/fission-mark.svg, drawn in: the spine and spurs trace out, then the pads land.
 export const Mark: React.FC<{size: number; delay?: number}> = ({size, delay = 0}) => {
   const frame = useCurrentFrame() - delay;
   const {fps} = useVideoConfig();
