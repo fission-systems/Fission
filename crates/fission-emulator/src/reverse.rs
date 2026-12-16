@@ -114,6 +114,20 @@ impl Emulator {
 
         let stop_hit = self.replace_watch_hit(None);
         let saved_quiet = std::mem::replace(&mut self.replay_quiet, true);
+        // Writes only, for the whole search and the landing. The run loop
+        // records one hit per step: with a read watch armed, the load of a
+        // read-modify-write instruction (`addl $-1, (mem)`) would take the
+        // step's hit and hide the store that follows it.
+        let write_only: Vec<_> = self
+            .watchpoints()
+            .iter()
+            .filter(|w| w.on_write)
+            .map(|w| crate::core::Watchpoint {
+                on_read: false,
+                ..*w
+            })
+            .collect();
+        let armed = self.swap_watchpoints(write_only);
         let found = self.search_back(now, &starts, budget);
         // Back to the start, whatever the search did: an error must not
         // leave the machine in the middle of the recording.
@@ -129,6 +143,7 @@ impl Emulator {
             landed = self.land_on_call(hit, call_search_steps);
         }
         self.replay_quiet = saved_quiet;
+        self.swap_watchpoints(armed);
         let found = match found.and_then(|found| landed.map(|()| found)) {
             Ok(found) => found,
             Err(error) => {
@@ -137,7 +152,15 @@ impl Emulator {
             }
         };
         Ok(match found {
-            Some(hit) => {
+            Some(mut hit) => {
+                // Name the watch the user armed, not the write-only copy.
+                if let Some(watch) = self
+                    .watchpoints()
+                    .iter()
+                    .find(|w| w.on_write && w.start == hit.watch.start && w.len == hit.watch.len)
+                {
+                    hit.watch = *watch;
+                }
                 self.replace_watch_hit(Some(hit.clone()));
                 ReverseOutcome::Hit(hit)
             }

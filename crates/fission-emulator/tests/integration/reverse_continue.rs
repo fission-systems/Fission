@@ -494,3 +494,135 @@ fn seek_with_a_breakpoint_between_snapshot_and_target_succeeds() {
     );
     assert!(emu.inst_count <= middle);
 }
+
+/// A global the fixture's allocator updates with a read-modify-write
+/// instruction (`addl $-1, 0x18(%r14)` at 0x1003b02, found with
+/// `debug session ... -c "mem-bp 0x100a0a8 -s 4 -k write" -c reverse-continue`
+/// from step 1900). The test checks the read-modify-write property itself
+/// before relying on it.
+const RMW_SLOT: u64 = 0x100a0a8;
+
+/// An access watch (read and write) sees both halves of a read-modify-write
+/// instruction. The read is reported first; reverse-continue still has to
+/// find the write, and land where a write-only watch lands.
+#[test]
+fn reverse_continue_with_an_access_watch_finds_read_modify_write_writes() {
+    let now = 1_900;
+    let mut write_only = launch(INTERVAL);
+    write_only.max_inst = Some(now);
+    write_only.run().expect("run");
+    write_only.set_watchpoint(RMW_SLOT, 4, false, true);
+    let ReverseOutcome::Hit(expected) = write_only.reverse_continue(None).expect("write watch")
+    else {
+        panic!("no write to the slot before step {now}");
+    };
+
+    // The write's instruction also reads the slot: a forward run with an
+    // access watch stops at that step on the read.
+    let mut forward = launch(0);
+    forward.max_inst = Some(expected.step - 1);
+    forward.run().expect("run");
+    forward.max_inst = Some(now);
+    forward.set_watchpoint(RMW_SLOT, 4, true, true);
+    let RunOutcome::HitWatchpoint(first) = forward.resume().expect("run") else {
+        panic!("the access watch did not stop");
+    };
+    assert_eq!(first.step, expected.step);
+    assert!(
+        !first.write,
+        "not a read-modify-write: the write was reported first"
+    );
+
+    let mut emu = launch(INTERVAL);
+    emu.max_inst = Some(now);
+    emu.run().expect("run");
+    emu.set_watchpoint(RMW_SLOT, 4, true, true);
+    let ReverseOutcome::Hit(hit) = emu.reverse_continue(None).expect("access watch") else {
+        panic!("no write found with an access watch");
+    };
+    assert_eq!(hit.step, expected.step, "skipped the read-modify-write");
+    assert_eq!(hit.pc, expected.pc);
+    assert!(hit.write);
+    assert_eq!(emu.inst_count, write_only.inst_count);
+    assert!(
+        emu.watchpoints().iter().any(|w| w.on_read && w.on_write),
+        "the access watch was not put back"
+    );
+}
+
+/// The recording of the tests below: a snapshot every 1,000 instructions,
+/// run to step 1,500.
+fn recorded_to_1500() -> Emulator {
+    let mut emu = launch(1_000);
+    emu.max_inst = Some(1_500);
+    emu.run().expect("record");
+    emu.max_inst = None;
+    emu
+}
+
+/// Stopped at step 1,500 with a breakpoint on an instruction the recording
+/// passed at step 1,200 (after the newest snapshot), reverse-continue with no
+/// write to find comes back to step 1,500 rather than stopping at the
+/// breakpoint on its way back.
+#[test]
+fn reverse_continue_returns_past_a_breakpoint_in_the_recording() {
+    let never_written = entry_code();
+    let mut emu = recorded_to_1500();
+    let before = machine(&mut emu, never_written);
+    emu.set_breakpoint(forward_to(1_200, never_written).pc);
+    emu.set_watchpoint(never_written, 8, false, true);
+    let outcome = emu.reverse_continue(None).expect("reverse-continue");
+    assert_eq!(
+        outcome,
+        ReverseOutcome::NoWrite {
+            searched_from: 1_500
+        }
+    );
+    assert_eq!(machine(&mut emu, never_written), before);
+}
+
+/// After a rewind, a forward seek inside history the newest snapshot does
+/// not cover (1,100 -> 1,400 with the newest snapshot at 1,000) replays it:
+/// a breakpoint it passes (step 1,200) is not a stop.
+#[test]
+fn seek_forward_within_history_after_a_rewind_passes_breakpoints() {
+    let watched = entry_code();
+    let mut emu = recorded_to_1500();
+    emu.ttd_seek(1_100).expect("rewind");
+    emu.set_breakpoint(forward_to(1_200, watched).pc);
+    emu.ttd_seek(1_400)
+        .expect("seek forward within the recorded history");
+    assert_eq!(machine(&mut emu, watched), forward_to(1_400, watched));
+}
+
+/// After a rewind, a forward seek past the furthest step the program ever
+/// reached runs code that never ran: it stops at a breakpoint there, where a
+/// run from the furthest step would, and records what it runs.
+#[test]
+fn seek_forward_past_the_furthest_step_after_a_rewind_stops_at_breakpoints() {
+    use fission_emulator::core::TtdSeekIncomplete;
+    let watched = entry_code();
+    let bp = forward_to(1_700, watched).pc;
+    // Where a run from the furthest step stops on that breakpoint.
+    let mut straight = recorded_to_1500();
+    straight.set_breakpoint(bp);
+    assert_eq!(
+        straight.resume().expect("run"),
+        RunOutcome::HitBreakpoint(bp)
+    );
+    let stop = straight.inst_count;
+    assert!(stop > 1_500);
+
+    let mut emu = recorded_to_1500();
+    emu.ttd_seek(900).expect("rewind");
+    emu.set_breakpoint(bp);
+    let error = emu
+        .ttd_seek(2_000)
+        .expect_err("ran past a breakpoint in new code");
+    let incomplete = error
+        .downcast_ref::<TtdSeekIncomplete>()
+        .expect("a typed incomplete seek");
+    assert_eq!(incomplete.reached_step, stop);
+    assert_eq!(incomplete.outcome, Some(RunOutcome::HitBreakpoint(bp)));
+    assert_eq!(machine(&mut emu, watched), machine(&mut straight, watched));
+}

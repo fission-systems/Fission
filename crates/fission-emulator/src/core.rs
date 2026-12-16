@@ -176,11 +176,16 @@ pub struct Emulator {
     /// there would be a machine no straight run has (`ttd_run_forward_to`
     /// refuses the seek instead).
     ttd_seek_run: bool,
-    /// Set while a seek replays recorded history from a restored snapshot
-    /// (not while a seek with no recorded future runs on from the machine as
-    /// it stands, which executes anew). Breakpoints and watchpoints do not
-    /// stop such a replay: what it passes already ran.
+    /// Set while a seek replays steps the timeline already executed (up to
+    /// [`Self::ttd_furthest_step`]; see [`Self::ttd_advance_to`]).
+    /// Breakpoints and watchpoints do not stop such a replay: what it passes
+    /// already ran.
     ttd_replaying: bool,
+    /// The furthest step this machine's timeline has executed to: raised by
+    /// every run that is not a seek's replay, lowered to the current step
+    /// when the recorded future is discarded (a hand change). A seek replays
+    /// up to it as history and runs past it anew.
+    ttd_furthest_step: u64,
     /// Consecutive zero-instruction HLE dispatches a seek tolerates once its
     /// budget is spent (default [`SEEK_SETTLE_DISPATCH_LIMIT`]).
     pub seek_settle_dispatch_limit: u64,
@@ -664,6 +669,7 @@ impl Emulator {
             ttd_last_snapshot_inst: 0,
             ttd_seek_run: false,
             ttd_replaying: false,
+            ttd_furthest_step: 0,
             seek_settle_dispatch_limit: SEEK_SETTLE_DISPATCH_LIMIT,
             tick_count: 0,
             tsc_reads: 0,
@@ -2814,6 +2820,15 @@ impl Emulator {
         std::mem::replace(&mut self.watch_hit, hit)
     }
 
+    /// Replace the armed watchpoints, returning the old list, without
+    /// touching the observe mask or the block cache. For a caller that puts
+    /// the list back before anything else runs and swaps in a list that
+    /// needs the same instrumentation ([`Self::reverse_continue`]'s
+    /// write-only copy: with at least one watch armed the mask is the same).
+    pub(crate) fn swap_watchpoints(&mut self, watchpoints: Vec<Watchpoint>) -> Vec<Watchpoint> {
+        std::mem::replace(&mut self.watchpoints, watchpoints)
+    }
+
     /// Run from here to step `end`, the way the recording ran, and collect
     /// every write to a watched range at a step before `before` into `hits`,
     /// in order. Watch and breakpoint stops are resumed, not reported; no
@@ -3195,15 +3210,40 @@ impl Emulator {
     /// from the machine the snapshot was taken of.
     pub fn ttd_discard_future(&mut self) {
         self.ttd.truncate_after(self.inst_count);
+        self.ttd_furthest_step = self.inst_count;
         let inst_count = self.inst_count;
         self.prune_ttd_runtime(0, inst_count);
     }
 
+    /// Bring the machine from the current step to `target_step` on its
+    /// timeline: the part up to the furthest step the timeline has executed
+    /// to ([`Self::ttd_furthest_step`]) is replayed as history, the rest is
+    /// run anew. A target within history is one replay.
+    fn ttd_advance_to(&mut self, target_step: u64) -> Result<RunOutcome> {
+        if target_step <= self.ttd_furthest_step {
+            return self.ttd_run_forward_to(target_step, true);
+        }
+        if self.inst_count < self.ttd_furthest_step {
+            let furthest = self.ttd_furthest_step;
+            self.ttd_run_forward_to(furthest, true)?;
+            // History ended in the program's exit: nothing runs past it.
+            if self.halt_requested {
+                return Err(TtdSeekRefused::BeyondProgramExit {
+                    halt_step: self.inst_count,
+                    target_step,
+                }
+                .into());
+            }
+        }
+        self.ttd_run_forward_to(target_step, false)
+    }
+
     /// Run from the current state until `target_step` instructions have
-    /// retired (or the program stops first). With `pause_recording` the run
-    /// replays recorded history: it records no snapshot, and breakpoints and
-    /// watchpoints do not stop it. Without, it executes anew, recording as
-    /// the run loop always does and stopping where a run would.
+    /// retired (or the program stops first). `pause_recording` is for a run
+    /// over steps the timeline has already executed ([`Self::ttd_advance_to`]
+    /// decides): it records no snapshot, and breakpoints and watchpoints do
+    /// not stop it. Without, the run executes anew, recording as the run
+    /// loop always does and stopping where a run would.
     fn ttd_run_forward_to(
         &mut self,
         target_step: u64,
@@ -3587,6 +3627,8 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        // `record_change_at` drops the future past this step.
+        self.ttd_furthest_step = self.inst_count;
         self.record_ttd_runtime_state();
         self.ttd_last_snapshot_inst = self.inst_count;
     }
@@ -3639,11 +3681,12 @@ impl Emulator {
     /// ends the seek at the target with a stub undispatched or a signal
     /// undelivered is [`TtdSeekIncomplete`], not Ok.
     ///
-    /// A watched access or a breakpoint the replay from a restored snapshot
-    /// passes does not stop it: the replay re-executes recorded history, so
-    /// neither is a new event. Watchpoints and breakpoints stay set and stop
-    /// the next run that executes anew -- including a seek forward with no
-    /// recorded future, which runs on from the machine as it stands.
+    /// The steps up to the furthest one the timeline has executed to are
+    /// replayed as history: a watched access or a breakpoint the replay
+    /// passes does not stop it, since neither is a new event. Steps past it
+    /// run anew, recording, and stop where a run would. Watchpoints and
+    /// breakpoints stay set either way. (A hand change discards the future,
+    /// so the furthest step drops to the changed machine's.)
     ///
     /// A breakpoint, a watchpoint hit or a symbolic-gate stop never ends a
     /// seek with a stub at the target undispatched: the seek settles the
@@ -3688,14 +3731,7 @@ impl Emulator {
                 }
                 .into());
             }
-            // Snapshots past the target mean the run from here to it is on
-            // the recorded timeline (a hand change discards the future):
-            // replay it as history. Otherwise it executes anew, recording.
-            let recorded_beyond = self
-                .ttd
-                .snapshots_iter()
-                .any(|s| s.step_index > self.inst_count);
-            return self.ttd_run_forward_to(target_step, recorded_beyond);
+            return self.ttd_advance_to(target_step);
         }
         // Preflight: everything that can refuse the seek is checked before
         // the machine is touched, so a refused seek leaves it where it was
@@ -3823,7 +3859,7 @@ impl Emulator {
         // the machine before that stub's HLE; the machine at the step is the
         // one after it, so that is settled too.
         if self.inst_count < target_step || (!self.halt_requested && self.pc_is_hle_stub()) {
-            let outcome = self.ttd_run_forward_to(target_step, true)?;
+            let outcome = self.ttd_advance_to(target_step)?;
             if self.halt_requested {
                 return Err(TtdSeekRefused::HaltedAtTarget {
                     step: target_step,
@@ -4457,7 +4493,11 @@ impl Emulator {
             // arms it.
             // A seek's replay of recorded history: a breakpoint it passes is
             // not a stop. Breakpoints stay set for the next run.
-            if started && !self.ttd_replaying && self.is_breakpoint(self.pc) {
+            if started
+                && !self.ttd_replaying
+                && !self.seek_is_settling()
+                && self.is_breakpoint(self.pc)
+            {
                 break RunOutcome::HitBreakpoint(self.pc);
             }
             started = true;
@@ -4703,6 +4743,9 @@ impl Emulator {
                 stats.count,
                 stats.memory_bytes
             );
+        }
+        if !self.ttd_replaying {
+            self.ttd_furthest_step = self.ttd_furthest_step.max(self.inst_count);
         }
         self.metrics.instructions = self.inst_count;
         self.metrics.stop_pc = self.pc;
