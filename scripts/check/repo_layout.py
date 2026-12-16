@@ -41,7 +41,6 @@ STANDARD = {
 # Directories that predate ADR 0032, with their destination (Decision 4).
 # Remove an entry in the pull request that moves its directory.
 BASELINE = {
-    "skills": "crates/fission-cli/ (the CLI embeds the skill)",
     "utils": "docs/RESOURCES.md; regeneration inputs to fission-data",
 }
 

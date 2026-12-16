@@ -2462,7 +2462,7 @@ before 1.0.
 fission_cli skill
 ```
 
-Prints `skills/fission/SKILL.md`, compiled into the binary, so an agent reads the
+Prints `crates/fission-cli/SKILL.md`, compiled into the binary, so an agent reads the
 guide that matches the version it is about to drive. A unit test checks every
 `fission_cli ...` line in the guide against the real command tree (subcommands,
 nested subcommands, flags) and every error code it names against the registry,
@@ -2601,7 +2601,7 @@ On timeout the server kills the child and, on Unix, every process in its process
 
 The Claude Code plugin in `packaging/claude-plugin/` (listed by
 `.claude-plugin/marketplace.json`) starts this server and ships the `skill`
-guide as its `fission-cli` skill; after editing `skills/fission/SKILL.md`, run
+guide as its `fission-cli` skill; after editing `crates/fission-cli/SKILL.md`, run
 `scripts/release/sync_claude_plugin_skill.sh <fission_cli>` (a test fails until
 the copy matches). Design:
 [`proposals/2026-12-04-agent-plugin-and-mcp.md`](proposals/2026-12-04-agent-plugin-and-mcp.md).
