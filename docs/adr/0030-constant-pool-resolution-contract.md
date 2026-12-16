@@ -1,6 +1,6 @@
 # ADR 0030: Constant-pool (`cpool`) resolution contract
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-16, by the owner, with the answers recorded under "Owner decisions")
 **Last verified:** 2026-12-15, against origin/main at `75056ec1`
 **Related:** [0003](0003-fail-closed-loader-policy.md) (fail closed), [0009](0009-isa-agnostic-semantic-rules.md) (ISA-agnostic rules), [0010](0010-typed-program-metadata-substrate.md) (program metadata substrate), [0015](0015-single-output-surface.md) (one output surface), [0017](0017-ghidra-is-not-an-oracle.md) (Ghidra is not an oracle), [0021](0021-dir-is-a-verification-tool.md) (`verify`), [`LOADER_FORMAT_COVERAGE.md`](../architecture/LOADER_FORMAT_COVERAGE.md) (the open row this ADR closes)
 
@@ -70,7 +70,7 @@ The question this ADR answers: *what is the contract between the p-code `cpool` 
 4. Emulator: handle-returning `CPoolRef` with the unresolved path kept; consumer lookup helper shared with static analysis.
 5. Value model and gate removal, separately proposed.
 
-## Open questions for the owner
+## Owner decisions (2026-12-16)
 
-- Is the record's home `fission-analysis-db` as written, or should the scope split (loader-owned `PoolScope`) be a separate crate boundary?
-- Is a nonzero deterministic `PoolRecordId` an acceptable handle for the emulator, or should a pool-resolved `out` stay unmodeled (unresolved) until the value model exists?
+- **Home of the record:** `fission-analysis-db`, as written. The loader-owned `PoolScope` stays a field of the record, not a separate crate boundary.
+- **Emulator handle:** a nonzero deterministic `PoolRecordId` is an acceptable handle for a pool-resolved `out`. A `ref` the tables cannot resolve still leaves `out` unwritten and is counted as unimplemented.
