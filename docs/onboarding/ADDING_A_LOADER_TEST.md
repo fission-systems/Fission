@@ -15,7 +15,7 @@ Loader tests usually live next to the module they protect as `#[cfg(test)] mod t
 ## Write a focused unit test
 
 1. Create or extend a `tests` module in the touched file (see existing examples: `loader/mod.rs`, `detector/mod.rs`).
-2. Prefer **inline byte fixtures** or tiny redistributable fixtures under `crates/fission-loader/testdata/`.
+2. Prefer **inline byte fixtures** or tiny redistributable fixtures under `crates/fission-loader/fixtures/`.
 3. Assert **public error types / invariants**, not incidental log text.
 
 Run:

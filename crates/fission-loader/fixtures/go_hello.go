@@ -4,7 +4,7 @@
 //	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false \
 //	    -ldflags='-s -w -buildid=' -o go_hello_linux_amd64.elf go_hello.go
 //
-// A single file rather than a module directory: tests walk testdata/ and read
+// A single file rather than a module directory: tests walk fixtures/ and read
 // every entry as a binary.
 package main
 
