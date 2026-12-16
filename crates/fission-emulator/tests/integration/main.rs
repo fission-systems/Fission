@@ -51,6 +51,7 @@ mod observe_indirect;
 mod path_sat_prune;
 mod rdtsc_userop;
 mod reference_conformance;
+mod reverse_continue;
 mod riscv_oracles;
 mod self_loop_fast_path;
 mod shadow_prop_unit;

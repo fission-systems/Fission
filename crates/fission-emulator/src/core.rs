@@ -202,6 +202,11 @@ pub struct Emulator {
     /// and surface guest output through their structured event channel instead.
     host_stdout: bool,
 
+    /// Set while [`Self::reverse_continue`] replays the recording: the guest's
+    /// output then goes to the VFS only (a seek puts that back), never echoed
+    /// to the host a second time.
+    pub(crate) replay_quiet: bool,
+
     /// The Virtual File System.
     pub vfs: crate::os::vfs::SimVFS,
 
@@ -644,6 +649,7 @@ impl Emulator {
             host_stdin_reader: None,
             host_stdin_consumed: 0,
             host_stdout: true,
+            replay_quiet: false,
             ttd: TTDRecorder::new(),
             ttd_runtime_snapshots: BTreeMap::new(),
             ttd_runtime_buffers: std::collections::HashMap::new(),
@@ -2530,7 +2536,7 @@ impl Emulator {
         bytes: &[u8],
     ) -> std::result::Result<usize, crate::os::vfs::VfsError> {
         let written = self.vfs.write(fd, bytes)?;
-        if written > 0 {
+        if written > 0 && !self.replay_quiet {
             match fd {
                 1 if self.host_stdout => print!("{}", String::from_utf8_lossy(&bytes[..written])),
                 2 => eprint!("{}", String::from_utf8_lossy(&bytes[..written])),
@@ -2792,6 +2798,77 @@ impl Emulator {
     #[inline]
     pub fn watch_pending(&self) -> bool {
         self.watch_hit.is_some()
+    }
+
+    /// Replace the recorded watch hit ([`Self::last_watch_hit`]), returning
+    /// the one it held. For [`Self::reverse_continue`], which runs the machine
+    /// and then puts back the hit the user's last stop reported, or names the
+    /// write it landed on.
+    pub(crate) fn replace_watch_hit(&mut self, hit: Option<WatchHit>) -> Option<WatchHit> {
+        std::mem::replace(&mut self.watch_hit, hit)
+    }
+
+    /// Replace the armed watchpoints, returning the old list, without
+    /// touching the observe mask or the block cache: for a caller that puts
+    /// the list back before anything else runs ([`Self::reverse_continue`]'s
+    /// landing seek, which must not stop at the writes it replays). With the
+    /// list empty and the mask unchanged, accesses are still reported to the
+    /// watch check, which finds nothing to trip.
+    pub(crate) fn swap_watchpoints(&mut self, watchpoints: Vec<Watchpoint>) -> Vec<Watchpoint> {
+        std::mem::replace(&mut self.watchpoints, watchpoints)
+    }
+
+    /// Run from here to step `end`, the way the recording ran, and collect
+    /// every write to a watched range at a step before `before` into `hits`,
+    /// in order. Watch and breakpoint stops are resumed, not reported; no
+    /// snapshot is recorded. Stops short of `end` (an exit, an unimplemented
+    /// call, an interrupt) are an error: the replay did not cover the window.
+    ///
+    /// An HLE stub the program counter stands on at `end` is not dispatched:
+    /// its write belongs to step `end`, which [`Self::reverse_continue`]
+    /// collects from the seek that starts the next window.
+    pub(crate) fn replay_collecting_writes(
+        &mut self,
+        end: u64,
+        before: u64,
+        hits: &mut Vec<WatchHit>,
+    ) -> Result<()> {
+        let saved_max = self.max_inst;
+        let saved_interval = self.ttd_snapshot_interval;
+        self.max_inst = Some(end);
+        self.ttd_snapshot_interval = 0;
+        let result = loop {
+            if self.inst_count >= end {
+                break Ok(());
+            }
+            let outcome = match self.resume() {
+                Ok(outcome) => outcome,
+                Err(error) => break Err(error),
+            };
+            if let Some(hit) = self.watch_hit.take()
+                && hit.write
+                && hit.step < before
+            {
+                hits.push(hit);
+            }
+            match outcome {
+                // Resuming leaves the breakpoint's address without stopping
+                // there again (`run_inner`'s first iteration).
+                RunOutcome::HitWatchpoint(_) | RunOutcome::HitBreakpoint(_) => {}
+                _ if self.inst_count >= end => break Ok(()),
+                other => {
+                    break Err(anyhow::anyhow!(
+                        "replaying the recording toward step {end} stopped at step {} \
+                         (pc 0x{:X}) with {other:?}; the recording does not replay",
+                        self.inst_count,
+                        self.pc
+                    ));
+                }
+            }
+        };
+        self.max_inst = saved_max;
+        self.ttd_snapshot_interval = saved_interval;
+        result
     }
 
     // ── Breakpoints ─────────────────────────────────────────────────────────

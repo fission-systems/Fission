@@ -1,0 +1,399 @@
+//! Reverse-continue: from a stop, run backwards to the last write to a
+//! watched range.
+//!
+//! The oracle is the machine itself. A forward run with the same watch armed
+//! lists every write and its step, so "the last write before step N" is known
+//! without trusting the search; a second forward run stopped at that step is
+//! the machine the search has to land on. The search replays parts of the
+//! recording to find the write, and those replays must leave nothing behind:
+//! the landed machine (or, with no write, the machine it started from) is
+//! compared register by register, frame by frame and byte by byte, guest
+//! output included.
+
+use std::path::PathBuf;
+
+use fission_emulator::MachineState;
+use fission_emulator::arch::ArchInfo;
+use fission_emulator::core::{Emulator, RunOutcome, WatchHit};
+use fission_emulator::os::LinuxEnv;
+use fission_emulator::reverse::{ReverseContinueRefused, ReverseOutcome};
+use fission_loader::loader::LoadedBinary;
+use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+const GP: [&str; 16] = [
+    "RAX", "RBX", "RCX", "RDX", "RSI", "RDI", "RBP", "RSP", "R8", "R9", "R10", "R11", "R12", "R13",
+    "R14", "R15",
+];
+
+/// Snapshot interval of the recording emulators: small, so the fixture's run
+/// spans many snapshots and a write can sit several of them back.
+const INTERVAL: u64 = 64;
+
+/// `x64_static_printf_malloc.elf`: a statically linked program that prints
+/// through `printf` (so it has guest stdout), with its C runtime's start-up
+/// and exit run as guest code. `interval` 0 records nothing.
+fn launch(interval: u64) -> Emulator {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+    let binary = LoadedBinary::from_file(&path).expect("load");
+    let mut state = MachineState::new();
+    let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
+    let load_spec = binary.load_spec().expect("spec").clone();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("frontend")
+        .into_iter()
+        .next()
+        .expect("sleigh");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("arch");
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
+        .expect("emulator")
+        .with_max_inst(Some(1_000_000));
+    emu.set_host_stdout_echo(false);
+    emu.apply_linux_image(info).expect("image");
+    if interval > 0 {
+        emu = emu.with_ttd(interval);
+        emu.record_ttd_snapshot();
+    }
+    emu
+}
+
+/// Everything a reader of a stopped machine can see, for comparing two
+/// machines that must be the same.
+#[derive(Debug, PartialEq, Eq)]
+struct Machine {
+    pc: u64,
+    step: u64,
+    registers: Vec<(&'static str, u64)>,
+    call_stack: Vec<fission_emulator::call_stack::CallFrame>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    stack: Vec<u8>,
+    watched: Vec<u8>,
+}
+
+fn machine(emu: &mut Emulator, watched: u64) -> Machine {
+    let registers = GP
+        .iter()
+        .map(|&r| (r, emu.read_register_u64(r).expect("register")))
+        .collect();
+    let sp = emu.read_register_u64("RSP").expect("RSP");
+    let ram = emu.state.ram_space();
+    let stack = emu
+        .state
+        .read_space(ram, sp.saturating_sub(1024), 1024)
+        .expect("stack");
+    let watched = emu.state.read_space(ram, watched, 8).expect("watched");
+    let stdout = emu
+        .vfs
+        .file_size(1)
+        .and_then(|len| emu.vfs.peek(1, 0, len).ok())
+        .unwrap_or_default();
+    Machine {
+        pc: emu.pc,
+        step: emu.inst_count,
+        registers,
+        call_stack: emu.call_stack().to_vec(),
+        stdout,
+        stderr: emu.guest_stderr_bytes(),
+        stack,
+        watched,
+    }
+}
+
+/// The program's whole run, with a write watch on `address`: every write to
+/// it, in order. The run stops at each one; resuming goes on to the next.
+fn forward_writes(address: u64) -> (Vec<WatchHit>, u64) {
+    let mut emu = launch(0);
+    emu.set_watchpoint(address, 8, false, true);
+    let mut hits = Vec::new();
+    loop {
+        match emu.resume().expect("run") {
+            RunOutcome::HitWatchpoint(hit) => hits.push(hit),
+            RunOutcome::ProcessExited | RunOutcome::Halted | RunOutcome::LoopExit => break,
+            other => panic!("the program stopped with {other:?}"),
+        }
+    }
+    (hits, emu.inst_count)
+}
+
+/// A stack slot the program writes again and again, with a long quiet
+/// stretch between two of the writes. Found by watching the program: one run
+/// with a write watch over two KiB below the stack pointer a few hundred
+/// instructions in, counting writes per eight-byte slot; the busiest slots
+/// are then checked one by one with a watch of their own.
+fn a_busy_stack_slot() -> u64 {
+    let mut emu = launch(0);
+    emu.max_inst = Some(400);
+    let _ = emu.run();
+    let sp = emu.read_register_u64("RSP").expect("RSP");
+    let low = sp - 2048;
+    emu.max_inst = Some(1_000_000);
+    emu.set_watchpoint(low, 2048, false, true);
+    let mut counts = std::collections::BTreeMap::<u64, usize>::new();
+    while let RunOutcome::HitWatchpoint(hit) = emu.resume().expect("run") {
+        let first = hit.address.max(low) & !7;
+        let end = (hit.address + u64::from(hit.size)).min(sp);
+        for slot in (first..end).step_by(8) {
+            *counts.entry(slot).or_default() += 1;
+        }
+    }
+    let mut ranked: Vec<(u64, usize)> = counts.into_iter().collect();
+    ranked.sort_by_key(|&(slot, count)| (std::cmp::Reverse(count), slot));
+    ranked
+        .into_iter()
+        .take(16)
+        .map(|(slot, _)| slot)
+        .find(|&slot| {
+            let (hits, _) = forward_writes(slot);
+            hits.len() >= 3
+                && hits
+                    .windows(2)
+                    .any(|w| w[1].step - w[0].step > 3 * INTERVAL)
+        })
+        .expect("a stack slot written at least three times, two writes far apart")
+}
+
+/// The program's entry point: code, mapped and never written.
+fn entry_code() -> u64 {
+    launch(0).pc
+}
+
+/// The machine a straight run has after `step` instructions.
+fn forward_to(step: u64, watched: u64) -> Machine {
+    let mut emu = launch(0);
+    emu.max_inst = Some(step);
+    let _ = emu.run();
+    assert_eq!(emu.inst_count, step);
+    machine(&mut emu, watched)
+}
+
+/// Two consecutive writes with more than three snapshot intervals between
+/// them, so a stop just before the second has its last write several
+/// snapshots back.
+fn writes_far_apart(hits: &[WatchHit]) -> (WatchHit, WatchHit) {
+    hits.windows(2)
+        .find(|w| w[1].step - w[0].step > 3 * INTERVAL)
+        .map(|w| (w[0].clone(), w[1].clone()))
+        .expect("two writes to the slot more than three snapshots apart")
+}
+
+#[test]
+fn reverse_continue_lands_on_last_write() {
+    let slot = a_busy_stack_slot();
+    let (hits, _) = forward_writes(slot);
+    let (last, next) = writes_far_apart(&hits);
+    // Stopped one instruction before the next write: the last one is `last`.
+    let now = next.step - 1;
+
+    let mut emu = launch(INTERVAL);
+    emu.max_inst = Some(now);
+    emu.run().expect("run to the stop");
+    assert_eq!(emu.inst_count, now);
+    emu.set_watchpoint(slot, 8, false, true);
+
+    let outcome = emu.reverse_continue(None).expect("reverse-continue");
+    let ReverseOutcome::Hit(hit) = outcome else {
+        panic!("no write found: {outcome:?}");
+    };
+    assert_eq!(hit.step, last.step, "not the last write before the stop");
+    assert_eq!(hit.pc, last.pc);
+    assert_eq!(hit.address, last.address);
+    assert_eq!(hit.value, last.value);
+    assert!(hit.write);
+    assert_eq!(emu.last_watch_hit(), Some(&hit));
+    assert_eq!(machine(&mut emu, slot), forward_to(last.step, slot));
+    // The search did not move the user's bound.
+    assert_eq!(emu.max_inst, Some(now));
+}
+
+/// A second reverse-continue from a landed write goes on to the write before.
+#[test]
+fn reverse_continue_walks_back_write_by_write() {
+    let slot = a_busy_stack_slot();
+    let (hits, end) = forward_writes(slot);
+    assert!(hits.len() >= 3, "{} writes", hits.len());
+
+    let mut emu = launch(INTERVAL);
+    emu.run().expect("run to the exit");
+    assert_eq!(emu.inst_count, end);
+    emu.set_watchpoint(slot, 8, false, true);
+
+    let expected: Vec<u64> = hits.iter().rev().map(|h| h.step).take(3).collect();
+    let mut landed = Vec::new();
+    for _ in 0..3 {
+        match emu.reverse_continue(None).expect("reverse-continue") {
+            ReverseOutcome::Hit(hit) => landed.push(hit.step),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(landed, expected);
+}
+
+#[test]
+fn reverse_continue_without_write_returns_and_stays() {
+    let mut emu = launch(INTERVAL);
+    emu.run().expect("run to the exit");
+    let now = emu.inst_count;
+    let never_written = entry_code();
+    emu.set_watchpoint(never_written, 8, false, true);
+    let before = machine(&mut emu, never_written);
+    let halted = emu.halt_requested;
+
+    let outcome = emu.reverse_continue(None).expect("reverse-continue");
+    assert_eq!(outcome, ReverseOutcome::NoWrite { searched_from: now });
+    assert_eq!(machine(&mut emu, never_written), before);
+    assert_eq!(emu.halt_requested, halted);
+    assert_eq!(emu.ttd.step_range().map(|r| r.0), Some(0));
+}
+
+/// The search replays parts of the run, `printf` calls included. The guest's
+/// standard output after it is the output as of the landed step, not the
+/// output with the replays' copies appended.
+#[test]
+fn reverse_continue_does_not_duplicate_guest_output() {
+    let slot = a_busy_stack_slot();
+    let (hits, end) = forward_writes(slot);
+    let last = hits.last().expect("a write").clone();
+
+    let mut emu = launch(INTERVAL);
+    emu.run().expect("run to the exit");
+    assert_eq!(emu.inst_count, end);
+    let full = machine(&mut emu, slot).stdout;
+    assert!(!full.is_empty(), "the fixture printed nothing");
+    emu.set_watchpoint(slot, 8, false, true);
+
+    let ReverseOutcome::Hit(hit) = emu.reverse_continue(None).expect("reverse-continue") else {
+        panic!("no write found");
+    };
+    assert_eq!(hit.step, last.step);
+    assert_eq!(
+        machine(&mut emu, slot).stdout,
+        forward_to(last.step, slot).stdout
+    );
+
+    // Back to the end: the output is the program's, once.
+    emu.ttd_seek(end).expect("seek to the end");
+    assert_eq!(machine(&mut emu, slot).stdout, full);
+}
+
+#[test]
+fn reverse_continue_reports_truncated_history() {
+    let mut emu = launch(INTERVAL);
+    // A runtime budget so small that recording evicts all but the newest
+    // snapshots: the history no longer reaches step 0.
+    emu.set_ttd_runtime_budget_bytes(1);
+    emu.run().expect("run to the exit");
+    let now = emu.inst_count;
+    let (first, _) = emu.ttd.step_range().expect("a recording");
+    assert!(first > 0, "nothing was evicted");
+    let never_written = entry_code();
+    emu.set_watchpoint(never_written, 8, false, true);
+    let before = machine(&mut emu, never_written);
+
+    let outcome = emu.reverse_continue(None).expect("reverse-continue");
+    assert_eq!(
+        outcome,
+        ReverseOutcome::HistoryTruncated { first_step: first },
+        "a write before step {first} cannot be ruled out; this is not \"no write\""
+    );
+    assert_eq!(machine(&mut emu, never_written), before);
+    assert_eq!(emu.inst_count, now);
+}
+
+#[test]
+fn reverse_continue_without_watch_is_an_error() {
+    let mut emu = launch(INTERVAL);
+    emu.max_inst = Some(500);
+    emu.run().expect("run");
+    let sp = emu.read_register_u64("RSP").expect("RSP");
+    let before = machine(&mut emu, sp);
+
+    let error = emu.reverse_continue(None).expect_err("no watch armed");
+    assert_eq!(
+        error.downcast_ref::<ReverseContinueRefused>(),
+        Some(&ReverseContinueRefused::NoWriteWatch)
+    );
+    // A read watch does not say which writes to look for either.
+    emu.set_watchpoint(sp, 8, true, false);
+    let error = emu.reverse_continue(None).expect_err("only a read watch");
+    assert_eq!(
+        error.downcast_ref::<ReverseContinueRefused>(),
+        Some(&ReverseContinueRefused::NoWriteWatch)
+    );
+    assert_eq!(machine(&mut emu, sp), before);
+}
+
+#[test]
+fn reverse_continue_without_recording_is_an_error() {
+    let mut emu = launch(0);
+    emu.max_inst = Some(500);
+    emu.run().expect("run");
+    let sp = emu.read_register_u64("RSP").expect("RSP");
+    emu.set_watchpoint(sp, 8, false, true);
+    let error = emu.reverse_continue(None).expect_err("nothing recorded");
+    assert_eq!(
+        error.downcast_ref::<ReverseContinueRefused>(),
+        Some(&ReverseContinueRefused::NoRecording)
+    );
+    assert_eq!(emu.inst_count, 500);
+}
+
+#[test]
+fn reverse_continue_restores_call_stack_at_hit() {
+    let slot = a_busy_stack_slot();
+    let (hits, end) = forward_writes(slot);
+    // A write made from inside a call, so the stack at the hit is deeper than
+    // the stack at the exit.
+    let deep = hits
+        .iter()
+        .rev()
+        .find(|h| forward_to(h.step, slot).call_stack.len() >= 2)
+        .expect("a write from inside a call")
+        .clone();
+
+    let mut emu = launch(INTERVAL);
+    emu.run().expect("run to the exit");
+    assert_eq!(emu.inst_count, end);
+    // Walk back to `deep`, one write at a time.
+    emu.set_watchpoint(slot, 8, false, true);
+    loop {
+        let ReverseOutcome::Hit(hit) = emu.reverse_continue(None).expect("reverse-continue") else {
+            panic!("ran out of writes before step {}", deep.step);
+        };
+        if hit.step == deep.step {
+            break;
+        }
+    }
+    let expected = forward_to(deep.step, slot);
+    assert!(expected.call_stack.len() >= 2);
+    assert_eq!(emu.call_stack(), expected.call_stack.as_slice());
+}
+
+/// `budget` bounds the instructions the search re-executes. Spent before the
+/// write is found, the search says so and leaves the machine at the stop.
+#[test]
+fn reverse_continue_honors_its_budget() {
+    let slot = a_busy_stack_slot();
+    let (hits, _) = forward_writes(slot);
+    let (_, next) = writes_far_apart(&hits);
+    let now = next.step - 1;
+
+    let mut emu = launch(INTERVAL);
+    emu.max_inst = Some(now);
+    emu.run().expect("run to the stop");
+    emu.set_watchpoint(slot, 8, false, true);
+    let before = machine(&mut emu, slot);
+
+    let error = emu
+        .reverse_continue(Some(INTERVAL))
+        .expect_err("the write is more than one snapshot back");
+    assert!(
+        matches!(
+            error.downcast_ref::<ReverseContinueRefused>(),
+            Some(ReverseContinueRefused::BudgetSpent { budget, .. }) if *budget == INTERVAL
+        ),
+        "{error:#}"
+    );
+    assert_eq!(machine(&mut emu, slot), before);
+}

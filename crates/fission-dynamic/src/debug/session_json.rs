@@ -12,6 +12,7 @@ use super::traits::ExecutionBackend;
 use super::types::{DebugEvent, DebugStatus, RegisterState};
 use fission_core::Result as FissionResult;
 use fission_emulator::call_stack::{CallFrame, FrameOrigin};
+use fission_emulator::reverse::ReverseOutcome;
 use fission_loader::loader::LoadedBinary;
 
 /// `{"pc": "0x..", "<name>": "0x..", ...}`.
@@ -193,6 +194,40 @@ pub fn execution_progress(
         // program that ran out of code look the same otherwise.
         "stop": backend.stop_reason(),
     }))
+}
+
+/// What `reverse_continue` answers: [`execution_progress`] for where the
+/// machine is now, plus `outcome` (`hit`, `no_write`, `history_truncated`),
+/// `hit` (the write landed on, else null) and `first_step` (where the
+/// recording starts, for `history_truncated`; else null).
+pub fn reverse_continue_json(
+    backend: &mut dyn ExecutionBackend,
+    thread_id: u32,
+    outcome: &ReverseOutcome,
+) -> FissionResult<Value> {
+    let mut value = execution_progress(backend, thread_id, "reverse_continue")?;
+    let (name, hit, first_step) = match outcome {
+        ReverseOutcome::Hit(hit) => (
+            "hit",
+            json!({
+                "address": format!("0x{:x}", hit.address),
+                "size": hit.size,
+                "value": format!("0x{:x}", hit.value),
+                "pc": format!("0x{:x}", hit.pc),
+                "step": hit.step,
+                "procedure": hit.procedure,
+            }),
+            Value::Null,
+        ),
+        ReverseOutcome::NoWrite { .. } => ("no_write", Value::Null, Value::Null),
+        ReverseOutcome::HistoryTruncated { first_step } => {
+            ("history_truncated", Value::Null, json!(first_step))
+        }
+    };
+    value["outcome"] = json!(name);
+    value["hit"] = hit;
+    value["first_step"] = first_step;
+    Ok(value)
 }
 
 /// The session's state: status, selected thread, its PC and the last stop.

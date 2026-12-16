@@ -147,6 +147,17 @@ pub trait ExecutionBackend: Send {
         None
     }
 
+    /// Run backwards to the last write to a watched range, for a backend
+    /// that records its own execution (the emulator's
+    /// `EmulatorBackend::reverse_continue`); the rest refuse.
+    fn reverse_continue(&mut self) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
+        Err(fission_core::err!(
+            debug,
+            "this backend does not record its execution; reverse-continue needs \
+             `debug --emulator session --record`"
+        ))
+    }
+
     /// How many instructions the target has executed since launch, when the
     /// backend counts them. A position for [`Self::seek_step`].
     fn execution_step(&self) -> Option<u64> {

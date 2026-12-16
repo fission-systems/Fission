@@ -927,3 +927,104 @@ fn backtrace_names_the_stub_a_session_stopped_in() {
     assert_eq!(top["procedure"], "no_such_libc_function", "{json:#}");
     assert_eq!(top["call_site"], "0x1001456", "{json:#}");
 }
+
+/// Stopped just after a call, a write watch on the return address the call
+/// pushed, reverse-continue: the last write to that slot is the call's own
+/// push, the machine is where the call left it, and the session reports the
+/// write as a watchpoint stop. The payload carries the hit.
+#[test]
+fn reverse_continue_lands_on_the_call_that_pushed_the_return_slot() {
+    use fission_dynamic::debug::session_json::reverse_continue_json;
+    use fission_dynamic::debug::types::DebugEvent;
+    use fission_emulator::reverse::ReverseOutcome;
+
+    let mut backend = EmulatorBackend::new();
+    backend.set_ttd_recording(64);
+    backend.launch(&fixture(), &[]).expect("launch");
+    // Into the fourth call the program makes, so the search starts past a
+    // few snapshots.
+    for _ in 0..3 {
+        walk_to_a_call(&mut backend);
+        backend.single_step().expect("step");
+    }
+    walk_to_a_call(&mut backend);
+    backend.single_step().expect("step into the call");
+    let slot = backend.fetch_registers(1).unwrap().get("RSP").expect("RSP");
+    let entered = backend.execution_step().unwrap();
+    // Run on past the call, then watch the slot.
+    for _ in 0..200 {
+        backend.single_step().expect("step");
+    }
+    backend
+        .set_memory_breakpoint(slot, 8, fission_dynamic::debug::types::MemoryBpKind::Write)
+        .expect("watch");
+    let _ = drain_events(&mut backend);
+
+    let outcome = backend.reverse_continue().expect("reverse-continue");
+    let ReverseOutcome::Hit(hit) = &outcome else {
+        panic!("no write found: {outcome:?}");
+    };
+    // The callee may have written the slot again (it is below its frame once
+    // it returns); whatever wrote it last, the machine is at that write.
+    assert!(hit.step >= entered, "landed before the call: {hit:?}");
+    assert_eq!(backend.execution_step(), Some(hit.step));
+    let events = drain_events(&mut backend);
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            DebugEvent::WatchpointHit { address, .. } if *address == hit.address
+        )),
+        "{events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, DebugEvent::OutputString { .. })),
+        "the search's replays reported guest output again: {events:?}"
+    );
+
+    let json = reverse_continue_json(&mut backend, 1, &outcome).expect("payload");
+    assert_eq!(json["action"], "reverse_continue");
+    assert_eq!(json["outcome"], "hit");
+    assert_eq!(json["step"], hit.step);
+    assert_eq!(json["hit"]["step"], hit.step);
+    assert_eq!(json["hit"]["address"], format!("0x{:x}", hit.address));
+    assert_eq!(json["hit"]["pc"], format!("0x{:x}", hit.pc));
+    assert_eq!(json["hit"]["size"], hit.size);
+    assert!(json["first_step"].is_null());
+}
+
+#[test]
+fn reverse_continue_needs_a_recording_session() {
+    let mut backend = EmulatorBackend::new();
+    backend.launch(&fixture(), &[]).expect("launch");
+    backend.single_step().expect("step");
+    let sp = backend.fetch_registers(1).unwrap().get("RSP").expect("RSP");
+    backend
+        .set_memory_breakpoint(sp, 8, fission_dynamic::debug::types::MemoryBpKind::Write)
+        .expect("watch");
+    let error = backend.reverse_continue().expect_err("no recording");
+    assert!(error.to_string().contains("--record"), "{error}");
+}
+
+/// No write in a recording that starts at step 0: `no_write`, nothing landed.
+#[test]
+fn reverse_continue_payload_for_no_write() {
+    use fission_dynamic::debug::session_json::reverse_continue_json;
+    use fission_emulator::reverse::ReverseOutcome;
+    let json = |outcome: ReverseOutcome| {
+        let mut backend = EmulatorBackend::new();
+        backend.set_ttd_recording(64);
+        backend.launch(&fixture(), &[]).expect("launch");
+        backend.single_step().expect("step");
+        reverse_continue_json(&mut backend, 1, &outcome).expect("payload")
+    };
+    let none = json(ReverseOutcome::NoWrite { searched_from: 1 });
+    assert_eq!(none["outcome"], "no_write");
+    assert!(none["hit"].is_null());
+    assert!(none["first_step"].is_null());
+    let cut = json(ReverseOutcome::HistoryTruncated { first_step: 4096 });
+    assert_eq!(cut["outcome"], "history_truncated");
+    assert_eq!(cut["first_step"], 4096);
+    assert!(cut["hit"].is_null());
+}

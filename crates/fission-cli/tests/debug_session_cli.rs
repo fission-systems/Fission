@@ -882,3 +882,107 @@ fn the_one_shot_backtrace_is_refused_by_name() {
     assert!(stderr.contains("backtrace"), "{stderr}");
     assert!(stderr.contains("session"), "{stderr}");
 }
+
+/// One `debug --emulator session --record` over the dyn-puts fixture with
+/// `commands`, and its JSON report.
+fn recorded_dyn_puts_session(commands: &[String]) -> (bool, serde_json::Value) {
+    let mut command = cli();
+    command.args([
+        "debug",
+        "--emulator",
+        "session",
+        &dyn_puts_fixture(),
+        "--record",
+        "--json",
+    ]);
+    for c in commands {
+        command.args(["-c", c]);
+    }
+    let output = command.output().expect("run the CLI");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let report: serde_json::Value =
+        serde_json::from_str(&text[text.find('{').expect("JSON")..]).expect("report JSON");
+    (output.status.success(), report)
+}
+
+/// Stopped on the PLT stub `main` calls, the stack pointer holds the return
+/// address the call pushed. One step further (the stub's jump, which writes
+/// no memory), watching that slot and reverse-continuing lands on the call:
+/// the write is the call's own, and the machine is where the call left it.
+/// (From the stub's first instruction itself there is nothing to go back to:
+/// the call is the instruction that produced the current step, and
+/// reverse-continue looks strictly before it.)
+#[test]
+fn debug_session_reverse_continue_on_fixture() {
+    let (_, site, target) = dyn_puts_main_and_call();
+    let stop = || {
+        vec![
+            format!("bp 0x{target:x}"),
+            "continue".to_string(),
+            "step".to_string(),
+        ]
+    };
+    let (ok, report) = recorded_dyn_puts_session(&[stop(), vec!["regs".into()]].concat());
+    assert!(ok, "{report:#}");
+    let rsp = hex(report["results"][3]["registers"]["rsp"]
+        .as_str()
+        .expect("rsp"));
+    let stepped = report["results"][2]["step"].as_u64().expect("step");
+
+    let (ok, report) = recorded_dyn_puts_session(
+        &[
+            stop(),
+            vec![
+                format!("mem-bp 0x{rsp:x} -s 8 -k write"),
+                "reverse-continue".into(),
+            ],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{report:#}");
+    let result = &report["results"][4];
+    assert_eq!(result["status"], "ok", "{report:#}");
+    assert_eq!(result["action"], "reverse_continue");
+    assert_eq!(result["outcome"], "hit", "{report:#}");
+    assert!(result["first_step"].is_null());
+    let hit = &result["hit"];
+    assert_eq!(hit["address"], format!("0x{rsp:x}"), "{report:#}");
+    assert_eq!(hit["size"], 8);
+    assert_eq!(hit["pc"], format!("0x{site:x}"), "not the call: {report:#}");
+    assert!(hit["procedure"].is_null(), "{report:#}");
+    assert_eq!(hit["step"], stepped - 1, "{report:#}");
+    assert_eq!(result["step"], hit["step"]);
+    assert_eq!(result["pc"], format!("0x{target:x}"), "{report:#}");
+    assert_eq!(
+        result["stop"],
+        format!("watchpoint:0x{rsp:x}"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn debug_session_reverse_continue_without_a_watch_is_an_error() {
+    let (_, _, target) = dyn_puts_main_and_call();
+    let (ok, report) = recorded_dyn_puts_session(&[
+        format!("bp 0x{target:x}"),
+        "continue".into(),
+        "reverse-continue".into(),
+    ]);
+    assert!(!ok, "{report:#}");
+    let result = &report["results"][2];
+    assert_eq!(result["status"], "error", "{report:#}");
+    let error = result["error"].as_str().expect("an error message");
+    assert!(error.contains("no write watchpoint"), "{error}");
+}
+
+#[test]
+fn the_one_shot_reverse_continue_is_refused_by_name() {
+    let output = cli()
+        .args(["debug", "--emulator", "reverse-continue"])
+        .output()
+        .expect("run the CLI");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("reverse-continue"), "{stderr}");
+    assert!(stderr.contains("session"), "{stderr}");
+}

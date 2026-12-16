@@ -17,6 +17,7 @@ pub mod metrics;
 pub mod observe;
 pub mod os;
 pub mod pcode;
+pub mod reverse;
 mod shadow_ops;
 pub mod snapshot;
 pub mod softfloat;

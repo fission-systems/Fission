@@ -128,3 +128,53 @@ fn strcpy_over_watched_slot_hits_at_call_site() {
     // Stopped after the stub returned, on the instruction after the call.
     assert_eq!(emu.pc, STRCPY_CALL + 5);
 }
+
+/// The acceptance scenario at the engine: run the 1,500-character name to
+/// the crash, watch the return slot the crash came from, and reverse-continue
+/// to the write that clobbered it -- `strcpy`, called at its call site.
+///
+/// The slot is read off the crash itself, not assumed: the fault is the
+/// `ret` of the overflowed frame fetching from the address it popped, so the
+/// program counter is that popped value and the eight bytes just below the
+/// stack pointer (`ret` added eight to it) are where it was popped from. The
+/// test checks both before relying on them.
+#[test]
+fn reverse_continue_from_crash_lands_on_strcpy() {
+    use fission_emulator::reverse::ReverseOutcome;
+    let name = "A".repeat(1500);
+    let mut emu = launch_compress(&[&name], None).with_ttd(4096);
+    emu.record_ttd_snapshot();
+    emu.max_inst = Some(5_000_000);
+    emu.set_strict_hle(true);
+    emu.run().unwrap();
+    assert_eq!(emu.exit_signal, Some(SIGSEGV));
+    let crash_step = emu.inst_count;
+
+    let popped = u64::from_le_bytes(*b"AAAAAAAA");
+    assert_eq!(emu.pc, popped, "the fault is not a return into the name");
+    let slot = emu.read_register_u64("RSP").unwrap() - 8;
+    let ram = emu.state.ram_space();
+    let saved = emu.state.read_space(ram, slot, 8).unwrap();
+    assert_eq!(
+        saved, b"AAAAAAAA",
+        "0x{slot:X} is not the slot `ret` popped"
+    );
+
+    emu.set_watchpoint(slot, 8, false, true);
+    let outcome = emu.reverse_continue(None).unwrap();
+    let ReverseOutcome::Hit(hit) = outcome else {
+        panic!("no write to the return slot found: {outcome:?}");
+    };
+    assert_eq!(hit.procedure.as_deref(), Some("strcpy"));
+    assert_eq!(
+        hit.pc, STRCPY_CALL,
+        "not attributed to the strcpy call site"
+    );
+    assert!(hit.step < crash_step);
+    assert_eq!(emu.inst_count, hit.step);
+    // Landed where the stub has returned: on the instruction after the call,
+    // with the slot holding the name and the process alive again.
+    assert_eq!(emu.pc, STRCPY_CALL + 5);
+    assert_eq!(emu.state.read_space(ram, slot, 8).unwrap(), b"AAAAAAAA");
+    assert_eq!(emu.exit_signal, None);
+}

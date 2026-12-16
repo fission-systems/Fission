@@ -1131,6 +1131,10 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
             "`backtrace` reads the call stack of a live emulated machine, which exists only \
              inside one session: run it in `debug --emulator session`"
         ),
+        DebugCommand::ReverseContinue(_) => anyhow::bail!(
+            "`reverse-continue` searches a recorded execution, which exists only inside one \
+             session: run it in `debug --emulator session --record`"
+        ),
         DebugCommand::Session(args) => super::debug_session::run_session(args, emulator),
 
         DebugCommand::Imports(args) => {
