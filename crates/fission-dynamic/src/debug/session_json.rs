@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use super::traits::ExecutionBackend;
 use super::types::{DebugEvent, DebugStatus, RegisterState};
 use fission_core::Result as FissionResult;
+use fission_emulator::call_stack::{CallFrame, FrameOrigin};
+use fission_loader::loader::LoadedBinary;
 
 /// `{"pc": "0x..", "<name>": "0x..", ...}`.
 pub fn registers_json(regs: &RegisterState) -> Value {
@@ -83,6 +85,68 @@ pub fn event_json(event: &DebugEvent) -> Value {
             "event": "unimplemented_call", "name": name, "address": format!("0x{address:x}"),
         }),
     }
+}
+
+/// The most frames [`backtrace_json`] lists. `total` still counts every live
+/// call, so a deep recursion is shown as deep, not as short.
+pub const MAX_BACKTRACE_FRAMES: usize = 256;
+
+/// The calls a stopped program is inside, innermost first.
+///
+/// `frames` is the backend's call stack outermost first, as
+/// [`ExecutionBackend::backtrace`] returns it; `dropped` is how many
+/// outermost frames the backend no longer holds
+/// ([`ExecutionBackend::backtrace_dropped`]). `total` is the real depth, held
+/// plus dropped, so a capped or truncated stack is never presented as the
+/// whole of it. `symbol` is a symbol that starts exactly at `callee`, else
+/// null; `procedure` is the emulator's own stub, when the callee is one.
+pub fn backtrace_json(frames: &[CallFrame], dropped: u64, binary: &LoadedBinary) -> Value {
+    let total = (frames.len() as u64).saturating_add(dropped);
+    let listed: Vec<Value> = frames
+        .iter()
+        .rev()
+        .take(MAX_BACKTRACE_FRAMES)
+        .enumerate()
+        .map(|(index, frame)| {
+            json!({
+                "index": index,
+                "callee": format!("0x{:x}", frame.callee),
+                "call_site": format!("0x{:x}", frame.call_site),
+                "return_address": format!("0x{:x}", frame.return_address),
+                "symbol": exact_symbol(binary, frame.callee),
+                "procedure": frame.procedure,
+                "origin": match frame.origin {
+                    FrameOrigin::Call => "call",
+                    FrameOrigin::Start => "start",
+                },
+            })
+        })
+        .collect();
+    json!({ "action": "backtrace", "total": total, "frames": listed })
+}
+
+/// The name of a function that starts exactly at `address`, if the loader
+/// knows one. Never the function containing it.
+fn exact_symbol(binary: &LoadedBinary, address: u64) -> Option<String> {
+    let inner = binary.inner();
+    inner
+        .functions
+        .iter()
+        .find(|f| f.address == address && !f.name.is_empty() && !f.is_scan_inferred())
+        .map(|f| f.name.clone())
+        .or_else(|| inner.global_symbols.get(&address).cloned())
+}
+
+/// [`backtrace_json`] for whatever the backend is running.
+pub fn backtrace_payload(backend: &dyn ExecutionBackend) -> FissionResult<Value> {
+    let frames = backend.backtrace()?;
+    let binary = backend.loaded_binary().ok_or_else(|| {
+        fission_core::err!(
+            debug,
+            "this backend has no loaded program to name frames from"
+        )
+    })?;
+    Ok(backtrace_json(&frames, backend.backtrace_dropped(), binary))
 }
 
 /// Every event the backend has queued, oldest first.
