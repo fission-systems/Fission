@@ -23,7 +23,7 @@
     
     
       
-        <title>PR bot (Claude Managed Agents) - Fission</title>
+        <title>PR bot (retired) - Fission</title>
       
     
     
@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#pr-bot-claude-managed-agents" class="md-skip">
+        <a href="#pr-bot-retired" class="md-skip">
           Skip to content
         </a>
       
@@ -108,7 +108,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              PR bot (Claude Managed Agents)
+              PR bot (retired)
             
           </span>
         </div>
@@ -1741,58 +1741,6 @@
     
   
   
-    <label class="md-nav__title" for="__toc">
-      <span class="md-nav__icon md-icon"></span>
-      Table of contents
-    </label>
-    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
-      
-        <li class="md-nav__item">
-  <a href="#who-and-when" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Who and when
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#what-the-agent-can-and-cannot-do" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        What the agent can and cannot do
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#cost" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cost
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#setup-repository-owner" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Setup (repository owner)
-      
-    </span>
-  </a>
-  
-</li>
-      
-    </ul>
-  
 </nav>
                   </div>
                 </div>
@@ -1811,165 +1759,12 @@
   
 
 
-<h1 id="pr-bot-claude-managed-agents">PR bot (Claude Managed Agents)<a class="headerlink" href="#pr-bot-claude-managed-agents" title="Permanent link">&para;</a></h1>
-<p>A Claude Managed Agents session reviews one PR, or fixes the findings of its
-last review on that PR's branch. It is advisory: CI, the verify gate and a
-human (or a pinned reviewer) still decide what lands.</p>
-<table>
-<thead>
-<tr>
-<th>File</th>
-<th>Role</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>.github/review-bot/config.json</code></td>
-<td>model, effort, per-session budget and deadline, network allow-list</td>
-</tr>
-<tr>
-<td><code>.github/review-bot/system-prompt.md</code></td>
-<td>the agent's instructions</td>
-</tr>
-<tr>
-<td><code>scripts/ci/review_bot.py</code></td>
-<td><code>sync</code> (agent + environment), <code>run</code> (one session), <code>check-fix</code> (bundle check), <code>cleanup</code> (temporary branches)</td>
-</tr>
-<tr>
-<td><code>scripts/ci/review-bot-requirements.{in,txt}</code></td>
-<td>the pinned SDK; the <code>.txt</code> lists the whole dependency set with hashes and is installed with <code>--require-hashes</code></td>
-</tr>
-<tr>
-<td><code>.github/workflows/review-bot.yml</code></td>
-<td>trigger, session job, post/push job</td>
-</tr>
-<tr>
-<td><code>.github/workflows/review-bot-sync.yml</code></td>
-<td>applies config and prompt changes after they merge to main</td>
-</tr>
-</tbody>
-</table>
-<h2 id="who-and-when">Who and when<a class="headerlink" href="#who-and-when" title="Permanent link">&para;</a></h2>
-<p>Only PRs opened by <code>sjkim1127</code> from a branch of this repository. Everything
-else is skipped before any money is spent.</p>
-<ul>
-<li><code>gh workflow run review-bot.yml -R fission-systems/Fission -f pr=&lt;n&gt; -f mode=review</code>
-  (or the Actions tab) reviews the current head. Only <code>sjkim1127</code> can start it.</li>
-<li><code>-f mode=fix [-f request="..."]</code> fixes the findings of the bot's last review
-  comment on the PR.</li>
-<li>With the repository variable <code>REVIEW_BOT_AUTO=true</code>, a PR is reviewed when it
-  is opened or marked ready for review. Pushes do not re-trigger it.</li>
-</ul>
-<p>There is no comment trigger on purpose: an <code>issue_comment</code> workflow hands
-secrets to a run that whoever can comment starts.</p>
-<h2 id="what-the-agent-can-and-cannot-do">What the agent can and cannot do<a class="headerlink" href="#what-the-agent-can-and-cannot-do" title="Permanent link">&para;</a></h2>
-<ul>
-<li>The repository is mounted at <code>main</code>. The agent fetches the PR head and reads
-  it as data. A mounted repository's root <code>.claude/skills</code> load when the
-  session starts, so mounting the PR head would let the PR inject instructions.</li>
-<li>Its git token is <code>REVIEW_BOT_READ_TOKEN</code>, a PAT with Contents: read only.
-  It cannot push, comment, approve or merge. The job token is not used for
-  this: it can dispatch workflows, and the git proxy forwards REST calls with
-  the session's token.</li>
-<li>Heavy builds and tests go to a GitHub runner via the custom tool
-  <code>run_cargo_on_runner</code>, the <code>cargo xtask remote</code> path:</li>
-<li>The agent asks; the workflow job answers.</li>
-<li>Only <code>nextest</code>, <code>test</code>, <code>check</code>, <code>clippy</code>, <code>build</code>, <code>fmt</code> and <code>doc</code> are
-    allowed. Toolchain, <code>-Z</code>, <code>--config</code>, manifest-path and target-dir
-    overrides are refused.</li>
-<li>The job pushes the commit to run on to a temporary
-    <code>remote/bot&lt;pr&gt;-&lt;run id&gt;-&lt;n&gt;-&lt;random&gt;</code> branch with <code>REVIEW_BOT_PUSH_TOKEN</code>
-    and dispatches <code>remote.yml</code> (read-only token, no secrets) on that branch,
-    as <code>cargo xtask remote</code> does. Never on main: a run dispatched on main
-    would put PR code in main's cache scope. The commit is the PR head
-    (<code>target: head</code>), or the agent's own commits (<code>target: fix</code>) after
-    <code>check-fix</code> passes on the agent's newest bundle. Before that check the
-    job fetches the current <code>main</code> (read token, in the environment), so a fix
-    that merged a <code>main</code> newer than the job's checkout is judged against it;
-    if the fetch fails, the run is refused with a fixed message.</li>
-<li>The branch is deleted after the run. An <code>if: always()</code> step deletes any
-    of this run's branches a cancel or timeout left behind; the run id in the
-    name keeps it from touching other runs' branches.</li>
-<li>Without <code>REVIEW_BOT_PUSH_TOKEN</code> the tool is unavailable: every call gets
-    an error result saying so, and the agent reports what it could not run.</li>
-<li>A fine-grained token without the Workflows permission may be refused
-    when the commit changes <code>.github/workflows/</code>; the tool then says it could
-    not push, and nothing runs.</li>
-<li>The agent gets back the exit status and the log tail. Refusals and
-    errors go back as error results (<code>is_error</code>).</li>
-<li>Limits: <code>runner.max_runs</code> runs per session, each at most
-    <code>runner.timeout_minutes</code>, and never past the session deadline.</li>
-<li>Network: deny by default; package registries and the hosts in <code>config.json</code>
-  (Rust toolchain and crates) are open. Web search and fetch are off.</li>
-<li>A tool call the platform holds for approval is denied: nobody is watching.</li>
-<li>In <code>fix</code> mode the agent returns a git bundle. The post job pushes it to the
-  PR's head branch only when:</li>
-<li>it fast-forwards the head the fix started from;</li>
-<li>every merge in it brings in only <code>main</code>;</li>
-<li>net from the head to the tip, every <code>.github/</code> path that changed holds
-    <code>main</code>'s own version at the tip (merges included, paths compared
-    NUL-separated, so neither an evil merge nor a quoted non-ASCII path gets
-    through; an honest merge of <code>main</code> that brings in <code>main</code>'s own CI
-    changes passes). The top-level name is matched case-insensitively and
-    without trailing dots or spaces, so <code>.GITHUB/...</code> or <code>.github./...</code>,
-    which a macOS or Windows checkout puts under <code>.github/</code>, counts too;</li>
-<li>the PR targets <code>main</code> and its head branch is not <code>main</code>, <code>master</code>,
-    <code>release*</code>, <code>hotfix*</code>, <code>gh-pages</code>, <code>remote/*</code>, <code>v&lt;digit&gt;*</code> or an unusual
-    name.</li>
-<li>The push uses <code>REVIEW_BOT_PUSH_TOKEN</code>, so CI runs on the new head. Without
-  that secret, the bundle stays in the run's artifacts.</li>
-<li>The push token reaches git only through <code>GIT_CONFIG_COUNT</code>/<code>GIT_CONFIG_KEY_0</code>/
-  <code>GIT_CONFIG_VALUE_0</code>, never the command line. A failed git or gh call is
-  reported to the session with a fixed message, never with its command line
-  or stderr, and the job masks the token's base64 form in the log.</li>
-<li>Reports are model output. The workflow defuses <code>@</code>-mentions before it posts
-  them as a PR comment.</li>
-</ul>
-<h2 id="cost">Cost<a class="headerlink" href="#cost" title="Permanent link">&para;</a></h2>
-<p>Each session has a hard list-cost cap (<code>budget_cents</code>: review $2.00, fix
-$8.00) and a deadline (review 90 min, fix 150 min). Runner runs add GitHub
-Actions minutes (macOS minutes cost the most), not API spend. List cost is model tokens
-at list price plus $0.08 per session-hour. A session that reaches its cap
-pauses, and the comment says so. If the event loop ends with an error (a
-4xx, an unexpected transport error) or the job is cancelled (SIGINT, then
-SIGTERM), the script sends the session a <code>user.interrupt</code> on its way out.
-That is best effort: a cancel's grace period may end before the call does,
-so runs on one PR still queue instead of cancelling. The deadline is
-checked whenever an event arrives or the stream drops, not on a timer: a
-session that goes silent is bounded by the job's <code>timeout-minutes</code> instead.
-A read timeout would not help, because the server's SSE pings keep the
-connection busy (the SDK drops them after they arrive).</p>
-<p>The cost of a typical run has not been measured yet; record it here after the
-first runs.</p>
-<p>The container's CPU, memory and disk are not documented, so the prompt
-sends builds and test suites to <code>run_cargo_on_runner</code> rather than the
-container.</p>
-<h2 id="setup-repository-owner">Setup (repository owner)<a class="headerlink" href="#setup-repository-owner" title="Permanent link">&para;</a></h2>
-<ol>
-<li>Create a Console API key, preferably in its own workspace with a spend
-   limit. Store it as the repository secret <code>ANTHROPIC_API_KEY</code>:
-   <code>gh secret set ANTHROPIC_API_KEY -R fission-systems/Fission</code> (it prompts
-   for the value).</li>
-<li>Create a fine-grained PAT for this repository only, with <strong>Contents:
-   Read-only</strong> and nothing else. Store it as <code>REVIEW_BOT_READ_TOKEN</code>. Without
-   it the bot skips every run.</li>
-<li>Run the <strong>PR bot sync</strong> workflow once (Actions tab, or
-   <code>gh workflow run review-bot-sync.yml -R fission-systems/Fission</code>). It
-   creates the environment and the agent, and updates them after each merged
-   change to <code>.github/review-bot/</code> or the script.</li>
-<li>Optional, for <code>fix</code> pushes and for every runner run (both go through a
-   branch push): create a fine-grained PAT for this repository only, with
-   <strong>Contents: Read and write</strong> and nothing else (no Workflows). Store it as
-   <code>REVIEW_BOT_PUSH_TOKEN</code>. Without it the bot still reviews and fixes, but
-   cannot run cargo on a runner and leaves fixes in the artifacts.</li>
-<li>Try one review: <code>gh workflow run review-bot.yml -R fission-systems/Fission -f pr=&lt;n&gt; -f mode=review</code>.</li>
-<li>Optional: <code>gh variable set REVIEW_BOT_AUTO -R fission-systems/Fission --body true</code>
-   turns on automatic reviews of new PRs.</li>
-</ol>
-<p>If the API key is in a workspace other than Default, set <code>console_workspace</code>
-in <code>config.json</code> to that workspace's ID so the session links in comments open.</p>
-<p>To move the SDK pin, edit <code>scripts/ci/review-bot-requirements.in</code> and
-regenerate the hashed lockfile with the command at the top of that file.</p>
+<h1 id="pr-bot-retired">PR bot (retired)<a class="headerlink" href="#pr-bot-retired" title="Permanent link">&para;</a></h1>
+<p>The paid Claude Managed Agents PR review and fix workflows have been removed.
+Free PR review is introduced separately by PR #2617. No paid fallback is intended.</p>
+<p>Repository secrets and variables are managed separately. Retain the existing
+<code>REVIEW_BOT_PUSH_TOKEN</code> name if using the free CI formatting repair workflow
+introduced by PR #2619.</p>
 
 
 

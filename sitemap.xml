@@ -53,6 +53,10 @@
          <lastmod>2026-12-16</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/FREE_PR_REVIEW/</loc>
+         <lastmod>2026-12-16</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/ISSUE_PR_WORKFLOW/</loc>
          <lastmod>2026-12-16</lastmod>
     </url>
@@ -370,6 +374,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/audits/2026-11-22-cli-capability-gaps/</loc>
+         <lastmod>2026-12-16</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/audits/2026-12-16-jump-table-facts-design/</loc>
          <lastmod>2026-12-16</lastmod>
     </url>
     <url>
