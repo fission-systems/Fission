@@ -1717,10 +1717,6 @@ mod join_web_repair_tests;
 #[cfg(test)]
 mod join_web_tests;
 
-pub(super) fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    self::incremental::refine_partitions(accesses)
-}
-
 /// Expression nodes carried by one statement -- diagnostics only, so a runaway
 /// expression can be attributed to the statement that carries it.
 #[allow(dead_code)]
