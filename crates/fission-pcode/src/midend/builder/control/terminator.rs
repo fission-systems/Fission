@@ -770,12 +770,39 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// A function returning a 64-bit pair on ARM32 defines both r0 and r1 on
+    /// every return path. If some return block returns only the 32-bit r0
+    /// (for example an early `return n < 0 ? 0 : ...` arm), the other paths'
+    /// r1 is scratch, not a high word.
+    fn arm32_function_returns_consistent_pair(&self) -> bool {
+        let mut saw_return = false;
+        for block in &self.pcode.blocks {
+            let Some(term_idx) = self.block_terminator_index(block) else {
+                continue;
+            };
+            if block.ops.get(term_idx).map(|op| op.opcode) != Some(PcodeOpcode::Return) {
+                continue;
+            }
+            saw_return = true;
+            if self
+                .arm32_return_pair_def_after_barrier(block, term_idx)
+                .is_none()
+            {
+                return false;
+            }
+        }
+        saw_return
+    }
+
     fn lower_arm32_return_pair_expr_from_block(
         &mut self,
         block_idx: usize,
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        if !self.arm32_function_returns_consistent_pair() {
+            return Ok(None);
+        }
         let Some(((_low_op_idx, low_vn), (_high_op_idx, high_vn))) =
             self.arm32_return_pair_def_after_barrier(block, term_idx)
         else {

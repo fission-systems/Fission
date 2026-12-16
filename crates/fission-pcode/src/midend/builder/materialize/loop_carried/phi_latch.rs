@@ -247,6 +247,27 @@ impl<'a> PreviewBuilder<'a> {
             return Some(name);
         }
 
+        // A definition that lives in a same-block-forward predication body
+        // (ARM `movlt r0,#0`) is conditional; the value reaching the loop on
+        // the skipped path is the entry register, already emitted under its
+        // entry-owned parameter/carrier name. Bind the loop carrier to that
+        // name instead of minting an uninitialized temp for the guarded write.
+        if self
+            .pcode
+            .blocks
+            .get(definition.block as usize)
+            .is_some_and(|block| {
+                self.op_is_inside_same_block_forward_cmov_body(block, definition.op as usize)
+            })
+            && let Some(name) = self.same_block_cmov_entry_register_binding_name_at(
+                definition.block as usize,
+                definition.op as usize,
+                definition_output,
+            )
+        {
+            return Some(name);
+        }
+
         // A widening p-code op writes the same logical scalar as its narrow
         // input, even though scalar SSA represents the output as a fresh
         // value. Reserve the input definition's binding first so an entry
