@@ -1327,3 +1327,131 @@ fn tangled_exits_ask_for_the_state_machine() {
     )]);
     assert!(python::needs_state_machine(&two.body));
 }
+
+// ---- the state machine and CPython's limits (spec §5, §6) ----
+
+fn goto(label: &str) -> HirStmt {
+    HirStmt::Goto(label.into())
+}
+
+fn label(name: &str) -> HirStmt {
+    HirStmt::Label(name.into())
+}
+
+#[test]
+fn a_forward_goto_prints_a_state_machine() {
+    for body in [
+        vec![
+            if_then(var("n"), vec![goto("out")]),
+            run("work"),
+            label("out"),
+            ret(c32(0)),
+        ],
+        vec![
+            label("again"),
+            run("work"),
+            if_then(var("n"), vec![goto("again")]),
+            ret(c32(0)),
+        ],
+    ] {
+        let code = py(body);
+        for shape in [
+            "    _state = 0\n",
+            "    while True:\n",
+            "        match _state:\n",
+            "            case 0:\n",
+        ] {
+            assert!(code.contains(shape), "{shape:?}: {code}");
+        }
+        let definition = &code[code.find("\ndef ").expect("a definition")..];
+        assert_eq!(calls_in_order(definition, &["work"]), ["work"], "{code}");
+    }
+}
+
+#[test]
+fn the_state_machine_falls_off_with_the_zero_return() {
+    let code = py(vec![
+        if_then(var("n"), vec![goto("end")]),
+        run("work"),
+        label("end"),
+    ]);
+    assert!(code.contains("match _state:"), "{code}");
+    assert!(
+        code.contains("return 0  # fission: no value in C\n"),
+        "{code}"
+    );
+}
+
+#[test]
+fn calls_keep_their_count_and_order_through_gotos_and_loops() {
+    // The Rust emitter's body: a goto over a call, then a do-while.
+    let body = vec![
+        assign("x", call("first")),
+        if_then(var("n"), vec![goto("skip")]),
+        run("second"),
+        label("skip"),
+        do_while(vec![run("third")], call("fourth")),
+        HirStmt::Return(Some(call("fifth")), Default::default()),
+    ];
+    let names = ["first", "second", "third", "fourth", "fifth"];
+    let c_text = c_print(body.clone());
+    let c_body = &c_text[c_text.rfind("\n{\n").expect("a C body")..];
+    let c_calls = calls_in_order(c_body, &names);
+    assert_eq!(c_calls.len(), 5, "{c_calls:?}");
+    let code = py(body);
+    assert!(code.contains("match _state:"), "{code}");
+    // The state machine's `case` arms follow its block numbering, not the
+    // source; `_state` decides the run order. Each call is printed once.
+    let definition = &code[code.find("\ndef ").expect("a definition")..];
+    let mut printed = calls_in_order(definition, &names);
+    printed.sort();
+    let mut expected = c_calls;
+    expected.sort();
+    assert_eq!(printed, expected, "{code}");
+}
+
+#[test]
+fn deep_loop_nesting_falls_back_to_the_state_machine() {
+    let mut body = vec![incr()];
+    for _ in 0..25 {
+        body = vec![while_(lt10(), body)];
+    }
+    body.push(ret(var("x")));
+    let code = py(body);
+    assert!(code.contains("match _state:"), "{code}");
+}
+
+#[test]
+fn an_expression_too_deep_for_cpython_is_refused() {
+    let mut value = var("n");
+    for _ in 0..200 {
+        value = add(var("n"), value);
+    }
+    let function = function(vec![ret(value)]);
+    assert_eq!(
+        python::render(&function, &MlilPreviewOptions::default()),
+        Err(python::PythonLimitExceeded(
+            "python: expression nesting exceeds CPython's limit"
+        ))
+    );
+}
+
+#[test]
+fn symbol_names_print_as_valid_python_strings() {
+    let mut options = MlilPreviewOptions::default();
+    options
+        .global_names
+        .insert(0x404010, "odd\u{1b}\"name".into());
+    let code = py_with(
+        vec![
+            assign("u", HirExpr::AddressOfGlobal("odd\u{1b}\"name".into())),
+            ret(c32(0)),
+        ],
+        &options,
+    );
+    assert!(
+        code.contains(r#"define("odd\x1b\"name", 0x404010)"#),
+        "{code}"
+    );
+    assert!(code.contains(r#"addr("odd\x1b\"name")"#), "{code}");
+}

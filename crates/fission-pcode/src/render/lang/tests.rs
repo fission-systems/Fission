@@ -139,7 +139,12 @@ fn a_language_this_build_cannot_print_is_an_error_not_c() {
         if output_language_available(language) {
             assert!(rendered.is_ok(), "{language:?}");
         } else {
-            assert_eq!(rendered, Err(UnsupportedOutputLanguage(language)));
+            assert_eq!(
+                rendered,
+                Err(RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(
+                    language
+                )))
+            );
         }
     }
 }

@@ -22,6 +22,7 @@ use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptio
 use super::PYTHON_RUNTIME_API;
 use super::common::{self, Prepared};
 use super::common::{decode_string_literal, for_each_expr, for_each_expr_in_function};
+use super::flatten::{Exit, Machine, flatten, has_goto};
 use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
 use super::walk::{Case, LoopKind, Out, ScopeId, Stmt, for_each_stmt, lower};
 use fission_midend_core::ir::{HirBinaryOp, is_string_literal_name};
@@ -42,8 +43,101 @@ pub(super) fn render(
     options: &MlilPreviewOptions,
 ) -> Result<String, PythonLimitExceeded> {
     let prepared = common::prepare(hir_tree, options);
-    let mut emitter = PyEmitter::new(&prepared, options);
-    Ok(emitter.function())
+    let text = PyEmitter::new(&prepared, options).function(false);
+    match over_limit(&text) {
+        None => Ok(text),
+        Some(Limit::Expression) => Err(PythonLimitExceeded(EXPRESSION_TOO_DEEP)),
+        Some(Limit::Blocks) => {
+            // The state machine has a fixed block depth.
+            let text = PyEmitter::new(&prepared, options).function(true);
+            match over_limit(&text) {
+                None => Ok(text),
+                Some(Limit::Blocks) => Err(PythonLimitExceeded(BLOCKS_TOO_DEEP)),
+                Some(Limit::Expression) => Err(PythonLimitExceeded(EXPRESSION_TOO_DEEP)),
+            }
+        }
+    }
+}
+
+/// CPython rejects more than 100 indentation levels.
+const MAX_INDENT_LEVELS: usize = 90;
+/// CPython's compiler rejects more than 20 statically nested loops.
+const MAX_LOOP_NESTING: usize = 18;
+/// CPython's tokenizer rejects more than 200 nested parentheses.
+const MAX_PAREN_DEPTH: usize = 150;
+
+const BLOCKS_TOO_DEEP: &str = "python: block nesting exceeds CPython's limit";
+const EXPRESSION_TOO_DEEP: &str = "python: expression nesting exceeds CPython's limit";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Limit {
+    Blocks,
+    Expression,
+}
+
+/// Which of CPython's nesting limits `text` (this emitter's output) passes,
+/// with a margin; block nesting is reported first, since the state machine
+/// can fix it.
+fn over_limit(text: &str) -> Option<Limit> {
+    let mut loops: Vec<usize> = Vec::new();
+    let mut deepest_loops = 0;
+    let mut deepest_indent = 0;
+    let mut deepest_paren = 0;
+    for line in text.lines() {
+        let code = line.trim_start_matches(' ');
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let level = (line.len() - code.len()) / 4;
+        deepest_indent = deepest_indent.max(level);
+        while loops.last().is_some_and(|open| *open >= level) {
+            loops.pop();
+        }
+        if code.starts_with("while ") || code.starts_with("for ") {
+            loops.push(level);
+            deepest_loops = deepest_loops.max(loops.len());
+        }
+        deepest_paren = deepest_paren.max(paren_depth(code));
+    }
+    if deepest_indent > MAX_INDENT_LEVELS || deepest_loops > MAX_LOOP_NESTING {
+        Some(Limit::Blocks)
+    } else if deepest_paren > MAX_PAREN_DEPTH {
+        Some(Limit::Expression)
+    } else {
+        None
+    }
+}
+
+/// The deepest bracket nesting in one printed line, outside string literals
+/// and comments (the emitter prints no bracket that spans lines).
+fn paren_depth(code: &str) -> usize {
+    let mut depth = 0usize;
+    let mut deepest = 0;
+    let mut chars = code.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                // Skip to the closing quote, past escaped characters.
+                while let Some(inner) = chars.next() {
+                    match inner {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '#' => break,
+            '(' | '[' | '{' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest
 }
 
 /// Python operator precedence, loosest first (an operand of an operator at
@@ -147,7 +241,9 @@ impl<'a> PyEmitter<'a> {
         }
     }
 
-    fn function(&mut self) -> String {
+    /// The whole printed function; `force_machine` prints the body as the
+    /// state machine even where the structured form would do.
+    fn function(&mut self, force_machine: bool) -> String {
         let function = self.function;
         let mut out = String::new();
         out.push_str(&format!(
@@ -174,7 +270,12 @@ impl<'a> PyEmitter<'a> {
 
         let lowered = lower(&function.body);
         self.in_memory = self.memory_resident(&lowered.body);
-        self.plan = plan_control(&lowered.body).unwrap_or_default();
+        let plan = plan_control(&lowered.body);
+        // Python has no `goto` and no labeled loops: a body that needs either
+        // is the state machine, which duplicates nothing.
+        let machine = (force_machine || plan.is_none() || has_goto(&lowered.body))
+            .then(|| flatten(&lowered.body));
+        self.plan = plan.unwrap_or_default();
         self.out.indent();
         for param in &function.params {
             if self.in_memory.contains(&param.name) {
@@ -213,10 +314,17 @@ impl<'a> PyEmitter<'a> {
                 self.assign(&HirLValue::Var(local.name.clone()), initializer);
             }
         }
-        self.list(&lowered.body);
-        if !terminates(&lowered.body)
-            && let Some(ret) = self.ret
-        {
+        let terminated = match &machine {
+            Some(machine) => {
+                self.machine(machine);
+                true
+            }
+            None => {
+                self.list(&lowered.body);
+                terminates(&lowered.body)
+            }
+        };
+        if !terminated && let Some(ret) = self.ret {
             self.out
                 .line(&format!("return {}  {SYNTHETIC_RETURN_MARKER}", zero(ret)));
         }
@@ -305,7 +413,7 @@ impl<'a> PyEmitter<'a> {
             }
         }
         for (name, address) in defined {
-            out.push_str(&format!("define({name:?}, 0x{address:x})\n"));
+            out.push_str(&format!("define({}, 0x{address:x})\n", py_str(name)));
         }
         out
     }
@@ -467,7 +575,11 @@ impl<'a> PyEmitter<'a> {
                 }
             }
             Stmt::Continue(id) => self.jump(*id, "continue"),
-            Stmt::Goto(_) => self.out.line("pass  # fission: not printed yet"),
+            // Only the state machine prints a body with a `goto`; its blocks
+            // hold none.
+            Stmt::Goto(label) => self.out.line(&format!(
+                "# fission: goto {label} outside the state machine"
+            )),
         }
     }
 
@@ -611,6 +723,76 @@ impl<'a> PyEmitter<'a> {
         });
     }
 
+    /// The body as basic blocks dispatched on `_state`; each block's
+    /// statements in order, each condition evaluated once.
+    fn machine(&mut self, machine: &Machine) {
+        self.out.line("_state = 0");
+        self.out.line("while True:");
+        self.out.indent();
+        self.out.line("match _state:");
+        self.out.indent();
+        for (index, block) in machine.blocks.iter().enumerate() {
+            self.out.line(&format!("case {index}:"));
+            self.out.indent();
+            self.list(&block.stmts);
+            match &block.exit {
+                Exit::Jump(target) => self.out.line(&format!("_state = {target}")),
+                Exit::Branch {
+                    cond,
+                    then_block,
+                    else_block,
+                } => {
+                    let cond = self.expr(cond);
+                    let cond = self.truth(cond);
+                    self.line(&format!(
+                        "_state = {then_block} if {} else {else_block}",
+                        cond.at(prec::OR)
+                    ));
+                }
+                Exit::Switch {
+                    expr,
+                    cases,
+                    default,
+                } => {
+                    let tag = self.expr(expr);
+                    let tag_ty = switch_type(tag.ty);
+                    let tag = self.value_as(tag, tag_ty);
+                    self.line(&format!("match {}:", tag.text));
+                    self.out.indent();
+                    for (values, target) in cases {
+                        if values.is_empty() {
+                            continue;
+                        }
+                        let pattern = values
+                            .iter()
+                            .map(|value| case_literal(*value, tag_ty))
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        self.out.line(&format!("case {pattern}:"));
+                        self.out.indent();
+                        self.out.line(&format!("_state = {target}"));
+                        self.out.dedent();
+                    }
+                    self.out.line("case _:");
+                    self.out.indent();
+                    self.out.line(&format!("_state = {default}"));
+                    self.out.dedent();
+                    self.out.dedent();
+                }
+                Exit::Return(value) => self.return_(value.as_ref()),
+                Exit::FallOff => match self.ret {
+                    Some(ret) => self
+                        .out
+                        .line(&format!("return {}  {SYNTHETIC_RETURN_MARKER}", zero(ret))),
+                    None => self.out.line("return"),
+                },
+            }
+            self.out.dedent();
+        }
+        self.out.dedent();
+        self.out.dedent();
+    }
+
     fn switch(&mut self, id: ScopeId, expr: &HirExpr, cases: &[Case], default: Option<&[Stmt]>) {
         let tag = self.expr(expr);
         let tag_ty = switch_type(tag.ty);
@@ -628,10 +810,7 @@ impl<'a> PyEmitter<'a> {
             }
             values
                 .iter()
-                .map(|value| match tag_ty {
-                    Scalar::Int { bits, signed } => int_text(wrap_constant(*value, bits, signed)),
-                    _ => value.to_string(),
-                })
+                .map(|value| case_literal(*value, tag_ty))
                 .collect::<Vec<_>>()
                 .join(" | ")
         };
@@ -843,7 +1022,7 @@ impl<'a> PyEmitter<'a> {
         if self.in_memory.contains(name) {
             V::atom(ident(name), BYTE_PTR)
         } else {
-            V::atom(format!("addr({name:?})"), BYTE_PTR)
+            V::atom(format!("addr({})", py_str(name)), BYTE_PTR)
         }
     }
 
@@ -955,7 +1134,7 @@ impl<'a> PyEmitter<'a> {
             HirExpr::Var(name)
                 if self.prepared.callees.contains_key(name) || *name == self.function.name =>
             {
-                V::atom(format!("addr({name:?})"), self.env.of(expr))
+                V::atom(format!("addr({})", py_str(name)), self.env.of(expr))
             }
             HirExpr::Var(name) => V::atom(ident(name), self.env.of(expr)),
             HirExpr::AddressOfLocal(name) if self.in_memory.contains(name) => {
@@ -964,7 +1143,7 @@ impl<'a> PyEmitter<'a> {
             HirExpr::AddressOfLocal(name) | HirExpr::AddressOfGlobal(name) => {
                 let text = match decode_string_literal(name) {
                     Some(bytes) => format!("cstr({})", py_bytes(&bytes)),
-                    None => format!("addr({name:?})"),
+                    None => format!("addr({})", py_str(name)),
                 };
                 V::atom(text, self.env.of(expr))
             }
@@ -1740,6 +1919,14 @@ fn is_true_constant(expr: &HirExpr) -> bool {
     matches!(expr, HirExpr::Const(value, _) if *value != 0)
 }
 
+/// A case value as a pattern for a tag of type `ty`.
+fn case_literal(value: i64, ty: Scalar) -> String {
+    match ty {
+        Scalar::Int { bits, signed } => int_text(wrap_constant(value, bits, signed)),
+        _ => value.to_string(),
+    }
+}
+
 /// The type a switch compares in: C promotes an integer tag.
 fn switch_type(tag: Scalar) -> Scalar {
     match tag {
@@ -1840,6 +2027,23 @@ fn default_promotion(value: Scalar) -> Scalar {
         Scalar::Float { bits: 32 } => Scalar::Float { bits: 64 },
         other => other,
     }
+}
+
+/// A Python string literal for a symbol name.
+fn py_str(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            ' '..='~' => out.push(ch),
+            ch if (ch as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", ch as u32)),
+            ch if (ch as u32) < 0x10000 => out.push_str(&format!("\\u{:04x}", ch as u32)),
+            ch => out.push_str(&format!("\\U{:08x}", ch as u32)),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// A Python bytes literal for `bytes`, which carry their own terminator.

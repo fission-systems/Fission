@@ -85,6 +85,27 @@ impl std::fmt::Display for UnsupportedOutputLanguage {
 
 impl std::error::Error for UnsupportedOutputLanguage {}
 
+/// Why the final surface could not be printed in the requested language.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderSurfaceError {
+    /// This build cannot print the language at all (or this function uses a
+    /// type the language's emitter cannot represent).
+    Unsupported(UnsupportedOutputLanguage),
+    /// This one function nests deeper than CPython accepts.
+    PythonLimit(&'static str),
+}
+
+impl std::fmt::Display for RenderSurfaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported(inner) => inner.fmt(f),
+            Self::PythonLimit(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for RenderSurfaceError {}
+
 /// Whether this build can print `language`.
 pub fn output_language_available(language: OutputLanguage) -> bool {
     matches!(
@@ -103,17 +124,21 @@ pub(crate) fn render_final_surface(
     options: &MlilPreviewOptions,
     type_context: Option<&NirTypeContext>,
     definitions: &HashMap<String, u64>,
-) -> Result<(String, Vec<RecoveredLineMapping>), UnsupportedOutputLanguage> {
+) -> Result<(String, Vec<RecoveredLineMapping>), RenderSurfaceError> {
     if options.output_language != OutputLanguage::C && common::function_has_vector_types(hir_tree) {
         // The scalar emitters do not implement lane semantics. Do not silently
         // print an opaque byte array, scalar or a different language.
-        return Err(UnsupportedOutputLanguage(options.output_language));
+        return Err(RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(
+            options.output_language,
+        )));
     }
     match options.output_language {
         OutputLanguage::C => Ok(c::render(hir_tree, options, type_context, definitions)),
         OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),
         OutputLanguage::Rust => Ok((rust::render(hir_tree, options), Vec::new())),
         // Not available until the emitter is complete.
-        OutputLanguage::Python => Err(UnsupportedOutputLanguage(options.output_language)),
+        OutputLanguage::Python => Err(RenderSurfaceError::Unsupported(UnsupportedOutputLanguage(
+            options.output_language,
+        ))),
     }
 }

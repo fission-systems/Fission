@@ -62,8 +62,8 @@ mod variables;
 
 pub(crate) use lang::render_final_surface;
 pub use lang::{
-    OutputLanguage, PYTHON_RUNTIME_API, UnsupportedOutputLanguage, output_language_available,
-    python_runtime_module,
+    OutputLanguage, PYTHON_RUNTIME_API, RenderSurfaceError, UnsupportedOutputLanguage,
+    output_language_available, python_runtime_module,
 };
 pub use layer::{PrintProfile, RecoveredLineMapping};
 
