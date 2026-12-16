@@ -1679,6 +1679,13 @@ mod resource_limits_tests {
             ("PRU:LE:32:v4", false, false),
             ("M32R:BE:32:default", false, true),
             ("SPU:BE:32:default", false, true),
+            ("ARC:LE:32:ARCv2", false, false),
+            ("ARC:BE:32:ARCv2", false, true),
+            ("ARC:LE:32:ARCompact", false, false),
+            ("ARC:BE:32:ARCompact", false, true),
+            ("nanoMIPS:LE:32:default", false, false),
+            ("nanoMIPS:BE:32:default", false, true),
+            ("PDP-11:LE:16:default", false, false),
             // Promoted siblings, each listed in `executable-imported-entries.txt`.
             ("MMIX:BE:64:default", true, true),
             ("21264:LE:64:nt", true, false),
@@ -1690,6 +1697,24 @@ mod resource_limits_tests {
             ("CSKY:BE:32:v2", false, true),
             ("PRU:LE:32:v0", false, false),
             ("RL78:LE:16:S2", false, false),
+            ("DSP56300:LE:24:modulo", false, false),
+            ("F32:LE:64:default", true, false),
+            ("SH5:LE:64:SHmedia", true, false),
+            ("TMS320C2x:LE:16:default", false, false),
+            ("TMS320C5x:BE:16:default", false, true),
+            ("TMS320C5x:LE:16:default", false, false),
+            ("TMS320c24x:BE:16:default", false, true),
+            ("teak:LE:16:default", false, false),
+            ("teak:LE:16:modulo", false, false),
+            ("C7x:LE:64:C7120", false, false),
+            ("C7x:LE:64:C7504", false, false),
+            ("C7x:LE:64:C7524", false, false),
+            ("DSP56000:BE:16:DSP56156", false, true),
+            ("KVX:LE:64:kv3-2", true, false),
+            ("NS32016:LE:32:NS32532", false, false),
+            ("propeller2:LE:32:default", false, false),
+            ("S1C33:LE:32:default", false, false),
+            ("tms34020:LE:32:default", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(options.language_id.as_deref(), Some(lang_id));
@@ -1714,11 +1739,8 @@ mod resource_limits_tests {
         for (lang_id, is_64bit, is_be) in [
             ("sparc:BE:64:default", true, true),
             ("Hexagon:LE:32:default", false, false),
-            // Imported but still compile-only: no oracle has checked them.
-            ("PDP-11:LE:16:default", false, false),
             // Siblings of a promoted entry that no oracle has run.
             ("sh2:BE:32:default", false, true),
-            ("ARC:LE:32:ARCv2", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(

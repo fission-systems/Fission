@@ -81,7 +81,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## A29K
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `a29k_be`, `a29k_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/A29K`
 - Licence texts: `LICENSE`, `A29K/LICENSE`
 - NOTICE section: yes
@@ -90,7 +91,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ADSP218x
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `adsp218x` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ADSP218x`
 - Licence texts: `LICENSE`, `ADSP218x/LICENSE`, `ADSP218x/LICENSE.module`
 - NOTICE section: yes
@@ -134,11 +136,13 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ARC
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `arcompact_be`, `arcompact_le`, `arcv2_be`, `arcv2_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ARC`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
-- Statements: none in the snapshot (README.md)
+- Statements (README.md):
+  - "The encodings follow the ARCv2 ISA; the decode vectors in `decompiler/crates/kuna-sleigh/tests/arcv2_decode.tsv` were assembled with the GNU ARC assembler. `docs/spec/02-lift-and-flow.md` describes the model."
 
 ## Blackfin
 
@@ -155,7 +159,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## C7x
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `c7100`, `c7120`, `c7504`, `c7524` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/C7x`
 - Licence texts: `LICENSE`, `C7x/LICENSE`
 - NOTICE section: yes
@@ -196,7 +201,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## CIL
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `CIL` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/CIL`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -205,7 +211,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Clipper
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `clipper` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Clipper`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -253,7 +260,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## DSP56000
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `dsp56000`, `dsp56156` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/DSP56000`
 - Licence texts: `LICENSE`, `DSP56000/LICENSE`, `DSP56000/LICENSE.module`
 - NOTICE section: yes
@@ -262,7 +270,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## DSP56300
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `dsp56300`, `dsp56300_modulo` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/DSP56300`
 - Licence texts: `LICENSE`, `DSP56300/LICENSE`
 - NOTICE section: yes
@@ -304,7 +313,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ESRL
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `ESR-L` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ESRL`
 - Licence texts: `LICENSE`, `ESRL/LICENSE`
 - NOTICE section: yes
@@ -371,7 +381,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## FRV
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `frv` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/FRV`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -431,7 +442,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## IQ2000
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `iq2000` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/IQ2000`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -443,7 +455,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## JavaCard
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `javacard` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/JavaCard`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -453,7 +466,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## JieLi
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `q32s` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/JieLi`
 - Licence texts: `LICENSE`, `JieLi/LICENSE`
 - NOTICE section: yes
@@ -474,7 +488,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## KR1878
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `kr1878` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/KR1878`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -485,7 +500,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## KVX
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `kvx_kv3_1`, `kvx_kv3_2` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/KVX`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -585,7 +601,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## M88000
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `m88k` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/M88000`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -595,7 +612,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## MC68HC16
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `68HC16` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/MC68HC16`
 - Licence texts: `LICENSE`, `MC68HC16/LICENSE`
 - NOTICE section: yes
@@ -604,7 +622,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## MeP
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `mep_be`, `mep_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/MeP`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -617,7 +636,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## META
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `metag` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/META`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -653,7 +673,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## MN102
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `MN102` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/MN102`
 - Licence texts: `LICENSE`, `MN102/LICENSE`, `MN102/LICENSE.txt`
 - NOTICE section: yes
@@ -685,7 +706,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## MULTOS
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `mel` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/MULTOS`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -705,15 +727,18 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## nanoMIPS
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `nanomips32be`, `nanomips32le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/nanoMIPS`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
-- Statements: none in the snapshot (README.md)
+- Statements (README.md):
+  - "SLEIGH processor module for **nanoMIPS32**, the instruction set of MIPS I7200 cores. Language ids `nanoMIPS:LE:32:default` and `nanoMIPS:BE:32:default`; an ELF with `e_machine` 249 selects one by its byte order."
 
 ## ND100
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `nd100` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ND100`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -723,7 +748,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## NFP
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `nfp` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/NFP`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -748,7 +774,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Nova
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `nova` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Nova`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -758,7 +785,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## NS32000
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `NS32016`, `NS32532` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/NS32000`
 - Licence texts: `LICENSE`, `NS32000/LICENSE`, `NS32000/LICENSE.txt`
 - NOTICE section: yes
@@ -777,7 +805,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## PDP11
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `pdp11` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/PDP11`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -787,7 +816,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## PIC16F153xx
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `pic16f153xx` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/PIC16F153xx`
 - Licence texts: `LICENSE`, `PIC16F153xx/LICENSE`
 - NOTICE section: yes
@@ -807,7 +837,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## Propeller
 
 - Runtime status: `executable_candidate`
-- Executable entries: `propeller` (every other entry is compile-only)
+- Executable entries: `propeller`, `propeller2` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Propeller`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -828,7 +858,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## PXF
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `pxf` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/PXF`
 - Licence texts: `LICENSE`, `PXF/LICENSE`
 - NOTICE section: yes
@@ -837,7 +868,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## R32C
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `r32c` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/R32C`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -861,7 +893,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## RadeonF32
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `f32be`, `f32le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/RadeonF32`
 - Licence texts: `LICENSE`, `RadeonF32/LICENSE`, `RadeonF32/LICENSE.txt`
 - NOTICE section: yes
@@ -880,7 +913,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ROMP
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `romp` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ROMP`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -915,7 +949,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## S1C
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `s1c17`, `s1c33` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/S1C`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1020,7 +1055,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## SH5
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `sh5_be`, `sh5_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/SH5`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1032,7 +1068,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## SHARC
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `sharc214xx` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/SHARC`
 - Licence texts: `LICENSE`, `SHARC/LICENSE`
 - NOTICE section: yes
@@ -1041,7 +1078,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Si4440
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `si4440` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Si4440`
 - Licence texts: `LICENSE`, `Si4440/LICENSE`
 - NOTICE section: yes
@@ -1070,7 +1108,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## ST20
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `st20` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/ST20`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1101,7 +1140,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## StarCore
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `sc140` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/StarCore`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1140,7 +1180,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TeakLite
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `oakdsp`, `teak` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TeakLite`
 - Licence texts: `LICENSE`, `TeakLite/LICENSE`
 - NOTICE section: yes
@@ -1150,7 +1191,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TILEGX
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tilegx` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TILEGX`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1162,7 +1204,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TILEPRO
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tilepro` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TILEPRO`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1220,7 +1263,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TMS320C24x
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tms320c24x`, `tms320c24x_be` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TMS320C24x`
 - Licence texts: `LICENSE`, `TMS320C24x/LICENSE`
 - NOTICE section: yes
@@ -1229,7 +1273,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TMS320C2x
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tms320c2x`, `tms320c2x_le`, `tms320c5x`, `tms320c5x_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TMS320C2x`
 - Licence texts: `LICENSE`, `TMS320C2x/LICENSE`
 - NOTICE section: yes
@@ -1238,7 +1283,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TMS320C3x
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tms320c3x` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TMS320C3x`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1250,7 +1296,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TMS320C54x
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `TMS320C54x` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TMS320C54x`
 - Licence texts: `LICENSE`, `TMS320C54x/LICENSE`, `TMS320C54x/NOTICE`
 - NOTICE section: yes
@@ -1259,7 +1306,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TMS34010
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `tms34010`, `tms34020` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TMS34010`
 - Licence texts: `LICENSE`, `TMS34010/LICENSE`, `TMS34010/LICENSE.md`
 - NOTICE section: yes
@@ -1282,7 +1330,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## TopSM
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `topsm` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/TopSM`
 - Licence texts: `LICENSE`, `TopSM/LICENSE`
 - NOTICE section: yes
@@ -1291,7 +1340,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## unSP
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `unsp` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/unSP`
 - Licence texts: `LICENSE`, `unSP/LICENSE`
 - NOTICE section: yes
@@ -1300,7 +1350,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## uPD7725
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `upd7725`, `upd96050` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/uPD7725`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1343,7 +1394,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## V60
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `v60` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/V60`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1366,7 +1418,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## V8Ignition
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `ignition_v8_13` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/V8Ignition`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1398,7 +1451,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Visium
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `visium` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Visium`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1430,7 +1484,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## WE32100
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `WE32100` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/WE32100`
 - Licence texts: `LICENSE`, `WE32100/LICENSE`
 - NOTICE section: yes
