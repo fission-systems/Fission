@@ -306,8 +306,8 @@ Independent checks: the host's correctly rounded `parse::<f32/f64>` for
 nearest-even (subnormal and overflow boundaries included), 1,830 z3 process
 conversions (`real_literals_match_z3_in_every_mode_and_format`, ignored,
 four formats, five modes, random decimals and fractions, tie and overflow
-boundaries), and bracketing tests for the directed modes. Not covered: Real
-arithmetic beyond negation and division, `fp.to_real`, `Int`/`Real` sorts.
+boundaries), and bracketing tests for the directed modes. Not covered here: Real
+arithmetic and `fp.to_real` (see their own section below), `Int`.
 
 ## `fp.fma`
 
@@ -446,8 +446,8 @@ through binary64, evaluated by z3's `simplify` and required to equal the
 reader's value (`random_extended_expressions_agree_with_z3`, ignored); the
 literals' exact encodings, subnormal, zero, infinity and NaN classes, widening
 from binary64, the 64-bit significand, and the domain constraint
-(`tests/integration/fp_extended80.rs`). Not covered: `fp.to_ieee_bv` (the
-reader has no such operator for any format).
+(`tests/integration/fp_extended80.rs`). Not covered here: `fp.to_ieee_bv`
+(see its own section below).
 
 ## Incremental scripts: `push`, `pop`, several checks
 
@@ -670,3 +670,56 @@ Independent check: 230 random scripts over Float16, Float32 and extended80
 through `to_fp`, NaN guards) against z3 (`bits_agree_with_z3`, ignored); exact
 bits for constants, round-trip for every sort, and the NaN-pattern semantics
 above are always-run tests.
+
+## Remaining gaps against z3
+
+What z3 does that this solver does not, probed against the reader on
+2026-12-16 (an "error" is a read error naming the construct, never a wrong
+verdict; "Unknown" is a budget answer). Ordered by how much of z3's input a
+gap covers, not by effort.
+
+**Sorts and theories that are absent**
+- `Int` (and mixed Int/Real, `to_int`, `is_int`, `bv2nat`, `int2bv`), free
+  `Real` variables, and with them linear/nonlinear arithmetic (QF_LIA, QF_LRA,
+  QF_NRA). Reals exist only as constants and linear in one `fp.to_real`.
+- Quantifiers (`forall`, `exists`), datatypes (`declare-datatypes`), strings,
+  sequences and regular expressions.
+- Arrays are bitvector-to-bitvector only: no array of `Bool`, `FloatingPoint`,
+  a declared sort, or another array; index and element widths 1..=64 for
+  extensionality and for functions over arrays.
+- Bitvectors are at most 512 bits wide (z3: any width).
+- Floating-point sorts are `Float16/32/64/128` and x87 `(_ FloatingPoint 15 64)`
+  only (z3: any `eb >= 2`, `sb >= 2`, for example `(_ FloatingPoint 3 5)`).
+- `declare-sort` with parameters; `declare-fun` over `Real`.
+
+**Commands**
+- Not read: `get-assignment`, `get-option`, `simplify`, `eval`,
+  `define-fun-rec`, `define-funs-rec`, `declare-datatypes`, `check-sat-using`,
+  the optimization commands (`minimize`, `maximize`, `assert-soft`), and
+  `get-info` keys beyond `:name`, `:version` and `:reason-unknown` (they answer
+  `unsupported`).
+- `get-proof` always answers an error line; no proof terms are produced.
+- `:named` is bound only at the top of an `assert`; a name inside a larger term
+  is read as the plain term. The unsat core is irreducible but costs one solve
+  per named assertion and is not the one z3 finds.
+- Models print constants only: arrays and functions are a comment line, and
+  `get-value` of an array or of a Real is an error. Options such as `:timeout`,
+  `:random-seed` and tactic parameters are accepted and ignored.
+
+**What is refused inside the supported fragment**
+- Reals: a sum of two different `fp.to_real` terms, a product of two
+  non-constant Reals, division by a non-constant or zero, `to_fp` of a Real that
+  depends on `fp.to_real`, constants over 4096 bits.
+- Bounds that answer `Unknown`: 2M AIG nodes per lowering (a free binary128
+  `fp.rem` is 1.9M, so nearly all of it; a free `fp.fma`, `fp.div` and `fp.sqrt`
+  at binary128 are also large), 64 applications of functions over arrays, 32
+  array equalities inside their congruence axioms, `declare-sort` with more
+  than 2^20 ground terms, 4,096 nested scopes.
+
+**Engine** (deferred by choice: features first)
+- Every `check-sat` of an incremental script is solved by a fresh `Solver`: no
+  learned clauses or lowering is carried over a `push`/`pop`.
+- No tactic pipeline equivalent to z3's simplifier, no word-level rewriting
+  beyond the lowering, no parallel or cube-and-conquer search; speed against z3
+  has not been measured as a whole (only per operation).
+- No interpolation, quantifier elimination, Horn clauses or model counting.
