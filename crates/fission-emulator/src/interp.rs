@@ -1001,6 +1001,48 @@ impl Emulator {
             let op = &flat[idx];
             let facts = block.facts[idx];
 
+            // An ordinary guest load or store with nothing watching and no
+            // shadow (`path` is open only in `ShadowMode::Off`): none of the
+            // per-op reporting, snapshots or FP-environment work below
+            // applies to it, so it goes straight to the evaluator. The write
+            // into code, which does apply, is kept.
+            if path != CompactPath::Closed
+                && matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store)
+                && !facts.wide
+                && !facts.memory_varnode
+                && !self.observe.mem
+            {
+                let smc_write = if op.opcode == PcodeOpcode::Store && op.inputs.len() >= 3 {
+                    self.state
+                        .spaces_layout
+                        .is_ram(op.inputs[0].constant_val as u64)
+                        .then(|| (self.varnode_value(&op.inputs[1]), op.inputs[2].size))
+                } else {
+                    None
+                };
+                let (step, unimplemented) = {
+                    let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
+                        .with_nan_policy(self.arch.nan_policy)
+                        .with_default_nan(self.arch.default_nan)
+                        .with_trunc_overflow(self.arch.trunc_overflow)
+                        .with_float_arithmetic(self.arch.float_arithmetic);
+                    let step = evaluator.step_narrow(op)?;
+                    (step, evaluator.unimplemented)
+                };
+                if let Some(opcode) = unimplemented {
+                    self.metrics.note_unimplemented(opcode);
+                }
+                if let Some((addr, size)) = smc_write {
+                    for page in self.state.exec_pages_written(addr, size as usize) {
+                        let page = page & !0xFFF;
+                        self.block_cache.note_exec_write(page);
+                    }
+                }
+                debug_assert!(matches!(step, StepResult::Next));
+                idx += 1;
+                continue;
+            }
+
             // A memory access, for anything watching. The JIT reported these
             // from its read/write callbacks; the interpreter has to read the
             // operands itself, because the evaluator holds the state but not
