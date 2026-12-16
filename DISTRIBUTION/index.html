@@ -1201,6 +1201,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#releases-before-v080" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Releases before v0.8.0
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#not-built" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2047,6 +2058,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#releases-before-v080" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Releases before v0.8.0
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#not-built" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2321,6 +2343,17 @@ registry grants the whole <code>io.github.fission-systems</code> namespace. No
 credential is stored, and pre-releases are never listed. Glama reads
 <code>glama.json</code> and the Claude Code plugin marketplace reads
 <code>.claude-plugin/marketplace.json</code>, so both stay in this repository.</p>
+<h2 id="releases-before-v080">Releases before v0.8.0<a class="headerlink" href="#releases-before-v080" title="Permanent link">&para;</a></h2>
+<p>Before v0.8.0 the binary looked for its resources in <code>share/fission/</code> next to
+itself instead of carrying them. An install on Android cannot discover that
+prefix, so pass <code>--resource-root &lt;prefix&gt;/share/fission</code>. A <code>cargo install</code>
+from a tag before v0.8.0 also needs that release's <code>fission-resources.tar.gz</code>
+unpacked under <code>~/.cargo/share/fission</code>:</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-2-1"><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>mkdir<span class="w"> </span>-p<span class="w"> </span>~/.cargo/share/fission
+</span><span id="__span-2-2"><a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>curl<span class="w"> </span>-fsSL<span class="w"> </span><span class="s2">"https://github.com/fission-systems/Fission/releases/download/</span><span class="nv">$TAG</span><span class="s2">/fission-resources.tar.gz"</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-2-3"><a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>tar<span class="w"> </span>-xz<span class="w"> </span>-C<span class="w"> </span>~/.cargo/share/fission
+</span></code></pre></div>
+<p><code>cargo binstall</code> from a pre-v0.8.0 release needs the same resources step.</p>
 <h2 id="not-built">Not built<a class="headerlink" href="#not-built" title="Permanent link">&para;</a></h2>
 <p><strong>PyPI and npm wrappers.</strong> Each archive is about 106 MB, past PyPI's default
 100 MB file limit, and an npm wrapper would download the same archive in a

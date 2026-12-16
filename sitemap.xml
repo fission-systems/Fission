@@ -1701,6 +1701,10 @@
          <lastmod>2026-12-16</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-16-transitive-callee-pointer-summaries/</loc>
+         <lastmod>2026-12-16</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-16-x87-stack-fault-fold/</loc>
          <lastmod>2026-12-16</lastmod>
     </url>
