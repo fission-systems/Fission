@@ -17,7 +17,7 @@ use fission_script::{ScriptLimits, ScriptOptions, ScriptRunStatus, run_script_wi
 fn fixture() -> LoadedBinary {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../fission-emulator/testdata/win_x64_write.exe"
+        "/../fission-emulator/fixtures/win_x64_write.exe"
     );
     LoadedBinary::from_file(path).expect("load the fixture")
 }

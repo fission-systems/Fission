@@ -5071,7 +5071,7 @@ mod tests {
 
     fn fixture_emulator_with(os: Box<dyn OsEnvironment>) -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_static_printf_malloc.elf");
+            .join("fixtures/x64_static_printf_malloc.elf");
         let binary = LoadedBinary::from_file(&path).expect("load test ELF");
         let mut state = MachineState::new();
         let info = crate::os::linux::loader::load_elf(&mut state, &binary).expect("ELF");
@@ -5247,7 +5247,7 @@ mod tests {
     fn x86_fallback_userops_match_the_compiled_sla_table() {
         for fixture in ["linux_x86_32_abi.elf", "x64_static_printf_malloc.elf"] {
             let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("testdata")
+                .join("fixtures")
                 .join(fixture);
             let binary = LoadedBinary::from_file(&path).expect("load fixture");
             let spec = binary.load_spec().expect("load spec").clone();
