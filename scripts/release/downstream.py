@@ -42,6 +42,9 @@ SEMVER = re.compile(
 )
 SHA = re.compile(r"^[0-9a-f]{40}$")
 STUDIO_BUILD_JSON = "https://studio.fission-systems.dev/build.json"
+MCP_REGISTRY_VERSION = (
+    "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.fission-systems%2Ffission/versions/{version}"
+)
 HOMEPAGE_PAGES = ("index.html", "ko/index.html", "ja/index.html", "zh-CN/index.html")
 
 
@@ -70,6 +73,7 @@ TARGETS = {
         Target("orca", "fission-systems/orca-fission", "mirror.yml", True, 45),
         Target("scoop", "fission-systems/scoop-bucket", "update.yml", True, 30),
         Target("asdf", "fission-systems/asdf-fission", "test.yml", False, 30),
+        Target("mcp-registry", "fission-systems/fission-mcp-registry", "publish.yml", True, 20),
     )
 }
 
@@ -202,6 +206,15 @@ def http_json(url: str) -> dict | None:
         return None
 
 
+def registry_lists(entry: dict | None, tag: str) -> bool:
+    """Whether an MCP Registry version entry is this release's bundle."""
+    server = (entry or {}).get("server") or {}
+    if server.get("version") != tag.removeprefix("v"):
+        return False
+    url = f"https://github.com/{REPO}/releases/download/{tag}/fission-mcp.mcpb"
+    return any(p.get("identifier") == url for p in server.get("packages") or [])
+
+
 def already_done(target: Target, tag: str, sha: str) -> bool:
     """Whether the target already shows this release (read-only probes)."""
     if target.name == "homebrew":
@@ -218,6 +231,8 @@ def already_done(target: Target, tag: str, sha: str) -> bool:
         return json_version(repo_file(target.repo, "orca-plugin.json")) == tag.removeprefix("v")
     if target.name == "scoop":
         return json_version(repo_file(target.repo, "bucket/fission-cli.json")) == tag.removeprefix("v")
+    if target.name == "mcp-registry":
+        return registry_lists(http_json(MCP_REGISTRY_VERSION.format(version=tag.removeprefix("v"))), tag)
     if target.name == "studio":
         build = http_json(STUDIO_BUILD_JSON) or {}
         rel = build.get("release") or {}

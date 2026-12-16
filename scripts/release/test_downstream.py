@@ -81,7 +81,7 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(ran, ["vscode", "setup-action", "asdf"])
 
     def test_old_release_never_moves_a_latest_tracking_target(self):
-        for name in ["studio", "homebrew", "homepage", "profile", "integrations", "orca", "scoop"]:
+        for name in ["studio", "homebrew", "homepage", "profile", "integrations", "orca", "scoop", "mcp-registry"]:
             reason = self.run_case(name, tag="v1.1.0", force=True)
             self.assertIn("stale", reason)
         self.assertIsNone(self.run_case("setup-action", tag="v1.1.0"))
@@ -92,6 +92,16 @@ class DecideTest(unittest.TestCase):
 
 
 class ProbeTest(unittest.TestCase):
+    def test_registry_lists(self):
+        url = "https://github.com/fission-systems/Fission/releases/download/v1.2.0/fission-mcp.mcpb"
+        entry = {"server": {"version": "1.2.0", "packages": [{"registryType": "mcpb", "identifier": url}]}}
+        self.assertTrue(ds.registry_lists(entry, "v1.2.0"))
+        self.assertFalse(ds.registry_lists(entry, "v1.3.0"))
+        other = {"server": {"version": "1.2.0", "packages": [{"identifier": url.replace("v1.2.0", "v1.1.0")}]}}
+        self.assertFalse(ds.registry_lists(other, "v1.2.0"))
+        self.assertFalse(ds.registry_lists(None, "v1.2.0"))
+        self.assertFalse(ds.registry_lists({"server": {"version": "1.2.0"}}, "v1.2.0"))
+
     def test_json_version(self):
         self.assertEqual(ds.json_version('{"version": "1.2.0", "bin": "x"}'), "1.2.0")
         self.assertIsNone(ds.json_version(None))
