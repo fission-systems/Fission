@@ -77,7 +77,7 @@ links. That is the part this change shrinks.
 What did not move into the shared binary, and why:
 
 - run by name in CI or docs (`--test`): `native_differential`,
-  `debug_session_cli`, `differential_z3`, `linux_debug_launch`, `macos_live`,
+  fission-cli's `compatibility` (formerly `debug_session_cli`), `differential_z3`, `linux_debug_launch`, `macos_live`,
   `corpus_dev_sweep`;
 - installs a global allocator or a panic hook, which would apply to every
   test in the binary: `forensic_provenance_memory`, the loader's three

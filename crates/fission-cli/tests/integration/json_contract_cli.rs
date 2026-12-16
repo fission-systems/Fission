@@ -32,7 +32,7 @@
 //! the commit, and bump that command's `schema_version` if it has one):
 //!
 //! ```text
-//! FISSION_UPDATE_JSON_CONTRACTS=1 cargo nextest run -p fission-cli --test json_contract_cli
+//! FISSION_UPDATE_JSON_CONTRACTS=1 cargo nextest run -p fission-cli --test integration -E 'test(/^json_contract_cli::/)'
 //! ```
 //!
 //! That rewrites every file under `tests/json_contracts/` from the current
