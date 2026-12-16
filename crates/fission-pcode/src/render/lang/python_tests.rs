@@ -985,3 +985,345 @@ fn an_address_taken_parameter_moves_to_a_frame_slot() {
     );
     assert!(code.contains("    return mem.s32[n]\n"), "{code}");
 }
+
+// ---- structured control flow (spec §5) ----
+
+use super::walk::lower;
+use fission_midend_core::ir::HirSwitchCase;
+
+fn lt10() -> HirExpr {
+    bin(HirBinaryOp::SLt, var("x"), c32(10), NirType::Bool)
+}
+
+fn incr() -> HirStmt {
+    assign("x", add(var("x"), c32(1)))
+}
+
+fn while_(cond: HirExpr, body: Vec<HirStmt>) -> HirStmt {
+    HirStmt::While {
+        origin: Default::default(),
+        cond,
+        body,
+    }
+}
+
+fn do_while(body: Vec<HirStmt>, cond: HirExpr) -> HirStmt {
+    HirStmt::DoWhile {
+        origin: Default::default(),
+        body,
+        cond,
+    }
+}
+
+fn for_(body: Vec<HirStmt>) -> HirStmt {
+    HirStmt::For {
+        origin: Default::default(),
+        init: Some(Box::new(assign("x", c32(0)))),
+        cond: Some(lt10()),
+        update: Some(Box::new(incr())),
+        body,
+    }
+}
+
+fn if_then(cond: HirExpr, then_body: Vec<HirStmt>) -> HirStmt {
+    HirStmt::If {
+        origin: Default::default(),
+        cond,
+        then_body,
+        else_body: vec![],
+    }
+}
+
+fn switch(expr: HirExpr, cases: Vec<(Vec<i64>, Vec<HirStmt>)>, default: Vec<HirStmt>) -> HirStmt {
+    HirStmt::Switch {
+        origin: Default::default(),
+        expr,
+        cases: cases
+            .into_iter()
+            .map(|(values, body)| HirSwitchCase { values, body })
+            .collect(),
+        default,
+    }
+}
+
+#[test]
+fn while_loops_print_directly() {
+    let code = py(vec![while_(lt10(), vec![incr()]), ret(var("x"))]);
+    assert!(
+        code.contains("    while x < 10:\n        x = s32(x + 1)\n"),
+        "{code}"
+    );
+}
+
+#[test]
+fn a_for_without_continue_ends_its_body_with_the_update() {
+    let code = py(vec![for_(vec![run("g")]), ret(var("x"))]);
+    assert!(
+        code.contains("    x = 0\n    while x < 10:\n        g()\n        x = s32(x + 1)\n"),
+        "{code}"
+    );
+}
+
+#[test]
+fn a_for_with_continue_keeps_update_and_condition_once() {
+    let code = py(vec![
+        for_(vec![if_then(var("n"), vec![HirStmt::Continue]), run("g")]),
+        ret(var("x")),
+    ]);
+    assert!(
+        code.contains(
+            "    x = 0
+    _first1 = True
+    while True:
+        if not _first1:
+            x = s32(x + 1)
+        _first1 = False
+        if not (x < 10):
+            break
+        if n != 0:
+            continue
+        g()
+"
+        ),
+        "{code}"
+    );
+    assert_eq!(code.matches("x = s32(x + 1)").count(), 1, "{code}");
+}
+
+#[test]
+fn a_do_while_with_continue_still_tests_the_condition() {
+    let code = py(vec![
+        do_while(
+            vec![if_then(var("n"), vec![HirStmt::Continue]), incr()],
+            lt10(),
+        ),
+        ret(var("x")),
+    ]);
+    assert!(
+        code.contains(
+            "    _first1 = True
+    while True:
+        if not _first1 and not (x < 10):
+            break
+        _first1 = False
+        if n != 0:
+            continue
+        x = s32(x + 1)
+"
+        ),
+        "{code}"
+    );
+    let code = py(vec![do_while(vec![incr()], lt10()), ret(var("x"))]);
+    assert!(
+        code.contains(
+            "    while True:\n        x = s32(x + 1)\n        if not (x < 10):\n            break\n"
+        ),
+        "{code}"
+    );
+}
+
+#[test]
+fn a_continue_inside_a_plain_switch_is_plain() {
+    let code = py(vec![
+        while_(
+            lt10(),
+            vec![
+                switch(var("x"), vec![(vec![1], vec![HirStmt::Continue])], vec![]),
+                incr(),
+            ],
+        ),
+        ret(var("x")),
+    ]);
+    // A `match` is not a loop: `continue` reaches the `while`.
+    assert!(
+        code.contains("            case 1:\n                continue\n"),
+        "{code}"
+    );
+}
+
+#[test]
+fn a_switch_is_a_match() {
+    let code = py(vec![
+        switch(
+            var("n"),
+            vec![
+                (vec![1, 2], vec![run("a"), HirStmt::Break]),
+                (vec![3], vec![run("b"), HirStmt::Break]),
+            ],
+            vec![run("c")],
+        ),
+        ret(c32(0)),
+    ]);
+    assert!(
+        code.contains(
+            "    match n:\n        case 1 | 2:\n            a()\n        case 3:\n            b()\n        case _:\n            c()\n"
+        ),
+        "{code}"
+    );
+    let code = py(vec![
+        switch(call("g"), vec![(vec![1], vec![run("a")])], vec![]),
+        ret(c32(0)),
+    ]);
+    assert!(
+        code.contains("    _sw1 = g()\n    match _sw1:\n        case 1:\n            a()\n        case _:\n            pass\n"),
+        "{code}"
+    );
+}
+
+#[test]
+fn switch_fall_through_runs_following_bodies_once() {
+    let code = py(vec![
+        switch(
+            var("n"),
+            vec![
+                (
+                    vec![1],
+                    vec![
+                        run("a"),
+                        HirStmt::Goto(crate::render::SWITCH_FALLTHROUGH_SENTINEL.into()),
+                    ],
+                ),
+                (vec![2], vec![run("b")]),
+            ],
+            vec![run("c")],
+        ),
+        ret(c32(0)),
+    ]);
+    assert!(
+        code.contains(
+            "    match n:
+        case 1:
+            _sw1 = 0
+        case 2:
+            _sw1 = 1
+        case _:
+            _sw1 = 2
+    while True:
+        if _sw1 <= 0:
+            a()
+        if _sw1 <= 1:
+            b()
+            break
+        if _sw1 <= 2:
+            c()
+        break
+"
+        ),
+        "{code}"
+    );
+    let definition = &code[code.find("\ndef ").expect("a definition")..];
+    assert_eq!(
+        calls_in_order(definition, &["a", "b", "c"]),
+        ["a", "b", "c"],
+        "{code}"
+    );
+}
+
+#[test]
+fn a_mid_case_break_leaves_only_the_switch() {
+    let code = py(vec![
+        while_(
+            lt10(),
+            vec![
+                switch(
+                    var("n"),
+                    vec![(
+                        vec![1],
+                        vec![
+                            if_then(var("x"), vec![HirStmt::Break]),
+                            run("a"),
+                            HirStmt::Break,
+                        ],
+                    )],
+                    vec![],
+                ),
+                incr(),
+            ],
+        ),
+        ret(var("x")),
+    ]);
+    assert!(
+        code.contains(
+            "    while x < 10:
+        while True:
+            match n:
+                case 1:
+                    if x != 0:
+                        break
+                    a()
+                    break
+                case _:
+                    pass
+            break
+        x = s32(x + 1)
+"
+        ),
+        "{code}"
+    );
+}
+
+#[test]
+fn a_continue_out_of_a_wrapped_switch_uses_a_flag() {
+    let code = py(vec![
+        while_(
+            lt10(),
+            vec![
+                switch(
+                    var("n"),
+                    vec![(
+                        vec![1],
+                        vec![if_then(var("x"), vec![HirStmt::Break]), HirStmt::Continue],
+                    )],
+                    vec![],
+                ),
+                incr(),
+            ],
+        ),
+        ret(var("x")),
+    ]);
+    assert!(
+        code.contains(
+            "    while x < 10:
+        _brk1 = False
+        while True:
+            match n:
+                case 1:
+                    if x != 0:
+                        break
+                    _brk1 = True
+                    break
+                case _:
+                    pass
+            break
+        if _brk1:
+            continue
+        x = s32(x + 1)
+"
+        ),
+        "{code}"
+    );
+}
+
+#[test]
+fn tangled_exits_ask_for_the_state_machine() {
+    // `continue` from a wrapped switch inside a wrapped switch crosses two
+    // Python loops (both wrappers) to reach the `while`.
+    let wrapped = |inner: Vec<HirStmt>| {
+        switch(
+            var("x"),
+            vec![(vec![1], {
+                let mut body = vec![if_then(var("x"), vec![HirStmt::Break])];
+                body.extend(inner);
+                body
+            })],
+            vec![],
+        )
+    };
+    let one = lower(&[while_(var("n"), vec![wrapped(vec![HirStmt::Continue])])]);
+    assert!(!python::needs_state_machine(&one.body));
+    let two = lower(&[while_(
+        var("n"),
+        vec![wrapped(vec![wrapped(vec![HirStmt::Continue])])],
+    )]);
+    assert!(python::needs_state_machine(&two.body));
+}

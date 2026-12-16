@@ -23,7 +23,7 @@ use super::PYTHON_RUNTIME_API;
 use super::common::{self, Prepared};
 use super::common::{decode_string_literal, for_each_expr, for_each_expr_in_function};
 use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
-use super::walk::{Out, Stmt, for_each_stmt, lower};
+use super::walk::{Case, LoopKind, Out, ScopeId, Stmt, for_each_stmt, lower};
 use fission_midend_core::ir::{HirBinaryOp, is_string_literal_name};
 use fission_midend_core::labels::is_transfer_through_pointer;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -119,6 +119,10 @@ struct PyEmitter<'a> {
     notes: Vec<String>,
     /// The last `_a<n>` temporary used.
     temps: usize,
+    /// How each loop and switch exit is spelled.
+    plan: ControlPlan,
+    /// The scopes printed as Python loops, innermost last.
+    py_loops: Vec<ScopeId>,
 }
 
 impl<'a> PyEmitter<'a> {
@@ -138,6 +142,8 @@ impl<'a> PyEmitter<'a> {
             in_memory: HashSet::new(),
             notes: Vec::new(),
             temps: 0,
+            plan: ControlPlan::default(),
+            py_loops: Vec::new(),
         }
     }
 
@@ -168,6 +174,7 @@ impl<'a> PyEmitter<'a> {
 
         let lowered = lower(&function.body);
         self.in_memory = self.memory_resident(&lowered.body);
+        self.plan = plan_control(&lowered.body).unwrap_or_default();
         self.out.indent();
         for param in &function.params {
             if self.in_memory.contains(&param.name) {
@@ -419,7 +426,7 @@ impl<'a> PyEmitter<'a> {
     /// An indented suite; Python needs `pass` in an empty one.
     fn suite(&mut self, stmts: &[Stmt]) {
         self.out.indent();
-        if prints_nothing(stmts) {
+        if self.prints_nothing(stmts) {
             self.out.line("pass");
         } else {
             self.list(stmts);
@@ -446,11 +453,254 @@ impl<'a> PyEmitter<'a> {
             Stmt::StrayJump(what) => self.out.line(&format!(
                 "# fission: the C print has a `{what}` outside any loop or switch here"
             )),
-            Stmt::Loop { .. }
-            | Stmt::Switch { .. }
-            | Stmt::Break(_)
-            | Stmt::Continue(_)
-            | Stmt::Goto(_) => self.out.line("pass  # fission: not printed yet"),
+            Stmt::Loop { id, kind, body } => self.loop_(*id, kind, body),
+            Stmt::Switch {
+                id,
+                expr,
+                cases,
+                default,
+            } => self.switch(*id, expr, cases, default.as_deref()),
+            Stmt::Break(id) => {
+                // A `break` at the end of a case: the `match` ends there.
+                if !self.plan.is_silent_break(*id) {
+                    self.jump(*id, "break");
+                }
+            }
+            Stmt::Continue(id) => self.jump(*id, "continue"),
+            Stmt::Goto(_) => self.out.line("pass  # fission: not printed yet"),
+        }
+    }
+
+    /// Whether `stmts` prints no Python statement (so a suite needs `pass`).
+    fn prints_nothing(&self, stmts: &[Stmt]) -> bool {
+        stmts.iter().all(|stmt| match stmt {
+            Stmt::Label(_) => true,
+            Stmt::Block(body) => self.prints_nothing(body),
+            Stmt::Break(id) => self.plan.is_silent_break(*id),
+            _ => false,
+        })
+    }
+
+    /// `break` / `continue` of scope `target`: directly when it is the
+    /// innermost Python loop, else through the flag of the loop in between.
+    fn jump(&mut self, target: ScopeId, word: &str) {
+        let flagged = self.py_loops.last().is_some_and(|inner| {
+            *inner != target
+                && self
+                    .plan
+                    .flags
+                    .get(inner)
+                    .is_some_and(|(to, _)| *to == target)
+        });
+        if flagged {
+            self.out.line(&format!("{} = True", flag_name(target)));
+            self.out.line("break");
+        } else {
+            self.out.line(word);
+        }
+    }
+
+    /// Print `print` as a Python loop for scope `id`, with the flag that
+    /// carries an exit of the enclosing scope out of it.
+    fn as_python_loop(&mut self, id: ScopeId, print: impl FnOnce(&mut Self)) {
+        let flag = self.plan.flags.get(&id).copied();
+        if let Some((target, _)) = flag {
+            self.out.line(&format!("{} = False", flag_name(target)));
+        }
+        self.py_loops.push(id);
+        print(self);
+        self.py_loops.pop();
+        if let Some((target, jump)) = flag {
+            self.out.line(&format!("if {}:", flag_name(target)));
+            self.out.indent();
+            self.out.line(match jump {
+                Jump::Break => "break",
+                Jump::Continue => "continue",
+            });
+            self.out.dedent();
+        }
+    }
+
+    /// `not cond` as a Python condition.
+    fn negated(&mut self, cond: &HirExpr) -> V {
+        let value = self.expr(cond);
+        self.falsity(value)
+    }
+
+    fn loop_(&mut self, id: ScopeId, kind: &LoopKind, body: &[Stmt]) {
+        if let LoopKind::For { init, .. } = kind {
+            self.list(init);
+        }
+        let first = format!("_first{}", id + 1);
+        let continued = self.plan.continued.contains(&id);
+        self.as_python_loop(id, |this| match kind {
+            LoopKind::While(cond) | LoopKind::DoWhile(cond) if is_true_constant(cond) => {
+                this.out.line("while True:");
+                this.suite(body);
+            }
+            LoopKind::While(cond) => {
+                let cond = this.expr(cond);
+                let cond = this.truth(cond);
+                this.line(&format!("while {}:", cond.text));
+                this.suite(body);
+            }
+            LoopKind::DoWhile(cond) if continued => {
+                // The flag lets `continue` reach the condition without
+                // printing it twice.
+                this.out.line(&format!("{first} = True"));
+                this.out.line("while True:");
+                this.out.indent();
+                let stop = this.negated(cond);
+                this.line(&format!("if not {first} and {}:", stop.at(prec::AND + 1)));
+                this.out.indent();
+                this.out.line("break");
+                this.out.dedent();
+                this.out.line(&format!("{first} = False"));
+                this.list(body);
+                this.out.dedent();
+            }
+            LoopKind::DoWhile(cond) => {
+                this.out.line("while True:");
+                this.out.indent();
+                this.list(body);
+                let stop = this.negated(cond);
+                this.line(&format!("if {}:", stop.text));
+                this.out.indent();
+                this.out.line("break");
+                this.out.dedent();
+                this.out.dedent();
+            }
+            LoopKind::For { cond, update, .. } => {
+                let cond = cond.as_ref().filter(|cond| !is_true_constant(cond));
+                if update.is_empty() || !continued {
+                    match cond {
+                        Some(cond) => {
+                            let cond = this.expr(cond);
+                            let cond = this.truth(cond);
+                            this.line(&format!("while {}:", cond.text));
+                        }
+                        None => this.out.line("while True:"),
+                    }
+                    this.out.indent();
+                    if this.prints_nothing(body) && this.prints_nothing(update) {
+                        this.out.line("pass");
+                    }
+                    this.list(body);
+                    this.list(update);
+                    this.out.dedent();
+                    return;
+                }
+                // `continue` must still run the update: the update and the
+                // condition head the loop, the update skipped the first time.
+                this.out.line(&format!("{first} = True"));
+                this.out.line("while True:");
+                this.out.indent();
+                this.out.line(&format!("if not {first}:"));
+                this.suite(update);
+                this.out.line(&format!("{first} = False"));
+                if let Some(cond) = cond {
+                    let stop = this.negated(cond);
+                    this.line(&format!("if {}:", stop.text));
+                    this.out.indent();
+                    this.out.line("break");
+                    this.out.dedent();
+                }
+                this.list(body);
+                this.out.dedent();
+            }
+        });
+    }
+
+    fn switch(&mut self, id: ScopeId, expr: &HirExpr, cases: &[Case], default: Option<&[Stmt]>) {
+        let tag = self.expr(expr);
+        let tag_ty = switch_type(tag.ty);
+        let tag = self.value_as(tag, tag_ty);
+        let entry = format!("_sw{}", id + 1);
+        let subject = if self.reads_or_calls(expr) {
+            self.line(&format!("{entry} = {}", tag.text));
+            entry.clone()
+        } else {
+            tag.text
+        };
+        let pattern = |values: &[i64]| -> String {
+            if values.is_empty() {
+                return "_ if False".into();
+            }
+            values
+                .iter()
+                .map(|value| match tag_ty {
+                    Scalar::Int { bits, signed } => int_text(wrap_constant(*value, bits, signed)),
+                    _ => value.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" | ")
+        };
+        if cases.iter().any(|case| case.falls_through) {
+            self.line(&format!("match {subject}:"));
+            self.out.indent();
+            // Cases that fall through: the `match` only picks the entry
+            // clause; from there each clause runs in order until one leaves.
+            for (index, case) in cases.iter().enumerate() {
+                self.out.line(&format!("case {}:", pattern(&case.values)));
+                self.out.indent();
+                self.out.line(&format!("{entry} = {index}"));
+                self.out.dedent();
+            }
+            self.out.line("case _:");
+            self.out.indent();
+            self.out.line(&format!("{entry} = {}", cases.len()));
+            self.out.dedent();
+            self.out.dedent();
+            let clauses = cases.len() + usize::from(default.is_some());
+            self.as_python_loop(id, |this| {
+                this.out.line("while True:");
+                this.out.indent();
+                for (index, case) in cases.iter().enumerate() {
+                    this.out.line(&format!("if {entry} <= {index}:"));
+                    this.out.indent();
+                    let leaves = !case.falls_through && index + 1 < clauses;
+                    if this.prints_nothing(&case.body) && !leaves {
+                        this.out.line("pass");
+                    }
+                    this.list(&case.body);
+                    if leaves {
+                        this.out.line("break");
+                    }
+                    this.out.dedent();
+                }
+                if let Some(default) = default {
+                    this.out.line(&format!("if {entry} <= {}:", cases.len()));
+                    this.suite(default);
+                }
+                this.out.line("break");
+                this.out.dedent();
+            });
+            return;
+        }
+        let wrapped = self.plan.wrapped.contains(&id);
+        let print_match = |this: &mut Self| {
+            this.line(&format!("match {subject}:"));
+            this.out.indent();
+            for case in cases {
+                this.out.line(&format!("case {}:", pattern(&case.values)));
+                this.suite(&case.body);
+            }
+            this.out.line("case _:");
+            this.suite(default.unwrap_or_default());
+            this.out.dedent();
+        };
+        if wrapped {
+            // A `break` from the middle of a case: a one-shot loop gives it
+            // something to leave.
+            self.as_python_loop(id, |this| {
+                this.out.line("while True:");
+                this.out.indent();
+                print_match(this);
+                this.out.line("break");
+                this.out.dedent();
+            });
+        } else {
+            print_match(self);
         }
     }
 
@@ -1290,7 +1540,7 @@ impl<'a> PyEmitter<'a> {
                 return value;
             }
             return V::new(
-                format!("not {}", value.at(prec::NOT)),
+                format!("not {}", value.at(prec::UNARY)),
                 Scalar::Bool,
                 prec::NOT,
                 true,
@@ -1329,13 +1579,173 @@ fn terminates(stmts: &[Stmt]) -> bool {
     }
 }
 
-/// Whether `stmts` prints no Python statement (so a suite needs `pass`).
-fn prints_nothing(stmts: &[Stmt]) -> bool {
-    stmts.iter().all(|stmt| match stmt {
-        Stmt::Label(_) => true,
-        Stmt::Block(body) => prints_nothing(body),
-        _ => false,
+/// How the structured print spells each loop and switch exit (spec §5).
+#[derive(Default)]
+struct ControlPlan {
+    /// Every switch.
+    switches: HashSet<ScopeId>,
+    /// Switches printed inside a one-shot `while True:`: a `break` leaves
+    /// them from the middle of a case, or their cases fall through.
+    wrapped: HashSet<ScopeId>,
+    /// A Python loop whose body leaves the scope around it, and how: it sets
+    /// `_brk<scope>`, breaks, and the jump is repeated right after it.
+    flags: HashMap<ScopeId, (ScopeId, Jump)>,
+    /// Loops a `continue` targets.
+    continued: HashSet<ScopeId>,
+}
+
+impl ControlPlan {
+    /// A `break` of a switch that is not wrapped: by construction it ends a
+    /// case, where the `match` ends anyway.
+    fn is_silent_break(&self, id: ScopeId) -> bool {
+        self.switches.contains(&id) && !self.wrapped.contains(&id)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Jump {
+    Break,
+    Continue,
+}
+
+/// The flag that carries an exit of `scope` out of an inner Python loop.
+fn flag_name(scope: ScopeId) -> String {
+    format!("_brk{}", scope + 1)
+}
+
+/// True when some `break` / `continue` of `body` cannot be spelled with
+/// Python's loops and one flag: it must cross two or more Python loops, or
+/// one loop leaves its parent both ways. Such a function prints as the
+/// state machine.
+pub(super) fn needs_state_machine(body: &[Stmt]) -> bool {
+    plan_control(body).is_none()
+}
+
+fn plan_control(body: &[Stmt]) -> Option<ControlPlan> {
+    let mut plan = ControlPlan::default();
+    for_each_stmt(body, &mut |stmt| {
+        if let Stmt::Switch {
+            id, cases, default, ..
+        } = stmt
+        {
+            plan.switches.insert(*id);
+            let mid_case_break = cases
+                .iter()
+                .map(|case| case.body.as_slice())
+                .chain(default.as_deref())
+                .any(|body| breaks_before_the_end(body, *id, true));
+            if mid_case_break || cases.iter().any(|case| case.falls_through) {
+                plan.wrapped.insert(*id);
+            }
+        }
+    });
+    let mut stack = Vec::new();
+    plan_exits(body, &mut plan, &mut stack).then_some(plan)
+}
+
+/// Whether `body` breaks switch `id` anywhere but its last statement (when
+/// `at_end`, the body ends the case).
+fn breaks_before_the_end(body: &[Stmt], id: ScopeId, at_end: bool) -> bool {
+    body.iter().enumerate().any(|(index, stmt)| {
+        let last = at_end && index + 1 == body.len();
+        match stmt {
+            Stmt::Break(target) => *target == id && !last,
+            Stmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                breaks_before_the_end(then_body, id, last)
+                    || breaks_before_the_end(else_body, id, last)
+            }
+            Stmt::Block(inner) => breaks_before_the_end(inner, id, last),
+            // A loop or switch inside names its own scope in a `break`.
+            _ => false,
+        }
     })
+}
+
+fn plan_exits(body: &[Stmt], plan: &mut ControlPlan, stack: &mut Vec<ScopeId>) -> bool {
+    body.iter().all(|stmt| match stmt {
+        Stmt::If {
+            then_body,
+            else_body,
+            ..
+        } => plan_exits(then_body, plan, stack) && plan_exits(else_body, plan, stack),
+        Stmt::Block(inner) => plan_exits(inner, plan, stack),
+        Stmt::Loop { id, kind, body } => {
+            let init_ok = match kind {
+                LoopKind::For { init, .. } => plan_exits(init, plan, stack),
+                _ => true,
+            };
+            stack.push(*id);
+            let body_ok = plan_exits(body, plan, stack)
+                && match kind {
+                    LoopKind::For { update, .. } => plan_exits(update, plan, stack),
+                    _ => true,
+                };
+            stack.pop();
+            init_ok && body_ok
+        }
+        Stmt::Switch {
+            id, cases, default, ..
+        } => {
+            let wrapped = plan.wrapped.contains(id);
+            if wrapped {
+                stack.push(*id);
+            }
+            let ok = cases
+                .iter()
+                .map(|case| case.body.as_slice())
+                .chain(default.as_deref())
+                .all(|body| plan_exits(body, plan, stack));
+            if wrapped {
+                stack.pop();
+            }
+            ok
+        }
+        Stmt::Break(target) | Stmt::Continue(target) => {
+            let jump = if matches!(stmt, Stmt::Break(_)) {
+                Jump::Break
+            } else {
+                plan.continued.insert(*target);
+                Jump::Continue
+            };
+            if jump == Jump::Break && plan.is_silent_break(*target) {
+                return true;
+            }
+            let Some(position) = stack.iter().rposition(|scope| scope == target) else {
+                return false;
+            };
+            match stack.len() - 1 - position {
+                0 => true,
+                1 => {
+                    let inner = stack[stack.len() - 1];
+                    match plan.flags.get(&inner) {
+                        None => {
+                            plan.flags.insert(inner, (*target, jump));
+                            true
+                        }
+                        Some(existing) => *existing == (*target, jump),
+                    }
+                }
+                _ => false,
+            }
+        }
+        _ => true,
+    })
+}
+
+fn is_true_constant(expr: &HirExpr) -> bool {
+    matches!(expr, HirExpr::Const(value, _) if *value != 0)
+}
+
+/// The type a switch compares in: C promotes an integer tag.
+fn switch_type(tag: Scalar) -> Scalar {
+    match tag {
+        Scalar::Int { .. } | Scalar::Bool => promote(tag),
+        _ => Scalar::U64,
+    }
 }
 
 /// The annotation for a C representation (a runtime name).
