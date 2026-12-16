@@ -9,7 +9,7 @@
 use serde_json::{Value, json};
 
 use super::traits::ExecutionBackend;
-use super::types::{DebugEvent, DebugStatus, RegisterState};
+use super::types::{DebugEvent, DebugStatus, MemoryBpKind, RegisterState};
 use fission_core::Result as FissionResult;
 use fission_emulator::call_stack::{CallFrame, FrameOrigin};
 use fission_emulator::reverse::ReverseOutcome;
@@ -240,6 +240,54 @@ pub fn partial_read_json(
     })
 }
 
+/// The most bytes one `read` answers (1 MiB): the reply is hex, so it is
+/// twice that in JSON. A memory view reads a screenful at a time. Shared by
+/// the CLI session and the wasm module so both refuse the same requests.
+pub const MAX_READ_BYTES: usize = 1 << 20;
+
+/// What `read` answers: the bytes as hex, or with `partial` the bytes with
+/// `??` for each unmapped byte and the unmapped ranges. Refuses a `size`
+/// over [`MAX_READ_BYTES`] before anything is allocated or read.
+pub fn read_payload(
+    backend: &dyn ExecutionBackend,
+    address: u64,
+    size: usize,
+    partial: bool,
+) -> FissionResult<Value> {
+    if size > MAX_READ_BYTES {
+        return Err(fission_core::err!(
+            debug,
+            "a read is at most {MAX_READ_BYTES} bytes ({size} asked); read in pieces"
+        ));
+    }
+    if partial {
+        let (bytes, unmapped) = backend.read_memory_masked(address, size)?;
+        return Ok(partial_read_json(address, size, &bytes, &unmapped));
+    }
+    let bytes = backend.read_memory(address, size)?;
+    Ok(json!({
+        "action": "read",
+        "address": format!("0x{address:x}"),
+        "size": bytes.len(),
+        "bytes": hex_string(&bytes),
+    }))
+}
+
+/// What `mem-bp` answers.
+pub fn memory_breakpoint_json(address: u64, size: usize, kind: MemoryBpKind) -> Value {
+    json!({
+        "action": "set_memory_breakpoint",
+        "address": format!("0x{address:x}"),
+        "size": size,
+        "kind": format!("{kind:?}").to_ascii_lowercase(),
+    })
+}
+
+/// What `rm-mem-bp` answers.
+pub fn remove_memory_breakpoint_json(address: u64) -> Value {
+    json!({ "action": "remove_memory_breakpoint", "address": format!("0x{address:x}") })
+}
+
 /// Every event the backend has queued, oldest first.
 pub fn drain_events(backend: &mut dyn ExecutionBackend) -> Vec<Value> {
     let mut out = Vec::new();
@@ -389,5 +437,53 @@ mod tests {
             })
         );
         assert_eq!(hit(None)["procedure"], serde_json::Value::Null);
+    }
+
+    /// The cap is checked before anything is allocated or read: a session
+    /// with no machine still answers the size error, so a huge `size` can
+    /// never reach `read_memory_masked`'s up-front allocation.
+    #[test]
+    fn an_over_cap_read_is_refused_before_it_is_allocated() {
+        let backend = crate::debug::EmulatorBackend::new();
+        for partial in [false, true] {
+            let error = read_payload(&backend, 0x1000, MAX_READ_BYTES + 1, partial)
+                .expect_err("over the cap")
+                .to_string();
+            assert!(error.contains("a read is at most"), "{error}");
+            let error = read_payload(&backend, 0, usize::MAX, partial)
+                .expect_err("absurd size")
+                .to_string();
+            assert!(error.contains("a read is at most"), "{error}");
+        }
+    }
+
+    /// A read at the cap passes the check (and then fails only because this
+    /// backend has no machine).
+    #[test]
+    fn a_read_at_the_cap_passes_the_size_check() {
+        let backend = crate::debug::EmulatorBackend::new();
+        let error = read_payload(&backend, 0x1000, MAX_READ_BYTES, false)
+            .expect_err("no machine")
+            .to_string();
+        assert!(!error.contains("a read is at most"), "{error}");
+    }
+
+    #[test]
+    fn memory_breakpoint_payloads_name_kind_and_address() {
+        assert_eq!(
+            memory_breakpoint_json(0x7ffd_0000, 8, MemoryBpKind::Write),
+            json!({
+                "action": "set_memory_breakpoint",
+                "address": "0x7ffd0000", "size": 8, "kind": "write",
+            })
+        );
+        assert_eq!(
+            memory_breakpoint_json(0x10, 1, MemoryBpKind::Access)["kind"],
+            "access"
+        );
+        assert_eq!(
+            remove_memory_breakpoint_json(0x7ffd_0000),
+            json!({"action": "remove_memory_breakpoint", "address": "0x7ffd0000"})
+        );
     }
 }

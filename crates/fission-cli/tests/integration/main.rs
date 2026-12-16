@@ -34,6 +34,7 @@ mod dense_switch_cli;
 mod disasm_window_cli;
 mod docs_command_drift_cli;
 mod elf_local_labels_cli;
+mod emu_wasm_parity_cli;
 mod evidence_cli;
 mod firmware_record_formats_cli;
 mod functiondb_identify_cli;

@@ -87,7 +87,7 @@ session` prints, from the same functions
 
 | Op | Fields | Does |
 |---|---|---|
-| `emu.create` | `args`, `record_interval` (default 64) | Launches the loaded binary in the emulator, with time-travel recording on |
+| `emu.create` | `args`, `stdin` (hex), `record_interval` (default 64) | Launches the loaded binary in the emulator, with time-travel recording on. `stdin` is the guest's standard input as hex, applied before the first instruction; an empty string is immediate end-of-file, no `stdin` keeps the default |
 | `emu.set_breakpoint` / `emu.remove_breakpoint` | `address` | Sets or removes a software breakpoint |
 | `emu.step` / `emu.step_over` | none | Runs and reports `pc`, `step` and `stop` |
 | `emu.continue` | optional `budget` | Runs and reports `pc`, `step` and `stop`. With `budget`, stops after that many instructions with `stop` = `instruction-budget`; the session has no limit otherwise |
@@ -95,7 +95,13 @@ session` prints, from the same functions
 | `emu.reverse_step` | none | Seeks to one instruction before the current position |
 | `emu.seek` | `step` | Seeks to an instruction count |
 | `emu.read_regs` | none | Returns registers as lowercase names with `0x` values |
-| `emu.read_mem` | `address`, `size` | Returns the bytes as a hex string |
+| `emu.read_mem` | `address`, `size`, optional `partial` | Returns the bytes as a hex string. With `partial`, an unmapped byte is `??` and `unmapped` lists the missing `[start, end)` ranges instead of the read failing. A `size` over 1 MiB is an error for both, as in the CLI (`fission_dynamic::debug::session_json::MAX_READ_BYTES`) |
+| `emu.backtrace` | none | The call stack, innermost first (`debug session` `backtrace`) |
+| `emu.output` | none | The guest's stdout and stderr (`output`) |
+| `emu.maps` | none | The guest's memory mappings (`maps`) |
+| `emu.set_watchpoint` / `emu.remove_watchpoint` | `address`, `size`, `kind` (`write` default, `read`, `access`) / `address` | `mem-bp` / `rm-mem-bp`. A write by a libc stub counts, and the hit names the stub as `procedure` |
+| `emu.step_out` | optional `budget` | Runs to the end of the current function (`step-out`), with `continue`'s `budget` |
+| `emu.reverse_continue` | optional `budget` | Runs backwards to the last write to a watched range (`reverse-continue`): `outcome` is `hit`, `no_write` or `history_truncated`, and a `hit` names the writer. `budget` caps the instructions the search re-executes (default 100,000,000, the CLI's); a search that needs more is an error and the machine stays put |
 | `emu.set_reg` | `name`, `value` | Writes a register (an error if the machine has no register by that name) |
 | `emu.write_mem` | `address`, `bytes` (hex) | Writes memory |
 | `emu.state` | none | Returns status, thread, `pc` and the last stop |

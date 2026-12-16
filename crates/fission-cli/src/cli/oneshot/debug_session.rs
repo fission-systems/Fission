@@ -21,10 +21,6 @@ use fission_dynamic::debug::traits::ExecutionBackend;
 use fission_dynamic::debug::types as debug_types_alias;
 use fission_dynamic::debug::types::{DebugStatus, MemoryBpKind};
 
-/// The most bytes one session `read` answers (1 MiB): the reply is hex, so
-/// it is twice that in JSON. A memory view reads a screenful at a time.
-const MAX_READ_BYTES: usize = 1 << 20;
-
 /// Split a command line on whitespace, honouring double quotes.
 ///
 /// Enough for this vocabulary: the only argument that can carry a space is a
@@ -153,16 +149,11 @@ fn execute(
                 MemoryBpKindArg::Access => MemoryBpKind::Access,
             };
             backend.set_memory_breakpoint(a.addr, a.size, kind)?;
-            json!({
-                "action": "set_memory_breakpoint",
-                "address": format!("0x{:x}", a.addr),
-                "size": a.size,
-                "kind": format!("{:?}", a.kind).to_lowercase(),
-            })
+            fission_dynamic::debug::session_json::memory_breakpoint_json(a.addr, a.size, kind)
         }
         DebugCommand::RmMemBp(a) => {
             backend.remove_memory_breakpoint(a.addr)?;
-            json!({ "action": "remove_memory_breakpoint", "address": format!("0x{:x}", a.addr) })
+            fission_dynamic::debug::session_json::remove_memory_breakpoint_json(a.addr)
         }
         DebugCommand::Continue => {
             backend.continue_execution()?;
@@ -219,25 +210,7 @@ fn execute(
             json!({ "action": "set_reg", "name": a.name, "value": format!("0x{:x}", a.value) })
         }
         DebugCommand::Read(a) => {
-            if a.size > MAX_READ_BYTES {
-                bail!(
-                    "a read is at most {MAX_READ_BYTES} bytes ({} asked); read in pieces",
-                    a.size
-                );
-            }
-            if a.partial {
-                let (bytes, unmapped) = backend.read_memory_masked(a.addr, a.size)?;
-                return Ok(fission_dynamic::debug::session_json::partial_read_json(
-                    a.addr, a.size, &bytes, &unmapped,
-                ));
-            }
-            let bytes = backend.read_memory(a.addr, a.size)?;
-            json!({
-                "action": "read",
-                "address": format!("0x{:x}", a.addr),
-                "size": bytes.len(),
-                "bytes": bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
-            })
+            fission_dynamic::debug::session_json::read_payload(backend, a.addr, a.size, a.partial)?
         }
         DebugCommand::Write(a) => {
             let bytes = super::debug::hex_bytes_from_str(&a.data)?;
