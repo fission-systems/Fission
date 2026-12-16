@@ -235,7 +235,7 @@
         "78k0s.cspec",
         "78k0s.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -256,7 +256,7 @@
         "78k0s.cspec",
         "78k0s.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2989,7 +2989,7 @@
         "aps3.ldefs",
         "aps3.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3759,7 +3759,7 @@
         "epiphany.ldefs",
         "epiphany.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3781,7 +3781,7 @@
         "F2MC_far.cspec",
         "F2MC_rlist.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3808,7 +3808,7 @@
         "MK3870.pspec",
         "MK3873.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3827,7 +3827,7 @@
         "fr.ldefs",
         "fr.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3865,7 +3865,7 @@
         "ft32.ldefs",
         "ft32.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3888,7 +3888,7 @@
         "h8500_min.cspec",
         "h8500_short.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3911,7 +3911,7 @@
         "h8500_min.cspec",
         "h8500_short.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4126,7 +4126,7 @@
         "huc6280.ldefs",
         "huc6280.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4286,7 +4286,7 @@
         "konami.ldefs",
         "konami.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4738,7 +4738,7 @@
         "melps740.pspec",
         "melps740.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4758,7 +4758,7 @@
         "melps740.pspec",
         "melps740.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4778,7 +4778,7 @@
         "melps740.pspec",
         "melps740.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4797,7 +4797,7 @@
         "m7700.cspec",
         "m7700.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4818,7 +4818,7 @@
         "m7900.pspec",
         "m7900_dpr4.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -6879,7 +6879,7 @@
         "picoblaze.ldefs",
         "picoblaze_common.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -6901,7 +6901,7 @@
         "picoblaze.ldefs",
         "picoblaze_common.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8007,7 +8007,7 @@
         "propeller2.cspec",
         "propeller2.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8508,7 +8508,7 @@
         "s12z.ldefs",
         "s12z.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8569,7 +8569,7 @@
         "s1c6200.cspec",
         "s1c6200.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8609,7 +8609,7 @@
         "sam8.sinc",
         "sam88rcri.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8630,7 +8630,7 @@
         "sam8.sinc",
         "sam88rcri.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8649,7 +8649,7 @@
         "scmp.ldefs",
         "scmp.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8980,7 +8980,7 @@
         "ST7.sinc",
         "STM.ldefs"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9001,7 +9001,7 @@
         "ST7.sinc",
         "STM.ldefs"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9024,7 +9024,7 @@
         "st9p.pspec",
         "st9p_gen.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9047,7 +9047,7 @@
         "st9p.pspec",
         "st9p_gen.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9067,7 +9067,7 @@
         "STM8.pspec",
         "STM8.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9087,7 +9087,7 @@
         "STM8.pspec",
         "STM8.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9193,7 +9193,7 @@
         "superfx.ldefs",
         "superfx.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9438,7 +9438,7 @@
         "tlcs870.pspec",
         "tlcs870c.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9458,7 +9458,7 @@
         "tlcs870.pspec",
         "tlcs870c.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9477,7 +9477,7 @@
         "tlcs90.ldefs",
         "tlcs90.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9498,7 +9498,7 @@
         "tlcs900h.pspec",
         "tlcs900h.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9518,7 +9518,7 @@
         "tms320c1x.pspec",
         "tms320c1x.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -9538,7 +9538,7 @@
         "tms320c1x.pspec",
         "tms320c1x.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10493,7 +10493,7 @@
         "vmu.sinc",
         "vmu_ops.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10514,7 +10514,7 @@
         "vmu.sinc",
         "vmu_ops.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10637,7 +10637,7 @@
         "xa_gen.sinc",
         "xa_page0.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10659,7 +10659,7 @@
         "xa_gen.sinc",
         "xa_page0.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10678,7 +10678,7 @@
         "XaviX.ldefs",
         "XaviX.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10751,7 +10751,7 @@
         "z380.ldefs",
         "z380.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10862,7 +10862,7 @@
         "z8001.cspec",
         "z8002.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10883,7 +10883,7 @@
         "z8001.cspec",
         "z8002.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -11194,7 +11194,7 @@
         "upd7810.ldefs",
         "upd7810.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -11213,7 +11213,7 @@
         "upd78.ldefs",
         "upd78.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

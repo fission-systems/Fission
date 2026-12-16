@@ -410,8 +410,8 @@ AArch64 natively.**
     - macOS `compatibility::macos_live`
       (`scripts/macos/run-live-debugger-tests.sh`; manual, since it needs a
       signed binary);
-    - Windows `compatibility::windows_live` for x64 and WOW64, and `debug_session_cli`
-      `windows_native_*` (`ci-heavy.yml:95-104`);
+    - Windows `compatibility::windows_live` for x64 and WOW64, and
+      fission-cli's `compatibility` `windows_native_*` (`ci-heavy.yml:95-104`);
     - `cargo nextest run -p fission-dynamic --features interactive_runtime`.
   - A new premerge job runs `compatibility::linux_debug_launch` on a GitHub
     `ubuntu-24.04-arm` runner.
