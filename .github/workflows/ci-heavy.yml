@@ -95,7 +95,8 @@ jobs:
           cargo check --locked -p fission-cli
       - name: Run native debugger tests
         # bash, not PowerShell: PowerShell takes the last command's status.
-        # The i686 target is for `windows_live`'s x86 (WOW64) targets.
+        # The i686 target is for the x86 (WOW64) targets of
+        # `compatibility::windows_live`.
         shell: bash
         run: |
           set -euo pipefail
