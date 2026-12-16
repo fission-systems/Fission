@@ -1221,7 +1221,7 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(Some(expr));
         }
-        let Some(ret_vn) = self
+        let Some(mut ret_vn) = self
             .register_namer()
             .primary_return_registers()
             .into_iter()
@@ -1229,6 +1229,9 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if let Some(pcode_reg_space) = self.pcode_register_space_id_for_offset(ret_vn.offset) {
+            ret_vn.space_id = pcode_reg_space;
+        }
         self.with_lowering_site(
             LoweringSite {
                 block_idx: pred_pcode_idx,
@@ -1557,7 +1560,7 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         term_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
-        let Some(ret_vn) = self
+        let Some(mut ret_vn) = self
             .register_namer()
             .primary_return_registers()
             .into_iter()
@@ -1565,6 +1568,9 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        if let Some(pcode_reg_space) = self.pcode_register_space_id_for_offset(ret_vn.offset) {
+            ret_vn.space_id = pcode_reg_space;
+        }
         let Some(block_idx) = self.block_position(block) else {
             return Ok(None);
         };

@@ -192,37 +192,69 @@ impl ElfLoader {
     }
 
     pub fn parse(data: DataBuffer, path: String) -> Result<LoadedBinary> {
+        Self::parse_with_language(data, path, None)
+    }
+
+    pub fn parse_with_language(
+        data: DataBuffer,
+        path: String,
+        language: Option<&crate::loader::pipeline::ExplicitLanguage>,
+    ) -> Result<LoadedBinary> {
         // 1. Read Identification (first 16 bytes)
         let ident = ElfIdent::parse(data.as_slice())?;
 
         let is_64 = ident.class == 2;
         let is_little = ident.endian == 1; // 1=Little, 2=Big
+        let endian = if is_little {
+            Endian::Little
+        } else {
+            Endian::Big
+        };
 
         // Now we can move `data`
         if is_64 {
-            Self::parse_64(
-                data,
-                path,
-                if is_little {
-                    Endian::Little
-                } else {
-                    Endian::Big
-                },
-            )
+            Self::parse_64(data, path, endian, language)
         } else {
-            Self::parse_32(
-                data,
-                path,
-                if is_little {
-                    Endian::Little
-                } else {
-                    Endian::Big
-                },
-            )
+            Self::parse_32(data, path, endian, language)
         }
     }
 
-    fn parse_64(mut data: DataBuffer, path: String, endian: Endian) -> Result<LoadedBinary> {
+    fn resolve_load_spec(
+        machine: u16,
+        class: u8,
+        endian: u8,
+        flags: u32,
+        image_base: u64,
+        language: Option<&crate::loader::pipeline::ExplicitLanguage>,
+    ) -> Result<(
+        fission_core::architecture::ArchitectureDescriptor,
+        fission_core::architecture::BinaryLoadSpec,
+    )> {
+        if let Some(explicit) = language {
+            let compiler_spec_id =
+                fission_core::architecture::preferred_compiler_spec_id(&explicit.language_id)
+                    .unwrap_or_else(|| "default".to_string());
+            return Ok((
+                explicit.architecture.clone(),
+                fission_core::architecture::BinaryLoadSpec::new(
+                    "ELF",
+                    image_base,
+                    &explicit.language_id,
+                    compiler_spec_id,
+                    &explicit.source,
+                ),
+            ));
+        }
+        select_elf_load_spec(machine, class, endian, flags, image_base)
+            .map_err(|e| err!(loader, "{}", e))
+    }
+
+    fn parse_64(
+        mut data: DataBuffer,
+        path: String,
+        endian: Endian,
+        language: Option<&crate::loader::pipeline::ExplicitLanguage>,
+    ) -> Result<LoadedBinary> {
         let bytes = data.as_slice();
         let reader = ByteReader::new(bytes, endian);
         // Read Header
@@ -498,14 +530,14 @@ impl ElfLoader {
                 .min()
                 .unwrap_or(0);
         }
-        let (architecture, load_spec) = select_elf_load_spec(
+        let (architecture, load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
             header.flags,
             image_base,
-        )
-        .map_err(|e| err!(loader, "{}", e))?;
+            language,
+        )?;
 
         // Entry point fallback
         if entry_point != 0 && !functions_info.iter().any(|f| f.address == entry_point) {
@@ -571,7 +603,12 @@ impl ElfLoader {
             .build()
     }
 
-    fn parse_32(mut data: DataBuffer, path: String, endian: Endian) -> Result<LoadedBinary> {
+    fn parse_32(
+        mut data: DataBuffer,
+        path: String,
+        endian: Endian,
+        language: Option<&crate::loader::pipeline::ExplicitLanguage>,
+    ) -> Result<LoadedBinary> {
         let bytes = data.as_slice();
         let reader = ByteReader::new(bytes, endian);
         // Read Header
@@ -814,14 +851,14 @@ impl ElfLoader {
                 .min()
                 .unwrap_or(0);
         }
-        let (architecture, load_spec) = select_elf_load_spec(
+        let (architecture, load_spec) = Self::resolve_load_spec(
             header.machine,
             header.ident.class,
             header.ident.endian,
             header.flags,
             image_base,
-        )
-        .map_err(|e| err!(loader, "{}", e))?;
+            language,
+        )?;
 
         // Entry point fallback
         if entry_point != 0 && !functions_info.iter().any(|f| f.address == entry_point) {
@@ -4750,5 +4787,55 @@ mod tests {
         assert_eq!(types.len(), 3);
         assert_eq!(types[1].metadata_address, 0x40_0040);
         assert_eq!(types[2].metadata_address, 0x40_0100);
+    }
+
+    #[test]
+    fn parse_with_language_allows_explicit_language_on_unsupported_elf_machine() {
+        // Minimal ELF32 little-endian header with e_machine = 0x00a4 (EM_HEXAGON),
+        // which auto-selection currently rejects, plus one PT_LOAD segment.
+        let mut elf = vec![0u8; 0x100];
+        elf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        elf[4] = 1; // ELFCLASS32
+        elf[5] = 1; // ELFDATA2LSB
+        elf[6] = 1; // EV_CURRENT
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        elf[18..20].copy_from_slice(&0x00a4u16.to_le_bytes()); // EM_HEXAGON
+        elf[20..24].copy_from_slice(&1u32.to_le_bytes()); // EV_CURRENT
+        elf[24..28].copy_from_slice(&0x10080u32.to_le_bytes()); // e_entry
+        elf[28..32].copy_from_slice(&52u32.to_le_bytes()); // e_phoff
+        elf[40..42].copy_from_slice(&52u16.to_le_bytes()); // e_ehsize
+        elf[42..44].copy_from_slice(&32u16.to_le_bytes()); // e_phentsize
+        elf[44..46].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+
+        // One PT_LOAD at offset 52 covering 0x10000..0x10100.
+        let ph = 52;
+        elf[ph..ph + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        elf[ph + 4..ph + 8].copy_from_slice(&0u32.to_le_bytes()); // p_offset
+        elf[ph + 8..ph + 12].copy_from_slice(&0x10000u32.to_le_bytes()); // p_vaddr
+        elf[ph + 12..ph + 16].copy_from_slice(&0x10000u32.to_le_bytes()); // p_paddr
+        elf[ph + 16..ph + 20].copy_from_slice(&0x100u32.to_le_bytes()); // p_filesz
+        elf[ph + 20..ph + 24].copy_from_slice(&0x100u32.to_le_bytes()); // p_memsz
+        elf[ph + 24..ph + 28].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
+
+        assert!(
+            ElfLoader::parse(DataBuffer::Heap(elf.clone()), "hexagon.elf".to_string()).is_err(),
+            "auto-detection should still reject unpromoted EM_HEXAGON"
+        );
+
+        let explicit = crate::loader::pipeline::ExplicitLanguage {
+            language_id: "Hexagon:LE:32:default".to_string(),
+            architecture: fission_core::architecture::ArchitectureDescriptor::new(
+                "Hexagon", "little", 32, "default", None, "Hexagon",
+            ),
+            source: "cli-language".to_string(),
+        };
+        let loaded = ElfLoader::parse_with_language(
+            DataBuffer::Heap(elf),
+            "hexagon.elf".to_string(),
+            Some(&explicit),
+        )
+        .expect("explicit --language should bypass ELF opinion rejection");
+        assert_eq!(loaded.sleigh_language_id(), Some("Hexagon:LE:32:default"));
+        assert_eq!(loaded.entry_point, 0x10080);
     }
 }

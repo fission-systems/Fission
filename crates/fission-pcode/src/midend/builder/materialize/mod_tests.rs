@@ -9019,3 +9019,341 @@ fn prove_definition_reaches_return_follows_cbranch_past_return_artifact() {
         "both cmov arms must share the return binding without leaving an unassigned temp:\n{rendered}"
     );
 }
+
+#[test]
+fn loongarch32_fib_entry_param_bypass_preserves_loop_accumulator_over_ret() {
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::LoongArch32;
+    options.is_64bit = false;
+    options.pointer_size = 4;
+    options.pe_x64_only = false;
+    options.format = "ELF32".to_string();
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let reg_map = options.sla_register_map.as_ref().expect("sla_register_map");
+    let reg = |name: &str| {
+        let (&(off, size), _) = reg_map
+            .iter()
+            .find(|(_, reg_name)| reg_name.eq_ignore_ascii_case(name))
+            .expect(name);
+        register(
+            fission_pcode_ir::space::RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+            off,
+            size,
+        )
+    };
+    let ra = reg("ra");
+    let a0 = reg("a0");
+    let a1 = reg("a1");
+    let a2 = reg("a2");
+    let a3 = reg("a3");
+    let cond0 = Varnode {
+        space_id: 2,
+        offset: 0x18600,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond1 = Varnode {
+        space_id: 2,
+        offset: 0x18a00,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let make_op = |seq_num: u32, address: u64, opcode, output, inputs| PcodeOp {
+        seq_num,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+        opcode,
+    };
+
+    let mut b0 = block_at(
+        0x201c0,
+        0,
+        vec![
+            make_op(
+                0,
+                0x201c0,
+                PcodeOpcode::IntOr,
+                Some(a1.clone()),
+                vec![Varnode::constant(0, 4), Varnode::constant(2, 4)],
+            ),
+            make_op(
+                1,
+                0x201c4,
+                PcodeOpcode::IntSLess,
+                Some(cond0.clone()),
+                vec![a0.clone(), a1.clone()],
+            ),
+            make_op(
+                2,
+                0x201c4,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x201f4, 4), cond0],
+            ),
+        ],
+    );
+    b0.successors = vec![3, 1];
+
+    let mut b1 = block_at(
+        0x201c8,
+        1,
+        vec![
+            make_op(
+                3,
+                0x201c8,
+                PcodeOpcode::Copy,
+                Some(a2.clone()),
+                vec![Varnode::constant(0, 4)],
+            ),
+            make_op(
+                4,
+                0x201cc,
+                PcodeOpcode::IntAdd,
+                Some(a1.clone()),
+                vec![a0.clone(), Varnode::constant(0xffff_ffff, 4)],
+            ),
+            make_op(
+                5,
+                0x201d0,
+                PcodeOpcode::IntOr,
+                Some(a0.clone()),
+                vec![Varnode::constant(0, 4), Varnode::constant(1, 4)],
+            ),
+        ],
+    );
+    b1.successors = vec![2];
+
+    let mut b2 = block_at(
+        0x201e0,
+        2,
+        vec![
+            make_op(
+                6,
+                0x201e0,
+                PcodeOpcode::Copy,
+                Some(a3.clone()),
+                vec![a2.clone()],
+            ),
+            make_op(
+                7,
+                0x201e4,
+                PcodeOpcode::Copy,
+                Some(a2.clone()),
+                vec![a0.clone()],
+            ),
+            make_op(
+                8,
+                0x201e8,
+                PcodeOpcode::IntAdd,
+                Some(a1.clone()),
+                vec![a1.clone(), Varnode::constant(0xffff_ffff, 4)],
+            ),
+            make_op(
+                9,
+                0x201ec,
+                PcodeOpcode::IntAdd,
+                Some(a0.clone()),
+                vec![a0.clone(), a3],
+            ),
+            make_op(
+                10,
+                0x201f0,
+                PcodeOpcode::IntNotEqual,
+                Some(cond1.clone()),
+                vec![a1, Varnode::constant(0, 4)],
+            ),
+            make_op(
+                11,
+                0x201f0,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x201e0, 4), cond1],
+            ),
+        ],
+    );
+    b2.successors = vec![2, 3];
+
+    let b3 = block_at(
+        0x201f4,
+        3,
+        vec![make_op(12, 0x201f4, PcodeOpcode::Return, None, vec![ra])],
+    );
+
+    let pcode = pcode_function(vec![b0, b1, b2, b3]);
+    let rendered =
+        render_mlil_preview(&pcode, "fib", 0x201c0, &options).expect("render loongarch32 fib");
+    assert!(
+        rendered.contains("+=") || rendered.contains(" + "),
+        "loop-carried Fibonacci addition must survive at return join:\n{rendered}"
+    );
+}
+
+#[test]
+fn powerpc64_be_fib_subregister_entry_param_bypass_preserves_loop_accumulator() {
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::PowerPc64;
+    options.is_64bit = true;
+    options.pointer_size = 8;
+    options.is_big_endian = true;
+    options.pe_x64_only = false;
+    options.format = "ELF64".to_string();
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+
+    let reg =
+        |offset: u64, size: u32| register(fission_pcode_ir::space::REGISTER_SPACE_ID, offset, size);
+    let r3 = reg(0x18, 8);
+    let r3_low = reg(0x1c, 4);
+    let r4_low = reg(0x24, 4);
+    let r5_low = reg(0x2c, 4);
+    let r6_low = reg(0x34, 4);
+    let lr = reg(0x1040, 8);
+    let cond0 = Varnode {
+        space_id: 2,
+        offset: 0x18600,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let cond1 = Varnode {
+        space_id: 2,
+        offset: 0x18a00,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let make_op = |seq_num: u32, address: u64, opcode, output, inputs| PcodeOp {
+        seq_num,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+        opcode,
+    };
+
+    let mut b0 = block_at(
+        0x10010,
+        0,
+        vec![
+            make_op(
+                0,
+                0x10010,
+                PcodeOpcode::IntSLess,
+                Some(cond0.clone()),
+                vec![r3_low.clone(), Varnode::constant(2, 4)],
+            ),
+            make_op(
+                1,
+                0x10014,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x10050, 4), cond0],
+            ),
+        ],
+    );
+    b0.successors = vec![3, 1];
+
+    let mut b1 = block_at(
+        0x10020,
+        1,
+        vec![
+            make_op(
+                2,
+                0x10020,
+                PcodeOpcode::Copy,
+                Some(r5_low.clone()),
+                vec![Varnode::constant(0, 4)],
+            ),
+            make_op(
+                3,
+                0x10024,
+                PcodeOpcode::IntAdd,
+                Some(r4_low.clone()),
+                vec![r3_low.clone(), Varnode::constant(0xffff_ffff, 4)],
+            ),
+            make_op(
+                4,
+                0x10028,
+                PcodeOpcode::Copy,
+                Some(r3_low.clone()),
+                vec![Varnode::constant(1, 4)],
+            ),
+            make_op(
+                5,
+                0x1002c,
+                PcodeOpcode::IntSExt,
+                Some(r3.clone()),
+                vec![r3_low.clone()],
+            ),
+        ],
+    );
+    b1.successors = vec![2];
+
+    let mut b2 = block_at(
+        0x10030,
+        2,
+        vec![
+            make_op(
+                6,
+                0x10030,
+                PcodeOpcode::Copy,
+                Some(r6_low.clone()),
+                vec![r5_low.clone()],
+            ),
+            make_op(
+                7,
+                0x10034,
+                PcodeOpcode::Copy,
+                Some(r5_low.clone()),
+                vec![r3_low.clone()],
+            ),
+            make_op(
+                8,
+                0x10038,
+                PcodeOpcode::IntAdd,
+                Some(r4_low.clone()),
+                vec![r4_low.clone(), Varnode::constant(0xffff_ffff, 4)],
+            ),
+            make_op(
+                9,
+                0x1003c,
+                PcodeOpcode::IntAdd,
+                Some(r3_low.clone()),
+                vec![r3_low.clone(), r6_low],
+            ),
+            make_op(10, 0x10040, PcodeOpcode::IntSExt, Some(r3), vec![r3_low]),
+            make_op(
+                11,
+                0x10044,
+                PcodeOpcode::IntNotEqual,
+                Some(cond1.clone()),
+                vec![r4_low, Varnode::constant(0, 4)],
+            ),
+            make_op(
+                12,
+                0x10048,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(0x10030, 4), cond1],
+            ),
+        ],
+    );
+    b2.successors = vec![2, 3];
+
+    let b3 = block_at(
+        0x10050,
+        3,
+        vec![make_op(13, 0x10050, PcodeOpcode::Return, None, vec![lr])],
+    );
+
+    let pcode = pcode_function(vec![b0, b1, b2, b3]);
+    let rendered =
+        render_mlil_preview(&pcode, "fib", 0x10010, &options).expect("render powerpc64 BE fib");
+    assert!(
+        rendered.contains("+=") || rendered.contains(" + "),
+        "loop-carried Fibonacci addition on BE subregister must survive at return join:\n{rendered}"
+    );
+}

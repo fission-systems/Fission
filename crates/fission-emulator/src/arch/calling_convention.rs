@@ -470,8 +470,8 @@ impl CallingConvention for Arm32Cc {
         "r0"
     }
     fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("r14")
-    } // LR
+        Some("lr")
+    } // LR (ARM.sinc names r14 `lr`)
     fn stack_arg_offset(&self, n: usize) -> u64 {
         n as u64 * 4
     }
@@ -4189,6 +4189,8 @@ mod cspec_parity_tests {
     #[test]
     fn convention_tables_match_checked_in_cspecs_and_arch_inventories() {
         let cases: Vec<(ArchInfo, &str)> = vec![
+            (ArchInfo::arm32(), "ARM:LE:32:v7"),
+            (ArchInfo::arm32be(), "ARM:BE:32:v7"),
             (ArchInfo::riscv32(), "RISCV:LE:32:default"),
             (ArchInfo::riscv64(), "RISCV:LE:64:default"),
             (ArchInfo::mips64be(), "MIPS:BE:64:default"),

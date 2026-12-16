@@ -1168,7 +1168,10 @@ impl<'a> PreviewBuilder<'a> {
             // An entry alias (`mov ebx, edi`) names the register by the
             // parameter it was copied from, which is true until the first
             // other write. A merged read is past one.
-            if !merged_read && let Some(param) = self.register_param(vn) {
+            if !merged_read
+                && !self.register_alias_written_before_site(vn)
+                && let Some(param) = self.register_param(vn)
+            {
                 return Ok(PreHirExpr::Var(param));
             }
             if is_unique_space_id(vn.space_id)
