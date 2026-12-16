@@ -1,6 +1,6 @@
 # Python output language (`--lang python`) — design
 
-**Date:** 2026-12-16 · **Status:** draft, awaiting owner approval
+**Date:** 2026-12-16 · **Status:** owner answered the open questions; awaiting approval of the whole design
 **Related:** ADR 0015 (one output surface), ADR 0011 (presentation contract),
 ADR 0021 / 0026 (execution-engine limits), `docs/CLI.md` `--lang`,
 `crates/fission-pcode/src/render/lang/` (the C, Go and Rust backends)
@@ -98,7 +98,9 @@ recovered from a native binary. It does not recover Python source from
   `oneshot/rust_decomp/`), the compiled-in JSON schema
   (`docs/schemas/cli-decomp-data.v1.schema.json`, both `code_language`
   enums), the MCP tool schema enum (`crates/fission-cli/src/cli/mcp/tools.rs`),
-  and `docs/CLI.md`.
+  and `docs/CLI.md`; plus the new `runtime` subcommand (§7) in
+  `crates/fission-cli/src/cli/args/` and its dispatcher, with a `cargo test
+  -p fission-cli` test that its stdout is the embedded module byte for byte.
 - Targeted-test CI gate: the PR touches `render/`, so it must add tests.
 - Python target: CPython **3.10+** (`match` is used for switches and for the
   state-machine fallback).
@@ -306,7 +308,16 @@ its symbol table, `cstr`, `icall` / `register`, and `va_start`.
   (`crates/fission-pcode/src/render/lang/python_rt.py`) and compiled into
   the binary with `include_str!`, so it travels with `fission_cli` (ADR
   0022: one binary, no repo paths at runtime).
-- How a user gets it: **open question 1.**
+- **How a user gets it (owner decision: option b).** The printed code
+  carries only `from fission_rt import *`. A new top-level subcommand,
+  modeled on `fission_cli skill`, writes the module out:
+  `fission_cli runtime python` prints it to stdout;
+  `fission_cli runtime python --out <dir-or-file>` writes `fission_rt.py`
+  (a directory gets `<dir>/fission_rt.py`), refusing to replace a file that
+  differs unless `--force`. The module's first line names the Fission
+  version that wrote it, so a mismatch with the printed code's header is
+  visible. `docs/CLI.md` documents both the subcommand and the `--lang
+  python` header line that points to it.
 
 ### 8. Testing
 
@@ -328,9 +339,9 @@ sweep with `--lang c` (default) before/after shows zero output-hash change.
   deterministic output.
 - Effect-count invariant, like the other emitters: count calls / loads /
   stores in the tree and in the printed text; they match.
-- **Python-side checks** (external input via `fission-core::test_inputs`;
-  CI sets `FISSION_REQUIRE_TEST_INPUTS=1`): scope depends on **open question
-  2**. Proposed: (a) every printed fixture passes CPython `compile()` (no
+- **Python-side checks** (owner decision: tiers a and b only; external
+  input via `fission-core::test_inputs`, CI sets
+  `FISSION_REQUIRE_TEST_INPUTS=1`): (a) every printed fixture passes CPython `compile()` (no
   execution of the printed code); (b) the runtime's helpers are unit-tested
   against fixed C-semantics tables (`sdiv(-7, 2) == -3`, `smod(-7, 2) == -1`,
   `sar(s32(0x80000000), 40, 32) == -1`, `u8(256) == 0`, `f32(0.1) != 0.1`,
@@ -358,21 +369,15 @@ sweep with `--lang c` (default) before/after shows zero output-hash change.
 - Commit/PR split (the targeted-test gate applies to each PR that touches
   `render/`).
 
-## Open questions for the owner
+## Owner decisions
 
-1. **How does a user get `fission_rt`?** The emitted code imports it.
-   (a) inline the runtime in every printed function (self-contained; about
-   200 lines per function and per `--all` row; every golden test carries
-   it); (b) print only the import and add a way to write the module out
-   (a `fission_cli` subcommand or flag, plus docs); (c) inline it once per
-   invocation (once in text output; a new top-level field in `--json`,
-   which changes the compiled-in JSON schema and the MCP `decompile`
-   result).
-2. **May tests run CPython at all?** ADR 0021 forbids external execution
-   engines. Tier (a) only compiles the printed code; tier (b) executes the
-   runtime module Fission ships (not decompiled code). Is that acceptable
-   as is, does it need an ADR note, or should the Python-side checks be
-   dropped and the runtime tested only by its text?
+1. **Runtime delivery:** option (b), import only, plus `fission_cli runtime
+   python` (§7). Rejected: (a) inline per function (about 200 lines per
+   row); (c) once per invocation (changes the JSON schema and MCP result).
+2. **CPython in tests:** allowed for (a) `compile()` of printed fixtures,
+   which executes nothing printed, and (b) unit tests of the shipped runtime
+   module against C-semantics tables. Executing printed code stays out
+   (ADR 0021).
 
 ## Calls made in this revision (for the owner to check)
 
