@@ -700,4 +700,49 @@ mod tests {
             ]
         );
     }
+
+    /// Every group of a normalize run, and the two fixed-point loops inside
+    /// the `merge` group, leave one record each in `fixpoint_metrics`, so a
+    /// report can tell a group that ran from one its gate skipped and a loop
+    /// that converged from one that hit its round cap.
+    #[test]
+    fn normalize_run_records_each_group_and_fixed_point_loop() {
+        let mut func = PreHirFunction {
+            name: "empty".to_string(),
+            ..Default::default()
+        };
+        run_normalize_pipeline(&mut func, false, false, None);
+        let metrics = fission_midend_core::wave_stats::take_normalize_wave_stats().fixpoint_metrics;
+
+        for name in build_normalize_pipeline().group_names() {
+            let key = format!("group:{name}");
+            let agg = metrics
+                .get(&key)
+                .unwrap_or_else(|| panic!("no fixpoint record for {key}"));
+            assert_eq!(agg.runs + agg.gate_skipped, 1, "{key}: {agg:?}");
+        }
+
+        // An empty body changes nothing, so every run of each loop converges
+        // on its first round. (The type-signature loop is entered from more
+        // than one stage, so it may run more than once.)
+        for key in [
+            super::super::run::TYPE_SIGNATURE_FIXPOINT_KEY,
+            super::super::stages::MERGE_TYPE_FIXPOINT_KEY,
+        ] {
+            let agg = metrics
+                .get(key)
+                .unwrap_or_else(|| panic!("no fixpoint record for {key}"));
+            assert!(agg.runs >= 1, "{key}: {agg:?}");
+            assert_eq!(agg.converged, agg.runs, "{key}: {agg:?}");
+            assert_eq!(
+                (agg.rounds_total, agg.rounds_max),
+                (agg.runs, 1),
+                "{key}: {agg:?}"
+            );
+            assert_eq!(
+                (agg.cycle, agg.round_cap_hit, agg.budget_stopped),
+                (0, 0, 0)
+            );
+        }
+    }
 }

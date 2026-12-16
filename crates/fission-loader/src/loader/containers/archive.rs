@@ -245,7 +245,7 @@ pub fn select_archive_member(bytes: &[u8], selector: &str) -> Result<ArchiveMemb
     }
 }
 
-fn classify_member(name: &str, data: &[u8]) -> ArchiveMemberKind {
+pub(super) fn classify_member(name: &str, data: &[u8]) -> ArchiveMemberKind {
     if name == "//" {
         return ArchiveMemberKind::LongNames;
     }

@@ -587,7 +587,7 @@ mod tests {
         );
     }
 
-    /// `risky()`'s LSDA from `testdata/x64_dyn_lsda_test.elf` (non-PIE),
+    /// `risky()`'s LSDA from `fixtures/x64_dyn_lsda_test.elf` (non-PIE),
     /// bytes cross-checked via `objdump -s -j .gcc_except_table` +
     /// `readelf --debug-dump=frames`: no `catch` clause of its own (just
     /// the temporary-object cleanup for constructing the thrown
@@ -677,7 +677,7 @@ mod tests {
 mod action_chain_tests {
     use super::*;
 
-    /// `guarded()`'s LSDA from `testdata/x64_cpp_eh_dyn.elf` (g++ -O0, non-PIE):
+    /// `guarded()`'s LSDA from `fixtures/x64_cpp_eh_dyn.elf` (g++ -O0, non-PIE):
     /// three `catch` clauses, so the call site's action chain is
     /// `(1, -3) -> (2, -3) -> (3, 0)`. Each displacement is relative to *its own
     /// field* (the Itanium ABI and libgcc's `unwind-c.c`), so `-3` from the
@@ -737,7 +737,7 @@ mod action_chain_tests {
     #[test]
     fn a_multi_catch_function_is_present_in_the_loaded_binary() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata/x64_cpp_eh_dyn.elf");
+            .join("fixtures/x64_cpp_eh_dyn.elf");
         let binary = crate::loader::LoadedBinary::from_file(&path).expect("load fixture");
         let guarded = binary
             .eh_lsda

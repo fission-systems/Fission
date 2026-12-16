@@ -1,6 +1,16 @@
 use crate::prelude::*;
 
 pub mod archive;
+mod bcj;
+mod cab;
+mod cfb;
+mod gzip;
+pub mod inflate;
+pub mod members;
+mod sevenz;
+mod wasm_component;
+mod xz;
+mod zip;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContainerFormat {
@@ -14,6 +24,8 @@ pub enum ContainerFormat {
     UnixArchive,
     /// GNU thin archive: its members are paths to other files.
     ThinArchive,
+    /// A WebAssembly component: its members are core modules.
+    WasmComponent,
 }
 
 impl ContainerFormat {
@@ -28,6 +40,7 @@ impl ContainerFormat {
             Self::Rar => "Rar",
             Self::UnixArchive => "UnixArchive",
             Self::ThinArchive => "ThinArchive",
+            Self::WasmComponent => "WasmComponent",
         }
     }
 }
@@ -66,6 +79,9 @@ pub fn detect_container(bytes: &[u8]) -> Result<Option<ContainerFormat>> {
     }
     if bytes.starts_with(archive::THIN_ARCHIVE_MAGIC) {
         return Ok(Some(ContainerFormat::ThinArchive));
+    }
+    if wasm_component::looks_like(bytes) {
+        return Ok(Some(ContainerFormat::WasmComponent));
     }
     Ok(None)
 }

@@ -214,18 +214,27 @@ pub struct Observation {
     pub producer: String,
     pub producer_version: String,
     pub run: Option<String>,
+    /// Process the observation was made in, if recorded.
     pub process: Option<u32>,
+    /// Thread the observation was made on, if recorded.
     pub thread: Option<u32>,
+    /// Epoch of the observation, if recorded.
     pub epoch: Option<u64>,
     /// Artifact records the claim was read from, as `schema digest#record`.
     pub artifacts: Vec<String>,
+    /// Assumptions the observation depends on.
     pub assumptions: Vec<String>,
 }
 
+/// A claim about a function that does not apply to the image as it is
+/// (listed in `IndirectTargetsView::excluded`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExcludedEvidence {
+    /// Identifier of the excluded claim.
     pub evidence_id: String,
+    /// Address of the site the claim is about.
     pub site_address: u64,
+    /// Why the claim does not apply.
     pub reason: String,
 }
 
@@ -234,16 +243,25 @@ pub struct ExcludedEvidence {
 pub struct EvidenceImport {
     /// Claims in the evidence file afterwards.
     pub claims: usize,
+    /// Traces included in the import result.
     pub traces: Vec<EvidenceImportedTrace>,
 }
 
+/// Summary of one trace included in an evidence import.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvidenceImportedTrace {
+    /// Path of the trace file that was imported.
     pub trace: String,
+    /// Run the trace was recorded in.
     pub run: String,
+    /// Claims from the trace that were new to the evidence file.
     pub added: usize,
+    /// Claims from the trace that the evidence file already held.
     pub duplicate: usize,
+    /// Transfer sites in the trace that could not be attributed to the image
+    /// or to runtime code; no claim is made for them.
     pub unattributed_sites: usize,
+    /// Whether the trace recorded every transfer up to the guest's exit.
     pub complete: bool,
 }
 

@@ -402,20 +402,15 @@ pub fn fuzz(
     )
 }
 
-/// Fuzz a Windows process snapshot (`FSNP`, see [`crate::winsnap`]): the
-/// same search, report and output directory as [`fuzz`], with the snapshot's
-/// path as `binary` and a `snapshot` harness. `target_modules` and `files`
-/// are [`crate::winsnap::WinSnapOptions`]'s; the snapshot's entry module is
-/// always a target.
-pub fn fuzz_snapshot(
-    snapshot: &Path,
+fn run_snapshot_image(
+    image: crate::winsnap::SnapImage,
+    source_path: &Path,
     target_modules: Vec<String>,
     files: Vec<(String, Vec<u8>)>,
     config: &FuzzConfig,
     out_dir: Option<&Path>,
 ) -> Result<FuzzReport> {
-    use crate::winsnap::{SnapImage, WinSnapHarness, WinSnapOptions};
-    let image = SnapImage::load(snapshot)?;
+    use crate::winsnap::{WinSnapHarness, WinSnapOptions};
     let harness = WinSnapHarness::build(
         &image,
         &WinSnapOptions {
@@ -432,11 +427,43 @@ pub fn fuzz_snapshot(
     };
     run_search(
         harness,
-        &snapshot.display().to_string(),
+        &source_path.display().to_string(),
         spec,
         config,
         out_dir,
     )
+}
+
+/// Fuzz a Windows process snapshot (`FSNP`, see [`crate::winsnap`]): the
+/// same search, report and output directory as [`fuzz`], with the snapshot's
+/// path as `binary` and a `snapshot` harness. `target_modules` and `files`
+/// are [`crate::winsnap::WinSnapOptions`]'s; the snapshot's entry module is
+/// always a target.
+pub fn fuzz_snapshot(
+    snapshot: &Path,
+    target_modules: Vec<String>,
+    files: Vec<(String, Vec<u8>)>,
+    config: &FuzzConfig,
+    out_dir: Option<&Path>,
+) -> Result<FuzzReport> {
+    let image = crate::winsnap::SnapImage::load(snapshot)?;
+    run_snapshot_image(image, snapshot, target_modules, files, config, out_dir)
+}
+
+/// Fuzz a user-mode 32-bit x86 Windows minidump (`MDMP`, see [`crate::minidump`])
+/// using the same snapshot harness and search as [`fuzz_snapshot`].
+pub fn fuzz_minidump(
+    minidump: &Path,
+    opts: &crate::minidump::MinidumpOptions,
+    target_modules: Vec<String>,
+    files: Vec<(String, Vec<u8>)>,
+    config: &FuzzConfig,
+    out_dir: Option<&Path>,
+) -> Result<FuzzReport> {
+    let data = std::fs::read(minidump)
+        .with_context(|| format!("failed to read minidump {}", minidump.display()))?;
+    let image = crate::minidump::snapshot_from_minidump(&data, opts)?;
+    run_snapshot_image(image, minidump, target_modules, files, config, out_dir)
 }
 
 /// The search over one loaded target.

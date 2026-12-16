@@ -8,7 +8,7 @@ fn a_function_with_catch_blocks_has_only_its_own_parameters() {
     // `int guarded(int n)` calls something that may throw and catches three
     // exception types (g++ -O0, dynamically linked).
     let binary = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-loader/testdata/x64_cpp_eh_dyn.elf");
+        .join("../fission-loader/fixtures/x64_cpp_eh_dyn.elf");
     let output = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
         .args(["decomp"])
         .arg(&binary)

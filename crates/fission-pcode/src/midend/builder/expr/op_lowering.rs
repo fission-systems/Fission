@@ -819,20 +819,31 @@ impl<'a> PreviewBuilder<'a> {
             NirType::Aggregate { size: 16, fields } if fields.is_empty() => Some(16),
             _ => None,
         };
+        // Every integer operand of every lowered op comes through here, and
+        // most bindings are `tmp_<hex>` names of one length that differ only
+        // at the end. Comparing the last byte first turns almost every
+        // equal-length miss into one byte compare instead of a `memcmp` call.
+        let name_bytes = name.as_bytes();
+        let same_name = |candidate: &str| {
+            let candidate = candidate.as_bytes();
+            candidate.len() == name_bytes.len()
+                && candidate.last() == name_bytes.last()
+                && candidate == name_bytes
+        };
         self.params
             .values()
-            .find(|binding| binding.name == name)
+            .find(|binding| same_name(&binding.name))
             .and_then(|binding| opaque_size(&binding.ty))
             .or_else(|| {
                 self.locals
                     .values()
-                    .find(|slot| slot.name == name)
+                    .find(|slot| same_name(&slot.name))
                     .and_then(|slot| opaque_size(&slot.ty))
             })
             .or_else(|| {
                 self.temps
                     .values()
-                    .find(|binding| binding.name == name)
+                    .find(|binding| same_name(&binding.name))
                     .and_then(|binding| opaque_size(&binding.ty))
             })
     }
@@ -1113,7 +1124,7 @@ impl<'a> PreviewBuilder<'a> {
         expr
     }
 
-    fn lookup_expr_source_type(&self, expr: &PreHirExpr) -> NirType {
+    pub(in crate::midend::builder) fn lookup_expr_source_type(&self, expr: &PreHirExpr) -> NirType {
         if let PreHirExpr::Var(name) = expr {
             self.temps
                 .get(name)
@@ -1496,6 +1507,68 @@ pub(in crate::midend) fn binary_op_folds_to_constant_zero(op: &PcodeOp) -> bool 
 mod opaque_operand_view_tests {
     use super::*;
     use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode};
+
+    fn opaque_binding(name: &str) -> PreHirBinding {
+        PreHirBinding {
+            name: name.to_string(),
+            ty: NirType::Aggregate {
+                size: 16,
+                fields: Vec::new(),
+            },
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        }
+    }
+
+    fn plain_binding(name: &str) -> PreHirBinding {
+        PreHirBinding {
+            ty: NirType::Int {
+                bits: 32,
+                signed: true,
+            },
+            ..opaque_binding(name)
+        }
+    }
+
+    /// The name scan skips a candidate on its length and last byte before it
+    /// compares bytes. Names that agree on both but differ elsewhere must
+    /// still not match, and the first binding with the name decides, as it
+    /// did when the scan compared whole strings.
+    #[test]
+    fn opaque_aggregate_binding_size_matches_exact_names_only() {
+        let pcode = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                ops: Vec::new(),
+                successors: Vec::new(),
+            }],
+        };
+        let options = MlilPreviewOptions::default();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.temps.insert("a".into(), opaque_binding("tmp_0a1"));
+        // Same length and last byte as the one above, different middle.
+        builder.temps.insert("b".into(), opaque_binding("tmp_1a1"));
+        // Same length, different last byte.
+        builder.temps.insert("c".into(), opaque_binding("tmp_0a2"));
+        // Not an opaque aggregate.
+        builder.temps.insert("d".into(), plain_binding("tmp_plain"));
+        // Two bindings of one name: the first one found decides, so the
+        // plain one hides the opaque one behind it.
+        builder.temps.insert("e".into(), plain_binding("tmp_dup"));
+        builder.temps.insert("f".into(), opaque_binding("tmp_dup"));
+
+        assert_eq!(builder.opaque_aggregate_binding_size("tmp_0a1"), Some(16));
+        assert_eq!(builder.opaque_aggregate_binding_size("tmp_1a1"), Some(16));
+        assert_eq!(builder.opaque_aggregate_binding_size("tmp_0a2"), Some(16));
+        assert_eq!(builder.opaque_aggregate_binding_size("tmp_2a1"), None);
+        assert_eq!(builder.opaque_aggregate_binding_size("tmp_0a"), None);
+        assert_eq!(builder.opaque_aggregate_binding_size("tmp_0a11"), None);
+        assert_eq!(builder.opaque_aggregate_binding_size("tmp_plain"), None);
+        assert_eq!(builder.opaque_aggregate_binding_size("tmp_dup"), None);
+        assert_eq!(builder.opaque_aggregate_binding_size(""), None);
+    }
 
     #[test]
     fn opaque_integer_operand_view_handles_empty_globals_and_prefixed_names() {

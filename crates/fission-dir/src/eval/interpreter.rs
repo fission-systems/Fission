@@ -84,6 +84,7 @@ macro_rules! define_interp {
             struct Memory<'w> {
                 pages: HashMap<u64, Box<Page>>,
                 address_bits: Option<u32>,
+                big_endian: bool,
                 /// What the machine holds where nothing here has been placed.
                 backing: Option<&'w dyn Fn(u64) -> Option<u8>>,
                 /// The function's own frame below its entry stack pointer: a
@@ -117,8 +118,7 @@ macro_rules! define_interp {
                     addr % PAGE + u64::from(n) <= PAGE
                 }
 
-                /// Little-endian, matching every target in the corpus this
-                /// verifies against.
+                /// Respects `self.big_endian` (little-endian by default).
                 fn read(&self, addr: u64, bits: u32) -> Result<Value> {
                     let addr = if self.address_bits == Some(32) {
                         u64::from(addr as u32)
@@ -164,7 +164,8 @@ macro_rules! define_interp {
                                 })?
                             }
                         };
-                        raw |= (b as u64) << (8 * i);
+                        let shift = if self.big_endian { 8 * (n - 1 - i) } else { 8 * i };
+                        raw |= (b as u64) << shift;
                     }
                     if let Some(reads) = self.reads.borrow_mut().as_mut() {
                         reads.extend((0..n).map(|i| addr.wrapping_add(u64::from(i))));
@@ -184,14 +185,16 @@ macro_rules! define_interp {
                         for i in 0..n {
                             let offset = addr % PAGE + u64::from(i);
                             let (word, bit) = Page::bit(offset);
-                            page.data[offset as usize] = ((value as u64) >> (8 * i)) as u8;
+                            let shift = if self.big_endian { 8 * (n - 1 - i) } else { 8 * i };
+                            page.data[offset as usize] = ((value as u64) >> shift) as u8;
                             page.present[word] |= bit;
                             page.written[word] |= bit;
                         }
                         return;
                     }
                     for i in 0..n {
-                        let b = ((value as u64) >> (8 * i)) as u8;
+                        let shift = if self.big_endian { 8 * (n - 1 - i) } else { 8 * i };
+                        let b = ((value as u64) >> shift) as u8;
                         self.put(addr.wrapping_add(i as u64), b, true);
                     }
                 }
@@ -1719,6 +1722,7 @@ macro_rules! define_interp {
                 let mut mem = Memory {
                     backing: world.backing,
                     address_bits: world.address_bits,
+                    big_endian: world.big_endian,
                     undefined: world.undefined_frame.cloned(),
                     reads: RefCell::new(typed_return.is_some().then(std::collections::BTreeSet::new)),
                     ..Memory::default()
