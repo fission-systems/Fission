@@ -3406,10 +3406,23 @@ makes a database from the library the binary was actually linked with:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a>fission_cli<span class="w"> </span>fid<span class="w"> </span>build<span class="w"> </span>/usr/lib/x86_64-linux-gnu/libc.a<span class="w"> </span>-o<span class="w"> </span>sigs<span class="w"> </span>--name<span class="w"> </span>glibc-2.41<span class="w"> </span>--library<span class="w"> </span>glibc<span class="w"> </span>--version<span class="w"> </span><span class="m">2</span>.41
 </span><span id="__span-39-2"><a id="__codelineno-39-2" name="__codelineno-39-2" href="#__codelineno-39-2"></a>fission_cli<span class="w"> </span>--signature-path<span class="w"> </span>sigs<span class="w"> </span>identify<span class="w"> </span>./static_app<span class="w"> </span>--json
 </span></code></pre></div>
+<p><code>identify</code> also consumes native FunctionDB FPK tables (header kind <code>20</code>) found
+under <code>databases/functions/</code> in a resource root (<code>--resource-root</code> or the
+resolved bundle). Its additive output fields are <code>functiondb_considered</code>,
+<code>functiondb_matched</code>, <code>functiondb_matches</code>, <code>functiondb_databases</code> and
+<code>functiondb_functions</code>; <code>--function</code> reports <code>functiondb_matched</code> and
+<code>functiondb_matches</code>. Matching compares raw and relocation-normalized SHA-256
+fingerprints against each record's <code>relocations</code> mask.</p>
+<p><code>decomp</code> uses the same FunctionDB tables automatically: matching names become
+<code>StrongFunctionDb</code> facts (below <code>StrongFid</code> and above loader symbols), so
+decompiled code and <code>decomp --json</code> records show restored names even in
+stripped binaries when function sizes are known. Addresses whose bytes match
+several different FunctionDB names are left with their loader names.</p>
 <p><code>identify</code> with no usable FID database for the binary (<code>resources status</code> shows
 <code>fid_dir: None</code>, or the databases there are for other languages or cannot be
 read) has nothing to search, so <code>functions_matched: 0</code> says nothing about the
-binary. It says so: one <code>warning: no usable FID database was found ...</code> line
+binary. It says so (when no FunctionDB table is loaded either): one
+<code>warning: no usable FID database was found ...</code> line
 on stderr and, under <code>--contract v1</code>, a <code>{"code": "fid_no_databases", ...}</code> entry
 in the envelope's <code>warnings</code>. The result and the exit code are unchanged. A
 database that is loaded for this binary's language but holds nothing for it (as
