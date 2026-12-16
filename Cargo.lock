@@ -772,6 +772,7 @@ dependencies = [
  "fission-midend-core",
  "fission-midend-prehir",
  "fission-signatures",
+ "fission-solver",
  "indexmap",
  "rustc-hash",
  "tracing",
