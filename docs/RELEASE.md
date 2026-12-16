@@ -81,6 +81,12 @@ The publish job checks staged digests, generates GitHub build provenance,
 creates or updates the draft, downloads the attachments and checks them before
 publication.
 
+Once the release is public, [Release downstream](RELEASE_DOWNSTREAM.md)
+hands it to the studio site, the Homebrew tap, the homepage, the organization
+profile, the VS Code extension and the setup action, and reports each result
+in one run. A failed target there is retried alone; the release stays as it
+is.
+
 ## 4. Attach quality evidence when claiming an improvement
 
 Link before/after full FreshBench M1 runs with the same corpus id and scorer

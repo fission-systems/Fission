@@ -1,8 +1,8 @@
 # Writing and changing SLEIGH processor specs
 
-Fission decodes and lifts machine instructions through the SLEIGH processor modules checked in under [`crates/fission-sleigh/specs/languages/`](../crates/fission-sleigh/specs/languages/). Most modules come verbatim from Ghidra (with targeted semantic fixes layered via re-apply scripts), and additional modules come from [`coleleavitt/unlace`](https://github.com/coleleavitt/unlace). This guide adapts the workflow from [`noelo-Lab/kuna`](https://github.com/noelo-Lab/kuna) (`docs/sleigh-specs.md`) to Fission's build, verification, and provenance rules.
+Fission decodes and lifts machine instructions through the SLEIGH processor modules checked in under [`crates/fission-sleigh/specs/languages/`](https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/languages/). Most modules come verbatim from Ghidra (with targeted semantic fixes layered via re-apply scripts), and additional modules come from [`coleleavitt/unlace`](https://github.com/coleleavitt/unlace). This guide adapts the workflow from [`noelo-Lab/kuna`](https://github.com/noelo-Lab/kuna) (`docs/sleigh-specs.md`) to Fission's build, verification, and provenance rules.
 
-For the SLEIGH language itself (tokens, constructors, context variables, p-code semantics), read Ghidra's manual: <https://ghidra.re/ghidra_docs/languages/html/sleigh.html>. Fission's in-house compiler (`crates/fission-slacomp`) compiles the same language. See [`crates/fission-sleigh/specs/README.md`](../crates/fission-sleigh/specs/README.md) for the snapshot inventory, the digest log, and the list of local Ghidra deviations.
+For the SLEIGH language itself (tokens, constructors, context variables, p-code semantics), read Ghidra's manual: <https://ghidra.re/ghidra_docs/languages/html/sleigh.html>. Fission's in-house compiler (`crates/fission-slacomp`) compiles the same language. See [`crates/fission-sleigh/specs/README.md`](https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/README.md) for the snapshot inventory, the digest log, and the list of local Ghidra deviations.
 
 ## The files of a module
 
@@ -32,7 +32,7 @@ To compile a single `.slaspec` directly from its directory:
 cargo run --release -p fission-slacomp -- <entry>.slaspec /tmp/<entry>.sla
 ```
 
-To compile every checked-in spec and check its uncompressed element stream against the pinned SHA-256 digests in [`crates/fission-sleigh/specs/compiled.sha256`](../crates/fission-sleigh/specs/compiled.sha256):
+To compile every checked-in spec and check its uncompressed element stream against the pinned SHA-256 digests in [`crates/fission-sleigh/specs/compiled.sha256`](https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/compiled.sha256):
 
 ```sh
 cargo nextest run -p fission-slacomp
@@ -60,7 +60,7 @@ For headerless firmware or raw blobs, pass the global loader flags `--language <
 
 ## Adapting a third-party module
 
-Community SLEIGH modules exist for many processors Ghidra lacks (Fission tracks its bulk import from `coleleavitt/unlace` in [`crates/fission-resources/data/licenses/sleigh/unlace/PROVENANCE.md`](../crates/fission-resources/data/licenses/sleigh/unlace/PROVENANCE.md)). Starting from a community module is allowed only when its license permits redistribution:
+Community SLEIGH modules exist for many processors Ghidra lacks (Fission tracks its bulk import from `coleleavitt/unlace` in [`crates/fission-resources/data/licenses/sleigh/unlace/PROVENANCE.md`](https://github.com/fission-systems/Fission/blob/main/crates/fission-resources/data/licenses/sleigh/unlace/PROVENANCE.md)). Starting from a community module is allowed only when its license permits redistribution:
 
 - **Apache-2.0, MIT, BSD, or ISC**: adapt it, keep its copyright headers, and include its license text and attribution under `crates/fission-resources/data/licenses/`. For Unlace processors, update provenance with `scripts/sleigh/gen_unlace_provenance.py` (`cargo nextest run -p fission-sleigh unlace_provenance` enforces this).
 - **No clear license (WTFPL, "all rights reserved", missing `LICENSE`)**: do not copy it. (For example, Unlace's `H8` specs were excluded from Fission because that package is licensed under WTFPL.) Write any needed module cleanly from the processor's architecture manual instead.
@@ -69,9 +69,9 @@ Compiler agreement alone (`fission-slacomp` matching an upstream compiler) is **
 
 To promote an entry in Fission (`<processor>/<entry_id>`):
 
-1. Add an execution oracle test in [`crates/fission-emulator/tests/integration/imported_elf_oracles.rs`](../crates/fission-emulator/tests/integration/imported_elf_oracles.rs) backed by QEMU, Unicorn, or another independent oracle.
+1. Add an execution oracle test in [`crates/fission-emulator/tests/integration/imported_elf_oracles.rs`](https://github.com/fission-systems/Fission/blob/main/crates/fission-emulator/tests/integration/imported_elf_oracles.rs) backed by QEMU, Unicorn, or another independent oracle.
 2. Add or verify the emulator `ArchInfo` / calling convention entry in `crates/fission-emulator/src/arch/`.
-3. Add `<processor>/<entry_id>  # <test_name>` to [`crates/fission-sleigh/specs/executable-imported-entries.txt`](../crates/fission-sleigh/specs/executable-imported-entries.txt) (and remove `<Processor>` from `compile-only-processors.txt` if it was there). Promotion is strictly per entry; sibling variants of the same processor stay `registered_compile_only` until tested by their own oracle.
+3. Add `<processor>/<entry_id>  # <test_name>` to [`crates/fission-sleigh/specs/executable-imported-entries.txt`](https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/executable-imported-entries.txt) (and remove `<Processor>` from `compile-only-processors.txt` if it was there). Promotion is strictly per entry; sibling variants of the same processor stay `registered_compile_only` until tested by their own oracle.
 4. Regenerate `ghidra_language_manifest.json` and `PROVENANCE.md` if needed.
 
 ## Checking a module
@@ -85,7 +85,7 @@ To promote an entry in Fission (`<processor>/<entry_id>`):
 | Reference disassembler (`llvm-objdump`, `objdump`) | Decode and operand syntax only (`tests/integration/decode_differential`) | Disassembly agreement across assembled/real byte streams (note: does not verify flags, carry/borrow, signedness, or delay slots) |
 | ISA architecture manual alone | Constructor encodings and p-code side effects | Hand-checked instruction vectors and unit/lift tests |
 
-Remember that **neither Ghidra nor benchmark scores are correctness oracles** ([ADR 0017](adr/0017-ghidra-is-not-an-oracle.md), [ADR 0019](adr/0019-no-benchmark-as-oracle.md)). When fixing a third-party Unlace spec, if the bug is also present upstream in `coleleavitt/unlace`, open an upstream PR as well. For architectures Unicorn can execute, [`scripts/sleigh/verify_imported_oracles.py`](../scripts/sleigh/verify_imported_oracles.py) reproduces the expected register/memory values used by the imported-architecture oracle tests; it is an optional developer check (requires the `unicorn` Python package), not a CI dependency.
+Remember that **neither Ghidra nor benchmark scores are correctness oracles** ([ADR 0017](adr/0017-ghidra-is-not-an-oracle.md), [ADR 0019](adr/0019-freshbench-is-the-benchmark.md)). When fixing a third-party Unlace spec, if the bug is also present upstream in `coleleavitt/unlace`, open an upstream PR as well. For architectures Unicorn can execute, [`scripts/sleigh/verify_imported_oracles.py`](https://github.com/fission-systems/Fission/blob/main/scripts/sleigh/verify_imported_oracles.py) reproduces the expected register/memory values used by the imported-architecture oracle tests; it is an optional developer check (requires the `unicorn` Python package), not a CI dependency.
 
 ## Changing a checked-in or vendored spec
 
@@ -93,7 +93,7 @@ A constructor that emits wrong p-code is a correctness bug and should be fixed a
 
 1. **Prove the compiler baseline first.** Run `cargo nextest run -p fission-slacomp` on the **unmodified parent commit** so you know all current digests in `compiled.sha256` reproduce cleanly before your edit.
 2. **Keep edits modular and guarded.** Shared `.sinc` files affect every `.slaspec` that includes them. If a constructor fix applies to only one variant (or mode), guard it with `@ifdef` / context predicates so sibling specs stay intact.
-3. **Record a re-apply script.** Because `languages/` tracks upstream Ghidra / Unlace files verbatim plus documented patches, save a reproducible Python patcher in `scripts/sleigh/apply_<topic>.py` and document the change in [`crates/fission-sleigh/specs/README.md`](../crates/fission-sleigh/specs/README.md).
+3. **Record a re-apply script.** Because `languages/` tracks upstream Ghidra / Unlace files verbatim plus documented patches, save a reproducible Python patcher in `scripts/sleigh/apply_<topic>.py` and document the change in [`crates/fission-sleigh/specs/README.md`](https://github.com/fission-systems/Fission/blob/main/crates/fission-sleigh/specs/README.md).
 4. **Update `compiled.sha256` cleanly.** Re-run `cargo nextest run -p fission-slacomp` after editing. It will print the new digest for each affected `<processor>/<entry>`. Copy only the expected changed digests into `compiled.sha256`, and add a row to the digest table in `crates/fission-sleigh/specs/README.md` (date, entries, reason, PR/issue). If an unexpected entry's digest changes, investigate why before updating anything.
 5. **Re-run all spec and provenance checks before committing:**
    - `cargo nextest run -p fission-slacomp`

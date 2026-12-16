@@ -12,6 +12,9 @@ impl WindowsDebugger {
             .state
             .attached_pid
             .ok_or_else(|| FissionError::debug("Not attached"))?;
+        // SAFETY: OpenProcess takes no pointers. On success the handle is stored in
+        // `self.process_handle`, which owns it (closed only where the field is taken out or
+        // replaced: `detach`, `launch`, `forget_exited_process` and `Drop`).
         unsafe {
             let h = OpenProcess(PROCESS_ALL_ACCESS, false, pid)
                 .map_err(|e| FissionError::debug(format!("OpenProcess failed: {:?}", e)))?;
@@ -34,6 +37,8 @@ impl WindowsDebugger {
         }
 
         let mut raw = DEBUG_EVENT::default();
+        // SAFETY: `raw` is a live, zero-initialised `DEBUG_EVENT`; WaitForDebugEvent writes at most
+        // one event into it, and it is read only on `Ok`.
         match unsafe { WaitForDebugEvent(&mut raw, timeout_ms) } {
             Ok(()) => {
                 let (event, status) = self.process_debug_event(&raw);
@@ -81,6 +86,8 @@ impl WindowsDebugger {
         self.state.attached_pid = None;
         self.state.status = DebugStatus::Terminated;
         if let Some(handle) = self.process_handle.take() {
+            // SAFETY: `handle` was taken out of `self.process_handle`, so this is its only close
+            // and the field no longer holds it.
             unsafe {
                 let _ = CloseHandle(handle);
             }
@@ -103,6 +110,9 @@ impl WindowsDebugger {
             .ok_or_else(|| FissionError::debug("No thread id"))?;
         let status = self.pending_continue_status.unwrap_or(DBG_CONTINUE);
 
+        // SAFETY: takes plain ids and a status, no pointers. `pid` is `attached_pid` and `tid` is
+        // the event thread, the one ContinueDebugEvent requires. A failure is returned and leaves
+        // `pending_continue_status` set.
         unsafe {
             ContinueDebugEvent(pid, tid, status)
                 .map_err(|e| FissionError::debug(format!("Continue failed: {e:?}")))?;
@@ -147,6 +157,11 @@ impl WindowsDebugger {
 
         let (evt, status) = match code {
             CREATE_PROCESS_DEBUG_EVENT => {
+                // SAFETY: `dwDebugEventCode` selects `u.CreateProcessInfo` (this arm matches on
+                // it), and every field of the variants is plain integer or pointer data, so the
+                // read yields a valid value. The event is one WaitForDebugEvent filled, or one a
+                // test built for that code; this is a `pub fn`, so that is a contract on the
+                // caller. The copy is by value.
                 let info = unsafe { debug_event.u.CreateProcessInfo };
                 // Register main thread
                 self.state.threads.insert(
@@ -177,6 +192,11 @@ impl WindowsDebugger {
                 // The image's file handle is the debugger's to close; it was
                 // leaked, once per process.
                 if !info.hFile.is_invalid() {
+                    // SAFETY: `info.hFile` is the image-file handle that a debug event hands to the
+                    // debugger to close. It was checked valid just above, `file_handle_path` is
+                    // finished with it, it is not used after this close, and nothing else closes
+                    // it. For a hand-built event the caller must supply null, invalid or a handle
+                    // it gives up.
                     unsafe {
                         let _ = CloseHandle(info.hFile);
                     }
@@ -201,6 +221,10 @@ impl WindowsDebugger {
                 )
             }
             EXIT_PROCESS_DEBUG_EVENT => {
+                // SAFETY: `dwDebugEventCode` selects `u.ExitProcess` (this arm matches on it), and
+                // every field of the variants is plain integer or pointer data, so the read yields
+                // a valid value. The event is one WaitForDebugEvent filled, or one a test built for
+                // that code; this is a `pub fn`, so that is a contract on the caller.
                 let exit_code = unsafe { debug_event.u.ExitProcess.dwExitCode };
                 self.state.status = DebugStatus::Terminated;
                 // The process's threads are gone; their ids may be reused.
@@ -213,6 +237,11 @@ impl WindowsDebugger {
                 )
             }
             CREATE_THREAD_DEBUG_EVENT => {
+                // SAFETY: `dwDebugEventCode` selects `u.CreateThread` (this arm matches on it), and
+                // every field of the variants is plain integer or pointer data, so the read yields
+                // a valid value. The event is one WaitForDebugEvent filled, or one a test built for
+                // that code; this is a `pub fn`, so that is a contract on the caller. The copy is
+                // by value.
                 let info = unsafe { debug_event.u.CreateThread };
                 // A thread started while a step off a breakpoint runs could
                 // reach the lifted breakpoint as well as any other.
@@ -247,6 +276,11 @@ impl WindowsDebugger {
                 )
             }
             LOAD_DLL_DEBUG_EVENT => {
+                // SAFETY: `dwDebugEventCode` selects `u.LoadDll` (this arm matches on it), and
+                // every field of the variants is plain integer or pointer data, so the read yields
+                // a valid value. The event is one WaitForDebugEvent filled, or one a test built for
+                // that code; this is a `pub fn`, so that is a contract on the caller. The copy is
+                // by value.
                 let info = unsafe { debug_event.u.LoadDll };
                 let base = info.lpBaseOfDll as u64;
                 let mut name =
@@ -272,6 +306,11 @@ impl WindowsDebugger {
                 );
                 // Close the DLL file handle if provided
                 if !info.hFile.is_invalid() {
+                    // SAFETY: `info.hFile` is the image-file handle that a debug event hands to the
+                    // debugger to close. It was checked valid just above, `file_handle_path` is
+                    // finished with it, it is not used after this close, and nothing else closes
+                    // it. For a hand-built event the caller must supply null, invalid or a handle
+                    // it gives up.
                     unsafe {
                         let _ = CloseHandle(info.hFile);
                     }
@@ -285,6 +324,10 @@ impl WindowsDebugger {
                 )
             }
             UNLOAD_DLL_DEBUG_EVENT => {
+                // SAFETY: `dwDebugEventCode` selects `u.UnloadDll` (this arm matches on it), and
+                // every field of the variants is plain integer or pointer data, so the read yields
+                // a valid value. The event is one WaitForDebugEvent filled, or one a test built for
+                // that code; this is a `pub fn`, so that is a contract on the caller.
                 let base = unsafe { debug_event.u.UnloadDll.lpBaseOfDll } as u64;
                 self.state.modules.remove(&base);
                 (
@@ -292,6 +335,11 @@ impl WindowsDebugger {
                     DBG_CONTINUE,
                 )
             }
+            // SAFETY: `dwDebugEventCode` selects `u.Exception` (this arm matches on it), and every
+            // field of the variants is plain integer or pointer data, so the read yields a valid
+            // value. The event is one WaitForDebugEvent filled, or one a test built for that code;
+            // this is a `pub fn`, so that is a contract on the caller. Only the `debug_event.u`
+            // read needs `unsafe`; the rest of this arm is safe code inside the same block.
             EXCEPTION_DEBUG_EVENT => unsafe {
                 let info = debug_event.u.Exception;
                 let record = info.ExceptionRecord;
@@ -438,6 +486,11 @@ impl WindowsDebugger {
                 }
             },
             OUTPUT_DEBUG_STRING_EVENT => {
+                // SAFETY: `dwDebugEventCode` selects `u.DebugString` (this arm matches on it), and
+                // every field of the variants is plain integer or pointer data, so the read yields
+                // a valid value. The event is one WaitForDebugEvent filled, or one a test built for
+                // that code; this is a `pub fn`, so that is a contract on the caller. The copy is
+                // by value.
                 let info = unsafe { debug_event.u.DebugString };
                 let message = self.read_debug_string(&info);
                 self.state.last_event = Some(format!("OutputDebugString: {}", message));

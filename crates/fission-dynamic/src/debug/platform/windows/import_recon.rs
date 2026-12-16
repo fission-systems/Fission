@@ -46,6 +46,10 @@ impl ImportReconstructor {
         let modules: Vec<HMODULE> = loop {
             let mut buf = vec![HMODULE::default(); capacity];
             let cb = (capacity * std::mem::size_of::<HMODULE>()) as u32;
+            // SAFETY: `self.process_handle` is the open process handle given to
+            // `ImportReconstructor::new`. `buf` holds `capacity` modules and `cb` is `capacity *
+            // size_of::<HMODULE>()`, so the API writes at most `buf.len()` handles; `cb_needed` is
+            // a local `u32`.
             let ok = unsafe {
                 EnumProcessModules(self.process_handle, buf.as_mut_ptr(), cb, &mut cb_needed)
                     .is_ok()
@@ -64,6 +68,11 @@ impl ImportReconstructor {
 
         let count = cb_needed as usize / std::mem::size_of::<HMODULE>();
 
+        // SAFETY: `self.process_handle` is the open handle given to `new`, and `h_mod` is a module
+        // handle that `EnumProcessModules` returned. `name_buf` is a local array passed as a slice,
+        // so the API is told its real length; `mod_info` is a local `MODULEINFO` and
+        // `size_of::<MODULEINFO>()` is the length passed. `modules[i]` is in bounds: `count` is
+        // derived from `cb_needed`, which was checked not to exceed the buffer.
         unsafe {
             for i in 0..count {
                 let h_mod = modules[i];
