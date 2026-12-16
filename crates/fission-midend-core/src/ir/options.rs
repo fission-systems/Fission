@@ -1679,6 +1679,7 @@ mod resource_limits_tests {
             ("PRU:LE:32:v4", false, false),
             ("M32R:BE:32:default", false, true),
             ("SPU:BE:32:default", false, true),
+            ("PDP-11:LE:16:default", false, false),
             // Promoted siblings, each listed in `executable-imported-entries.txt`.
             ("MMIX:BE:64:default", true, true),
             ("21264:LE:64:nt", true, false),
@@ -1714,10 +1715,9 @@ mod resource_limits_tests {
         for (lang_id, is_64bit, is_be) in [
             ("sparc:BE:64:default", true, true),
             ("Hexagon:LE:32:default", false, false),
-            // Imported but still compile-only: no oracle has checked them.
-            ("PDP-11:LE:16:default", false, false),
             // Siblings of a promoted entry that no oracle has run.
             ("sh2:BE:32:default", false, true),
+            // Imported but still compile-only: no oracle has checked them.
             ("ARC:LE:32:ARCv2", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
