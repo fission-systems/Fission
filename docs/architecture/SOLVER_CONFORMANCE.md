@@ -711,8 +711,8 @@ gap covers, not by effort.
   non-constant Reals, division by a non-constant or zero, `to_fp` of a Real that
   depends on `fp.to_real`, constants over 4096 bits.
 - Bounds that answer `Unknown`: 2M AIG nodes per lowering (a free binary128
-  `fp.rem` is 1.9M, so nearly all of it; a free `fp.fma`, `fp.div` and `fp.sqrt`
-  at binary128 are also large), 64 applications of functions over arrays, 32
+  `fp.rem` is 1.9M, nearly all of it; free binary128 `fp.div`, `fp.fma` and
+  `fp.rem` fit but take 15 s, 28 s and 20 s unoptimized, `fp.sqrt` 2 s), 64 applications of functions over arrays, 32
   array equalities inside their congruence axioms, `declare-sort` with more
   than 2^20 ground terms, 4,096 nested scopes.
 
