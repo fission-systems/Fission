@@ -3011,6 +3011,76 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// The name `vn` was captured under, when re-lowering its source at the
+    /// use would read memory that has been written since.
+    ///
+    /// `rax = zext(eax)` re-views `eax` (its output is not `vn`), so it is
+    /// not `eax`'s definition. Lowering its source again at the view
+    /// re-reads `eax`'s defining load, which for a stack slot that a later
+    /// store rewrites (`mov eax, [n]; lea edx, [rax-1]; mov [n], edx; test
+    /// eax, eax`) tests the new `n` and not the value the machine tested
+    /// (#1976). The terminator is first lowered before the block's
+    /// statements, so the definition may have no name yet; it is given the
+    /// one the statement lowering will find, keyed by the definition.
+    ///
+    /// Only a write between the definition and the use needs the snapshot;
+    /// without one the source reads the same at both and the existing
+    /// lowering is kept.
+    pub(in crate::midend::builder) fn snapshot_name_for_viewed_register(
+        &mut self,
+        vn: &Varnode,
+    ) -> Option<PreHirExpr> {
+        if !is_register_varnode(vn) {
+            return None;
+        }
+        let (site, view_op) = self.lookup_def_site(vn)?;
+        let is_view = matches!(
+            view_op.opcode,
+            PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt
+        ) && view_op.inputs.len() == 1
+            && view_op.inputs[0] == *vn
+            && view_op.output.as_ref().is_some_and(|out| out != vn);
+        if !is_view {
+            return None;
+        }
+        let use_site = self.current_lowering_site?;
+        if use_site.block_idx != site.block_idx {
+            return None;
+        }
+        let block = self.pcode.blocks.get(site.block_idx)?;
+        let def_idx = (0..site.op_idx)
+            .rev()
+            .find(|&idx| block.ops[idx].output.as_ref().is_some_and(|out| out == vn))?;
+        let def_op = &block.ops[def_idx];
+        // Only a copy of a load: a register or constant source is not
+        // rewritten by a store, and keeps its existing lowering.
+        let copies_a_load = def_op.opcode == PcodeOpcode::Copy
+            && def_op.inputs.len() == 1
+            && block.ops[..def_idx].iter().rev().find_map(|op| {
+                (op.output.as_ref() == Some(&def_op.inputs[0])).then_some(op.opcode)
+            }) == Some(PcodeOpcode::Load);
+        if !copies_a_load {
+            return None;
+        }
+        let writes_memory = block.ops[def_idx + 1..use_site.op_idx.min(block.ops.len())]
+            .iter()
+            .any(|op| {
+                matches!(
+                    op.opcode,
+                    PcodeOpcode::Store
+                        | PcodeOpcode::Call
+                        | PcodeOpcode::CallInd
+                        | PcodeOpcode::CallOther
+                )
+            });
+        if !writes_memory {
+            return None;
+        }
+        // Returns the binding the statement lowering already made, if any.
+        let binding = self.ensure_temp_binding_for_output(def_op, vn, false);
+        Some(PreHirExpr::Var(binding.name))
+    }
+
     /// Lower a register used as a `test`/`cmp`-class flag input, freezing
     /// Copy/Cast/ZExt sources at their defining site.
     ///
@@ -3022,6 +3092,9 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
+        if let Some(name) = self.snapshot_name_for_viewed_register(vn) {
+            return Ok(name);
+        }
         if is_register_varnode(vn)
             && let Some((site, op)) = self.lookup_def_site(vn)
             && matches!(
