@@ -16,6 +16,7 @@
 mod behavior_observation_fidelity;
 mod breakpoints;
 mod const_space_load;
+mod context_commits;
 mod cortex_m_system_registers;
 mod coverage_fidelity;
 mod cpuid_userop;

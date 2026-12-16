@@ -470,8 +470,10 @@ impl CallingConvention for Arm32Cc {
         "r0"
     }
     fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("r14")
-    } // LR
+        // The ARM SLEIGH spec names r13/r14/r15 `sp`/`lr`/`pc`; there is no
+        // `r14` alias in its register map.
+        Some("lr")
+    }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         n as u64 * 4
     }
