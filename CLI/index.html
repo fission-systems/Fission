@@ -925,6 +925,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#arguments-and-standard-input-emulator-sessions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Arguments and standard input (emulator sessions)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#stepping-back-emulator-sessions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2532,6 +2543,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#arguments-and-standard-input-emulator-sessions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Arguments and standard input (emulator sessions)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#stepping-back-emulator-sessions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3287,6 +3309,15 @@ does not guarantee that every guest architecture or instruction is supported.</p
 <p>Treat a supported operation as an implementation capability, not as proof
 that a target exists, is accessible, or will execute successfully. Inspect the
 per-operation conditions and handle runtime errors and partial analysis.</p>
+<h3 id="arguments-and-standard-input-emulator-sessions">Arguments and standard input (emulator sessions)<a class="headerlink" href="#arguments-and-standard-input-emulator-sessions" title="Permanent link">&para;</a></h3>
+<p><code>debug --emulator session ./prog.elf --arg NAME --arg -v --stdin input.bin</code>
+launches the program with <code>argv = [./prog.elf, NAME, -v]</code> (<code>--arg</code> is
+repeatable and takes values that start with <code>-</code>) and the bytes of <code>input.bin</code>
+on its standard input. An empty file is an immediate end-of-file; without
+<code>--stdin</code> the program's standard input is empty. <code>--stdin</code> is refused on a
+native backend and <code>--stdin -</code> is refused everywhere (a session reads its own
+commands from standard input). <code>debug init --emulator --stdin FILE PATH</code> takes
+the same flag, placed before <code>PATH</code>.</p>
 <h3 id="stepping-back-emulator-sessions">Stepping back (emulator sessions)<a class="headerlink" href="#stepping-back-emulator-sessions" title="Permanent link">&para;</a></h3>
 <p>An emulator session started with <code>--record</code> keeps a snapshot every
 <code>--record-interval</code> instructions (default 64) and one at launch, so it can move
