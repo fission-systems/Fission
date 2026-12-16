@@ -1,6 +1,6 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, hex, mz_ne, te, uf2},
+    formats::{aout, dex, hex, java_class, mz_ne, omf, te, uf2, wasm},
     macho, pe,
 };
 use crate::prelude::*;
@@ -23,6 +23,10 @@ pub enum DetectedFormat {
     UnixAout,
     Te,
     Uf2,
+    Wasm,
+    JavaClass,
+    Dex,
+    Omf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,8 +47,6 @@ pub enum KnownUnsupportedLoaderFamily {
     JavaLoader,
     /// An Android DEX file.
     DexLoader,
-    /// A WebAssembly module (no SLEIGH processor to lift it with).
-    WebAssemblyLoader,
 }
 
 impl KnownUnsupportedLoaderFamily {
@@ -64,7 +66,6 @@ impl KnownUnsupportedLoaderFamily {
             Self::DecompileDebugXmlLoader => "DecompileDebugXmlLoader",
             Self::JavaLoader => "JavaLoader",
             Self::DexLoader => "DexLoader",
-            Self::WebAssemblyLoader => "WebAssemblyLoader",
         }
     }
 }
@@ -168,6 +169,10 @@ impl LoaderPipeline {
             DetectedFormat::UnixAout => aout::UnixAoutLoader::parse(data, path),
             DetectedFormat::Te => te::TeLoader::parse(data, path),
             DetectedFormat::Uf2 => uf2::Uf2Loader::parse_with_language(data, path, language),
+            DetectedFormat::Wasm => wasm::WasmLoader::parse(data, path),
+            DetectedFormat::JavaClass => java_class::JavaClassLoader::parse(data, path),
+            DetectedFormat::Dex => dex::DexLoader::parse(data, path),
+            DetectedFormat::Omf => omf::OmfLoader::parse(data, path),
         }
     }
 
@@ -204,15 +209,22 @@ impl LoaderPipeline {
         // Before Mach-O: a class file begins with the universal magic too, and
         // was refused as `Not a Mach-O binary (magic: cafebabe)`.
         if looks_like_java_class(bytes) {
-            return Ok(LoaderRoute::KnownUnsupported(
-                KnownUnsupportedLoaderFamily::JavaLoader,
-            ));
+            return Ok(LoaderRoute::Executable(DetectedFormat::JavaClass));
+        }
+        if dex::DexLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Dex));
         }
         if looks_like_macho(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::MachO));
         }
         if uf2::Uf2Loader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Uf2));
+        }
+        if wasm::WasmLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Wasm));
+        }
+        if omf::OmfLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Omf));
         }
         if hex::IntelHexLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::IntelHex));
@@ -285,14 +297,6 @@ fn looks_like_java_class(bytes: &[u8]) -> bool {
 }
 
 fn known_unsupported_loader_family(bytes: &[u8]) -> Option<KnownUnsupportedLoaderFamily> {
-    // `\0asm`, then a module's 32-bit version 1, or a component's 16-bit
-    // version and 16-bit layer 1 (the component model's preamble).
-    if bytes.len() >= 8
-        && bytes.starts_with(b"\0asm")
-        && (bytes[4..8] == 1u32.to_le_bytes() || bytes[6..8] == 1u16.to_le_bytes())
-    {
-        return Some(KnownUnsupportedLoaderFamily::WebAssemblyLoader);
-    }
     // `dex\n` + three version digits + NUL.
     if bytes.len() >= 8
         && bytes.starts_with(b"dex\n")
@@ -352,23 +356,27 @@ mod tests {
     fn class_dex_and_wasm_files_are_named_not_misread() {
         // Java 17 class file: minor 0, major 61.
         let class = [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 61, 0, 0x1d, 0x0a];
-        let err = LoaderPipeline::detect(&class).expect_err("class files do not load");
-        assert!(
-            format!("{err}").contains("UnsupportedLoaderFamily(JavaLoader)"),
-            "{err}"
+        assert_eq!(
+            LoaderPipeline::detect(&class).expect("class files route to JavaClassLoader"),
+            DetectedFormat::JavaClass
         );
 
         let wasm = *b"\0asm\x01\0\0\0\x01\x04";
-        let err = LoaderPipeline::detect(&wasm).expect_err("wasm does not load");
-        assert!(format!("{err}").contains("UnsupportedLoaderFamily(WebAssemblyLoader)"));
-        // A component (version 0x0d, layer 1) as `wasm-tools` writes them.
+        assert_eq!(
+            LoaderPipeline::detect(&wasm).expect("core wasm routes to WasmLoader"),
+            DetectedFormat::Wasm
+        );
+        // A component (version 0x0d, layer 1) as `wasm-tools` writes them is a
+        // container of core modules, not an image.
         let component = *b"\0asm\x0d\0\x01\0\x00\x0a";
-        let err = LoaderPipeline::detect(&component).expect_err("components do not load");
-        assert!(format!("{err}").contains("UnsupportedLoaderFamily(WebAssemblyLoader)"));
+        let err = LoaderPipeline::detect(&component).expect_err("components are containers");
+        assert!(format!("{err}").contains("ContainerRequiresExtraction(WasmComponent)"));
 
         let dex = *b"dex\n035\0\0\0\0\0";
-        let err = LoaderPipeline::detect(&dex).expect_err("dex does not load");
-        assert!(format!("{err}").contains("UnsupportedLoaderFamily(DexLoader)"));
+        assert_eq!(
+            LoaderPipeline::detect(&dex).expect("dex routes to DexLoader"),
+            DetectedFormat::Dex
+        );
 
         // A universal header with a plausible architecture count still routes
         // to Mach-O, whatever its slices turn out to hold.

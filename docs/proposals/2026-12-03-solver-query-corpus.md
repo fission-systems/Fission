@@ -43,7 +43,7 @@ cargo build --release -p fission-solver --example solve_smt2
 FISSION_SOLVER_RECORD=corpus/verify-sort \
   target/release/fission_cli verify /usr/bin/sort --all --tier symbolic --check-paths > sort.jsonl
 FISSION_SOLVER_RECORD=corpus/fixture-quotient \
-  target/release/fission_cli quotient crates/fission-quotient/testdata/quotient_fixture.elf --name auth_step --json
+  target/release/fission_cli quotient crates/fission-quotient/fixtures/quotient_fixture.elf --name auth_step --json
 python3 scripts/quality/solver_corpus.py measure corpus \
   --runner target/release/examples/solve_smt2 --z3 "$(command -v z3)" --timeout 60 --out results.jsonl
 python3 scripts/quality/solver_corpus.py summary results.jsonl
@@ -60,7 +60,7 @@ python3 scripts/quality/solver_corpus.py summary results.jsonl
 |---|---|---|
 | `verify --tier symbolic --check-paths --all`, real binaries | 13 x86-64 Linux binaries from `/usr/bin` (base64, bc, cut, expr, factor, grep, gzip, ls, md5sum, od, sed, sort, true) | 25 |
 | same, test binaries | `crates/fission-dir/testdata` (5 ELFs) and `crates/fission-emulator/testdata/{x86,x64_mingw}_control_flow.exe` | 39 |
-| `quotient`, fixture | the 24 `*_step` functions of `crates/fission-quotient/testdata/quotient_fixture.elf` | 2,243 |
+| `quotient`, fixture | the 24 `*_step` functions of `crates/fission-quotient/fixtures/quotient_fixture.elf` | 2,243 |
 | `sandbox --sym-explore`, fixture | `x64_concolic_branch_sys.elf` | 3 |
 
 All 2,310 queries were printable: there was no `.unsupported` file.
@@ -165,3 +165,43 @@ most of the search before it starts.
 - The corpus itself is not committed (the largest file is 7.6 MB). The
   commands above regenerate it.
 - No decompiler output changed, so no FreshBench run applies.
+
+
+## SMT-LIB compatibility and competition inputs
+
+The reader now accepts IEEE binary16/32/64/128 FP terms, symbolic rounding
+modes, arithmetic and numeric conversions, Boolean symbols/connectives,
+quoted tokens, bounded let and nullary define-fun, and additional standard
+BV operations (negation, NAND/NOR/XNOR, comparison, sign extension, repeat,
+rotate). FP abstract equality differs from ordered fp.eq: all NaNs compare
+equal under abstract equality and signed zeros are distinct. FP-to-BV
+underspecification retains congruence across equal inputs. x87 raw FP80 is
+not a standard IEEE SMT-LIB format and is not silently interpreted as one.
+
+For raw symbolic FP arithmetic or exception flags, opt into
+`fission_solver::smtlib::circuit_script`: standard QF_BV Boolean gate
+constraints preserve the actual AIG semantics without a nonstandard
+fp.to_ieee_bv operator. Native array axioms are not emitted by this exporter.
+
+Limits: no parameterized function definitions, incremental commands,
+general array equality/extensionality, arbitrary IEEE layouts, fp.fma,
+fp.rem, fp.min/max or fp.roundToIntegral. The SMT-LIB 2.7 BV overflow predicates are also supported. Parser/lowering errors remain
+explicit, not guessed SAT/UNSAT.
+
+The committed `crates/fission-solver/tests/smtlib_compat` corpus is synthetic,
+not an official competition dataset. The official SMT-COMP 2025 single-query
+archive is documented at https://zenodo.org/records/16887742. Extract the
+desired logic folders under a common root (e.g. single_query), then run:
+
+```sh
+cargo build --release -p fission-solver --example solve_smt2
+python3 scripts/quality/solver_corpus.py measure path/to/single_query \
+  --runner target/release/examples/solve_smt2 --z3 "$(command -v z3)" \
+  --timeout 10 --limit-per-workload 20 --out results.jsonl
+python3 scripts/quality/solver_corpus.py summary results.jsonl
+```
+
+The summary includes status match, all failure categories, and SAT witness
+validation against Z3 by asserting complete scalar model values. Different
+valid models are not disagreements. Array models and scripts not amenable
+to the conservative check-sat splice are marked unavailable.

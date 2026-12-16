@@ -91,6 +91,14 @@ impl LinuxEnv {
         simos.register_procedure("snprintf", Box::new(libc::Snprintf));
         simos.register_procedure("__snprintf_chk", Box::new(libc::Snprintf));
         simos.register_procedure("stat", Box::new(libc::Stat::Plain));
+        simos.register_procedure("open", Box::new(libc::Open));
+        simos.register_procedure("open64", Box::new(libc::Open));
+        simos.register_procedure("close", Box::new(libc::Close));
+        simos.register_procedure("fstat", Box::new(libc::Fstat::Plain));
+        simos.register_procedure("fstat64", Box::new(libc::Fstat::LargeFile));
+        simos.register_procedure("__fxstat", Box::new(libc::Fstat::Versioned));
+        simos.register_procedure("__fxstat64", Box::new(libc::Fstat::Versioned64));
+        simos.register_procedure("lseek", Box::new(libc::Lseek));
         // glibc: __xstat(ver, path, buf).
         simos.register_procedure("__xstat", Box::new(libc::Stat::Versioned));
         simos.register_procedure("__xstat64", Box::new(libc::Stat::Versioned64));
@@ -220,21 +228,11 @@ impl LinuxEnv {
         Some(match syscall {
             14 => {
                 use crate::os::procedure::SimProcedure;
-                let res = syscall::SysRtSigprocmask.run(emu);
-                if res.is_ok() {
-                    scheduler.deliver_unblocked_process_signals(emu);
-                }
-                res
+                syscall::SysRtSigprocmask.run(emu)
             }
             15 => {
                 use crate::os::procedure::SimProcedure;
-                // rt_sigreturn restores the pre-handler blocked mask, which can
-                // unblock a process-directed signal queued during the handler.
-                let res = syscall::SysRtSigreturn.run(emu);
-                if res.is_ok() {
-                    scheduler.deliver_unblocked_process_signals(emu);
-                }
-                res
+                syscall::SysRtSigreturn.run(emu)
             }
             24 => scheduler.sched_yield(emu),
             39 => scheduler.getpid(emu),
@@ -313,6 +311,19 @@ impl OsEnvironment for LinuxEnv {
             .unwrap_or_else(|e| e.into_inner())
             .capture_concolic_snapshot()?;
         Ok(Some(std::sync::Arc::new(snapshot)))
+    }
+
+    fn concolic_state_bytes(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> usize {
+        snapshot
+            .downcast_ref::<task::LinuxTaskScheduler>()
+            .map_or(0, task::LinuxTaskScheduler::approx_bytes)
+    }
+
+    fn describe_concolic_state(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
+        match snapshot.downcast_ref::<task::LinuxTaskScheduler>() {
+            Some(scheduler) => format!("{scheduler:?}"),
+            None => "mismatched snapshot type".to_string(),
+        }
     }
 
     fn restore_concolic_state(
@@ -946,6 +957,27 @@ mod tests {
     use super::*;
     use crate::pcode::page_map::prot;
     use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+    /// A Linux snapshot's fingerprint carries the scheduler's content, so two
+    /// machines with different process identities do not compare equal.
+    #[test]
+    fn a_linux_snapshot_fingerprints_the_scheduler() {
+        let env = LinuxEnv::new();
+        let first = env.capture_concolic_state().unwrap().unwrap();
+        *env.task_scheduler.lock().unwrap() =
+            task::LinuxTaskScheduler::with_process_identity(task::GuestProcessIdentity {
+                pid: 4242,
+                ppid: 1,
+                pgid: 4242,
+                sid: 4242,
+            });
+        let second = env.capture_concolic_state().unwrap().unwrap();
+        assert_ne!(
+            env.describe_concolic_state(&*first),
+            env.describe_concolic_state(&*second)
+        );
+        assert!(env.concolic_state_bytes(&*first) > 0);
+    }
 
     #[test]
     fn patch_imports_32bit_does_not_clobber_adjacent_slot() {

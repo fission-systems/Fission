@@ -86,7 +86,9 @@ What did not move into the shared binary, and why:
   `linux_guest_abi` (`FISSION_LIB_PATH`).
 
 `fission-plugin` (4 files) was left alone: its security tests set
-host-secret environment variables for worker processes.
+host-secret environment variables for worker processes. (The crate was
+removed on 2026-12-08; its event-bus tests moved to
+`crates/fission-dynamic/tests/integration/event_bus.rs`.)
 
 Test names change from `<binary> <test>` to `integration <file>::<test>`.
 nextest still runs every test in a process of its own, so the change in

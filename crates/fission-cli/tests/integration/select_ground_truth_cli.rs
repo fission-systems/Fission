@@ -76,9 +76,10 @@ fn assert_ground_truth_equivalent(fixture: &str, names: &[&str]) {
     }
 }
 
-/// A function that returns with the high register of the ABI's wide-return
-/// pair changed (as scratch) leaves ground truth undecided: that value and the
-/// high half of a 64-bit return are indistinguishable from one function. What
+/// A function that returns with the companion register of the ABI's
+/// wide-return pair changed (as scratch) leaves ground truth undecided: that
+/// value and the dropped half of a 64-bit return are indistinguishable from
+/// one function. What
 /// it must not find is a divergence, and the only reason it stops is that one.
 fn assert_undecided_only_by_scratch_high_half(fixture: &str, name: &str, high: &str) {
     let address = address_of(fixture, name);
@@ -103,7 +104,7 @@ fn assert_undecided_only_by_scratch_high_half(fixture: &str, name: &str, high: &
         ground_truth["denominators"]["diverged_runs"], 0,
         "{name}: {ground_truth}"
     );
-    let reason = format!("`{high}`, the high half of the return location");
+    let reason = format!("`{high}`, the companion word of the return location");
     assert!(
         ground_truth["detail"]
             .as_str()

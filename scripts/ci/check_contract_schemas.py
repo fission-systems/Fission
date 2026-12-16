@@ -17,12 +17,12 @@ ROOT = Path(__file__).resolve().parents[2]
 PE = "crates/fission-loader/testdata/x64_pdb_struct_test.exe"
 ELF = "crates/fission-dir/testdata/ground_truth_fixture.elf"
 SHARED = "crates/fission-sleigh/testdata/a64_csel_select.so"
-QUOTIENT = "crates/fission-quotient/testdata/quotient_fixture.elf"
-QUOTIENT_A64 = "crates/fission-quotient/testdata/quotient_fixture_aarch64.elf"
+QUOTIENT = "crates/fission-quotient/fixtures/quotient_fixture.elf"
+QUOTIENT_A64 = "crates/fission-quotient/fixtures/quotient_fixture_aarch64.elf"
 CONCOLIC = "crates/fission-emulator/testdata/x64_concolic_branch_sys.elf"
 WIN_EXE = "crates/fission-emulator/testdata/win_x64_write.exe"
 SEH_EXE = "crates/fission-loader/testdata/x64_seh_guarded_test.exe"
-HLE_MISS = "crates/fission-fuzz/testdata/hle_miss_x64.elf"
+HLE_MISS = "crates/fission-fuzz/fixtures/hle_miss_x64.elf"
 SEGV_GRANT = "crates/fission-causal/testdata/x64_segv_grant.elf"
 FID_DIR = "crates/fission-decompiler/testdata"
 LIST_IMPORTS = "crates/fission-script/examples/list_imports.rhai"
@@ -30,7 +30,7 @@ DWARF5 = "crates/fission-loader/testdata/x64_dwarf5_strx.elf"
 DYN_ELF = "crates/fission-loader/testdata/x64_dyn_puts.elf"
 INDIRECT = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf"
 SWITCH = "crates/fission-sleigh/testdata/x64_pie_relative_switch.elf"
-PLANTED = "crates/fission-fuzz/testdata/planted_x64.elf"
+PLANTED = "crates/fission-fuzz/fixtures/planted_x64.elf"
 
 
 def invoke(cli: str, *args: str, status: int = 0) -> dict:
@@ -196,6 +196,10 @@ def check_more(cli: str, scratch: Path) -> None:
                      ("sandbox", WIN_EXE), ("sandbox", "--srd-diff", *srd)],
          ("sandbox", "missing-fission-fixture.elf")),
         ("api", [("api", "memcpy"), ("api", "CreateFileW")], None),
+        # Installed, then unchanged, then a would-be install over nothing.
+        ("skill", [("skill", "--install", "--dir", str(scratch / "skills")),
+                   ("skill", "--install", "--dir", str(scratch / "skills")),
+                   ("skill", "--install", "--dir", str(scratch / "skills-dry"), "--dry-run")], None),
         ("types", [("types", DWARF5), ("types", PE)], ("types", "missing-fission-fixture.elf")),
         ("whatis", [("whatis", DWARF5, "--addr", "0x201140"), ("whatis", ELF, "--addr", "0x202698"),
                     ("whatis", DYN_ELF, "--addr", "0x1001128")],

@@ -1,6 +1,6 @@
 //! PE IAT trampoline table + dynamic GetProcAddress stubs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use anyhow::Result;
@@ -45,7 +45,38 @@ pub fn bare_api_name(raw: &str) -> String {
     raw.to_string()
 }
 
-#[derive(Default)]
+/// The DLL a raw import name came from: `KERNEL32.dll` in
+/// `KERNEL32.dll!LoadStringA`, or in the loader's `kernel32.dll:Ordinal_12`.
+pub fn import_dll(raw: &str) -> Option<&str> {
+    if let Some(idx) = raw.find('!') {
+        return Some(&raw[..idx]);
+    }
+    let (dll, rest) = raw.rsplit_once(':')?;
+    (rest.starts_with("Ordinal_") || rest.starts_with("ordinal_")).then_some(dll)
+}
+
+/// Whether `dll` is a C runtime (or compiler support library): the DLLs
+/// whose exports are `cdecl`, so that an API of theirs the emulator does not
+/// model still leaves a 32-bit guest's stack correct when it pops nothing.
+/// Every other DLL's convention is unknown unless the name says otherwise.
+pub fn is_c_runtime_dll(dll: &str) -> bool {
+    let dll = dll.to_ascii_lowercase();
+    [
+        "msvcr",
+        "msvcp",
+        "ucrtbase",
+        "api-ms-win-crt-",
+        "vcruntime",
+        "crtdll",
+        "libgcc",
+        "libstdc++",
+        "libwinpthread",
+    ]
+    .iter()
+    .any(|prefix| dll.starts_with(prefix))
+}
+
+#[derive(Default, Clone)]
 pub struct ImportTable {
     /// Magic trampoline address → bare API name.
     by_magic: HashMap<u64, String>,
@@ -55,11 +86,41 @@ pub struct ImportTable {
     /// follow the image: a 32-bit process cannot hold a 64-bit address.
     base: u64,
     ptr_size: usize,
+    /// Bare names the program imports from a DLL that is not a C runtime.
+    /// Of these, a 32-bit guest cannot assume `cdecl`: see
+    /// [`Self::is_win32_import`].
+    win32_imports: HashSet<String>,
 }
 
 impl ImportTable {
+    /// An empty table for a process of this width, as `patch_iat` would leave
+    /// it before any import is added.
+    pub fn for_process(is_64bit: bool) -> Self {
+        Self {
+            base: if is_64bit { MAGIC_BASE } else { MAGIC_BASE_32 },
+            ptr_size: if is_64bit { 8 } else { 4 },
+            ..Self::default()
+        }
+    }
+
+    /// A rough count of the heap the trampoline table holds.
+    pub fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self
+                .by_magic
+                .values()
+                .map(|name| 48 + name.len())
+                .sum::<usize>()
+            + self
+                .win32_imports
+                .iter()
+                .map(|name| 48 + name.len())
+                .sum::<usize>()
+    }
+
     pub fn clear(&mut self) {
         self.by_magic.clear();
+        self.win32_imports.clear();
         self.next_index = 0;
     }
 
@@ -75,6 +136,16 @@ impl ImportTable {
         (base, base + MAGIC_SPAN)
     }
 
+    /// Whether `bare_name` was imported from a DLL other than a C runtime.
+    ///
+    /// The import's DLL is the only thing that says which calling convention
+    /// an API without an `@N` suffix uses on a 32-bit guest: `malloc` from
+    /// `msvcrt.dll` pops nothing, `LoadStringA` from `user32.dll` pops sixteen
+    /// bytes, and the name alone does not tell them apart.
+    pub fn is_win32_import(&self, bare_name: &str) -> bool {
+        self.win32_imports.contains(bare_name)
+    }
+
     pub fn resolve(&self, magic_addr: u64) -> Option<String> {
         self.by_magic.get(&magic_addr).cloned()
     }
@@ -84,7 +155,11 @@ impl ImportTable {
             self.base = MAGIC_BASE;
         }
         let magic = self.base + self.next_index * 8;
-        self.by_magic.insert(magic, bare_api_name(name));
+        let bare = bare_api_name(name);
+        if import_dll(name).is_some_and(|dll| !is_c_runtime_dll(dll)) {
+            self.win32_imports.insert(bare.clone());
+        }
+        self.by_magic.insert(magic, bare);
         self.next_index += 1;
         magic
     }
@@ -152,3 +227,74 @@ impl ImportTable {
 
 /// Shared import table for WindowsEnv (interior mutability for GetProcAddress).
 pub type SharedImportTable = Mutex<ImportTable>;
+
+impl std::fmt::Debug for ImportTable {
+    /// Sorted by trampoline address: the map's own order is not stable, and
+    /// this text is compared between machines.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut by_magic: Vec<_> = self.by_magic.iter().collect();
+        by_magic.sort();
+        let mut win32_imports: Vec<_> = self.win32_imports.iter().collect();
+        win32_imports.sort();
+        f.debug_struct("ImportTable")
+            .field("by_magic", &by_magic)
+            .field("next_index", &self.next_index)
+            .field("base", &self.base)
+            .field("ptr_size", &self.ptr_size)
+            .field("win32_imports", &win32_imports)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dll_is_read_from_both_import_name_forms() {
+        assert_eq!(import_dll("KERNEL32.dll!LoadStringA"), Some("KERNEL32.dll"));
+        assert_eq!(import_dll("user32.dll:Ordinal_12"), Some("user32.dll"));
+        assert_eq!(import_dll("GetProcAddressName"), None);
+        assert_eq!(import_dll("ns::sym"), None, "a scope is not a DLL");
+    }
+
+    #[test]
+    fn only_c_runtimes_are_exempt_from_the_stack_cleanup_question() {
+        for dll in [
+            "msvcrt.dll",
+            "MSVCR120.dll",
+            "ucrtbase.dll",
+            "api-ms-win-crt-stdio-l1-1-0.dll",
+            "VCRUNTIME140.dll",
+            "libgcc_s_dw2-1.dll",
+        ] {
+            assert!(is_c_runtime_dll(dll), "{dll}");
+        }
+        for dll in [
+            "kernel32.dll",
+            "USER32.dll",
+            "api-ms-win-core-heap-l1-1-0.dll",
+            "zlib1.dll",
+        ] {
+            assert!(!is_c_runtime_dll(dll), "{dll}");
+        }
+    }
+
+    /// The stub for a name is flagged by where it was imported from: the same
+    /// bare name from a C runtime is not.
+    #[test]
+    fn an_import_is_a_win32_import_unless_it_comes_from_a_c_runtime() {
+        let mut table = ImportTable::default();
+        table.alloc_stub("USER32.dll!LoadStringA");
+        table.alloc_stub("msvcrt.dll!_amsg_exit");
+        table.alloc_stub("FissionThreadReturn");
+        assert!(table.is_win32_import("LoadStringA"));
+        assert!(!table.is_win32_import("_amsg_exit"));
+        assert!(
+            !table.is_win32_import("FissionThreadReturn"),
+            "no DLL, no claim"
+        );
+        table.clear();
+        assert!(!table.is_win32_import("LoadStringA"));
+    }
+}

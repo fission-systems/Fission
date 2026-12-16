@@ -34,8 +34,18 @@ fn push_u64(buf: &mut Vec<u8>, v: u64, be: bool) {
 /// Build a valid single-segment ET_EXEC ELF32 image with `code` mapped RWX at
 /// `BASE_ADDR + 0x54`.
 fn make_elf32(e_machine: u16, be: bool, e_flags: u32, code: &[u8]) -> (Vec<u8>, u64) {
+    make_elf32_at(e_machine, be, e_flags, BASE_ADDR, code)
+}
+
+fn make_elf32_at(
+    e_machine: u16,
+    be: bool,
+    e_flags: u32,
+    base_addr: u64,
+    code: &[u8],
+) -> (Vec<u8>, u64) {
     const HDR_LEN: usize = 52 + 32;
-    let entry = BASE_ADDR + HDR_LEN as u64;
+    let entry = base_addr + HDR_LEN as u64;
     let file_size = (HDR_LEN + code.len()) as u32;
     let mem_size = file_size + 0x4000;
 
@@ -75,8 +85,8 @@ fn make_elf32(e_machine: u16, be: bool, e_flags: u32, code: &[u8]) -> (Vec<u8>, 
     // PT_LOAD (RWX)
     push_u32(&mut out, 1, be); // p_type = PT_LOAD
     push_u32(&mut out, 0, be); // p_offset
-    push_u32(&mut out, BASE_ADDR as u32, be); // p_vaddr
-    push_u32(&mut out, BASE_ADDR as u32, be); // p_paddr
+    push_u32(&mut out, base_addr as u32, be); // p_vaddr
+    push_u32(&mut out, base_addr as u32, be); // p_paddr
     push_u32(&mut out, file_size, be); // p_filesz
     push_u32(&mut out, mem_size, be); // p_memsz
     push_u32(&mut out, 7, be); // p_flags = PF_R | PF_W | PF_X
@@ -172,6 +182,51 @@ fn build_emulator_with_spec(
         .map_region(STOP_ADDR & !0xfff, 0x1000, prot::RX, true);
     let entry = emu.pc;
     (emu, entry)
+}
+
+/// A core Wasm module through `WasmLoader`, its sections mapped and the PC at
+/// its entry (the loader's own format, so not `load_elf`).
+fn build_wasm_emulator(wasm_bytes: Vec<u8>, expected_lang_id: &str, max_inst: u64) -> Emulator {
+    let binary = LoadedBinary::from_bytes(wasm_bytes, "arith.wasm".into()).expect("load wasm");
+    let load_spec = binary
+        .load_spec()
+        .expect("Wasm must auto-select load spec")
+        .clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), expected_lang_id);
+
+    let state = MachineState::new();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("wasm candidate frontend")
+        .into_iter()
+        .next()
+        .expect("wasm sleigh frontend");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("Wasm ArchInfo");
+    let sections = binary.inner().sections.clone();
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
+        .expect("Wasm Emulator::new")
+        .with_max_inst(Some(max_inst));
+    let ram = emu.state.ram_space();
+    for sec in &sections {
+        let len = (sec.virtual_size.max(sec.file_size).max(1) + 0xfff) & !0xfff;
+        let p = if sec.is_executable {
+            prot::RWX
+        } else {
+            prot::RW
+        };
+        emu.state
+            .page_map
+            .map_region(sec.virtual_address & !0xfff, len, p, true);
+        let start = sec.file_offset as usize;
+        let end = start.saturating_add(sec.file_size as usize);
+        if let Some(slice) = emu.binary.data.as_slice().get(start..end) {
+            emu.state
+                .write_space(ram, sec.virtual_address, slice)
+                .expect("write wasm section");
+        }
+    }
+    emu.pc = emu.binary.entry_point;
+    emu
 }
 
 fn build_emulator(elf_bytes: Vec<u8>, expected_lang_id: &str, max_inst: u64) -> (Emulator, u64) {
@@ -434,6 +489,2290 @@ fn sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles() {
     assert_eq!(emu.read_register_u64("v0").unwrap() & 0xffff_ffff, 0xd861);
 }
 
+#[test]
+fn rx_v1_and_sh_variants_match_qemu() {
+    // 1. Renesas RXv1 (verified against qemu-system-rx -cpu rx62n): sum 1..10 = 0x37, rts
+    let rx_code = [
+        0x66, 0x01, 0x66, 0xa2, 0x4b, 0x21, 0x60, 0x12, 0x61, 0x02, 0x21, 0xfa, 0x02,
+    ];
+    let rx_v1_bin = fission_loader::loader::LoadedBinaryBuilder::new(
+        "rx_v1.elf".into(),
+        fission_loader::loader::DataBuffer::Heap(rx_code.to_vec()),
+    )
+    .format("ELF")
+    .is_64bit(false)
+    .image_base(BASE_ADDR)
+    .entry_point(BASE_ADDR)
+    .add_section(fission_loader::loader::SectionInfo {
+        name: ".text".into(),
+        virtual_address: BASE_ADDR,
+        virtual_size: 0x1000,
+        file_offset: 0,
+        file_size: rx_code.len() as u64,
+        is_executable: true,
+        is_readable: true,
+        is_writable: false,
+    })
+    .arch_spec("RX:LE:32:RXv1")
+    .build()
+    .expect("build rx_v1 binary");
+    let (mut emu, _) = build_emulator_with_spec(rx_v1_bin, "RX:LE:32:RXv1", 256);
+    emu.state
+        .page_map
+        .map_region(BASE_ADDR, 0x1000, prot::RWX, true);
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, BASE_ADDR, &rx_code).unwrap();
+    let sp = DATA_ADDR + 0x4000;
+    emu.state
+        .write_space(ram, sp, &(STOP_ADDR as u32).to_le_bytes())
+        .unwrap();
+    emu.write_register_u64("R0", sp).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("RXv1 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("R2").unwrap(), 0);
+
+    // 2. SH-3 BE32 (EM_SH=42, e_flags=3): verified against qemu-system-sh4eb
+    let sh3_be_code: [u8; 18] = [
+        0xe0, 0x00, 0xe1, 0x0a, 0xe4, 0x00, 0x30, 0x1c, 0x41, 0x10, 0x8f, 0xfc, 0x74, 0x01, 0x00,
+        0x0b, 0x00, 0x09,
+    ];
+    let (elf, _) = make_elf32(42, true, 3, &sh3_be_code);
+    let (mut emu, _) = build_emulator(elf, "sh3:BE:32:default", 256);
+    emu.write_register_u64("PR", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("SH3 BE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0);
+    assert_eq!(emu.read_register_u64("R4").unwrap(), 0x0a);
+
+    // 3. SH FPU sequence: mov #10,r0; mov #3,r1; lds r0,fpul; float fpul,fr0;
+    //    lds r1,fpul; float fpul,fr1; fmul fr1,fr0; fadd fr1,fr0; ftrc fr0,fpul; sts fpul,r2; rts; nop
+    //    Verified against qemu-system-sh4eb and qemu-system-sh4 -> R2 = 33
+    let sh_fpu_be: [u8; 24] = [
+        0xe0, 0x0a, 0xe1, 0x03, 0x40, 0x5a, 0xf0, 0x2d, 0x41, 0x5a, 0xf1, 0x2d, 0xf0, 0x12, 0xf0,
+        0x10, 0xf0, 0x3d, 0x02, 0x5a, 0x00, 0x0b, 0x00, 0x09,
+    ];
+    let sh_fpu_le: [u8; 24] = [
+        0x0a, 0xe0, 0x03, 0xe1, 0x5a, 0x40, 0x2d, 0xf0, 0x5a, 0x41, 0x2d, 0xf1, 0x12, 0xf0, 0x10,
+        0xf0, 0x3d, 0xf0, 0x5a, 0x02, 0x0b, 0x00, 0x09, 0x00,
+    ];
+
+    let (elf, _) = make_elf32(42, true, 8, &sh_fpu_be);
+    let (mut emu, _) = build_emulator(elf, "sh3e:BE:32:default", 128);
+    emu.write_register_u64("PR", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("SH3E BE run");
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "sh3e:BE: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("R2").unwrap(), 33, "sh3e:BE");
+
+    let (elf, _) = make_elf32(42, false, 8, &sh_fpu_le);
+    let (mut emu, _) = build_emulator(elf, "sh3e:LE:32:default", 128);
+    emu.write_register_u64("PR", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("SH3E LE run");
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "sh3e:LE: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("R2").unwrap(), 33, "sh3e:LE");
+
+    let (elf, _) = make_elf32(42, true, 0xb, &sh_fpu_be);
+    let (mut emu, _) = build_emulator(elf, "sh2e:BE:32:default", 128);
+    emu.write_register_u64("PR", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("SH2E BE run");
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "sh2e:BE: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("R2").unwrap(), 33, "sh2e:BE");
+}
+
+#[test]
+fn vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles() {
+    // 1) VAX LE32 (EM_VAX=75): sum 1..10 = 0x37 (`clrl r0; movl $10, r1; loop: addl2 r1, r0; sobgtr r1, loop`)
+    let vax_code = [
+        0xd4, 0x50, 0xd0, 0x0a, 0x51, 0xc0, 0x51, 0x50, 0xf5, 0x51, 0xfa,
+    ];
+    let (vax_elf, vax_entry) = make_elf32(75, false, 0, &vax_code);
+    let (mut emu, _) = build_emulator(vax_elf, "VAX:LE:32:default", 256);
+    let outcome = emu
+        .run_until_pc(vax_entry + vax_code.len() as u64)
+        .expect("VAX run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0);
+
+    // 2) Lanai BE32 (EM_LANAI=244): mov 10,%r6; add %r6,32,%rv; sub %rv,5,%r9; xor %r9,3,%rr1; st %rr1,[%r20]; ld [%r20],%rr2; add %rca,0,%pc; nop
+    let lanai_code = [
+        0x03, 0x00, 0x00, 0x0a, 0x04, 0x18, 0x00, 0x20, 0x24, 0xa0, 0x00, 0x05, 0x65, 0x24, 0x00,
+        0x03, 0x95, 0x50, 0x00, 0x00, 0x85, 0xd0, 0x00, 0x00, 0x01, 0x3c, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x01,
+    ];
+    let (lanai_elf, _) = make_elf32(244, true, 0, &lanai_code);
+    let (mut emu, _) = build_emulator(lanai_elf, "lanai:BE:32:default", 128);
+    emu.write_register_u64("r20", DATA_ADDR).unwrap();
+    emu.write_register_u64("rca", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("Lanai run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r6").unwrap(), 10);
+    assert_eq!(emu.read_register_u64("rv").unwrap(), 42);
+    assert_eq!(emu.read_register_u64("r9").unwrap(), 37);
+    assert_eq!(emu.read_register_u64("rr1").unwrap(), 38);
+    assert_eq!(emu.read_register_u64("rr2").unwrap(), 38);
+
+    // 3) xCORE LE32 (EM_XCORE=203 -> XS3): r0=7, r1=9 -> ldc r2,5; add r0,r0,r1; sub r0,r0,r2; shl r0,r0,2; stw/ldw; retsp 0
+    let xcore_code = [
+        0x85, 0x68, 0x01, 0x10, 0x02, 0x18, 0x02, 0xa0, 0x0c, 0x00, 0x4c, 0x08, 0xc0, 0x77,
+    ];
+    let (xcore_elf, _) = make_elf32(203, false, 0, &xcore_code);
+    let (mut emu, _) = build_emulator(xcore_elf, "xCORE:LE:32:XS3", 128);
+    emu.write_register_u64("r0", 7).unwrap();
+    emu.write_register_u64("r1", 9).unwrap();
+    emu.write_register_u64("r3", DATA_ADDR).unwrap();
+    emu.write_register_u64("lr", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("xCORE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 44);
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 5);
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 44);
+
+    // 4) sBPF v2 LE64 (EM_SBPF=263, e_flags=2): mov64 r1,5; sub64 r1,100 -> 95; mov/hor64/stxdw/ldxdw; sdiv64 -42/7 -> -6; exit
+    let sbpf_v2_code: [u8; 72] = [
+        0xb7, 0x01, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, // mov64 r1, 5
+        0x17, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, // sub64 r1, 100 (= 95 in v2)
+        0xb7, 0x02, 0x00, 0x00, 0x34, 0x12, 0x00, 0x00, // mov64 r2, 0x1234
+        0xf7, 0x02, 0x00, 0x00, 0x20, 0x10, 0x00, 0x00, // hor64 r2, 0x1020
+        0x9f, 0x2a, 0xf8, 0xff, 0x00, 0x00, 0x00, 0x00, // stxdw [r10-8], r2
+        0x9c, 0xa3, 0xf8, 0xff, 0x00, 0x00, 0x00, 0x00, // ldxdw r3, [r10-8]
+        0xb7, 0x00, 0x00, 0x00, 0xd6, 0xff, 0xff, 0xff, // mov64 r0, -42
+        0xd6, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, // sdiv64 r0, 7 (= -6)
+        0x95, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // exit
+    ];
+    let (sbpf_elf, _) = make_elf64(263, false, 2, &sbpf_v2_code);
+    let (mut emu, _) = build_emulator(sbpf_elf, "sBPF:LE:64:v2", 128);
+    emu.write_register_u64("r10", DATA_ADDR + 0x4000).unwrap();
+    emu.write_register_u64("RA", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("sBPF v2 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), (-6i64) as u64);
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 95);
+    assert_eq!(emu.read_register_u64("r3").unwrap(), 0x1020_0000_1234);
+
+    // 5) WebAssembly core v1 loaded via WasmLoader: f(a, b) = (a + b) - (a ^ b)
+    let wasm_bytes: Vec<u8> = vec![
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + v1
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, // type: (i32, i32) -> i32
+        0x03, 0x02, 0x01, 0x00, // func 0 -> type 0
+        0x07, 0x05, 0x01, 0x01, b'f', 0x00, 0x00, // export "f" -> func 0
+        0x0a, 0x0f, 0x01, 0x0d, 0x00, // code: 1 body, 13 bytes, 0 locals
+        0x20, 0x00, 0x20, 0x01, 0x6a, // local.get 0, local.get 1, i32.add
+        0x20, 0x00, 0x20, 0x01, 0x73, // local.get 0, local.get 1, i32.xor
+        0x6b, 0x0b, // i32.sub, end
+    ];
+    let mut emu = build_wasm_emulator(wasm_bytes, "Wasm:LE:32:default", 64);
+    // f(25, 11) = (25 + 11) - (25 ^ 11) = 36 - 18 = 18
+    // Wasm argument/result slots (`a0=0x100000`, `a1=0x100010`, `ri0=0x1000`) are 16-byte slots whose i32 value sits in the low 4 bytes.
+    let reg_sp = emu.state.register_space();
+    emu.state
+        .write_space(reg_sp, 0x10_0000, &25u32.to_le_bytes())
+        .unwrap();
+    emu.state
+        .write_space(reg_sp, 0x10_0010, &11u32.to_le_bytes())
+        .unwrap();
+    let outcome = emu.run_until_pc(0).expect("Wasm run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let ri0_bytes = emu.state.read_space(reg_sp, 0x1000, 4).unwrap();
+    assert_eq!(u32::from_le_bytes(ri0_bytes.try_into().unwrap()), 18);
+}
+
+/// A PE image's emulator: the loader must select `expected_lang_id`. The
+/// caller maps the pages it runs from.
+fn build_pe_emulator(pe_bytes: Vec<u8>, expected_lang_id: &str, max_inst: u64) -> Emulator {
+    let binary = LoadedBinary::from_bytes(pe_bytes, "oracle.efi".into()).expect("load PE");
+    let load_spec = binary.load_spec().expect("PE load_spec").clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), expected_lang_id);
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("PE frontends")
+        .into_iter()
+        .next()
+        .expect("PE frontend");
+    let arch = ArchInfo::from_language_id(expected_lang_id, Some(&binary)).expect("PE ArchInfo");
+    Emulator::new(
+        MachineState::new(),
+        binary,
+        sleigh,
+        arch,
+        Box::new(LinuxEnv::new()),
+    )
+    .expect("PE emulator")
+    .with_max_inst(Some(max_inst))
+}
+
+/// An RL78 ELF's emulator. RL78's SP (0xFFFF8) and bank-0 registers
+/// (0xFFEF8..0xFFEFF) live in RAM, so the top 64 KiB of its 20-bit space is
+/// mapped before the image is applied.
+fn build_rl78_emulator(elf_bytes: Vec<u8>, expected_lang_id: &str, max_inst: u64) -> Emulator {
+    let binary = LoadedBinary::from_bytes(elf_bytes, "rl78.elf".into()).expect("load RL78 ELF");
+    let load_spec = binary.load_spec().expect("RL78 load_spec").clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), expected_lang_id);
+    let mut state = MachineState::new();
+    let info =
+        fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("load_elf RL78");
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("RL78 frontends")
+        .into_iter()
+        .next()
+        .expect("RL78 frontend");
+    let arch = ArchInfo::from_language_id(expected_lang_id, Some(&binary)).expect("RL78 ArchInfo");
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
+        .expect("RL78 emulator")
+        .with_max_inst(Some(max_inst));
+    emu.state
+        .page_map
+        .map_region(0x000f_0000, 0x1_0000, prot::RW, true);
+    emu.apply_linux_image(info).expect("apply_linux_image RL78");
+    emu
+}
+
+fn make_pe64_ebc(code: &[u8]) -> (Vec<u8>, u64) {
+    let mut out = vec![0u8; 0x400];
+    // DOS header
+    out[0..2].copy_from_slice(b"MZ");
+    out[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes()); // e_lfanew = 0x40
+    // NT signature + COFF header (20 bytes @ 0x44)
+    out[0x40..0x44].copy_from_slice(b"PE\0\0");
+    out[0x44..0x46].copy_from_slice(&0x0EBCu16.to_le_bytes()); // IMAGE_FILE_MACHINE_EBC
+    out[0x46..0x48].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections = 1
+    out[0x54..0x56].copy_from_slice(&0xF0u16.to_le_bytes()); // SizeOfOptionalHeader = 240
+    out[0x56..0x58].copy_from_slice(&0x0022u16.to_le_bytes()); // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+    // Optional header PE32+ (@ 0x58, 240 bytes)
+    out[0x58..0x5a].copy_from_slice(&0x020Bu16.to_le_bytes()); // Magic = PE32+
+    out[0x68..0x6c].copy_from_slice(&0x1000u32.to_le_bytes()); // AddressOfEntryPoint
+    out[0x70..0x78].copy_from_slice(&BASE_ADDR.to_le_bytes()); // ImageBase
+    out[0x78..0x7c].copy_from_slice(&0x1000u32.to_le_bytes()); // SectionAlignment
+    out[0x7c..0x80].copy_from_slice(&0x200u32.to_le_bytes()); // FileAlignment
+    out[0x90..0x94].copy_from_slice(&0x2000u32.to_le_bytes()); // SizeOfImage
+    out[0x94..0x98].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+    out[0x9c..0x9e].copy_from_slice(&10u16.to_le_bytes()); // Subsystem = EFI_APPLICATION
+    out[0xc4..0xc8].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
+    // Section header .text (@ 0x148)
+    out[0x148..0x150].copy_from_slice(b".text\0\0\0");
+    out[0x150..0x154].copy_from_slice(&(code.len() as u32).to_le_bytes()); // VirtualSize
+    out[0x154..0x158].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+    out[0x158..0x15c].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfRawData
+    out[0x15c..0x160].copy_from_slice(&0x200u32.to_le_bytes()); // PointerToRawData
+    out[0x16c..0x170].copy_from_slice(&0x6000_0020u32.to_le_bytes()); // CODE | EXECUTE | READ
+    out[0x200..0x200 + code.len()].copy_from_slice(code);
+    (out, BASE_ADDR + 0x1000)
+}
+
+fn make_pe32_machine(machine: u16, code: &[u8]) -> (Vec<u8>, u64) {
+    let mut out = vec![0u8; 0x400];
+    // DOS header
+    out[0..2].copy_from_slice(b"MZ");
+    out[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes()); // e_lfanew = 0x40
+    // NT signature + COFF header (20 bytes @ 0x44)
+    out[0x40..0x44].copy_from_slice(b"PE\0\0");
+    out[0x44..0x46].copy_from_slice(&machine.to_le_bytes());
+    out[0x46..0x48].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections = 1
+    out[0x54..0x56].copy_from_slice(&0xE0u16.to_le_bytes()); // SizeOfOptionalHeader = 224
+    out[0x56..0x58].copy_from_slice(&0x0102u16.to_le_bytes()); // EXECUTABLE_IMAGE | 32BIT_MACHINE
+    // Optional header PE32 (@ 0x58, 224 bytes)
+    out[0x58..0x5a].copy_from_slice(&0x010Bu16.to_le_bytes()); // Magic = PE32
+    out[0x68..0x6c].copy_from_slice(&0x1000u32.to_le_bytes()); // AddressOfEntryPoint
+    out[0x74..0x78].copy_from_slice(&(BASE_ADDR as u32).to_le_bytes()); // ImageBase
+    out[0x78..0x7c].copy_from_slice(&0x1000u32.to_le_bytes()); // SectionAlignment
+    out[0x7c..0x80].copy_from_slice(&0x200u32.to_le_bytes()); // FileAlignment
+    out[0x90..0x94].copy_from_slice(&0x2000u32.to_le_bytes()); // SizeOfImage
+    out[0x94..0x98].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfHeaders
+    out[0x9c..0x9e].copy_from_slice(&10u16.to_le_bytes()); // Subsystem
+    out[0xb4..0xb8].copy_from_slice(&16u32.to_le_bytes()); // NumberOfRvaAndSizes
+    // Section header .text (@ 0x138 = 0x58 + 224)
+    out[0x138..0x140].copy_from_slice(b".text\0\0\0");
+    out[0x140..0x144].copy_from_slice(&(code.len() as u32).to_le_bytes()); // VirtualSize
+    out[0x144..0x148].copy_from_slice(&0x1000u32.to_le_bytes()); // VirtualAddress
+    out[0x148..0x14c].copy_from_slice(&0x200u32.to_le_bytes()); // SizeOfRawData
+    out[0x14c..0x150].copy_from_slice(&0x200u32.to_le_bytes()); // PointerToRawData
+    out[0x15c..0x160].copy_from_slice(&0x6000_0020u32.to_le_bytes()); // CODE | EXECUTE | READ
+    out[0x200..0x200 + code.len()].copy_from_slice(code);
+    (out, BASE_ADDR + 0x1000)
+}
+
+fn make_pe32_ebc(code: &[u8]) -> (Vec<u8>, u64) {
+    make_pe32_machine(0x0EBC, code)
+}
+
+fn build_raw_emulator(code: &[u8], expected_lang_id: &str, max_inst: u64) -> Emulator {
+    build_raw_emulator_at(code, expected_lang_id, 0x1000, max_inst)
+}
+
+/// Raw bytes have no container opinion; their language is always supplied
+/// explicitly, matching the CLI's `--language` navigation path.
+fn build_raw_emulator_at(
+    code: &[u8],
+    expected_lang_id: &str,
+    entry: u64,
+    max_inst: u64,
+) -> Emulator {
+    let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+        "raw.bin".into(),
+        fission_loader::loader::DataBuffer::Heap(code.to_vec()),
+    )
+    .format("raw")
+    .is_64bit(false)
+    .image_base(entry)
+    .entry_point(entry)
+    .add_section(fission_loader::loader::SectionInfo {
+        name: ".text".into(),
+        virtual_address: entry,
+        virtual_size: 0x1000,
+        file_offset: 0,
+        file_size: code.len() as u64,
+        is_executable: true,
+        is_readable: true,
+        is_writable: false,
+    })
+    .arch_spec(expected_lang_id)
+    .build()
+    .expect("build raw binary");
+    let load_spec = binary.load_spec().expect("raw load_spec").clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), expected_lang_id);
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("raw frontends")
+        .into_iter()
+        .next()
+        .expect("raw frontend");
+    let arch = ArchInfo::from_language_id(expected_lang_id, Some(&binary)).expect("raw ArchInfo");
+    let mut emu = Emulator::new(
+        MachineState::new(),
+        binary,
+        sleigh,
+        arch,
+        Box::new(LinuxEnv::new()),
+    )
+    .expect("raw emulator")
+    .with_max_inst(Some(max_inst));
+    let ram = emu.state.ram_space();
+    emu.state
+        .page_map
+        .map_region(entry & !0xfff, 0x1000, prot::RWX, true);
+    emu.state.write_space(ram, entry, code).unwrap();
+    emu.pc = entry;
+    emu
+}
+
+/// Build a LoadedBinary with the language id forced by the caller.
+///
+/// This exercises explicit language selection (`--language` / language-id
+/// override), NOT loader auto-selection through `.opinion`/`.ldefs`. Use it
+/// only for executable entries that have no automatic selection path
+/// (compiler-spec variants, explicit-only architecture revisions, or raw
+/// bytecode blobs). Entries with an opinion should be built as real ELF/PE
+/// bytes with `make_elf32`/`make_elf64`/`make_pe*` so the loader is tested too.
+fn make_forced_language_binary(
+    name: &str,
+    is_64bit: bool,
+    code: &[u8],
+    lang_id: &str,
+) -> LoadedBinary {
+    fission_loader::loader::LoadedBinaryBuilder::new(
+        name.into(),
+        fission_loader::loader::DataBuffer::Heap(code.to_vec()),
+    )
+    .format("ELF")
+    .is_64bit(is_64bit)
+    .image_base(BASE_ADDR)
+    .entry_point(BASE_ADDR)
+    .add_section(fission_loader::loader::SectionInfo {
+        name: ".text".into(),
+        virtual_address: BASE_ADDR,
+        virtual_size: 0x1000,
+        file_offset: 0,
+        file_size: code.len() as u64,
+        is_executable: true,
+        is_readable: true,
+        is_writable: false,
+    })
+    .arch_spec(lang_id)
+    .build()
+    .expect("build spec ELF binary")
+}
+
+#[test]
+fn wave3_pe_ebc_and_elf_architectures_match_oracles() {
+    // 1. PE32+ EFI Byte Code (Machine = 0x0EBC)
+    // MOVIqw R1,10; MOVIqw R2,32; MOVIqw R3,5; MOVIqw R5,3; MOVIqw R6,2;
+    // ADD64 R1,R2 (42); SUB64 R1,R3 (37); XOR64 R1,R5 (38); SHL64 R1,R6 (152=0x98);
+    // MOVqw [R4],R1; MOVqw R7,[R4]; RET
+    let ebc_code: [u8; 34] = [
+        0x77, 0x31, 0x0a, 0x00, 0x77, 0x32, 0x20, 0x00, 0x77, 0x33, 0x05, 0x00, 0x77, 0x35, 0x03,
+        0x00, 0x77, 0x36, 0x02, 0x00, 0x4c, 0x21, 0x4d, 0x31, 0x56, 0x51, 0x57, 0x61, 0x20, 0x1c,
+        0x20, 0xc7, 0x04, 0x00,
+    ];
+    let (pe_bytes, entry) = make_pe64_ebc(&ebc_code);
+    let mut emu = build_pe_emulator(pe_bytes, "EBC:LE:64:default", 64);
+    let ram = emu.state.ram_space();
+    emu.state
+        .page_map
+        .map_region(BASE_ADDR + 0x1000, 0x1000, prot::RWX, true);
+    emu.state
+        .page_map
+        .map_region(DATA_ADDR, 0x1_0000, prot::RW, true);
+    emu.state
+        .page_map
+        .map_region(STOP_ADDR & !0xfff, 0x1000, prot::RX, true);
+    emu.state.write_space(ram, entry, &ebc_code).unwrap();
+    emu.state
+        .write_space(ram, DATA_ADDR + 0x8000, &STOP_ADDR.to_le_bytes())
+        .unwrap();
+    emu.pc = entry;
+    emu.write_register_u64("R0", DATA_ADDR + 0x8000).unwrap();
+    emu.write_register_u64("R4", DATA_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("EBC run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R7").unwrap(), 152);
+    assert_eq!(
+        u64::from_le_bytes(
+            emu.state
+                .read_space(ram, DATA_ADDR, 8)
+                .unwrap()
+                .try_into()
+                .unwrap()
+        ),
+        152
+    );
+
+    // 2. AMDGPU ELF64 (EM_AMDGPU=224, EF_AMDGPU_MACH 0x33 -> AMDGPU:LE:64:GFX10)
+    let amdgpu_code: [u8; 48] = [
+        0x8a, 0x03, 0x80, 0xbe, 0xa0, 0x03, 0x81, 0xbe, 0x00, 0x01, 0x02, 0x80, 0x02, 0x85, 0x82,
+        0x80, 0x02, 0x83, 0x02, 0x89, 0x02, 0x82, 0x03, 0x8f, 0x80, 0x03, 0x84, 0xbe, 0x85, 0x03,
+        0x85, 0xbe, 0x04, 0x05, 0x04, 0x80, 0x05, 0x81, 0x85, 0x80, 0x05, 0x80, 0x02, 0xbf, 0xfc,
+        0xff, 0x85, 0xbf,
+    ];
+    let (elf, entry) = make_elf64(224, false, 0x33, &amdgpu_code);
+    let (mut emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX10", 64);
+    let outcome = emu
+        .run_until_pc(entry + amdgpu_code.len() as u64)
+        .expect("AMDGPU run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("s3").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("s4").unwrap(), 15);
+    assert_eq!(emu.read_register_u64("s5").unwrap(), 0);
+
+    // 3. Synopsys ARC was here (ARCv2 LE, ARCompact BE). ARC stays
+    // compile-only: its Unlace snapshot records no provenance (no licence of
+    // its own, no NOTICE section, no README statement), so it is not
+    // selected and its ELF does not load. PR #1954 has the removed case.
+
+    // 4. CSKY: ABIv2 LE (e_flags=0x2000_0000) & ABIv1 BE (e_flags=0x1000_0000)
+    let csky_v2: Vec<u8> = [
+        0x300Au16, 0x3120, 0x6004, 0x3205, 0x600A, 0x3203, 0x6C09, 0x4002, 0xB300, 0x9380, 0x3500,
+        0x3605, 0x6158, 0x3201, 0x618A, 0x3E40, 0x0BFC,
+    ]
+    .into_iter()
+    .flat_map(|h| h.to_le_bytes())
+    .collect();
+    let (elf, entry) = make_elf32(252, false, 0x2000_0000, &csky_v2);
+    let (mut emu, _) = build_emulator(elf, "CSKY:LE:32:v2", 128);
+    emu.write_register_u64("r3", DATA_ADDR).unwrap();
+    let outcome = emu
+        .run_until_pc(entry + csky_v2.len() as u64)
+        .expect("CSKY v2 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 15);
+
+    let csky_v1_be: Vec<u8> = [
+        0x60A0u16, 0x6201, 0x1C10, 0x2440, 0x6032, 0x1720, 0x3C20, 0x9003, 0x8403, 0x6005, 0x6056,
+        0x6007, 0x1C65, 0x2406, 0x0F76, 0xE7FC,
+    ]
+    .into_iter()
+    .flat_map(|h| h.to_be_bytes())
+    .collect();
+    let (elf, entry) = make_elf32(252, true, 0x1000_0000, &csky_v1_be);
+    let (mut emu, _) = build_emulator(elf, "CSKY:BE:32:v1", 128);
+    emu.write_register_u64("r3", DATA_ADDR).unwrap();
+    let outcome = emu
+        .run_until_pc(entry + csky_v1_be.len() as u64)
+        .expect("CSKY v1 BE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 15);
+
+    // 5. Blackfin LE32 (EM_BLACKFIN = 106)
+    let bfin_code: Vec<u8> = [
+        0x6050u16, 0x6101, 0x5008, 0x602A, 0x5210, 0x601B, 0x5818, 0x4F10, 0x9310, 0x9111, 0x6005,
+        0x602E, 0x600F, 0x516E, 0x53BE, 0x0C06, 0x13FD,
+    ]
+    .into_iter()
+    .flat_map(|h| h.to_le_bytes())
+    .collect();
+    let (elf, entry) = make_elf32(106, false, 0, &bfin_code);
+    let (mut emu, _) = build_emulator(elf, "Blackfin:LE:32:default", 128);
+    emu.write_register_u64("P2", DATA_ADDR).unwrap();
+    let outcome = emu
+        .run_until_pc(entry + bfin_code.len() as u64)
+        .expect("Blackfin run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("R5").unwrap(), 15);
+
+    // 6. RL78 LE16 (EM_RL78 = 197): 20-bit address space, SP (0xFFFF8) & bank0 GPRs (0xFFEF8..0xFFEFF) live in RAM
+    let rl78_loop: [u8; 11] = [
+        0x30, 0x00, 0x00, 0x53, 0x00, 0x52, 0x05, 0x03, 0x92, 0xDF, 0xFB,
+    ];
+    let (elf, entry) = make_elf32_at(197, false, 0, 0x1000, &rl78_loop);
+    let mut emu = build_rl78_emulator(elf, "RL78:LE:16:default", 64);
+    let ram = emu.state.ram_space();
+    let outcome = emu
+        .run_until_pc(entry + rl78_loop.len() as u64)
+        .expect("RL78 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(
+        u16::from_le_bytes(
+            emu.state
+                .read_space(ram, 0xFFEF8, 2)
+                .unwrap()
+                .try_into()
+                .unwrap()
+        ),
+        15
+    );
+
+    // 7. TI PRU LE32 (EM_TI_PRU = 144)
+    let pru_code: Vec<u8> = [
+        0x2400_0AE0u32,
+        0x2400_20E1,
+        0x00E1_E0E0,
+        0x2400_05E2,
+        0x04E2_E0E0,
+        0x2400_03E2,
+        0x14E2_E0E0,
+        0x0902_E0E0,
+        0x2400_00E5,
+        0x2400_05E6,
+        0x00E6_E5E5,
+        0x0501_E6E6,
+        0x6F00_E6FE,
+    ]
+    .into_iter()
+    .flat_map(|w| w.to_le_bytes())
+    .collect();
+    let (elf, entry) = make_elf32(144, false, 0, &pru_code);
+    let (mut emu, _) = build_emulator(elf, "PRU:LE:32:v4", 128);
+    let outcome = emu
+        .run_until_pc(entry + pru_code.len() as u64)
+        .expect("PRU run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 15);
+
+    // 8. Renesas M32R BE32 (EM_M32R = 88)
+    let m32r_code: [u8; 36] = [
+        0x60, 0x0a, 0x61, 0x20, 0x00, 0xa1, 0x62, 0x05, 0x00, 0x22, 0x62, 0x03, 0x00, 0xd2, 0x50,
+        0x42, 0x20, 0x43, 0x24, 0xc3, 0x65, 0x00, 0x66, 0x05, 0x62, 0x01, 0x70, 0x00, 0x05, 0xa6,
+        0x06, 0x22, 0xb0, 0x96, 0xff, 0xff,
+    ];
+    let (elf, entry) = make_elf32(88, true, 0, &m32r_code);
+    let (mut emu, _) = build_emulator(elf, "M32R:BE:32:default", 128);
+    emu.write_register_u64("r3", DATA_ADDR).unwrap();
+    let outcome = emu
+        .run_until_pc(entry + m32r_code.len() as u64)
+        .expect("M32R run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 15);
+
+    // 9. Cell SPU BE32 (EM_SPU = 23 -> SPU:BE:32:default)
+    let spu_code: Vec<u8> = [
+        0x4080_0503u32,
+        0x4080_1004,
+        0x1801_0183,
+        0x4080_0284,
+        0x0800_C203,
+        0x4080_0184,
+        0x4821_0183,
+        0x4080_0104,
+        0x0B61_0183,
+        0x2400_0283,
+        0x3400_0286,
+        0x4080_0007,
+        0x4080_0288,
+        0x4080_0089,
+        0x1802_0387,
+        0x0802_0488,
+        0x217F_FF08,
+        0x3500_0000, // bi $lr
+    ]
+    .into_iter()
+    .flat_map(|w| w.to_be_bytes())
+    .collect();
+    let (elf, _entry) = make_elf32_at(23, true, 0, 0x1000, &spu_code);
+    let (mut emu, _) = build_emulator(elf, "SPU:BE:32:default", 128);
+    // Cell SPU Local Store addresses mask to 256 KiB (`ea & 0x3fffc`).
+    emu.state
+        .page_map
+        .map_region(0x0002_0000, 0x1000, prot::RW, true);
+    emu.state
+        .page_map
+        .map_region(0x0000_f000, 0x1000, prot::RX, true);
+    emu.write_register_u64("r5_w0", 0x0002_0000).unwrap();
+    emu.write_register_u64("lr_w0", 0x0000_f000).unwrap();
+    let outcome = emu.run_until_pc(0x0000_f000).expect("CellSPU run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r6_w0").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r7_w0").unwrap(), 15);
+}
+
+#[test]
+fn wave4_promoted_variants_and_mmix_match_oracles() {
+    // 1. Renesas RXv2 (EM_RX=173, e_flags=0x100 -> RX:LE:32:RXv2): verified against qemu-system-rx -cpu rx62n
+    let rx_code = [
+        0x66, 0x01, 0x66, 0xa2, 0x4b, 0x21, 0x60, 0x12, 0x61, 0x02, 0x21, 0xfa, 0x02,
+    ];
+    let (elf, _) = make_elf32(173, false, 0x100, &rx_code);
+    let (mut emu, _) = build_emulator(elf, "RX:LE:32:RXv2", 256);
+    let sp = DATA_ADDR + 0x4000;
+    let ram = emu.state.ram_space();
+    emu.state
+        .write_space(ram, sp, &(STOP_ADDR as u32).to_le_bytes())
+        .unwrap();
+    emu.write_register_u64("R0", sp).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("RXv2 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("R2").unwrap(), 0);
+
+    // 2. SH4ALDSP BE32 & LE32 (EM_SH=42, e_flags=6): verified against qemu-system-sh4eb / qemu-system-sh4
+    let sh_be_code: [u8; 18] = [
+        0xe0, 0x00, 0xe1, 0x0a, 0xe4, 0x00, 0x30, 0x1c, 0x41, 0x10, 0x8f, 0xfc, 0x74, 0x01, 0x00,
+        0x0b, 0x00, 0x09,
+    ];
+    let (elf, _) = make_elf32(42, true, 6, &sh_be_code);
+    let (mut emu, _) = build_emulator(elf, "SH4ALDSP:BE:32:default", 256);
+    emu.write_register_u64("PR", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("SH4ALDSP BE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0);
+    assert_eq!(emu.read_register_u64("R4").unwrap(), 0x0a);
+
+    let sh_le_code: [u8; 18] = [
+        0x00, 0xe0, 0x0a, 0xe1, 0x00, 0xe4, 0x1c, 0x30, 0x10, 0x41, 0xfc, 0x8f, 0x01, 0x74, 0x0b,
+        0x00, 0x09, 0x00,
+    ];
+    let (elf, _) = make_elf32(42, false, 6, &sh_le_code);
+    let (mut emu, _) = build_emulator(elf, "SH4ALDSP:LE:32:default", 256);
+    emu.write_register_u64("PR", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("SH4ALDSP LE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0);
+    assert_eq!(emu.read_register_u64("R4").unwrap(), 0x0a);
+
+    // 3. sBPF v1 LE64 (EM_SBPF=263, e_flags=0): verified via llvm-mc -triple=bpfel
+    // mov64 r1,5; sub64 r1,100 -> -95; lddw r2,0x102000001234; stxdw [r10-8],r2; ldxdw r3,[r10-8]; mov64 r0,-42; exit
+    let sbpf_v1_code: [u8; 64] = [
+        0xb7, 0x01, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, // mov64 r1, 5
+        0x17, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, // sub64 r1, 100 (= -95 in v1)
+        0x18, 0x02, 0x00, 0x00, 0x34, 0x12, 0x00, 0x00, // lddw lo
+        0x00, 0x00, 0x00, 0x00, 0x20, 0x10, 0x00, 0x00, // lddw hi -> 0x102000001234
+        0x7b, 0x2a, 0xf8, 0xff, 0x00, 0x00, 0x00, 0x00, // stxdw [r10-8], r2
+        0x79, 0xa3, 0xf8, 0xff, 0x00, 0x00, 0x00, 0x00, // ldxdw r3, [r10-8]
+        0xb7, 0x00, 0x00, 0x00, 0xd6, 0xff, 0xff, 0xff, // mov64 r0, -42
+        0x95, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // exit
+    ];
+    let (sbpf_elf, _) = make_elf64(263, false, 0, &sbpf_v1_code);
+    let (mut emu, _) = build_emulator(sbpf_elf, "sBPF:LE:64:v1", 128);
+    emu.write_register_u64("r10", DATA_ADDR + 0x4000).unwrap();
+    emu.write_register_u64("RA", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("sBPF v1 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), (-42i64) as u64);
+    assert_eq!(emu.read_register_u64("r1").unwrap(), (-95i64) as u64);
+    assert_eq!(emu.read_register_u64("r3").unwrap(), 0x1020_0000_1234);
+
+    // 4. PE32 EFI Byte Code (Machine = 0x0EBC -> EBC:LE:32:default)
+    let ebc_code: [u8; 34] = [
+        0x77, 0x31, 0x0a, 0x00, 0x77, 0x32, 0x20, 0x00, 0x77, 0x33, 0x05, 0x00, 0x77, 0x35, 0x03,
+        0x00, 0x77, 0x36, 0x02, 0x00, 0x4c, 0x21, 0x4d, 0x31, 0x56, 0x51, 0x57, 0x61, 0x20, 0x1c,
+        0x20, 0xc7, 0x04, 0x00,
+    ];
+    let (pe32_bytes, entry) = make_pe32_ebc(&ebc_code);
+    let mut emu = build_pe_emulator(pe32_bytes, "EBC:LE:32:default", 64);
+    let ram = emu.state.ram_space();
+    emu.state
+        .page_map
+        .map_region(BASE_ADDR + 0x1000, 0x1000, prot::RWX, true);
+    emu.state
+        .page_map
+        .map_region(DATA_ADDR, 0x1_0000, prot::RW, true);
+    emu.state
+        .page_map
+        .map_region(STOP_ADDR & !0xfff, 0x1000, prot::RX, true);
+    emu.state.write_space(ram, entry, &ebc_code).unwrap();
+    emu.state
+        .write_space(ram, DATA_ADDR + 0x8000, &STOP_ADDR.to_le_bytes())
+        .unwrap();
+    emu.pc = entry;
+    emu.write_register_u64("R0", DATA_ADDR + 0x8000).unwrap();
+    emu.write_register_u64("R4", DATA_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("EBC32 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R7").unwrap(), 152);
+    assert_eq!(
+        u64::from_le_bytes(
+            emu.state
+                .read_space(ram, DATA_ADDR, 8)
+                .unwrap()
+                .try_into()
+                .unwrap()
+        ),
+        152
+    );
+
+    // 5. RL78 S2 LE16 (EM_RL78=197, e_flags=4)
+    let rl78_loop: [u8; 11] = [
+        0x30, 0x00, 0x00, 0x53, 0x00, 0x52, 0x05, 0x03, 0x92, 0xDF, 0xFB,
+    ];
+    let (elf, entry) = make_elf32_at(197, false, 4, 0x1000, &rl78_loop);
+    let mut emu = build_rl78_emulator(elf, "RL78:LE:16:S2", 64);
+    let ram = emu.state.ram_space();
+    let outcome = emu
+        .run_until_pc(entry + rl78_loop.len() as u64)
+        .expect("RL78 S2 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(
+        u16::from_le_bytes(
+            emu.state
+                .read_space(ram, 0xFFEF8, 2)
+                .unwrap()
+                .try_into()
+                .unwrap()
+        ),
+        15
+    );
+
+    // 6. MicroBlaze LE32 (EM_MICROBLAZE=189, little endian): arithmetic + LE memory verification
+    let mb_le_code: Vec<u8> = [
+        0x3060_1234u32,
+        0x3080_fff9,
+        0x00a3_2000,
+        0xb60f_0008,
+        0x8000_0000,
+    ]
+    .into_iter()
+    .flat_map(|w| w.to_le_bytes())
+    .collect();
+    let (elf, _) = make_elf32(189, false, 0, &mb_le_code);
+    let (mut emu, _) = build_emulator(elf, "MicroBlaze:LE:32:default", 128);
+    emu.set_call_frame(&[], STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("MicroBlaze LE32 arith");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 0x122d);
+
+    let mb_le_mem: Vec<u8> = [
+        0xf8a6_0000u32,
+        0xe066_0000,
+        0xe486_0002,
+        0xb60f_0008,
+        0x8000_0000,
+    ]
+    .into_iter()
+    .flat_map(|w| w.to_le_bytes())
+    .collect();
+    let (elf, _) = make_elf32(189, false, 0, &mb_le_mem);
+    let (mut emu, _) = build_emulator(elf, "MicroBlaze:LE:32:default", 64);
+    emu.write_register_u64("r5", 0x1122_3344).unwrap();
+    emu.write_register_u64("r6", DATA_ADDR).unwrap();
+    emu.set_call_frame(&[], STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("MicroBlaze LE32 mem");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let ram = emu.state.ram_space();
+    assert_eq!(
+        emu.state.read_space(ram, DATA_ADDR, 4).unwrap(),
+        [0x44, 0x33, 0x22, 0x11]
+    );
+    assert_eq!(emu.read_register_u64("r3").unwrap(), 0x44);
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 0x1122);
+
+    // 7. Nios II BE32 (EM_ALTERA_NIOS2=113, big endian): sum 1..10 = 0x37, cmplt r8=1, cmpltu r9=0
+    let n2_be_words: [u32; 10] = [
+        0x0180_0004,
+        0x0100_0284,
+        0x01ff_fec4,
+        0x3910_803a,
+        0x3913_803a,
+        0x310d_883a,
+        0x213f_ffc4,
+        0x203f_fd1e,
+        0x0001_883a,
+        0x0001_883a,
+    ];
+    let n2_be_code: Vec<u8> = n2_be_words
+        .into_iter()
+        .flat_map(|w| w.to_be_bytes())
+        .collect();
+    let (elf, entry) = make_elf32(113, true, 0, &n2_be_code);
+    let (mut emu, _) = build_emulator(elf, "nios2:BE:32:R1", 256);
+    let stop_pc = entry + 32;
+    let outcome = emu.run_until_pc(stop_pc).expect("NiosII BE32 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r6").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 0);
+    assert_eq!(emu.read_register_u64("r8").unwrap(), 1);
+    assert_eq!(emu.read_register_u64("r9").unwrap(), 0);
+
+    // 8. Knuth MMIX BE64 (EM_MMIX=80): SETL/ADD/SUB/XOR/SL/STOU/LDOU + PBNZ loop + POP 0,0
+    let mmix_code: [u8; 56] = [
+        0xe3, 0x20, 0x00, 0x0a, // SETL $32, 10
+        0xe3, 0x21, 0x00, 0x20, // SETL $33, 32
+        0x20, 0x20, 0x20, 0x21, // ADD  $32, $32, $33 (42)
+        0x25, 0x20, 0x20, 0x05, // SUB  $32, $32, 5  (37)
+        0xc7, 0x20, 0x20, 0x03, // XOR  $32, $32, 3  (38)
+        0x39, 0x20, 0x20, 0x02, // SL   $32, $32, 2  (152)
+        0xaf, 0x20, 0x22, 0x00, // STOU $32, $34, 0
+        0x8f, 0x25, 0x22, 0x00, // LDOU $37, $34, 0  (152)
+        0xe3, 0x23, 0x00, 0x00, // SETL $35, 0
+        0xe3, 0x24, 0x00, 0x05, // SETL $36, 5
+        0x20, 0x23, 0x23, 0x24, // loop: ADD $35, $35, $36
+        0x25, 0x24, 0x24, 0x01, // SUB  $36, $36, 1
+        0x5b, 0x24, 0xff, 0xfe, // PBNZ $36, loop
+        0xf8, 0x00, 0x00, 0x00, // POP  0, 0
+    ];
+    let (elf, _) = make_elf64(80, true, 0, &mmix_code);
+    let (mut emu, _) = build_emulator(elf, "MMIX:BE:64:default", 128);
+    emu.write_register_u64("r34", DATA_ADDR).unwrap();
+    emu.write_register_u64("rJ", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("MMIX run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let ram = emu.state.ram_space();
+    assert_eq!(emu.read_register_u64("r32").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r37").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r35").unwrap(), 15);
+    assert_eq!(emu.read_register_u64("r36").unwrap(), 0);
+    assert_eq!(
+        u64::from_be_bytes(
+            emu.state
+                .read_space(ram, DATA_ADDR, 8)
+                .unwrap()
+                .try_into()
+                .unwrap()
+        ),
+        152
+    );
+}
+
+fn assert_amdgpu_oracle(mut emu: Emulator, stop_pc: u64, label: &str) {
+    let outcome = emu.run_until_pc(stop_pc).expect(label);
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "{label}: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("s3").unwrap(), 152, "{label}");
+    assert_eq!(emu.read_register_u64("s4").unwrap(), 15, "{label}");
+    assert_eq!(emu.read_register_u64("s5").unwrap(), 0, "{label}");
+}
+
+fn assert_csky_oracle(mut emu: Emulator, stop_pc: u64, label: &str) {
+    emu.write_register_u64("r3", DATA_ADDR).unwrap();
+    let outcome = emu.run_until_pc(stop_pc).expect(label);
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "{label}: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 152, "{label}");
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 15, "{label}");
+}
+
+#[test]
+fn wave4_amdgpu_and_csky_variants_match_llvm_and_specs() {
+    // 1. AMDGPU ELF64 variants: encodings verified via `llvm-mc -triple=amdgcn-amd-amdhsa -filetype=obj | llvm-objdump -d`
+    let gfx9_code: [u8; 48] = [
+        0x8a, 0x00, 0x80, 0xbe, 0xa0, 0x00, 0x81, 0xbe, 0x00, 0x01, 0x02, 0x80, 0x02, 0x85, 0x82,
+        0x80, 0x02, 0x83, 0x03, 0x88, 0x03, 0x82, 0x03, 0x8e, 0x80, 0x00, 0x84, 0xbe, 0x85, 0x00,
+        0x85, 0xbe, 0x04, 0x05, 0x04, 0x80, 0x05, 0x81, 0x85, 0x80, 0x05, 0x80, 0x07, 0xbf, 0xfc,
+        0xff, 0x85, 0xbf,
+    ];
+    let gfx10_code: [u8; 48] = [
+        0x8a, 0x03, 0x80, 0xbe, 0xa0, 0x03, 0x81, 0xbe, 0x00, 0x01, 0x02, 0x80, 0x02, 0x85, 0x82,
+        0x80, 0x02, 0x83, 0x02, 0x89, 0x02, 0x82, 0x03, 0x8f, 0x80, 0x03, 0x84, 0xbe, 0x85, 0x03,
+        0x85, 0xbe, 0x04, 0x05, 0x04, 0x80, 0x05, 0x81, 0x85, 0x80, 0x05, 0x80, 0x02, 0xbf, 0xfc,
+        0xff, 0x85, 0xbf,
+    ];
+    let gfx11_code: [u8; 48] = [
+        0x8a, 0x00, 0x80, 0xbe, 0xa0, 0x00, 0x81, 0xbe, 0x00, 0x01, 0x02, 0x80, 0x02, 0x85, 0x82,
+        0x80, 0x02, 0x83, 0x03, 0x8d, 0x03, 0x82, 0x03, 0x84, 0x80, 0x00, 0x84, 0xbe, 0x85, 0x00,
+        0x85, 0xbe, 0x04, 0x05, 0x04, 0x80, 0x05, 0x81, 0x85, 0x80, 0x05, 0x80, 0x07, 0xbf, 0xfc,
+        0xff, 0xa2, 0xbf,
+    ];
+
+    let (elf, entry) = make_elf64(224, false, 0x2c, &gfx9_code);
+    let (emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX9", 64);
+    assert_amdgpu_oracle(emu, entry + gfx9_code.len() as u64, "AMDGPU GFX9");
+
+    let (elf, entry) = make_elf64(224, false, 0x3f, &gfx9_code);
+    let (emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX90A", 64);
+    assert_amdgpu_oracle(emu, entry + gfx9_code.len() as u64, "AMDGPU GFX90A");
+
+    let (elf, entry) = make_elf64(224, false, 0x4c, &gfx9_code);
+    let (emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX942", 64);
+    assert_amdgpu_oracle(emu, entry + gfx9_code.len() as u64, "AMDGPU GFX942");
+
+    let (elf, entry) = make_elf64(224, false, 0x41, &gfx11_code);
+    let (emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX11", 64);
+    assert_amdgpu_oracle(emu, entry + gfx11_code.len() as u64, "AMDGPU GFX11");
+
+    let (elf, entry) = make_elf64(224, false, 0x48, &gfx11_code);
+    let (emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX12", 64);
+    assert_amdgpu_oracle(emu, entry + gfx11_code.len() as u64, "AMDGPU GFX12");
+
+    let gfx10_w64_bin =
+        make_forced_language_binary("gfx10_w64.elf", true, &gfx10_code, "AMDGPU:LE:64:GFX10-W64");
+    let (emu, entry) = build_emulator_with_spec(gfx10_w64_bin, "AMDGPU:LE:64:GFX10-W64", 64);
+    assert_amdgpu_oracle(emu, entry + gfx10_code.len() as u64, "AMDGPU GFX10-W64");
+
+    let gfx11_w64_bin =
+        make_forced_language_binary("gfx11_w64.elf", true, &gfx11_code, "AMDGPU:LE:64:GFX11-W64");
+    let (emu, entry) = build_emulator_with_spec(gfx11_w64_bin, "AMDGPU:LE:64:GFX11-W64", 64);
+    assert_amdgpu_oracle(emu, entry + gfx11_code.len() as u64, "AMDGPU GFX11-W64");
+
+    let gfx12_w64_bin =
+        make_forced_language_binary("gfx12_w64.elf", true, &gfx11_code, "AMDGPU:LE:64:GFX12-W64");
+    let (emu, entry) = build_emulator_with_spec(gfx12_w64_bin, "AMDGPU:LE:64:GFX12-W64", 64);
+    assert_amdgpu_oracle(emu, entry + gfx11_code.len() as u64, "AMDGPU GFX12-W64");
+
+    // 2. CSKY variants: ABIv2 BE, CK860 LE, CK810v LE, and ABIv1 LE
+    let csky_v2_halfwords: [u16; 17] = [
+        0x300A, 0x3120, 0x6004, 0x3205, 0x600A, 0x3203, 0x6C09, 0x4002, 0xB300, 0x9380, 0x3500,
+        0x3605, 0x6158, 0x3201, 0x618A, 0x3E40, 0x0BFC,
+    ];
+    let csky_v2_le: Vec<u8> = csky_v2_halfwords
+        .into_iter()
+        .flat_map(|h| h.to_le_bytes())
+        .collect();
+    let csky_v2_be: Vec<u8> = csky_v2_halfwords
+        .into_iter()
+        .flat_map(|h| h.to_be_bytes())
+        .collect();
+
+    let (elf, entry) = make_elf32(252, true, 0x2000_0000, &csky_v2_be);
+    let (emu, _) = build_emulator(elf, "CSKY:BE:32:v2", 128);
+    assert_csky_oracle(emu, entry + csky_v2_be.len() as u64, "CSKY v2 BE");
+
+    let (elf, entry) = make_elf32(252, false, 0x2000_000b, &csky_v2_le);
+    let (emu, _) = build_emulator(elf, "CSKY:LE:32:ck860", 128);
+    assert_csky_oracle(emu, entry + csky_v2_le.len() as u64, "CSKY ck860 LE");
+
+    let (elf, entry) = make_elf32(252, false, 0x2000_4008, &csky_v2_le);
+    let (emu, _) = build_emulator(elf, "CSKY:LE:32:ck810v", 128);
+    assert_csky_oracle(emu, entry + csky_v2_le.len() as u64, "CSKY ck810v LE");
+
+    let csky_v1_le: Vec<u8> = [
+        0x60A0u16, 0x6201, 0x1C10, 0x2440, 0x6032, 0x1720, 0x3C20, 0x9003, 0x8403, 0x6005, 0x6056,
+        0x6007, 0x1C65, 0x2406, 0x0F76, 0xE7FC,
+    ]
+    .into_iter()
+    .flat_map(|h| h.to_le_bytes())
+    .collect();
+    let (elf, entry) = make_elf32(252, false, 0x1000_0000, &csky_v1_le);
+    let (mut emu, _) = build_emulator(elf, "CSKY:LE:32:v1", 128);
+    emu.write_register_u64("r3", DATA_ADDR).unwrap();
+    let outcome = emu
+        .run_until_pc(entry + csky_v1_le.len() as u64)
+        .expect("CSKY v1 LE");
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "CSKY v1 LE: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 15);
+}
+
+fn assert_alpha_unix_oracle(mut emu: Emulator, stop_pc: u64, label: &str) {
+    emu.write_register_u64("SP", DATA_ADDR + 0x8000).unwrap();
+    let outcome = emu.run_until_pc(stop_pc).expect(label);
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "{label}: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("t0").unwrap(), 0x122d, "{label}");
+    assert_eq!(
+        emu.read_register_u64("t1").unwrap(),
+        0xffff_ffff_ffff_edc5,
+        "{label}"
+    );
+    assert_eq!(
+        emu.read_register_u64("t3").unwrap(),
+        0xffff_ffff_8000_0000,
+        "{label}"
+    );
+    assert_eq!(
+        emu.read_register_u64("t6").unwrap(),
+        0x1fff_ffff_ffff_ffff,
+        "{label}"
+    );
+    assert_eq!(
+        emu.read_register_u64("t7").unwrap(),
+        0xffff_ffff_ffff_ffff,
+        "{label}"
+    );
+    assert_eq!(emu.read_register_u64("a2").unwrap(), 0x102d, "{label}");
+    assert_eq!(emu.read_register_u64("a4").unwrap(), 0x37, "{label}");
+    assert_eq!(emu.read_register_u64("t9").unwrap(), 0x63, "{label}");
+    assert_eq!(
+        emu.read_register_u64("ra").unwrap(),
+        0xffff_ffff_8182_03ff,
+        "{label}"
+    );
+}
+
+#[test]
+fn wave4_alpha_pru_and_xcore_siblings_match_oracles() {
+    // 1. Alpha UNIX siblings (21064/21164/21364/21464) on the qemu-alpha sequence
+    let alpha_code: [u8; 148] = [
+        0x34, 0x12, 0x1f, 0x22, 0xf9, 0xff, 0x3f, 0x22, 0x01, 0x04, 0x11, 0x42, 0x22, 0x05, 0x30,
+        0x42, 0xff, 0xff, 0x7f, 0x20, 0x83, 0x36, 0x64, 0x48, 0x04, 0x30, 0x60, 0x40, 0x05, 0x74,
+        0x00, 0x4e, 0x26, 0x97, 0x00, 0x4a, 0x87, 0x76, 0x20, 0x4a, 0x88, 0x77, 0x20, 0x4a, 0x12,
+        0x01, 0x26, 0x44, 0x13, 0x08, 0x25, 0x44, 0x00, 0x00, 0x9f, 0x22, 0x0a, 0x00, 0xbf, 0x22,
+        0xb6, 0x09, 0x30, 0x42, 0xb7, 0x03, 0x30, 0x42, 0xd7, 0x74, 0xcc, 0x46, 0x14, 0x04, 0x95,
+        0x42, 0x35, 0x35, 0xa0, 0x42, 0xfd, 0xff, 0xbf, 0xfe, 0x80, 0xff, 0x1e, 0x23, 0x82, 0x81,
+        0x3f, 0x27, 0xff, 0x03, 0x39, 0x23, 0x40, 0x00, 0x38, 0xb7, 0x40, 0x00, 0x58, 0xa7, 0x40,
+        0x00, 0x78, 0xa3, 0x44, 0x00, 0x98, 0xa3, 0x00, 0x00, 0x38, 0xb4, 0x08, 0x00, 0x58, 0xb4,
+        0x10, 0x00, 0x98, 0xb4, 0x18, 0x00, 0xf8, 0xb4, 0x20, 0x00, 0x18, 0xb5, 0x28, 0x00, 0x58,
+        0xb6, 0x30, 0x00, 0x98, 0xb6, 0x38, 0x00, 0xf8, 0xb6, 0x48, 0x00, 0x78, 0xb7,
+    ];
+    let mut padded = alpha_code.to_vec();
+    padded.extend_from_slice(&[0x1f, 0x04, 0xff, 0x47, 0x1f, 0x04, 0xff, 0x47]);
+
+    let bin = make_forced_language_binary("alpha21064.elf", true, &padded, "21064:LE:64:unix");
+    let (emu, entry) = build_emulator_with_spec(bin, "21064:LE:64:unix", 512);
+    assert_alpha_unix_oracle(emu, entry + alpha_code.len() as u64, "Alpha 21064");
+
+    let bin = make_forced_language_binary("alpha21164.elf", true, &padded, "21164:LE:64:unix");
+    let (emu, entry) = build_emulator_with_spec(bin, "21164:LE:64:unix", 512);
+    assert_alpha_unix_oracle(emu, entry + alpha_code.len() as u64, "Alpha 21164");
+
+    let bin = make_forced_language_binary("alpha21364.elf", true, &padded, "21364:LE:64:unix");
+    let (emu, entry) = build_emulator_with_spec(bin, "21364:LE:64:unix", 512);
+    assert_alpha_unix_oracle(emu, entry + alpha_code.len() as u64, "Alpha 21364");
+
+    let bin = make_forced_language_binary("alpha21464.elf", true, &padded, "21464:LE:64:unix");
+    let (emu, entry) = build_emulator_with_spec(bin, "21464:LE:64:unix", 512);
+    assert_alpha_unix_oracle(emu, entry + alpha_code.len() as u64, "Alpha 21464");
+
+    // 2. TI PRU core revisions V0..V3 on base-ISA instruction sequence
+    let pru_code: Vec<u8> = [
+        0x2400_0AE0u32,
+        0x2400_20E1,
+        0x00E1_E0E0,
+        0x2400_05E2,
+        0x04E2_E0E0,
+        0x2400_03E2,
+        0x14E2_E0E0,
+        0x0902_E0E0,
+        0x2400_00E5,
+        0x2400_05E6,
+        0x00E6_E5E5,
+        0x0501_E6E6,
+        0x6F00_E6FE,
+    ]
+    .into_iter()
+    .flat_map(|w| w.to_le_bytes())
+    .collect();
+    let pru_v0 = make_forced_language_binary("pru_v0.elf", false, &pru_code, "PRU:LE:32:v0");
+    let pru_v1 = make_forced_language_binary("pru_v1.elf", false, &pru_code, "PRU:LE:32:v1");
+    let pru_v2 = make_forced_language_binary("pru_v2.elf", false, &pru_code, "PRU:LE:32:v2");
+    let pru_v3 = make_forced_language_binary("pru_v3.elf", false, &pru_code, "PRU:LE:32:v3");
+    for (name, (mut emu, entry)) in [
+        (
+            "PRU v0",
+            build_emulator_with_spec(pru_v0, "PRU:LE:32:v0", 128),
+        ),
+        (
+            "PRU v1",
+            build_emulator_with_spec(pru_v1, "PRU:LE:32:v1", 128),
+        ),
+        (
+            "PRU v2",
+            build_emulator_with_spec(pru_v2, "PRU:LE:32:v2", 128),
+        ),
+        (
+            "PRU v3",
+            build_emulator_with_spec(pru_v3, "PRU:LE:32:v3", 128),
+        ),
+    ] {
+        let outcome = emu.run_until_pc(entry + pru_code.len() as u64).expect(name);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(emu.read_register_u64("r0").unwrap(), 152, "{name}");
+        assert_eq!(emu.read_register_u64("r5").unwrap(), 15, "{name}");
+    }
+
+    // 3. XMOS xCORE XS1 & XS2 (disassembled via llvm-mc -triple=xcore)
+    let xcore_code = [
+        0x85, 0x68, 0x01, 0x10, 0x02, 0x18, 0x02, 0xa0, 0x0c, 0x00, 0x4c, 0x08, 0xc0, 0x77,
+    ];
+    let xs1_bin =
+        make_forced_language_binary("xcore_xs1.elf", false, &xcore_code, "xCORE:LE:32:XS1");
+    let xs2_bin =
+        make_forced_language_binary("xcore_xs2.elf", false, &xcore_code, "xCORE:LE:32:XS2");
+    for (name, (mut emu, _)) in [
+        (
+            "xCORE XS1",
+            build_emulator_with_spec(xs1_bin, "xCORE:LE:32:XS1", 128),
+        ),
+        (
+            "xCORE XS2",
+            build_emulator_with_spec(xs2_bin, "xCORE:LE:32:XS2", 128),
+        ),
+    ] {
+        emu.write_register_u64("r0", 7).unwrap();
+        emu.write_register_u64("r1", 9).unwrap();
+        emu.write_register_u64("r3", DATA_ADDR).unwrap();
+        emu.write_register_u64("lr", STOP_ADDR).unwrap();
+        let outcome = emu.run_until_pc(STOP_ADDR).expect(name);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(emu.read_register_u64("r0").unwrap(), 44, "{name}");
+        assert_eq!(emu.read_register_u64("r2").unwrap(), 5, "{name}");
+        assert_eq!(emu.read_register_u64("r4").unwrap(), 44, "{name}");
+    }
+}
+
+fn assert_alpha_nt_oracle(mut emu: Emulator, stop_pc: u64, label: &str) {
+    emu.write_register_u64("sp", DATA_ADDR + 0x8000).unwrap();
+    let outcome = emu.run_until_pc(stop_pc).expect(label);
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "{label}: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("t0").unwrap(), 0x122d, "{label}");
+    assert_eq!(
+        emu.read_register_u64("t1").unwrap(),
+        0xffff_ffff_ffff_edc5,
+        "{label}"
+    );
+    assert_eq!(
+        emu.read_register_u64("t3").unwrap(),
+        0xffff_ffff_8000_0000,
+        "{label}"
+    );
+    assert_eq!(
+        emu.read_register_u64("t6").unwrap(),
+        0x1fff_ffff_ffff_ffff,
+        "{label}"
+    );
+    assert_eq!(
+        emu.read_register_u64("t7").unwrap(),
+        0xffff_ffff_ffff_ffff,
+        "{label}"
+    );
+    assert_eq!(emu.read_register_u64("a2").unwrap(), 0x102d, "{label}");
+    assert_eq!(emu.read_register_u64("a4").unwrap(), 0x37, "{label}");
+    assert_eq!(emu.read_register_u64("t9").unwrap(), 0x63, "{label}");
+    assert_eq!(
+        emu.read_register_u64("ra").unwrap(),
+        0xffff_ffff_8182_03ff,
+        "{label}"
+    );
+}
+
+fn assert_alpha_vms_oracle(mut emu: Emulator, stop_pc: u64, label: &str) {
+    emu.write_register_u64("SP", DATA_ADDR + 0x8000).unwrap();
+    let outcome = emu.run_until_pc(stop_pc).expect(label);
+    assert!(
+        matches!(outcome, RunOutcome::Returned),
+        "{label}: {outcome:?}"
+    );
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0x122d, "{label}");
+    assert_eq!(
+        emu.read_register_u64("R2").unwrap(),
+        0xffff_ffff_ffff_edc5,
+        "{label}"
+    );
+    assert_eq!(
+        emu.read_register_u64("R4").unwrap(),
+        0xffff_ffff_8000_0000,
+        "{label}"
+    );
+    assert_eq!(
+        emu.read_register_u64("R7").unwrap(),
+        0x1fff_ffff_ffff_ffff,
+        "{label}"
+    );
+    assert_eq!(
+        emu.read_register_u64("R8").unwrap(),
+        0xffff_ffff_ffff_ffff,
+        "{label}"
+    );
+    assert_eq!(emu.read_register_u64("R18").unwrap(), 0x102d, "{label}");
+    assert_eq!(emu.read_register_u64("R20").unwrap(), 0x37, "{label}");
+    assert_eq!(emu.read_register_u64("R23").unwrap(), 0x63, "{label}");
+    assert_eq!(
+        emu.read_register_u64("RA").unwrap(),
+        0xffff_ffff_8182_03ff,
+        "{label}"
+    );
+}
+
+#[test]
+fn wave5_alpha_nt_vms_and_microblaze64_match_oracles() {
+    // 1. Alpha Windows NT (PE 0x0184 + siblings) & OpenVMS on qemu-alpha verified user sequence
+    let alpha_code: [u8; 148] = [
+        0x34, 0x12, 0x1f, 0x22, 0xf9, 0xff, 0x3f, 0x22, 0x01, 0x04, 0x11, 0x42, 0x22, 0x05, 0x30,
+        0x42, 0xff, 0xff, 0x7f, 0x20, 0x83, 0x36, 0x64, 0x48, 0x04, 0x30, 0x60, 0x40, 0x05, 0x74,
+        0x00, 0x4e, 0x26, 0x97, 0x00, 0x4a, 0x87, 0x76, 0x20, 0x4a, 0x88, 0x77, 0x20, 0x4a, 0x12,
+        0x01, 0x26, 0x44, 0x13, 0x08, 0x25, 0x44, 0x00, 0x00, 0x9f, 0x22, 0x0a, 0x00, 0xbf, 0x22,
+        0xb6, 0x09, 0x30, 0x42, 0xb7, 0x03, 0x30, 0x42, 0xd7, 0x74, 0xcc, 0x46, 0x14, 0x04, 0x95,
+        0x42, 0x35, 0x35, 0xa0, 0x42, 0xfd, 0xff, 0xbf, 0xfe, 0x80, 0xff, 0x1e, 0x23, 0x82, 0x81,
+        0x3f, 0x27, 0xff, 0x03, 0x39, 0x23, 0x40, 0x00, 0x38, 0xb7, 0x40, 0x00, 0x58, 0xa7, 0x40,
+        0x00, 0x78, 0xa3, 0x44, 0x00, 0x98, 0xa3, 0x00, 0x00, 0x38, 0xb4, 0x08, 0x00, 0x58, 0xb4,
+        0x10, 0x00, 0x98, 0xb4, 0x18, 0x00, 0xf8, 0xb4, 0x20, 0x00, 0x18, 0xb5, 0x28, 0x00, 0x58,
+        0xb6, 0x30, 0x00, 0x98, 0xb6, 0x38, 0x00, 0xf8, 0xb6, 0x48, 0x00, 0x78, 0xb7,
+    ];
+    let mut padded = alpha_code.to_vec();
+    padded.extend_from_slice(&[0x1f, 0x04, 0xff, 0x47, 0x1f, 0x04, 0xff, 0x47]);
+
+    let (pe_alpha, entry) = make_pe32_machine(0x0184, &padded);
+    let mut emu = build_pe_emulator(pe_alpha, "21264:LE:64:nt", 512);
+    let ram = emu.state.ram_space();
+    emu.state
+        .page_map
+        .map_region(entry, 0x1000, prot::RWX, true);
+    emu.state
+        .page_map
+        .map_region(DATA_ADDR, 0x1_0000, prot::RW, true);
+    emu.state.write_space(ram, entry, &padded).unwrap();
+    emu.pc = entry;
+    assert_alpha_nt_oracle(emu, entry + alpha_code.len() as u64, "Alpha 21264 NT");
+
+    let a21064nt = make_forced_language_binary("a21064nt.elf", true, &padded, "21064:LE:64:nt");
+    let a21164nt = make_forced_language_binary("a21164nt.elf", true, &padded, "21164:LE:64:nt");
+    let a21364nt = make_forced_language_binary("a21364nt.elf", true, &padded, "21364:LE:64:nt");
+    let a21464nt = make_forced_language_binary("a21464nt.elf", true, &padded, "21464:LE:64:nt");
+    for (label, (emu, entry)) in [
+        (
+            "Alpha 21064 NT",
+            build_emulator_with_spec(a21064nt, "21064:LE:64:nt", 512),
+        ),
+        (
+            "Alpha 21164 NT",
+            build_emulator_with_spec(a21164nt, "21164:LE:64:nt", 512),
+        ),
+        (
+            "Alpha 21364 NT",
+            build_emulator_with_spec(a21364nt, "21364:LE:64:nt", 512),
+        ),
+        (
+            "Alpha 21464 NT",
+            build_emulator_with_spec(a21464nt, "21464:LE:64:nt", 512),
+        ),
+    ] {
+        assert_alpha_nt_oracle(emu, entry + alpha_code.len() as u64, label);
+    }
+
+    let a21064vms = make_forced_language_binary("a21064vms.elf", true, &padded, "21064:LE:64:vms");
+    let a21164vms = make_forced_language_binary("a21164vms.elf", true, &padded, "21164:LE:64:vms");
+    let a21264vms = make_forced_language_binary("a21264vms.elf", true, &padded, "21264:LE:64:vms");
+    let a21364vms = make_forced_language_binary("a21364vms.elf", true, &padded, "21364:LE:64:vms");
+    let a21464vms = make_forced_language_binary("a21464vms.elf", true, &padded, "21464:LE:64:vms");
+    for (label, (emu, entry)) in [
+        (
+            "Alpha 21064 VMS",
+            build_emulator_with_spec(a21064vms, "21064:LE:64:vms", 512),
+        ),
+        (
+            "Alpha 21164 VMS",
+            build_emulator_with_spec(a21164vms, "21164:LE:64:vms", 512),
+        ),
+        (
+            "Alpha 21264 VMS",
+            build_emulator_with_spec(a21264vms, "21264:LE:64:vms", 512),
+        ),
+        (
+            "Alpha 21364 VMS",
+            build_emulator_with_spec(a21364vms, "21364:LE:64:vms", 512),
+        ),
+        (
+            "Alpha 21464 VMS",
+            build_emulator_with_spec(a21464vms, "21464:LE:64:vms", 512),
+        ),
+    ] {
+        assert_alpha_vms_oracle(emu, entry + alpha_code.len() as u64, label);
+    }
+
+    // 2. MicroBlaze 64-bit BE64 & LE64 (EM_MICROBLAZE=189, ELFCLASS64)
+    // addi r3,r0,0x1234; addi r4,r0,-7; add r5,r3,r4; addl r8,r3,r6; sli r8,r9,0; lli r10,r9,0; rtsd r15,8; nop
+    let mb64_words: [u32; 8] = [
+        0x3060_1234,
+        0x3080_fff9,
+        0x00a3_2000,
+        0x0103_3100,
+        0xfd09_0000,
+        0xed49_0000,
+        0xb60f_0008,
+        0x8000_0000,
+    ];
+    let mb64_be: Vec<u8> = mb64_words
+        .into_iter()
+        .flat_map(|w| w.to_be_bytes())
+        .collect();
+    let (elf, _) = make_elf64(189, true, 0, &mb64_be);
+    let (mut emu, _) = build_emulator(elf, "MicroBlaze:BE:64:default", 128);
+    emu.write_register_u64("r6", 0x1122_3344_0000_0000).unwrap();
+    emu.write_register_u64("r9", DATA_ADDR).unwrap();
+    emu.set_call_frame(&[], STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("MicroBlaze BE64");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 0x122d);
+    assert_eq!(emu.read_register_u64("r8").unwrap(), 0x1122_3344_0000_1234);
+    assert_eq!(emu.read_register_u64("r10").unwrap(), 0x1122_3344_0000_1234);
+    assert_eq!(
+        emu.state
+            .read_space(emu.state.ram_space(), DATA_ADDR, 8)
+            .unwrap(),
+        0x1122_3344_0000_1234u64.to_be_bytes()
+    );
+
+    let mb64_le: Vec<u8> = mb64_words
+        .into_iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    let (elf, _) = make_elf64(189, false, 0, &mb64_le);
+    let (mut emu, _) = build_emulator(elf, "MicroBlaze:LE:64:default", 128);
+    emu.write_register_u64("r6", 0x1122_3344_0000_0000).unwrap();
+    emu.write_register_u64("r9", DATA_ADDR).unwrap();
+    emu.set_call_frame(&[], STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("MicroBlaze LE64");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 0x122d);
+    assert_eq!(emu.read_register_u64("r8").unwrap(), 0x1122_3344_0000_1234);
+    assert_eq!(emu.read_register_u64("r10").unwrap(), 0x1122_3344_0000_1234);
+    assert_eq!(
+        emu.state
+            .read_space(emu.state.ram_space(), DATA_ADDR, 8)
+            .unwrap(),
+        0x1122_3344_0000_1234u64.to_le_bytes()
+    );
+}
+
+#[test]
+fn wave5_lm32_evm_65816_and_m6800_match_oracles() {
+    // 1. LatticeMico32 BE32 & LE32 (EM_LATTICEMICO32 = 138)
+    let lm32_words: [u32; 13] = [
+        0x3401_000a, // mvi r1, 10
+        0x3421_0020, // addi r1, r1, 32 (42)
+        0x3421_fffb, // addi r1, r1, -5 (37)
+        0x1821_0003, // xori r1, r1, 3  (38)
+        0x3c21_0002, // sli r1, r1, 2   (152)
+        0x5841_0000, // sw (r2+0), r1
+        0x2843_0000, // lw r3, (r2+0)
+        0x3404_0000, // mvi r4, 0
+        0x3405_0005, // mvi r5, 5
+        0xb485_2000, // loop: add r4, r4, r5
+        0x34a5_ffff, // addi r5, r5, -1
+        0x5ca0_fffe, // bne r5, r0, loop
+        0xc3a0_0000, // ret
+    ];
+    let lm32_be: Vec<u8> = lm32_words
+        .into_iter()
+        .flat_map(|w| w.to_be_bytes())
+        .collect();
+    let (elf, _) = make_elf32(138, true, 0, &lm32_be);
+    let (mut emu, _) = build_emulator(elf, "lm32:BE:32:default", 128);
+    emu.write_register_u64("r2", DATA_ADDR).unwrap();
+    emu.write_register_u64("ra", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("LM32 BE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r3").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 15);
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 0);
+    assert_eq!(
+        emu.state
+            .read_space(emu.state.ram_space(), DATA_ADDR, 4)
+            .unwrap(),
+        [0x00, 0x00, 0x00, 0x98]
+    );
+
+    let lm32_le: Vec<u8> = lm32_words
+        .into_iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    let (elf, _) = make_elf32(138, false, 0, &lm32_le);
+    let (mut emu, _) = build_emulator(elf, "lm32:LE:32:default", 128);
+    emu.write_register_u64("r2", DATA_ADDR).unwrap();
+    emu.write_register_u64("ra", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("LM32 LE");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r3").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 15);
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 0);
+    assert_eq!(
+        emu.state
+            .read_space(emu.state.ram_space(), DATA_ADDR, 4)
+            .unwrap(),
+        [0x98, 0x00, 0x00, 0x00]
+    );
+
+    // 2. EVM Cancun (CS_ARCH_EVM): PUSH1 10, PUSH1 32, ADD, PUSH1 5, SWAP1, SUB, PUSH1 3, XOR, PUSH1 2, SHL -> 152; MSTORE/MLOAD; STOP
+    let evm_code: [u8; 22] = [
+        0x60, 0x0a, 0x60, 0x20, 0x01, 0x60, 0x05, 0x90, 0x03, 0x60, 0x03, 0x18, 0x60, 0x02, 0x1b,
+        0x60, 0x00, 0x52, 0x60, 0x00, 0x51, 0x00,
+    ];
+    let mut emu = build_raw_emulator(&evm_code, "EVM:BE:32:Cancun", 64);
+    emu.write_register_u64("SP", 0x1000).unwrap();
+    let outcome = emu.run_until_pc(0).expect("EVM Cancun");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let sp = emu.read_register_u64("SP").unwrap();
+    let stack_id = emu.state.spaces_layout.by_name["evmstack"];
+    let mem_id = emu.state.spaces_layout.by_name["mem"];
+    let top = emu.state.read_space(stack_id, sp, 32).unwrap();
+    let stored = emu.state.read_space(mem_id, 0, 32).unwrap();
+    assert_eq!(top[31], 152);
+    assert_eq!(stored[31], 152);
+
+    // 3. WDC 65816 (CS_ARCH_MOS65XX_65816_LONG_M): LDA #$000A; CLC; ADC #$0020; SEC; SBC #$0005; EOR #$0003; ASL A; ASL A; RTS
+    let w65816_code: [u8; 17] = [
+        0xa9, 0x0a, 0x00, 0x18, 0x69, 0x20, 0x00, 0x38, 0xe9, 0x05, 0x00, 0x49, 0x03, 0x00, 0x0a,
+        0x0a, 0x60,
+    ];
+    let mut emu = build_raw_emulator(&w65816_code, "65816:LE:16:default", 64);
+    let ram = emu.state.ram_space();
+    emu.state
+        .page_map
+        .map_region(0x0000, 0x1000, prot::RW, true);
+    emu.state
+        .page_map
+        .map_region(0xf000, 0x1000, prot::RX, true);
+    emu.state
+        .write_space(ram, 0x01fe, &(0xF000u16 - 1).to_le_bytes())
+        .unwrap();
+    emu.write_register_u64("SP", 0x01fd).unwrap();
+    let outcome = emu.run_until_pc(0xF000).expect("65816");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("C").unwrap(), 152);
+
+    // 4. Motorola 6800 family (CS_ARCH_M680X): LDAA #10; ADDA #32; SUBA #5; EORA #3; ASLA; ASLA; RTS
+    let m6800_code: [u8; 11] = [
+        0x86, 0x0a, 0x8b, 0x20, 0x80, 0x05, 0x88, 0x03, 0x48, 0x48, 0x39,
+    ];
+    for (name, mut emu) in [
+        (
+            "MC6800",
+            build_raw_emulator(&m6800_code, "MC6800:BE:16:default", 64),
+        ),
+        (
+            "MC6801",
+            build_raw_emulator(&m6800_code, "MC6801:BE:16:default", 64),
+        ),
+        (
+            "HD6301",
+            build_raw_emulator(&m6800_code, "HD6301:BE:16:default", 64),
+        ),
+        (
+            "MC68HC11",
+            build_raw_emulator(&m6800_code, "MC68HC11:BE:16:default", 64),
+        ),
+    ] {
+        let ram = emu.state.ram_space();
+        emu.state
+            .page_map
+            .map_region(0x2000, 0x1000, prot::RW, true);
+        emu.state
+            .page_map
+            .map_region(0xf000, 0x1000, prot::RX, true);
+        emu.state
+            .write_space(ram, 0x2100, &0xF000u16.to_be_bytes())
+            .unwrap();
+        emu.write_register_u64("S", 0x20ff).unwrap();
+        let outcome = emu.run_until_pc(0xF000).expect(name);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(emu.read_register_u64("A").unwrap(), 152, "{name}");
+    }
+}
+
+#[test]
+fn wave6_mn103_tc32_vc4_and_i860_match_oracles() {
+    // 1. Panasonic MN10300 (EM_MN10300=89): default (e_flags=0), am33 (0x0082_0000), mn10300 (0x0081_0000)
+    // mov 10,D0; add 32,D0; mov 5,D1; sub D1,D0; mov 3,D2; xor D2,D0; asl2 D0 -> 152; rets
+    let mn_code: [u8; 15] = [
+        0x80, 0x0a, 0x28, 0x20, 0x85, 0x05, 0xf1, 0x04, 0x8a, 0x03, 0xf2, 0x28, 0x54, 0xf0, 0xfc,
+    ];
+    let (m0, _) = make_elf32(89, false, 0, &mn_code);
+    let (m1, _) = make_elf32(89, false, 0x0082_0000, &mn_code);
+    let (m2, _) = make_elf32(89, false, 0x0081_0000, &mn_code);
+    for (name, (mut emu, _)) in [
+        ("default", build_emulator(m0, "mn10300:LE:32:default", 64)),
+        ("am33", build_emulator(m1, "mn10300:LE:32:am33", 64)),
+        ("mn10300", build_emulator(m2, "mn10300:LE:32:mn10300", 64)),
+    ] {
+        let ram = emu.state.ram_space();
+        emu.state
+            .page_map
+            .map_region(DATA_ADDR, 0x1_0000, prot::RW, true);
+        emu.state
+            .page_map
+            .map_region(STOP_ADDR & !0xfff, 0x1000, prot::RX, true);
+        emu.state
+            .write_space(ram, DATA_ADDR + 0x4000, &(STOP_ADDR as u32).to_le_bytes())
+            .unwrap();
+        emu.write_register_u64("SP", DATA_ADDR + 0x4000).unwrap();
+        let outcome = emu.run_until_pc(STOP_ADDR).expect(name);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(emu.read_register_u64("D0").unwrap(), 152, "{name}");
+        assert_eq!(emu.read_register_u64("D1").unwrap(), 5, "{name}");
+        assert_eq!(emu.read_register_u64("D2").unwrap(), 3, "{name}");
+    }
+
+    // 2. Telink TC32 (e_machine=0x8800, LE32)
+    // tmovs r0,#10; tadds r0,#32; tsubs r0,#5; tmovs r1,#3; txors r0,r1; tmovs r2,#2; tshftls r0,r2 -> 152; tjex lr
+    let tc_words: [u16; 8] = [
+        0xa00a, 0xb020, 0xb805, 0xa103, 0x0048, 0xa202, 0x0090, 0x0770,
+    ];
+    let tc_code: Vec<u8> = tc_words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (elf, _) = make_elf32(0x8800, false, 0, &tc_code);
+    let (mut emu, _) = build_emulator(elf, "TC32:LE:32:default", 64);
+    emu.write_register_u64("lr", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("TC32");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 3);
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 2);
+
+    // 3. Broadcom VideoCore IV (EM_VIDEOCORE3=137, LE32)
+    // mov r0,#10; add r0,#32; sub r0,#5; eor r0,#3; shl r0,#2 -> 152; rts
+    let vc_words: [u16; 10] = [0xb000, 10, 0xb040, 32, 0xb0c0, 5, 0xb0a0, 3, 0x7c20, 0x005a];
+    let vc_code: Vec<u8> = vc_words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (elf, _) = make_elf32(137, false, 0, &vc_code);
+    let (mut emu, _) = build_emulator(elf, "vc4:LE:32:default", 64);
+    emu.write_register_u64("lr", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("vc4");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 152);
+
+    // 4. Intel i860 XP (EM_860=7, LE32) & XR
+    // addu 10,r0,r16; addu 32,r16,r16; addu 5,r0,r17; subu r16,r17,r16; xor 3,r16,r16; bri r1; [slot] shl 2,r16,r16
+    let i860_words: [u32; 7] = [
+        0x8410_000a,
+        0x8610_0020,
+        0x8411_0005,
+        0x8a30_8000,
+        0xf610_0003,
+        0x4000_0800,
+        0xa610_0002,
+    ];
+    let i860_code: Vec<u8> = i860_words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let (xp_elf, _) = make_elf32(7, false, 0, &i860_code);
+    let xr_bin = make_forced_language_binary("i860_xr.elf", false, &i860_code, "i860:LE:32:XR");
+    let xp = build_emulator(xp_elf, "i860:LE:32:XP", 64);
+    let xr = build_emulator_with_spec(xr_bin, "i860:LE:32:XR", 64);
+    for (name, (mut emu, _)) in [("XP", xp), ("XR", xr)] {
+        emu.write_register_u64("r1", STOP_ADDR).unwrap();
+        let outcome = emu.run_until_pc(STOP_ADDR).expect(name);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(emu.read_register_u64("r16").unwrap(), 152, "{name}");
+        assert_eq!(emu.read_register_u64("r17").unwrap(), 5, "{name}");
+    }
+}
+
+#[test]
+fn wave6_rabbit_and_pdk_match_oracles() {
+    // 1. Rabbit 2000 / 3000 / 4000 / 6000
+    // LD A,10; ADD A,32 (42); SUB 5 (37); XOR 3 (38, clears C); RLA (76); RLA (152); RET
+    let rb_code: [u8; 11] = [0x3e, 10, 0xc6, 32, 0xd6, 5, 0xee, 3, 0x17, 0x17, 0xc9];
+    for (name, mut emu) in [
+        (
+            "Rabbit2000",
+            build_raw_emulator(&rb_code, "Rabbit2000:LE:16:default", 64),
+        ),
+        (
+            "Rabbit3000",
+            build_raw_emulator(&rb_code, "Rabbit3000:LE:16:default", 64),
+        ),
+        (
+            "Rabbit4000",
+            build_raw_emulator(&rb_code, "Rabbit4000:LE:16:default", 64),
+        ),
+        (
+            "Rabbit6000",
+            build_raw_emulator(&rb_code, "Rabbit6000:LE:16:default", 64),
+        ),
+    ] {
+        let ram = emu.state.ram_space();
+        emu.state
+            .page_map
+            .map_region(0x2000, 0x1000, prot::RW, true);
+        emu.state
+            .page_map
+            .map_region(0xf000, 0x1000, prot::RX, true);
+        emu.state
+            .write_space(ram, 0x2100, &0xF000u16.to_le_bytes())
+            .unwrap();
+        emu.write_register_u64("SP", 0x2100).unwrap();
+        let outcome = emu.run_until_pc(0xF000).expect(name);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(emu.read_register_u64("A").unwrap(), 152, "{name}");
+    }
+
+    // 2. Padauk PDK13 / PDK14 (PMS132, PMS152) / PDK15 (PMS134) / PDK16 (PMC884)
+    // Word-addressed ROM (wordsize=2): placed at byte 0x20 (word 0x10), ending with GOTO 0x20 -> byte 0x40.
+    // Sequence: MOV A,#10; ADD A,#32; SUB A,#5; XOR A,#3; SL A; SL A; GOTO 0x20
+    let pdk_words = |mov: u16, add: u16, sub: u16, xor: u16, sl: u16, goto: u16| -> Vec<u8> {
+        [mov | 10, add | 32, sub | 5, xor | 3, sl, sl, goto | 0x20]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect()
+    };
+    let c13 = pdk_words(0x1700, 0x1000, 0x1100, 0x1600, 0x001b, 0x1800);
+    let c14 = pdk_words(0x2f00, 0x2800, 0x2900, 0x2e00, 0x006b, 0x3000);
+    let c15 = pdk_words(0x5700, 0x5000, 0x5100, 0x5600, 0x006b, 0x6000);
+    let c16 = pdk_words(0x1f00, 0x1800, 0x1900, 0x1e00, 0x001b, 0xc000);
+    for (name, mut emu) in [
+        (
+            "pdk13",
+            build_raw_emulator_at(&c13, "pdk13:LE:16:default", 0x20, 64),
+        ),
+        (
+            "pms132",
+            build_raw_emulator_at(&c14, "pms132:LE:16:default", 0x20, 64),
+        ),
+        (
+            "pms152",
+            build_raw_emulator_at(&c14, "pms152:LE:16:default", 0x20, 64),
+        ),
+        (
+            "pms134",
+            build_raw_emulator_at(&c15, "pms134:LE:16:default", 0x20, 64),
+        ),
+        (
+            "pmc884",
+            build_raw_emulator_at(&c16, "pmc884:LE:16:default", 0x20, 64),
+        ),
+    ] {
+        let outcome = emu.run_until_pc(0x40).expect(name);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(emu.read_register_u64("A").unwrap(), 152, "{name}");
+    }
+}
+
+#[test]
+fn wave6_cpython_and_lua_bytecode_match_oracles() {
+    // 1. CPython 3.12 bytecode (verified with python3.12 dis):
+    // def f(a, b): x = a; a = b; b = x; return a
+    // RESUME 0; LOAD_FAST 0; STORE_FAST 2; LOAD_FAST 1; STORE_FAST 0; LOAD_FAST 2; STORE_FAST 1; LOAD_FAST 0; RETURN_VALUE
+    let py_code: [u8; 18] = [
+        0x97, 0x00, 0x7c, 0x00, 0x7d, 0x02, 0x7c, 0x01, 0x7d, 0x00, 0x7c, 0x02, 0x7d, 0x01, 0x7c,
+        0x00, 0x53, 0x00,
+    ];
+    let mut emu = build_raw_emulator(&py_code, "CPython:LE:32:3.12", 64);
+    emu.write_register_u64("SP", 0x4000).unwrap();
+    emu.write_register_u64("fast0", 37).unwrap();
+    emu.write_register_u64("fast1", 152).unwrap();
+    let outcome = emu.run_until_pc(0).expect("CPython 3.12");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("RV").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("fast0").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("fast1").unwrap(), 37);
+    assert_eq!(emu.read_register_u64("fast2").unwrap(), 37);
+
+    // 2. Lua 5.1 / 5.2 / 5.3 bytecode (OP(0..5) A(6..13) C(14..22) B(23..31)):
+    // LOADBOOL r2,1,1 (sets r2=1, skips next); LOADBOOL r2,0,0 (skipped);
+    // MOVE r3,r0; JMP +1 (sBx=1); MOVE r3,r1 (skipped); RETURN r3,2
+    let lua_abc = |op: u32, a: u32, b: u32, c: u32| -> u32 {
+        (op & 0x3f) | ((a & 0xff) << 6) | ((c & 0x1ff) << 14) | ((b & 0x1ff) << 23)
+    };
+    let lua_asbx = |op: u32, a: u32, sbx: i32| -> u32 {
+        let bx = (131_071 + sbx) as u32;
+        (op & 0x3f) | ((a & 0xff) << 6) | ((bx & 0x3ffff) << 14)
+    };
+    let lua5x_prog = |loadbool: u32, jmp: u32, ret: u32| -> Vec<u8> {
+        [
+            lua_abc(loadbool, 2, 1, 1),
+            lua_abc(loadbool, 2, 0, 0),
+            lua_abc(0, 3, 0, 0),
+            lua_asbx(jmp, 0, 1),
+            lua_abc(0, 3, 1, 0),
+            lua_abc(ret, 3, 2, 0),
+        ]
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect()
+    };
+    let l51 = lua5x_prog(2, 22, 30);
+    let l52 = lua5x_prog(3, 23, 31);
+    let l53 = lua5x_prog(3, 30, 38);
+    for (name, mut emu) in [
+        ("Lua 5.1", build_raw_emulator(&l51, "Lua:LE:32:5.1", 64)),
+        ("Lua 5.2", build_raw_emulator(&l52, "Lua:LE:32:5.2", 64)),
+        ("Lua 5.3", build_raw_emulator(&l53, "Lua:LE:32:5.3", 64)),
+    ] {
+        emu.write_register_u64("r0", 152).unwrap();
+        emu.write_register_u64("r1", 99).unwrap();
+        emu.write_register_u64("LR", STOP_ADDR).unwrap();
+        let outcome = emu.run_until_pc(STOP_ADDR).expect(name);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(emu.read_register_u64("RV").unwrap(), 152, "{name}");
+        assert_eq!(emu.read_register_u64("r2").unwrap(), 1, "{name}");
+    }
+
+    // 3. Lua 5.4 bytecode (OP(0..6) A(7..14) k(15) B(16..23) C(24..31), sBx=Bx-65535, sJ=sJ-16777215):
+    // LOADI r0,159; LOADI r1,7; BXOR r0,r0,r1 (152); LOADI r2,0xff; BAND r0,r0,r2; JMP +1; LOADI r0,999; RETURN1 r0
+    let l54_abc = |op: u32, a: u32, k: u32, b: u32, c: u32| -> u32 {
+        (op & 0x7f) | ((a & 0xff) << 7) | ((k & 1) << 15) | ((b & 0xff) << 16) | ((c & 0xff) << 24)
+    };
+    let l54_asbx = |op: u32, a: u32, sbx: i32| -> u32 {
+        let bx = (65_535 + sbx) as u32;
+        (op & 0x7f) | ((a & 0xff) << 7) | ((bx & 0x1ffff) << 15)
+    };
+    let l54_sj = |op: u32, sj: i32| -> u32 {
+        let enc = (16_777_215 + sj) as u32;
+        (op & 0x7f) | ((enc & 0x1ffffff) << 7)
+    };
+    let lua54_words: [u32; 8] = [
+        l54_asbx(1, 0, 159),
+        l54_asbx(1, 1, 7),
+        l54_abc(43, 0, 0, 0, 1),
+        l54_asbx(1, 2, 0xff),
+        l54_abc(41, 0, 0, 0, 2),
+        l54_sj(56, 1),
+        l54_asbx(1, 0, 999),
+        l54_abc(72, 0, 0, 0, 0),
+    ];
+    let lua54_code: Vec<u8> = lua54_words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let mut emu = build_raw_emulator(&lua54_code, "Lua:LE:32:5.4", 64);
+    emu.write_register_u64("LR", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("Lua 5.4");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("RV").unwrap(), 152);
+}
+
+/// Every promoted entry resolves a compiler spec under the checked-in spec
+/// tree; an entry promoted without a cspec would fail at render/ABI setup even
+/// though its emulation oracle passes.
+#[test]
+fn every_promoted_imported_language_resolves_its_compiler_spec() {
+    let root = fission_cspec::apply::sleigh_languages_root();
+    let mut checked = 0usize;
+    for &(id, processor, _entry) in fission_sleigh_specs::imported_languages() {
+        if !fission_sleigh_specs::is_promoted_imported_language(id) {
+            continue;
+        }
+        let found = ["default", "gcc", "d64"].iter().any(|compiler| {
+            fission_cspec::loader::cspec_path_for_pair(&root, id, compiler)
+                .is_some_and(|path| path.exists())
+        });
+        assert!(
+            found,
+            "{processor}: promoted language {id} has no compiler spec under {root:?}"
+        );
+        checked += 1;
+    }
+    assert!(checked > 0, "no promoted imported languages checked");
+}
+
+#[test]
+fn wave7_v30mz_and_n64rsp_match_unicorn_oracles() {
+    // Both sequences were executed in Unicorn (x86-16 and MIPS32) by
+    // `scripts/sleigh/verify_imported_oracles.py`; the expected values are its
+    // outputs. Unicorn's MIPS big-endian mode has a memory-endianness quirk, so
+    // the RSP DMEM store is checked here as raw big-endian bytes.
+
+    // 1. NEC V30MZ (WonderSwan): 8086/80186 real-mode core.
+    // mov ax,10; add ax,32; sub ax,5; xor ax,3; shl ax,1; shl ax,1
+    // (152); mov [0x0300],ax; mov ax,[0x0300]; mov cx,7; add cx,5 (12)
+    let v30mz_code: [u8; 31] = [
+        0xB8, 0x0A, 0x00, // mov ax, 10
+        0x05, 0x20, 0x00, // add ax, 32
+        0x2D, 0x05, 0x00, // sub ax, 5
+        0x35, 0x03, 0x00, // xor ax, 3
+        0xD1, 0xE0, // shl ax, 1
+        0xD1, 0xE0, // shl ax, 1
+        0xA3, 0x00, 0x03, // mov [0x0300], ax
+        0xA1, 0x00, 0x03, // mov ax, [0x0300]
+        0xB9, 0x07, 0x00, // mov cx, 7
+        0x81, 0xC1, 0x05, 0x00, // add cx, 5
+        0xEB, 0x00, // jmp next (block boundary at the stop PC)
+    ];
+    let entry = 0x1000u64;
+    let mut emu = build_raw_emulator_at(&v30mz_code, "V30MZ:LE:16:default", entry, 128);
+    emu.state
+        .page_map
+        .map_region(0x0000, 0x1000, prot::RW, true);
+    let outcome = emu
+        .run_until_pc(entry + v30mz_code.len() as u64)
+        .expect("V30MZ run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("AX").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("CX").unwrap(), 12);
+    assert_eq!(
+        emu.state
+            .read_space(emu.state.ram_space(), 0x0300, 2)
+            .unwrap(),
+        [0x98, 0x00]
+    );
+
+    // 2. Nintendo 64 RSP scalar (MIPS I subset, big-endian):
+    // addiu r1,0,10; addiu r2,0,32; addu r3,r1,r2; addiu r4,0,5;
+    // subu r5,r3,r4; xori r6,r5,3; sll r7,r6,2; sw r7,0x100(0);
+    // lw r9,0x100(0); addiu r10,0,5; loop: addiu r10,r10,-1;
+    // bne r10,0,loop; addiu r11,r11,1
+    let rsp_words: [u32; 15] = [
+        0x2401_000A,
+        0x2402_0020,
+        0x0022_1821,
+        0x2404_0005,
+        0x0064_2823,
+        0x38A6_0003,
+        0x0006_3880,
+        0xAC07_0100,
+        0x8C09_0100,
+        0x240A_0005,
+        0x254A_FFFF,
+        0x1540_FFFE,
+        0x256B_0001,
+        0x1000_0001,
+        0x0000_0000,
+    ];
+    let rsp_code: Vec<u8> = rsp_words
+        .into_iter()
+        .flat_map(|w| w.to_be_bytes())
+        .collect();
+    let entry = 0x1000u64;
+    let mut emu = build_raw_emulator_at(&rsp_code, "RSP:BE:32:default", entry, 256);
+    emu.state
+        .page_map
+        .map_region(0x0000, 0x1000, prot::RW, true);
+    let outcome = emu
+        .run_until_pc(entry + rsp_code.len() as u64)
+        .expect("RSP run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rsp_mem = emu
+        .state
+        .read_space(emu.state.ram_space(), 0x0100, 4)
+        .unwrap();
+    assert_eq!(rsp_mem, [0x00, 0x00, 0x00, 0x98], "RSP DMEM bytes");
+    for (reg, want) in [
+        ("r1", 10),
+        ("r2", 32),
+        ("r3", 42),
+        ("r4", 5),
+        ("r5", 37),
+        ("r6", 38),
+        ("r7", 152),
+        ("r9", 152),
+        ("r10", 0),
+        ("r11", 5),
+    ] {
+        assert_eq!(emu.read_register_u64(reg).unwrap(), want, "{reg}");
+    }
+}
+
+#[test]
+fn wave7_chip8_vip_and_schip_match_oracles() {
+    // Both programs follow the CHIP-8 / SUPER-CHIP 1.1 instruction semantics.
+    // 1. Variant split: SHL vx, vy reads vy on COSMAC VIP (vx = vy << 1) but
+    //    vx on SUPER-CHIP 1.1.
+    let shift_code: [u8; 8] = [
+        0x6A, 0x4C, // LD VA, 76
+        0x6B, 0x98, // LD VB, 152
+        0x8A, 0xBE, // SHL VA, VB (VIP: VA = 152 << 1; SCHIP: VA = 76 << 1)
+        0x18, 0x00, // JP 0x800 (stop PC)
+    ];
+    let entry = 0x200u64;
+    let mut vip = build_raw_emulator_at(&shift_code, "CHIP8:BE:16:VIP", entry, 64);
+    let outcome = vip.run_until_pc(0x800).expect("CHIP8 VIP shift");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(vip.read_register_u64("VA").unwrap(), 0x30);
+    assert_eq!(vip.read_register_u64("VF").unwrap(), 1);
+
+    let mut schip = build_raw_emulator_at(&shift_code, "CHIP8:BE:16:SCHIP", entry, 64);
+    let outcome = schip.run_until_pc(0x800).expect("CHIP8 SCHIP shift");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(schip.read_register_u64("VA").unwrap(), 152);
+    assert_eq!(schip.read_register_u64("VF").unwrap(), 0);
+
+    // 2. Arithmetic, skip, BCD and register store/load for both variants.
+    // LD VA,19; LD VB,19; ADD VA,VB x7 (=152, VF=0); SE VA,0x98 (skips
+    // LD VA,0); LD I,0x300; LD B,VA (BCD digits 1,5,2 at 0x300); LD I,0x340;
+    // LD V0,0x34; LD V1,7; LD [I],V1; LD V0,0; LD V1,0; LD I,0x340;
+    // LD V1,[I] (loads V0,V1; VIP advances I by xi+1=2, SCHIP leaves I).
+    let mut chip_code: Vec<u8> = vec![0x6A, 0x13, 0x6B, 0x13];
+    for _ in 0..7 {
+        chip_code.extend_from_slice(&[0x8A, 0xB4]); // ADD VA, VB
+    }
+    chip_code.extend_from_slice(&[
+        0x3A, 0x98, // SE VA, 0x98 -> skip next
+        0x6A, 0x00, // LD VA, 0 (skipped)
+        0xA3, 0x00, // LD I, 0x300
+        0xFA, 0x33, // LD B, VA -> BCD at [I]
+        0xA3, 0x40, // LD I, 0x340
+        0x60, 0x34, // LD V0, 0x34
+        0x61, 0x07, // LD V1, 7
+        0xF1, 0x55, // LD [I], V1 (stores V0,V1)
+        0x60, 0x00, // LD V0, 0
+        0x61, 0x00, // LD V1, 0
+        0xA3, 0x40, // LD I, 0x340
+        0xF1, 0x65, // LD V1, [I]
+        0x18, 0x00, // JP 0x800 (stop PC)
+    ]);
+    for (name, lang) in [
+        ("CHIP8 VIP", "CHIP8:BE:16:VIP"),
+        ("CHIP8 SCHIP", "CHIP8:BE:16:SCHIP"),
+    ] {
+        let mut emu = build_raw_emulator_at(&chip_code, lang, 0x200, 256);
+        let outcome = emu.run_until_pc(0x800).expect(name);
+        assert!(
+            matches!(outcome, RunOutcome::Returned),
+            "{name}: {outcome:?}"
+        );
+        assert_eq!(emu.read_register_u64("VA").unwrap(), 152, "{name}");
+        assert_eq!(emu.read_register_u64("VF").unwrap(), 0, "{name}");
+        assert_eq!(emu.read_register_u64("V0").unwrap(), 0x34, "{name}");
+        assert_eq!(emu.read_register_u64("V1").unwrap(), 7, "{name}");
+        let ram = emu.state.ram_space();
+        assert_eq!(
+            emu.state.read_space(ram, 0x0300, 3).unwrap(),
+            [1, 5, 2],
+            "{name} BCD"
+        );
+        assert_eq!(
+            emu.state.read_space(ram, 0x0340, 2).unwrap(),
+            [0x34, 0x07],
+            "{name} register store"
+        );
+        let want_i = if name.ends_with("VIP") { 0x342 } else { 0x340 };
+        assert_eq!(emu.read_register_u64("I").unwrap(), want_i, "{name} I");
+    }
+}
+
+#[test]
+fn wave7_sm83_v810_cdp1802_8008_4004_match_oracles() {
+    // 1. Sharp SM83: LD A,10; ADD A,32; SUB 5; XOR 3; ADD A,A; ADD A,A -> 152
+    let sm83_code: [u8; 12] = [
+        0x3E, 0x0A, 0xC6, 0x20, 0xD6, 0x05, 0xEE, 0x03, 0x87, 0x87, 0x18, 0x00,
+    ];
+    let entry = 0x1000u64;
+    let mut emu = build_raw_emulator_at(&sm83_code, "SM83:LE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + sm83_code.len() as u64)
+        .expect("SM83");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 2. NEC V810: mov 10,r6; add 9,r6 (=19); shl 1,r6 x3 (=152);
+    //    mov 10,r7; add 5,r7 (=15)
+    let v810_words: [u16; 8] = [
+        0x40CA, 0x44C9, 0x50C1, 0x50C1, 0x50C1, 0x40EA, 0x44E5, 0x8A02,
+    ];
+    let v810_code: Vec<u8> = v810_words
+        .into_iter()
+        .flat_map(|w| w.to_le_bytes())
+        .collect();
+    let entry = 0x1000u64;
+    let mut emu = build_raw_emulator_at(&v810_code, "V810:LE:32:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + v810_code.len() as u64)
+        .expect("V810");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r6").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("r7").unwrap(), 15);
+
+    // 3. RCA CDP1802: LDI 10; ADI 32; SMI 5; XRI 3; SHL; SHL -> D = 152
+    let cdp_code: [u8; 12] = [
+        0xF8, 0x0A, 0xFC, 0x20, 0xFF, 0x05, 0xFB, 0x03, 0xFE, 0xFE, 0x30, 0x40,
+    ];
+    let entry = 0x1000u64;
+    let mut emu = build_raw_emulator_at(&cdp_code, "CDP1802:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x1040).expect("CDP1802");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("D").unwrap(), 152);
+
+    let mut emu = build_raw_emulator_at(&cdp_code, "CDP1802:BE:16:SCRT", entry, 128);
+    let outcome = emu.run_until_pc(0x1040).expect("CDP1802 SCRT");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("D").unwrap(), 152);
+
+    // 4. Intel 8008: MVI A,10; ADI 32; SUI 5; ANI 0x7F; ORI 0x80; XRI 0xF0;
+    //    ADI 0x43 -> 152
+    let i8008_code: [u8; 17] = [
+        0x06, 0x0A, 0x04, 0x20, 0x14, 0x05, 0x24, 0x7F, 0x34, 0x80, 0x2C, 0xF0, 0x04, 0x43, 0x44,
+        0x40, 0x01, // JMP 0x0140
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&i8008_code, "8008:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("8008");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("S_flag").unwrap(), 1);
+    assert_eq!(emu.read_register_u64("Z_flag").unwrap(), 0);
+
+    // 5. Intel 4004: FIM P0,#0x39 (R0=3,R1=9); LDM 0; ADD R0 (3); ADD R1 (12);
+    //    XCH R0 (A=3,R0=12); INC R0 (13); LD R0 (A=13)
+    let i4004_code: [u8; 10] = [
+        0x20, 0x39, 0xD0, 0x80, 0x81, 0xB0, 0x60, 0xA0, 0x41, 0x40, // JUN 0x0140
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&i4004_code, "4004:LE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0140).expect("4004");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 13);
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 13);
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 9);
+}
+
+#[test]
+fn wave8_uxn_ez80_z8_spc700_s1c88_match_oracles() {
+    // 1. Uxn stack VM: LIT 10, LIT 32, ADD (=42); LIT 5, SUB (=37);
+    //    LIT 3, EOR (=38); LIT 4, MUL (=152); LIT2 0x0040, STA.
+    let uxn_code: [u8; 21] = [
+        0x80, 0x0A, // LIT 10
+        0x80, 0x20, // LIT 32
+        0x18, // ADD
+        0x80, 0x05, // LIT 5
+        0x19, // SUB
+        0x80, 0x03, // LIT 3
+        0x1E, // EOR
+        0x80, 0x04, // LIT 4
+        0x1A, // MUL
+        0xA0, 0x00, 0x40, // LIT2 0x0040
+        0x15, // STA
+        0x40, 0x00, 0xEB, // JMI 0x0200
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&uxn_code, "Uxn:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Uxn");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(
+        emu.state
+            .read_space(emu.state.ram_space(), 0x40, 1)
+            .unwrap(),
+        [152]
+    );
+    assert_eq!(emu.read_register_u64("WP").unwrap(), 0);
+
+    // 2. Zilog eZ80, ADL and Z80 modes: LD A,10; ADD A,32; SUB 5; XOR 3;
+    //    ADD A,A; ADD A,A (=152); JR next.
+    let ez80_code: [u8; 12] = [
+        0x3E, 0x0A, // LD A, 10
+        0xC6, 0x20, // ADD A, 32
+        0xD6, 0x05, // SUB 5
+        0xEE, 0x03, // XOR 3
+        0x87, // ADD A, A
+        0x87, // ADD A, A
+        0x18, 0x00, // JR next
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&ez80_code, "eZ80:LE:24:ADL", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + ez80_code.len() as u64)
+        .expect("eZ80 ADL");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    let mut emu = build_raw_emulator_at(&ez80_code, "eZ80:LE:24:Z80", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + ez80_code.len() as u64)
+        .expect("eZ80 Z80");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 3. Z8 (internal and external stack): LD R4,#10; ADD R4,#32; SUB R4,#5;
+    //    XOR R4,#3; ADD R4,#0x72 (=152); JP 0x0200.
+    let z8_code: [u8; 18] = [
+        0xE6, 0x04, 0x0A, // LD R4, #10
+        0x06, 0x04, 0x20, // ADD R4, #32
+        0x26, 0x04, 0x05, // SUB R4, #5
+        0xB6, 0x04, 0x03, // XOR R4, #3
+        0x06, 0x04, 0x72, // ADD R4, #0x72
+        0x8D, 0x02, 0x00, // JP 0x0200
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&z8_code, "Z8:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Z8 default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
+    let mut emu = build_raw_emulator_at(&z8_code, "Z8:BE:16:extstack", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("Z8 extstack");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let rf = emu.state.spaces_layout.by_name["rf"];
+    assert_eq!(emu.state.read_space(rf, 0x04, 1).unwrap(), [152]);
+
+    // 4. SPC700 native and 65816 mnemonic variants: MOV A,#10; MOV X,#32;
+    //    MOV Y,#5; MOV A,#19; ASL A x3 (=152); BRA next.
+    let spc700_code: [u8; 13] = [
+        0xE8, 0x0A, // MOV A, #10
+        0xCD, 0x20, // MOV X, #32
+        0x8D, 0x05, // MOV Y, #5
+        0xE8, 0x13, // MOV A, #19
+        0x1C, // ASL A
+        0x1C, // ASL A
+        0x1C, // ASL A
+        0x2F, 0x00, // BRA next
+    ];
+    let entry = 0x200u64;
+    let mut emu = build_raw_emulator_at(&spc700_code, "spc700:LE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + spc700_code.len() as u64)
+        .expect("spc700");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("X").unwrap(), 32);
+    assert_eq!(emu.read_register_u64("Y").unwrap(), 5);
+    let mut emu = build_raw_emulator_at(&spc700_code, "spc700:LE:16:65816", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + spc700_code.len() as u64)
+        .expect("spc700 65816");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+    assert_eq!(emu.read_register_u64("X").unwrap(), 32);
+    assert_eq!(emu.read_register_u64("Y").unwrap(), 5);
+
+    // 5. Seiko Epson S1C88: LD A,#10; ADD A,#32; SUB A,#5; XOR A,#3;
+    //    ADD A,A; ADD A,A (=152); JRL next.
+    let s1c88_code: [u8; 13] = [
+        0xB0, 0x0A, // LD A, #10
+        0x02, 0x20, // ADD A, #32
+        0x12, 0x05, // SUB A, #5
+        0x3A, 0x03, // XOR A, #3
+        0x00, // ADD A, A
+        0x00, // ADD A, A
+        0xF3, 0x01, 0x00, // JRL next
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&s1c88_code, "S1C88:LE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + s1c88_code.len() as u64)
+        .expect("S1C88");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("A").unwrap(), 152);
+
+    // 6. Signetics 2650: LODI R0,#10; ADDI R0,#32; SUBI R0,#5; EORI R0,#3
+    //    (=38); RRL R0 x2 (=152); BCTR un,relD +0 (next).
+    let s2650_code: [u8; 12] = [
+        0x04, 0x0A, // LODI R0, #10
+        0x84, 0x20, // ADDI R0, #32
+        0xA4, 0x05, // SUBI R0, #5
+        0x24, 0x03, // EORI R0, #3
+        0xD0, // RRL R0
+        0xD0, // RRL R0
+        0x1B, 0x00, // BCTR un, relD +0
+    ];
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&s2650_code, "2650:BE:16:default", entry, 128);
+    let outcome = emu
+        .run_until_pc(entry + s2650_code.len() as u64)
+        .expect("2650");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 152);
+}
+
+#[test]
+fn wave8_tms9900_match_oracle() {
+    // TMS9900: LI R0,#10; AI R0,#32 (=42); AI R0,#110 (=152); B @0x0200.
+    // Each instruction is 16-bit big-endian; LI/AI take one extension word.
+    let words: [u16; 8] = [
+        0x0200, 0x000A, // LI R0, 10
+        0x0220, 0x0020, // AI R0, 32
+        0x0220, 0x006E, // AI R0, 110
+        0x0460, 0x0200, // B @0x0200
+    ];
+    let code: Vec<u8> = words.into_iter().flat_map(|w| w.to_be_bytes()).collect();
+    let entry = 0x100u64;
+    let mut emu = build_raw_emulator_at(&code, "TMS9900:BE:16:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("TMS9900");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 152);
+}
+
+#[test]
+fn wave8_moxie_match_oracles() {
+    // Moxie: LDI r0,10; LDI r1,32; ADD r0,r1 (=42); LDI r2,5; SUB r0,r2
+    // (=37); LDI r3,3; XOR r0,r3 (=38); LDI r4,2; ASHL r0,r4 (=152);
+    // JMPA 0x0200.
+    let build_code = |big_endian: bool| -> Vec<u8> {
+        let mut code = Vec::new();
+        let push16 = |code: &mut Vec<u8>, v: u16| {
+            code.extend_from_slice(&if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            });
+        };
+        let push32 = |code: &mut Vec<u8>, v: u32| {
+            code.extend_from_slice(&if big_endian {
+                v.to_be_bytes()
+            } else {
+                v.to_le_bytes()
+            });
+        };
+        // Register fields index the attach table [fp sp r0 r1 r2 r3 ...],
+        // so r0..r4 are encoded as 2..6.
+        let ldi = |code: &mut Vec<u8>, reg: u16, imm: u32| {
+            push16(code, 0x0100 | (reg << 4));
+            push32(code, imm);
+        };
+        ldi(&mut code, 2, 10); // r0
+        ldi(&mut code, 3, 32); // r1
+        push16(&mut code, 0x0523); // ADD r0, r1
+        ldi(&mut code, 4, 5); // r2
+        push16(&mut code, 0x2924); // SUB r0, r2
+        ldi(&mut code, 5, 3); // r3
+        push16(&mut code, 0x2E25); // XOR r0, r3
+        ldi(&mut code, 6, 2); // r4
+        push16(&mut code, 0x2826); // ASHL r0, r4
+        push16(&mut code, 0x1A00); // JMPA target
+        push32(&mut code, 0x0200);
+        code
+    };
+    let check_regs = |emu: &mut Emulator, language_id: &str| {
+        for (reg, want) in [("r0", 152), ("r1", 32), ("r2", 5), ("r3", 3), ("r4", 2)] {
+            assert_eq!(
+                emu.read_register_u64(reg).unwrap(),
+                want,
+                "{language_id} {reg}"
+            );
+        }
+    };
+    let entry = 0x100u64;
+    let be_code = build_code(true);
+    let mut emu = build_raw_emulator_at(&be_code, "moxie:BE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("moxie:BE:32:default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    check_regs(&mut emu, "moxie:BE:32:default");
+    let le_code = build_code(false);
+    let mut emu = build_raw_emulator_at(&le_code, "moxie:LE:32:default", entry, 128);
+    let outcome = emu.run_until_pc(0x0200).expect("moxie:LE:32:default");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    check_regs(&mut emu, "moxie:LE:32:default");
+}
+
 /// Every executable entry of an imported processor can run: the emulator has
 /// an `ArchInfo` for its language, and an oracle in this file runs that
 /// language. An entry promoted beside a tested sibling (an Alpha NT or VMS
@@ -451,10 +2790,43 @@ fn every_promoted_imported_language_is_emulated_and_run_by_an_oracle() {
         if let Err(e) = ArchInfo::from_language_id(id, None) {
             panic!("{id} is executable but has no ArchInfo: {e}");
         }
-        // Every oracle builds its emulator as `build_emulator*(<image>, "<id>", <budget>)`.
+        // An oracle builds its emulator as `build_*emulator*(<image>, "<id>",
+        // <budget>)`, which asserts the language the loader selected, and
+        // the same test then runs it (`run_until_pc`). The id alone in an
+        // assertion, or an emulator built and never run, does not count.
         assert!(
-            ORACLES.contains(&format!(", \"{id}\", ")),
-            "{id} is executable but no oracle in imported_elf_oracles.rs runs it"
+            oracle_tests(ORACLES)
+                .iter()
+                .any(|body| builds_and_runs(body, id)),
+            "{id} is executable but no oracle in imported_elf_oracles.rs builds and runs it"
         );
     }
+}
+
+/// The bodies of this file's `#[test]` functions.
+fn oracle_tests(source: &str) -> Vec<&str> {
+    source.split("#[test]\n").skip(1).collect()
+}
+
+/// Whether a test body builds an emulator for `id` and runs it afterwards.
+fn builds_and_runs(body: &str, id: &str) -> bool {
+    let arg = format!(", \"{id}\", ");
+    body.match_indices(&arg).any(|(at, _)| {
+        let line_start = body[..at].rfind('\n').map_or(0, |n| n + 1);
+        let call = &body[line_start..at];
+        call.contains("build_")
+            && call.contains("emulator")
+            && body[at..].contains(".run_until_pc(")
+    })
+}
+
+#[test]
+fn the_oracle_coverage_check_needs_a_build_and_a_run() {
+    let id = "X:LE:32:default";
+    let ran = "    let (mut emu, _) = build_emulator(elf, \"X:LE:32:default\", 64);\n    emu.run_until_pc(STOP_ADDR).unwrap();\n";
+    assert!(builds_and_runs(ran, id));
+    let never_run = "    let (emu, _) = build_emulator(elf, \"X:LE:32:default\", 64);\n";
+    assert!(!builds_and_runs(never_run, id));
+    let bare_assertion = "    assert_eq!(language_id.as_str(), \"X:LE:32:default\", 64);\n    emu.run_until_pc(0).unwrap();\n";
+    assert!(!builds_and_runs(bare_assertion, id));
 }

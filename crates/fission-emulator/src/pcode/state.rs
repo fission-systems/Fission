@@ -368,6 +368,50 @@ pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
     }
 }
 
+/// How many pages [`RamTlb`] remembers.
+const RAM_TLB_ENTRIES: usize = 64;
+
+/// The protection flags of recently used RAM pages: a software TLB in front
+/// of [`PageMap::page_flags`].
+///
+/// Every guest load and store asks the page map whether its page allows
+/// the access, which is a binary search over the mappings, and every store
+/// asks again whether it hit code. An entry here answers both for one page,
+/// and is good only while the page map's [`PageMap::generation`] is the one
+/// it was read under -- any map, unmap, `mprotect` or restored layout gives
+/// the map a new one, and a page map built or deserialised anew has one no
+/// entry can hold. So nothing has to invalidate it, and a clone of the state
+/// can keep it: the clone's page map has the same generation exactly as
+/// long as it has the same mappings.
+///
+/// Flags only. The page's bytes stay in `spaces`, the one store snapshots
+/// and restores see; a cached reference to them is what would need
+/// invalidating.
+#[derive(Clone)]
+pub struct RamTlb {
+    entries: [RamTlbEntry; RAM_TLB_ENTRIES],
+    /// Never fill: every check goes to the page map. For tests comparing
+    /// the two.
+    pub(crate) disabled: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct RamTlbEntry {
+    page: u64,
+    /// Zero, which no page map has, marks an empty entry.
+    generation: u64,
+    flags: u8,
+}
+
+impl Default for RamTlb {
+    fn default() -> Self {
+        Self {
+            entries: [RamTlbEntry::default(); RAM_TLB_ENTRIES],
+            disabled: false,
+        }
+    }
+}
+
 /// A big-endian value of 1 to 8 bytes.
 #[inline(always)]
 pub(crate) fn be_load(bytes: &[u8]) -> u64 {
@@ -384,6 +428,42 @@ pub(crate) fn be_load(bytes: &[u8]) -> u64 {
             val
         }
     }
+}
+
+impl RamTlb {
+    #[inline]
+    fn slot(page: u64) -> usize {
+        (page >> crate::pcode::page_map::PAGE_SHIFT) as usize % RAM_TLB_ENTRIES
+    }
+
+    /// The flags of the mapped page at `page` (page-aligned), from the cache
+    /// or else from `map`, which then fills the cache. `None`: not mapped.
+    #[inline]
+    fn page_flags(&mut self, map: &PageMap, page: u64) -> Option<u8> {
+        let generation = map.generation();
+        let entry = &mut self.entries[Self::slot(page)];
+        if entry.page == page && entry.generation == generation {
+            return Some(entry.flags);
+        }
+        let flags = map.page_flags(page)?;
+        if !self.disabled {
+            *entry = RamTlbEntry {
+                page,
+                generation,
+                flags,
+            };
+        }
+        Some(flags)
+    }
+}
+
+/// The page holding all of `[addr, addr + size)`, when one does (and
+/// `size` is not zero).
+#[inline]
+fn single_page(addr: u64, size: usize) -> Option<u64> {
+    use crate::pcode::page_map::{PAGE_MASK, PAGE_SIZE};
+    let offset = addr & !PAGE_MASK;
+    (size != 0 && (size as u64) <= PAGE_SIZE - offset).then_some(addr & PAGE_MASK)
 }
 
 /// Store the low `bytes.len()` (1..=8) bytes of `value` in big-endian order.
@@ -492,6 +572,10 @@ pub struct MachineState {
     /// The same for unique space, which until then lives in `unique_file`.
     #[serde(skip, default = "yes")]
     pub unique_shadowed: bool,
+
+    /// Recently checked RAM pages' flags. See [`RamTlb`].
+    #[serde(skip)]
+    pub ram_tlb: RamTlb,
 }
 
 /// How much of register space is mirrored in the flat host array.
@@ -545,6 +629,7 @@ impl MachineState {
             unique_file: UniqueFile::default(),
             register_shadowed: false,
             unique_shadowed: false,
+            ram_tlb: RamTlb::default(),
         }
     }
 
@@ -580,6 +665,11 @@ impl MachineState {
             unique_file: _,
             register_shadowed,
             unique_shadowed,
+            // Kept, not copied: an entry is valid only while its page map's
+            // generation is current, and `page_map` (generation included) is
+            // copied below. Generations are never reused, so an entry from
+            // before the restore matches only the mappings it was read from.
+            ram_tlb: _,
         } = src;
         self.spaces = spaces.clone();
         self.page_map.clone_from(page_map);
@@ -652,11 +742,9 @@ impl MachineState {
     }
 
     pub fn set_theory_array_id(&mut self, space_id: u64, id: u32) {
-        if !self.spaces.contains_key(&space_id) {
-            self.spaces
-                .insert(space_id, AddressSpace::new(format!("space_{}", space_id)));
-        }
-        let space = self.spaces.get_mut(&space_id).unwrap();
+        let space = self
+            .spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
         space.theory_array_id = Some(id);
     }
 
@@ -776,6 +864,16 @@ impl MachineState {
         if !self.enforce_page_faults || space_id != self.spaces_layout.ram {
             return Ok(());
         }
+        // One page, and it allows the access: what `check_range` answers
+        // for an access inside a mapped page, without searching the map.
+        // Anything else -- unmapped, refused, spanning pages -- takes the
+        // whole path below, faults and demand paging included.
+        if let Some(page) = single_page(addr, size)
+            && let Some(flags) = self.ram_tlb.page_flags(&self.page_map, page)
+            && PageMap::flags_allow(flags, kind)
+        {
+            return Ok(());
+        }
         if self.page_map.check_range(addr, size, kind).is_err() {
             self.map_lazy_pages(addr, size);
             self.page_map
@@ -783,6 +881,24 @@ impl MachineState {
                 .map_err(|e| anyhow::anyhow!(e))?;
         }
         Ok(())
+    }
+
+    /// The executable pages a write of `size` bytes at `addr` touches: the
+    /// pages whose cached blocks it makes stale.
+    /// [`PageMap::exec_pages_in_range`], with a write inside one mapped
+    /// page that is not executable -- nearly every store -- answered from
+    /// [`RamTlb`] without building a list.
+    pub fn exec_pages_written(&mut self, addr: u64, size: usize) -> Vec<u64> {
+        if let Some(page) = single_page(addr, size)
+            && let Some(flags) = self.ram_tlb.page_flags(&self.page_map, page)
+        {
+            return if flags & crate::pcode::page_map::prot::EXEC == 0 {
+                Vec::new()
+            } else {
+                vec![page]
+            };
+        }
+        self.page_map.exec_pages_in_range(addr, size)
     }
 
     /// Make `[addr, addr + len)` of RAM read as zero, as a kernel does when
@@ -934,6 +1050,23 @@ impl MachineState {
     /// Write concrete bytes into `space_id`. A concrete write clears the
     /// shadow of the bytes it overwrites.
     pub fn write_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_space_impl(space_id, addr, data, true)
+    }
+
+    /// Restore the concrete component of a TTD snapshot. Shadow changes are
+    /// restored separately from their ordered deltas, and the restore itself
+    /// must not append to the guest's trace.
+    pub(crate) fn restore_space(&mut self, space_id: u64, addr: u64, data: &[u8]) -> Result<()> {
+        self.write_space_impl(space_id, addr, data, false)
+    }
+
+    fn write_space_impl(
+        &mut self,
+        space_id: u64,
+        addr: u64,
+        data: &[u8],
+        guest_write: bool,
+    ) -> Result<()> {
         if space_id == 0 {
             bail!("Attempted to write to const space");
         }
@@ -945,7 +1078,7 @@ impl MachineState {
             crate::pcode::page_map::AccessKind::Write,
         )?;
 
-        if self.tracing_memory && space_id == self.spaces_layout.ram {
+        if guest_write && self.tracing_memory && space_id == self.spaces_layout.ram {
             // Read the old value before overwriting so TTD can reconstruct undo deltas.
             let old = if let Some(space) = self.spaces.get(&space_id) {
                 space
@@ -973,14 +1106,43 @@ impl MachineState {
             self.unique_file.write(addr, data);
             return Ok(());
         }
-        // One lookup: every register and temporary write comes through here. `write` also clears the shadow
-        // of the bytes it writes. (A per-byte `clear_shadow` loop used to
-        // follow it, to trace the shadow it removed; it ran after `write` had
-        // already cleared it, so it never found any and only cost a page
-        // lookup per byte.)
-        self.spaces
-            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")))
-            .write(addr, data)?;
+        // Record the shadow that this concrete write will remove, *before*
+        // it removes it. Only visit symbolic pages; ordinary untainted stores
+        // and writes outside TTD recording do not pay a per-byte trace cost.
+        if guest_write
+            && self.tracing_memory
+            && (space_id == self.spaces_layout.ram || is_reg)
+            && let Some(space) = self.spaces.get(&space_id)
+        {
+            let ps = space.page_size as usize;
+            let mut done = 0;
+            while done < data.len() {
+                let current = addr.wrapping_add(done as u64);
+                let offset = (current & (space.page_size - 1)) as usize;
+                let take = (data.len() - done).min(ps - offset);
+                if let Some(MemoryPage::Symbolic { shadow, .. }) = space.get_page(current) {
+                    for (i, old) in shadow[offset..offset + take].iter().enumerate() {
+                        if let Some(node) = *old {
+                            self.trace_shadow_writes.push((
+                                space_id,
+                                current.wrapping_add(i as u64),
+                                Some(node),
+                                None,
+                            ));
+                        }
+                    }
+                }
+                done += take;
+            }
+        }
+        let space = self
+            .spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
+        if guest_write {
+            space.write(addr, data)?;
+        } else {
+            space.write_concrete_only(addr, data)?;
+        }
 
         // The host register file *is* register space, so keeping it current is
         // the whole of the bookkeeping -- there is no cache in front of it to
@@ -1009,11 +1171,9 @@ impl MachineState {
                 let _ = space.write(at, &bytes[..]);
             }
         }
-        if !self.spaces.contains_key(&space_id) {
-            self.spaces
-                .insert(space_id, AddressSpace::new(format!("space_{}", space_id)));
-        }
-        let space = self.spaces.get_mut(&space_id).unwrap();
+        let space = self
+            .spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
         let old_node = space.set_shadow(addr, node);
         if self.tracing_memory {
             self.trace_shadow_writes
@@ -1053,6 +1213,174 @@ mod tests {
             .spaces
             .get(&state.ram_space())
             .map_or(0, |space| space.pages.len())
+    }
+
+    /// The RAM TLB against no TLB at all: the same random run -- maps,
+    /// unmaps, `mprotect`s, restored layouts, restored state clones,
+    /// `restore_from` a saved state, page
+    /// faults switched on and off, demand paging, tracing, shadow -- on a
+    /// state that caches page flags and on one that never does, compared
+    /// after every step. A cached entry outliving the mapping it was read
+    /// from shows up as one side reading or writing where the other faults.
+    #[test]
+    fn ram_tlb_agrees_with_the_page_map_through_every_change_to_it() {
+        use crate::pcode::page_map::{AccessKind, prot};
+        let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: u64| {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng % bound
+        };
+        const BASE: u64 = 0x40_0000;
+        const PAGES: u64 = 8;
+        let prots = [
+            prot::NONE,
+            prot::READ,
+            prot::RW,
+            prot::RX,
+            prot::RWX,
+            prot::WRITE,
+        ];
+        let mut fast = MachineState::new();
+        fast.enforce_page_faults = true;
+        fast.page_map
+            .map_region(BASE, PAGES * 0x1000, prot::RW, true);
+        let mut slow = fast.clone();
+        slow.ram_tlb.disabled = true;
+        let ram = fast.ram_space();
+        let mut saved = (fast.clone(), slow.clone());
+        let mut layout = fast.page_map.snapshot_layout();
+        let mut hits = 0usize;
+        let mut refusals = 0usize;
+
+        for step in 0..20_000 {
+            let page = BASE + next(PAGES + 2) * 0x1000;
+            let len = (1 + next(3)) * 0x1000;
+            let p = prots[next(prots.len() as u64) as usize];
+            let what = next(100);
+            let both = |f: &mut dyn FnMut(&mut MachineState)| {
+                f(&mut fast);
+                f(&mut slow);
+            };
+            let mut both = both;
+            match what {
+                0..=5 => both(&mut |s| s.page_map.map_region(page, len, p, true)),
+                6..=8 => both(&mut |s| s.page_map.unmap_region(page, len)),
+                9..=16 => both(&mut |s| {
+                    s.page_map.mprotect(page, len, p);
+                }),
+                17 => layout = fast.page_map.snapshot_layout(),
+                18 => {
+                    let l = layout.clone();
+                    both(&mut |s| s.page_map.restore_layout(l.clone()));
+                }
+                19 => saved = (fast.clone(), slow.clone()),
+                20 => {
+                    fast = saved.0.clone();
+                    slow = saved.1.clone();
+                }
+                21 => both(&mut |s| s.enforce_page_faults = !s.enforce_page_faults),
+                22 => both(&mut |s| {
+                    s.lazy_memory = match s.lazy_memory {
+                        Some(_) => None,
+                        None => Some(std::sync::Arc::new(|a| (a as u8) ^ 0x33)),
+                    }
+                }),
+                23 => both(&mut |s| s.tracing_memory = !s.tracing_memory),
+                // A restore in place, as a fuzzer resets to its snapshot: the
+                // TLB is kept across it while the page map (and its
+                // generation) comes from the saved state.
+                25 | 26 => {
+                    fast.restore_from(&saved.0);
+                    slow.restore_from(&saved.1);
+                }
+                24 => {
+                    let at = page + next(0x1000);
+                    both(&mut |s| s.set_shadow_memory(ram, at, 7));
+                }
+                _ => {
+                    // An access, sometimes straddling a page boundary.
+                    let at = page + next(0x1000);
+                    let size = [1usize, 2, 4, 8, 16][next(5) as usize];
+                    if next(2) == 0 {
+                        let mut a = vec![0u8; size];
+                        let mut b = vec![0u8; size];
+                        let ra = fast.read_into(ram, at, &mut a).map_err(|e| e.to_string());
+                        let rb = slow.read_into(ram, at, &mut b).map_err(|e| e.to_string());
+                        assert_eq!(ra, rb, "read of {size} at {at:#x}, step {step}");
+                        assert_eq!(a, b, "bytes read at {at:#x}, step {step}");
+                        hits += usize::from(ra.is_ok());
+                        refusals += usize::from(ra.is_err());
+                    } else {
+                        let data: Vec<u8> = (0..size).map(|i| (step + i) as u8).collect();
+                        let ra = fast.write_space(ram, at, &data).map_err(|e| e.to_string());
+                        let rb = slow.write_space(ram, at, &data).map_err(|e| e.to_string());
+                        assert_eq!(ra, rb, "write of {size} at {at:#x}, step {step}");
+                        hits += usize::from(ra.is_ok());
+                        refusals += usize::from(ra.is_err());
+                    }
+                    assert_eq!(
+                        fast.exec_pages_written(at, size),
+                        slow.page_map.exec_pages_in_range(at, size),
+                        "executable pages under {at:#x}, step {step}"
+                    );
+                }
+            }
+            assert_eq!(
+                fast.page_map.mappings(),
+                slow.page_map.mappings(),
+                "step {step}"
+            );
+            assert_eq!(fast.trace_mem_reads, slow.trace_mem_reads, "step {step}");
+            assert_eq!(fast.trace_mem_writes, slow.trace_mem_writes, "step {step}");
+            if step % 512 == 0 {
+                // Spot-check the whole window byte for byte.
+                let mut a = vec![0u8; (PAGES as usize + 2) * 0x1000];
+                let mut b = a.clone();
+                fast.spaces.get(&ram).expect("ram").read_into(BASE, &mut a);
+                slow.spaces.get(&ram).expect("ram").read_into(BASE, &mut b);
+                assert!(a == b, "memory differs at step {step}");
+            }
+        }
+        // The run exercised both answers, and the cache was used.
+        assert!(
+            hits > 1000 && refusals > 1000,
+            "{hits} ok, {refusals} refused"
+        );
+        assert!(
+            fast.ram_tlb.entries.iter().any(|e| e.generation != 0),
+            "the TLB was never filled"
+        );
+        assert!(slow.ram_tlb.entries.iter().all(|e| e.generation == 0));
+        let _ = AccessKind::Read;
+    }
+
+    #[test]
+    fn concrete_write_traces_shadow_clears_across_pages() {
+        let mut state = mapped_state();
+        let ram = state.ram_space();
+        let at = 0x10_0fff;
+        state.set_shadow_memory(ram, at, 7);
+        state.set_shadow_memory(ram, at + 2, 9);
+        state.set_shadow_memory(ram, at + 3, 11);
+        state.tracing_memory = true;
+        state.write_space(ram, at, b"abc").unwrap();
+        assert_eq!(
+            state.trace_shadow_writes,
+            [(ram, at, Some(7), None), (ram, at + 2, Some(9), None)]
+        );
+        assert_eq!(state.get_shadow_memory(ram, at), None);
+        assert_eq!(state.get_shadow_memory(ram, at + 2), None);
+        assert_eq!(state.get_shadow_memory(ram, at + 3), Some(11));
+
+        state.set_shadow_memory(ram, at, 7);
+        let shadow_trace_len = state.trace_shadow_writes.len();
+        let memory_trace_len = state.trace_mem_writes.len();
+        state.restore_space(ram, at, b"x").unwrap();
+        assert_eq!(state.get_shadow_memory(ram, at), Some(7));
+        assert_eq!(state.trace_shadow_writes.len(), shadow_trace_len);
+        assert_eq!(state.trace_mem_writes.len(), memory_trace_len);
     }
 
     /// A read the guest sized is refused before a buffer of that size exists:

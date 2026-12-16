@@ -13,6 +13,8 @@ pub mod lsda;
 pub mod schema;
 use schema::*;
 
+mod packed_relocs;
+mod plt;
 mod relocation_patches;
 use relocation_patches::{
     ExternalSlots, apply_u32_relocation_patches, apply_u64_relocation_patches,
@@ -386,17 +388,23 @@ impl ElfLoader {
                 }
             }
 
+            // Android-packed and RELR relocations, expanded to ordinary RELA.
+            let packed = packed_relocs::expand(bytes, &shdrs, endian, header.machine);
+            let (reloc_bytes, reloc_shdrs): (&[u8], &[Elf64Shdr]) = match &packed {
+                Some((data, shdrs)) => (data, shdrs),
+                None => (bytes, &shdrs),
+            };
             parse_relocation_symbols_64(
-                bytes,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 &mut relocation_symbols,
                 endian,
             );
             parse_elf_iat_symbols_64(
-                bytes,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 endian,
@@ -455,9 +463,13 @@ impl ElfLoader {
             }
 
             let bytes_patched = data.as_slice();
+            let (reloc_bytes, reloc_shdrs): (&[u8], &[Elf64Shdr]) = match &packed {
+                Some((data, shdrs)) => (data, shdrs),
+                None => (bytes_patched, &shdrs),
+            };
             relocs = parse_relocations_64(
-                bytes_patched,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 endian,
@@ -709,17 +721,23 @@ impl ElfLoader {
                 }
             }
 
+            // Android-packed and RELR relocations, expanded to ordinary RELA.
+            let packed = packed_relocs::expand(bytes, &shdrs, endian, header.machine);
+            let (reloc_bytes, reloc_shdrs): (&[u8], &[Elf32Shdr]) = match &packed {
+                Some((data, shdrs)) => (data, shdrs),
+                None => (bytes, &shdrs),
+            };
             parse_relocation_symbols_32(
-                bytes,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 &mut relocation_symbols,
                 endian,
             );
             parse_elf_iat_symbols_32(
-                bytes,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 endian,
@@ -761,9 +779,13 @@ impl ElfLoader {
             }
 
             let bytes_patched = data.as_slice();
+            let (reloc_bytes, reloc_shdrs): (&[u8], &[Elf32Shdr]) = match &packed {
+                Some((data, shdrs)) => (data, shdrs),
+                None => (bytes_patched, &shdrs),
+            };
             relocs = parse_relocations_32(
-                bytes_patched,
-                &shdrs,
+                reloc_bytes,
+                reloc_shdrs,
                 &section_addresses,
                 is_relocatable,
                 endian,
@@ -1505,20 +1527,19 @@ fn decode_plt_stub_got_slot(stub_addr: u64, stub_bytes: &[u8], rip_relative: boo
 /// `close`, `pause` all called through `.plt.sec` stubs, none resolved to a
 /// name; every one of the 106 dynamic imports fell back to `sub_<addr>`.
 ///
-/// x86/x86-64 only (matches this codebase's existing FID-matching gate);
-/// other architectures' PLT stub encodings differ and aren't decoded here.
+/// Decoded for x86, x86-64, AArch64, ARM and RISC-V (`plt.rs`); other machines'
+/// PLT encodings are not decoded and keep their unnamed stubs.
 fn resolve_elf_plt_stub_imports(
     full_data: &[u8],
     sections: &[SectionInfo],
     machine: u16,
     iat_symbols: &HashMap<u64, String>,
 ) -> Vec<FunctionInfo> {
-    let rip_relative = match machine {
-        m if m == EM_X86_64 => true,
-        m if m == EM_386 => false,
-        _ => return Vec::new(),
-    };
     let mut out = Vec::new();
+    let got_plt = sections
+        .iter()
+        .find(|section| section.name == ".got.plt")
+        .map(|section| section.virtual_address);
     for section in sections {
         if !section.is_executable || !matches!(section.name.as_str(), ".plt" | ".plt.sec") {
             continue;
@@ -1528,29 +1549,23 @@ fn resolve_elf_plt_stub_imports(
         let Some(section_bytes) = full_data.get(start..end) else {
             continue;
         };
-        const STUB_SIZE: usize = 16;
-        let mut offset = 0usize;
-        while offset + STUB_SIZE <= section_bytes.len() {
-            let stub_addr = section.virtual_address.wrapping_add(offset as u64);
-            let stub_bytes = &section_bytes[offset..offset + STUB_SIZE];
-            if let Some(got_addr) = decode_plt_stub_got_slot(stub_addr, stub_bytes, rip_relative)
-                && let Some(name) = iat_symbols.get(&got_addr)
-            {
-                out.push(FunctionInfo {
-                    name: name.clone(),
-                    address: stub_addr,
-                    size: STUB_SIZE as u64,
-                    is_export: false,
-                    is_import: true,
-                    origin: Some("elf-plt-stub".to_string()),
-                    kind: Some("import_thunk".to_string()),
-                    source_section: Some(section.name.clone()),
-                    external_library: None,
-                    is_thunk_like: true,
-                    thunk_target: None,
-                });
-            }
-            offset += STUB_SIZE;
+        for entry in plt::decode_entries(machine, section.virtual_address, section_bytes, got_plt) {
+            let Some(name) = iat_symbols.get(&entry.got_slot) else {
+                continue;
+            };
+            out.push(FunctionInfo {
+                name: name.clone(),
+                address: entry.address,
+                size: entry.size,
+                is_export: false,
+                is_import: true,
+                origin: Some("elf-plt-stub".to_string()),
+                kind: Some("import_thunk".to_string()),
+                source_section: Some(section.name.clone()),
+                external_library: None,
+                is_thunk_like: true,
+                thunk_target: None,
+            });
         }
     }
     out
@@ -2459,6 +2474,8 @@ fn generate_elf_header_types(
         fields: ehdr_fields,
         size: ehdr_size,
         metadata_address: image_base,
+        vtables: Vec::new(),
+        bases: Vec::new(),
     });
     // Deliberately not registered into `symbols`: this map feeds the
     // constant-pointer-canonicalization pass, which rewrites any raw
@@ -2588,6 +2605,8 @@ fn generate_elf_header_types(
                 fields: phdr_fields,
                 size: u32::try_from((phdr_size as usize).saturating_mul(phnum)).unwrap_or(u32::MAX),
                 metadata_address: phdr_va,
+                vtables: Vec::new(),
+                bases: Vec::new(),
             });
         }
     }
@@ -2732,6 +2751,8 @@ fn generate_elf_header_types(
                 fields: shdr_fields,
                 size: u32::try_from((shdr_size as usize).saturating_mul(shnum)).unwrap_or(u32::MAX),
                 metadata_address: shdr_va,
+                vtables: Vec::new(),
+                bases: Vec::new(),
             });
         }
     }

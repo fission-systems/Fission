@@ -1,6 +1,6 @@
 [package]
 name = "fission-loader"
-version = "0.8.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Binary format loader and parser for Fission"
@@ -30,3 +30,10 @@ crc32fast = "1.5"
 
 [dev-dependencies]
 fission-util = { path = "../fission-util" }
+
+[[bench]]
+name = "loader_bench"
+harness = false
+
+[lints]
+workspace = true

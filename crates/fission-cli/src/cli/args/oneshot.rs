@@ -6,6 +6,7 @@ pub struct OneShotArgs {
     pub binary: PathBuf,
     pub address: Option<u64>,
     pub list: bool,
+    pub list_facts: bool,
     pub info: bool,
     pub sections: bool,
     pub imports: bool,
@@ -17,10 +18,16 @@ pub struct OneShotArgs {
     pub strings: Option<usize>,
     pub disasm: Option<u64>,
     pub disasm_function: Option<u64>,
+    /// `disasm --name`: `function_name` is the disassembly target and is
+    /// resolved to an address (into `disasm` or `disasm_function`) once the
+    /// binary is loaded. `disasm_whole_function` carries `--function`.
+    pub disasm_by_name: bool,
+    pub disasm_whole_function: bool,
     pub raw_pcode: Option<u64>,
     pub raw_pcode_max_bytes: usize,
     pub raw_pcode_instruction_limit: usize,
     pub raw_pcode_continue_past_indirect: bool,
+    pub raw_pcode_optimize: bool,
     pub pcode_stages: Option<u64>,
     pub pcode_stages_max_bytes: usize,
     pub pcode_stages_instruction_limit: usize,
@@ -53,7 +60,8 @@ pub struct OneShotArgs {
     pub strings_contains: Option<String>,
     pub strings_sections: Vec<String>,
     pub hex_addr: Option<u64>,
-    /// `decomp --name`: resolved to `address` once the binary is loaded.
+    /// `decomp --name` (resolved to `address`) or `disasm --name` (resolved to
+    /// `disasm`/`disasm_function`) once the binary is loaded.
     pub function_name: Option<String>,
     pub search: Option<crate::cli::oneshot::SearchQuery>,
     pub patch: Option<crate::cli::oneshot::PatchRequest>,
@@ -62,6 +70,7 @@ pub struct OneShotArgs {
     pub member: Option<String>,
     pub hex_count: usize,
     pub decomp_limit: Option<usize>,
+    pub decomp_jobs: Option<usize>,
     pub include_nonuser_functions: bool,
     pub timeout_ms: Option<u64>,
     /// `decomp --work-limit` overrides, in command-line order.
@@ -159,6 +168,7 @@ impl Default for OneShotArgs {
             binary: PathBuf::default(),
             address: None,
             list: false,
+            list_facts: false,
             info: false,
             sections: false,
             imports: false,
@@ -168,10 +178,13 @@ impl Default for OneShotArgs {
             strings: None,
             disasm: None,
             disasm_function: None,
+            disasm_by_name: false,
+            disasm_whole_function: false,
             raw_pcode: None,
             raw_pcode_max_bytes: 4096,
             raw_pcode_instruction_limit: 512,
             raw_pcode_continue_past_indirect: false,
+            raw_pcode_optimize: false,
             pcode_stages: None,
             pcode_stages_max_bytes: 0x4000,
             pcode_stages_instruction_limit: 512,
@@ -208,6 +221,7 @@ impl Default for OneShotArgs {
             benchmark: false,
             decomp_all: false,
             decomp_limit: None,
+            decomp_jobs: None,
             include_nonuser_functions: false,
             timeout_ms: None,
             work_limits: Vec::new(),

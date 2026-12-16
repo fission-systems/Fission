@@ -888,14 +888,82 @@ fn generated_runtime_decodes_fninit_without_decode_no_match() {
     assert!(matches!(decoded.flow_kind, DecodedFlowKind::None));
 }
 
+/// `BSF`/`BSR` scan bits with a loop over labels of their own constructor
+/// (`goto <start>`, `goto <done>`). Those branches stay inside the
+/// instruction, so it is not a branch: the next instruction follows it, and
+/// discovery, xrefs and the FID hash see an ordinary instruction.
+#[test]
+fn a_loop_inside_an_instruction_is_not_control_flow() {
+    require_packaged_ghidra_sla!();
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    for (bytes, mnemonic) in [([0x0f, 0xbc, 0xc1], "bsf"), ([0x0f, 0xbd, 0xc1], "bsr")] {
+        let decoded = decode_instruction(&compiled, &bytes, 0x1000).expect("decode");
+        assert_eq!(decoded.mnemonic, mnemonic);
+        assert!(
+            matches!(decoded.flow_kind, DecodedFlowKind::None),
+            "{mnemonic}: {:?}",
+            decoded.flow_kind
+        );
+    }
+    // A conditional branch to an address is still one.
+    let jne = decode_instruction(&compiled, &[0x75, 0x02], 0x1000).expect("decode jne");
+    assert!(matches!(jne.flow_kind, DecodedFlowKind::ConditionalJump));
+}
+
+/// FNINIT (Intel SDM Vol. 1 8.1.2, Vol. 2 FINIT/FNINIT): control word
+/// 0x037f, status word 0 (so TOP = 0), every tag empty (0xffff), and the
+/// data registers keep their contents. The spec restores TOP = 0 by rotating
+/// the logical `ST0`..`ST7` view (`fsettop`), a loop over labels inside the
+/// instruction: so the lift writes the 10-byte data registers only by moving
+/// one into another, never with a new value, and every branch in it is
+/// internal. What the rotation does at run time is checked by execution in
+/// `x87_finit_resets_metadata_without_discarding_physical_data`.
 #[test]
 fn generated_runtime_lifts_fninit_without_compatibility_emitter() {
     require_packaged_ghidra_sla!();
     let compiled = compile_x86_64_frontend().expect("compile frontend");
     let bytes = [0xdb, 0xe3];
     let ops = assert_spec_derived_lift(&compiled, &bytes, 0x1400_25c0);
-    assert!(ops.iter().all(|op| op.opcode == PcodeOpcode::Copy));
-    assert_eq!(ops.len(), 10);
+    let const_copy = |value: u64, size: u32| {
+        ops.iter().any(|op| {
+            op.opcode == PcodeOpcode::Copy
+                && op
+                    .output
+                    .as_ref()
+                    .is_some_and(|o| !o.is_constant && o.size == size)
+                && op.inputs[0].is_constant
+                && (op.inputs[0].constant_val as u64) & 0xffff == value
+        })
+    };
+    assert!(const_copy(0x037f, 2), "control word: {ops:#?}");
+    assert!(const_copy(0xffff, 2), "tag word: {ops:#?}");
+    assert!(const_copy(0, 2), "status word: {ops:#?}");
+    // The data registers: moved, not written.
+    let data_writes: Vec<_> = ops
+        .iter()
+        .filter(|op| op.output.as_ref().is_some_and(|o| o.size == 10))
+        .collect();
+    assert!(!data_writes.is_empty(), "the TOP rotation moves registers");
+    for op in &data_writes {
+        assert_eq!(op.opcode, PcodeOpcode::Copy, "{op:?}");
+        assert!(
+            !op.inputs[0].is_constant && op.inputs[0].size == 10,
+            "a data register gets another one's value: {op:?}"
+        );
+    }
+    // The rotation loop is there, and it stays inside the instruction.
+    let branches: Vec<_> = ops
+        .iter()
+        .filter(|op| matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch))
+        .collect();
+    assert!(
+        branches.iter().any(|op| op.opcode == PcodeOpcode::CBranch),
+        "{ops:#?}"
+    );
+    assert!(
+        branches.iter().all(|op| op.inputs[0].is_constant),
+        "every branch is p-code relative: {branches:?}"
+    );
 }
 
 #[test]
@@ -1556,7 +1624,21 @@ fn compiled_table_policy_symbols_stay_architecture_neutral() {
         manifest_dir.join("src/runtime/spine/compiled_table/mod.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/strategy.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/selection.rs"),
-        manifest_dir.join("src/runtime/spine/compiled_table/walker.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/mod.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/checks.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/context_pattern.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/drive.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/export_handle.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/operands.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/subtable.rs"),
+        manifest_dir
+            .join("src/runtime/spine/compiled_table/walker/binding_address_witness_tests.rs"),
+        manifest_dir
+            .join("src/runtime/spine/compiled_table/walker/construct_state_offset_tests.rs"),
+        manifest_dir
+            .join("src/runtime/spine/compiled_table/walker/operand_expression_borrow_tests.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/parser_path_tests.rs"),
+        manifest_dir.join("src/runtime/spine/compiled_table/walker/sleigh_parity_gaps_tests.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/handles.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/template_eval.rs"),
         manifest_dir.join("src/runtime/spine/compiled_table/token.rs"),

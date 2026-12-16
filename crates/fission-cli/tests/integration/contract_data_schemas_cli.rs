@@ -29,9 +29,10 @@ const WIN_EXE: &str = "crates/fission-emulator/testdata/win_x64_write.exe";
 const PDB_EXE: &str = "crates/fission-loader/testdata/x64_pdb_struct_test.exe";
 const SEH_EXE: &str = "crates/fission-loader/testdata/x64_seh_guarded_test.exe";
 const DYN_ELF: &str = "crates/fission-loader/testdata/x64_dyn_puts.elf";
-const HLE_MISS: &str = "crates/fission-fuzz/testdata/hle_miss_x64.elf";
+const HLE_MISS: &str = "crates/fission-fuzz/fixtures/hle_miss_x64.elf";
 const SEGV_GRANT: &str = "crates/fission-causal/testdata/x64_segv_grant.elf";
 const FID_DIR: &str = "crates/fission-decompiler/testdata";
+const FID_STRIPPED: &str = "crates/fission-decompiler/testdata/fid_program_stripped.elf";
 const LIST_IMPORTS: &str = "crates/fission-script/examples/list_imports.rhai";
 const DWARF5: &str = "crates/fission-loader/testdata/x64_dwarf5_strx.elf";
 const INDIRECT: &str = "crates/fission-emulator/testdata/indirect_dispatch_x64.elf";
@@ -49,6 +50,7 @@ const COVERED: &[&str] = &[
     "inventory",
     "languages",
     "leads",
+    "list",
     "nir-stats",
     "patch",
     "pcode-stages",
@@ -59,6 +61,7 @@ const COVERED: &[&str] = &[
     "script",
     "search",
     "similar",
+    "skill",
     "types",
     "whatis",
 ];
@@ -413,6 +416,46 @@ fn every_contract_command_has_a_typed_payload() {
     for command in COVERED {
         assert!(typed.contains(command), "`{command}` is not typed");
     }
+}
+
+#[test]
+fn list_discovered_functions_allow_unknown_metadata() {
+    let listed = check(
+        "list",
+        &[
+            "list",
+            FID_STRIPPED,
+            "--include-nonuser-functions",
+            "--json",
+        ],
+    );
+    let rows = listed.as_array().expect("list data is an array");
+    assert!(
+        !rows.is_empty(),
+        "stripped fixture should have discovered functions"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["origin"].is_null() && row["kind"].is_null()),
+        "fixture should cover discovered rows with unknown metadata: {rows:?}"
+    );
+}
+
+#[test]
+fn skill() {
+    let scratch = Scratch::new("skill");
+    let dir = scratch.path("skills");
+    let installed = check("skill", &["skill", "--install", "--dir", &dir, "--json"]);
+    assert_eq!(installed["targets"][0]["status"], "installed");
+    let unchanged = check("skill", &["skill", "--install", "--dir", &dir, "--json"]);
+    assert_eq!(unchanged["targets"][0]["status"], "unchanged");
+    std::fs::write(scratch.path("skills/fission/SKILL.md"), "edited\n").unwrap();
+    let skipped = check(
+        "skill",
+        &["skill", "--install", "--dir", &dir, "--dry-run", "--json"],
+    );
+    assert_eq!(skipped["targets"][0]["status"], "skipped");
+    assert_eq!(skipped["warnings"][0]["code"], "skill_differs");
 }
 
 #[test]
@@ -1014,7 +1057,7 @@ fn fuzz_without_the_feature_has_no_data() {
 #[cfg(feature = "fuzz")]
 #[test]
 fn fuzz() {
-    const PLANTED: &str = "crates/fission-fuzz/testdata/planted_x64.elf";
+    const PLANTED: &str = "crates/fission-fuzz/fixtures/planted_x64.elf";
     let crashed = check(
         "fuzz",
         &[

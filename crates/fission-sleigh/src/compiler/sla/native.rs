@@ -51,6 +51,9 @@ pub struct SlaContextField {
     pub bit_start: Option<u32>,
     /// High bit, inclusive.
     pub bit_end: Option<u32>,
+    /// Whether commits to this context field flow across instructions (`ATTR_FLOW`,
+    /// true unless declared `noflow` in SLEIGH).
+    pub flow: bool,
 }
 
 impl SlaContextField {

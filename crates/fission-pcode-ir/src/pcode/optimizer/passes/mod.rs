@@ -5,6 +5,7 @@ mod copy_propagation;
 mod cse;
 mod dead_code;
 pub mod def_use;
+pub mod known_bits;
 mod loop_header;
 mod subvariable_flow;
 
@@ -43,6 +44,21 @@ pub fn function_unique_space_id(func: &PcodeFunction) -> Option<u64> {
         }
     }
     legacy.then_some(UNIQUE_SPACE_ID)
+}
+
+/// Whether a space may hold memory with externally observable accesses.
+/// Only proven register and unique spaces can be treated as local storage.
+pub(super) fn space_has_observable_storage(space_id: u64, unique_space_id: Option<u64>) -> bool {
+    match unique_space_id {
+        Some(RUST_SLEIGH_UNIQUE_SPACE_ID) => !matches!(
+            space_id,
+            RUST_SLEIGH_UNIQUE_SPACE_ID
+                | RUST_SLEIGH_REGISTER_SPACE_ID
+                | RUST_SLEIGH_ALT_REGISTER_SPACE_ID
+        ),
+        Some(UNIQUE_SPACE_ID) => !matches!(space_id, UNIQUE_SPACE_ID | REGISTER_SPACE_ID),
+        _ => true,
+    }
 }
 
 /// Is `vn` a temporary of a function whose unique space is `unique_space_id`
@@ -130,5 +146,9 @@ pub use copy_propagation::CopyPropagator;
 pub use cse::CommonSubexpressionEliminator;
 pub use dead_code::DeadCodeEliminator;
 pub use def_use::DefUseTracker;
+pub use known_bits::{
+    BitFact, KnownBitsAnalysis, KnownBitsConfig, KnownBitsFacts, StateFacts,
+    fold_proven_local_branches,
+};
 pub use loop_header::LoopHeaderTempCoalescer;
 pub use subvariable_flow::SubvariableFlowOptimizer;

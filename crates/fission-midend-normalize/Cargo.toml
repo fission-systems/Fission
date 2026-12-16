@@ -1,6 +1,6 @@
 [package]
 name = "fission-midend-normalize"
-version = "0.8.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Midend normalize owner: HIR normalization pipeline"
@@ -18,3 +18,10 @@ fission-signatures = { path = "../fission-signatures" }
 indexmap = "2"
 rustc-hash = "2.1"
 tracing = "0.1"
+
+[[bench]]
+name = "midend_normalize_bench"
+harness = false
+
+[lints]
+workspace = true

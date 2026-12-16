@@ -24,6 +24,7 @@
 //! zeroed memory, or a call that fails while its argument is a real pointer,
 //! is rare in drawn runs and certain in these.
 
+use fission_midend_core::CallingConvention;
 use fission_midend_core::ir::NirType;
 
 /// Runs per function unless the caller says otherwise.
@@ -34,7 +35,7 @@ pub const DEFAULT_RUNS: usize = 256;
 pub const DEFAULT_SEED: u64 = 0x6b75_6e61_6669_7373;
 
 /// Runs whose every word is an edge value.
-pub const EDGE_RUNS: u32 = 16;
+pub const EDGE_RUNS: u32 = 18;
 
 /// How many runs, from which seed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +111,7 @@ enum Uniform {
 use Uniform::{Drawn, Word};
 
 /// The first runs, as (arguments and registers; call results; memory).
-pub const UNIFORM_RUNS: usize = 8;
+pub const UNIFORM_RUNS: usize = 10;
 const UNIFORM: [(Uniform, Uniform, Uniform); UNIFORM_RUNS] = [
     (Word(0), Word(0), Word(0)),
     (Word(u64::MAX), Word(u64::MAX), Word(u64::MAX)),
@@ -120,6 +121,12 @@ const UNIFORM: [(Uniform, Uniform, Uniform); UNIFORM_RUNS] = [
     (Drawn, Word(1), Word(0)),
     (Drawn, Drawn, Word(0)),
     (Drawn, Word(0), Word(u64::MAX)),
+    // The low 32 bits of every slot are zero and the high 32 are not: a
+    // 32-bit parameter that is a count or a flag takes its zero path while a
+    // wider value passes through the same register unmasked. A drawn word
+    // has its low half zero about once in 2^32, so no other run reaches it.
+    (Word(0xffff_ffff_0000_0000), Word(0), Word(0)),
+    (Word(0x0000_0001_0000_0000), Word(0), Word(0)),
 ];
 
 /// In a drawn run, one call result in this many is zero: a null pointer, a
@@ -227,7 +234,10 @@ impl InitialState {
             (1u64 << slot_bits) - 1
         };
         let extended = match ty {
-            NirType::Bool => w & 1,
+            // The bits above the value's own byte are the caller's: nothing
+            // here may depend on the tree's type for them, so a tree that
+            // wrongly narrows a wider parameter to `bool` still sees them.
+            NirType::Bool => (w & !0xffff_ffff) | (w & 1),
             NirType::Int { bits, signed } if *bits < 32 && *bits > 0 => {
                 let low = w & ((1u64 << bits) - 1);
                 let ext32 = if *signed && low >> (bits - 1) & 1 == 1 {
@@ -241,6 +251,86 @@ impl InitialState {
         };
         extended & slot_mask
     }
+
+    /// The same slot word with nothing but the value's own bits shaped by
+    /// `ty`: not at all; every bit is the draw. What a caller that
+    /// does not extend leaves there (the ABI promises no more), so a
+    /// parameter the tree narrows to `u8` while the machine reads all of
+    /// it sees bits 8..31 that [`Self::argument_word`] would have cleared.
+    ///
+    /// A callee compiled by a toolchain that relies on the 32-bit extension
+    /// of a narrow argument may legitimately differ on this word, so a run
+    /// that uses it cannot call a difference a divergence.
+    pub fn argument_word_unextended(&self, index: usize, ty: &NirType, slot_bits: u32) -> u64 {
+        let w = self.word(Stream::Argument, index as u64);
+        let slot_mask = if slot_bits >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << slot_bits) - 1
+        };
+        // Nothing of `ty` shapes the word: a byte the tree calls `bool` may
+        // be any byte, and whether the callee ignores bits 1..7 (as the
+        // x86-64 psABI promises them clear) is exactly what a difference
+        // here leaves undecided.
+        let _ = ty;
+        w & slot_mask
+    }
+
+    /// Whether `abi` requires 32-bit scalar integer arguments in 64-bit GPRs
+    /// to arrive sign-extended to 64 bits (LoongArch64 LP64, MIPS64 N64,
+    /// RISC-V64 LP64).
+    pub fn abi_sign_extends_32bit_in_64(abi: CallingConvention) -> bool {
+        matches!(
+            abi,
+            CallingConvention::LoongArch64 | CallingConvention::Mips64 | CallingConvention::RiscV64
+        )
+    }
+
+    /// ABI-aware [`Self::argument_word`]: applies 64-bit sign-extension for
+    /// 32-bit (and narrower) integer parameters on LP64 ABIs that require it.
+    pub fn argument_word_for_abi(
+        &self,
+        index: usize,
+        ty: &NirType,
+        slot_bits: u32,
+        abi: CallingConvention,
+    ) -> u64 {
+        let mut word = self.argument_word(index, ty, slot_bits);
+        if slot_bits >= 64
+            && Self::abi_sign_extends_32bit_in_64(abi)
+            && (matches!(ty, NirType::Bool)
+                || matches!(ty, NirType::Int { bits, .. } if *bits > 0 && *bits <= 32))
+        {
+            word = i64::from(word as i32) as u64;
+        }
+        word
+    }
+}
+
+/// Whether `ty` is a parameter type the ABI's 32-bit extension convention
+/// shapes ([`InitialState::argument_word`]): a `bool` or an integer under 32
+/// bits.
+pub fn is_extended_narrow(ty: &NirType) -> bool {
+    matches!(ty, NirType::Bool)
+        || matches!(ty, NirType::Int { bits, .. } if *bits > 0 && *bits < 32)
+}
+
+/// ABI-aware [`is_extended_narrow`]: also includes 32-bit integer parameters on
+/// 64-bit LP64 ABIs where the caller sign-extends 32-bit arguments to 64 bits.
+pub fn is_extended_narrow_for_abi(ty: &NirType, abi: CallingConvention) -> bool {
+    is_extended_narrow(ty)
+        || (InitialState::abi_sign_extends_32bit_in_64(abi)
+            && matches!(ty, NirType::Int { bits: 32, .. }))
+}
+
+/// Whether run `run` hands the machine unextended narrow arguments
+/// ([`InitialState::argument_word_unextended`]). Run 4 (the first with drawn
+/// arguments, so a short plan has one) and every fourth drawn run after the
+/// edge runs, so
+/// the extended runs keep their full power and a disagreement seen only here
+/// is reported as unresolved, not as a divergence.
+pub fn runs_unextended(run: u32) -> bool {
+    run == 4 || (run >= EDGE_RUNS && run % 4 == 3)
 }
 
 /// Whether one policy dimension reflects a genuine machine/ABI constraint or a
@@ -267,6 +357,7 @@ pub enum InitialStateDomain {
     Registers,
     MemoryMappingAndPermissions,
     UninitializedBytes,
+    ZeroInitializedImage,
     PointerArguments,
     StackAndReturnAddress,
     AbiPreservedRegisters,
@@ -275,10 +366,11 @@ pub enum InitialStateDomain {
 }
 
 impl InitialStateDomain {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Registers,
         Self::MemoryMappingAndPermissions,
         Self::UninitializedBytes,
+        Self::ZeroInitializedImage,
         Self::PointerArguments,
         Self::StackAndReturnAddress,
         Self::AbiPreservedRegisters,
@@ -292,6 +384,7 @@ impl InitialStateDomain {
             Self::Registers => "registers",
             Self::MemoryMappingAndPermissions => "memory_mapping_and_permissions",
             Self::UninitializedBytes => "uninitialized_bytes",
+            Self::ZeroInitializedImage => "zero_initialized_image",
             Self::PointerArguments => "pointer_arguments",
             Self::StackAndReturnAddress => "stack_and_return_address",
             Self::AbiPreservedRegisters => "abi_preserved_registers",
@@ -350,6 +443,17 @@ impl InitialStatePolicy {
                     summary: "Reads from unmapped addresses return deterministic pseudo-random \
                               memory words rather than faulting; private stack reads before write \
                               trigger `UndefinedRead` / `undefined_frame_read` gating.",
+                },
+                InitialStatePolicyItem {
+                    domain: InitialStateDomain::ZeroInitializedImage,
+                    kind: ConstraintKind::SyntheticAssumption,
+                    summary: "In odd-numbered runs the image's writable zero-initialized bytes \
+                              (section tails past their file bytes, at most 256 KiB, in section \
+                              order) hold deterministic pseudo-random bytes instead of zeros, as \
+                              globals a program has already written do; even runs keep the \
+                              zeros. Not seeded: images without section headers, bytes past the \
+                              cap, TLS and heap zeros, zero bytes inside file-backed data. A run \
+                              that reads or writes seeded bytes is a synthetic-model run.",
                 },
                 InitialStatePolicyItem {
                     domain: InitialStateDomain::PointerArguments,
@@ -415,6 +519,12 @@ impl InitialStatePolicy {
                     summary: "Only baseline mapped image, stack, TLS, and explicitly installed scratch \
                               buffers are readable; private frame reads before write are caught as \
                               undefined reads.",
+                },
+                InitialStatePolicyItem {
+                    domain: InitialStateDomain::ZeroInitializedImage,
+                    kind: ConstraintKind::RealMachineConstraint,
+                    summary: "Zero-initialized image memory holds the zeros the loader maps; it is \
+                              never seeded in strict native runs.",
                 },
                 InitialStatePolicyItem {
                     domain: InitialStateDomain::PointerArguments,
@@ -573,12 +683,26 @@ mod tests {
     }
 
     #[test]
+    fn a_uniform_run_leaves_the_low_half_of_a_64_bit_argument_zero_and_the_high_half_not() {
+        let hi_run = (0..UNIFORM_RUNS as u32)
+            .map(|run| InitialState::new(DEFAULT_SEED, run))
+            .find(|s| s.argument_word(0, &NirType::Unknown, 64) == 0xffff_ffff_0000_0000)
+            .expect("a uniform run with only the high half set");
+        for i in 0..4 {
+            let w = hi_run.argument_word(i, &NirType::Unknown, 64);
+            assert_eq!((w as u32, w >> 32), (0, 0xffff_ffff), "slot {i}");
+            // A 32-bit target reads the low half: zero, as the all-zero run.
+            assert_eq!(hi_run.argument_word(i, &NirType::Unknown, 32), 0);
+        }
+    }
+
+    #[test]
     fn arguments_keep_the_extension_the_abi_promises() {
         for run in 0..64 {
             let s = InitialState::new(DEFAULT_SEED, run);
             for i in 0..4 {
                 let b = s.argument_word(i, &NirType::Bool, 64);
-                assert!(b <= 1, "bool is 0 or 1: {b:#x}");
+                assert!(b as u32 <= 1, "bool is 0 or 1 in the low word: {b:#x}");
                 let c = s.argument_word(
                     i,
                     &NirType::Int {
@@ -617,6 +741,37 @@ mod tests {
                 assert_eq!(narrow >> 32, 0, "a 32-bit slot holds 32 bits");
             }
         }
+    }
+
+    #[test]
+    fn narrow_arguments_do_not_lose_the_bits_the_tree_type_does_not_have() {
+        let bool_seen = (0..256).any(|run| {
+            let s = InitialState::new(DEFAULT_SEED, run);
+            s.argument_word(0, &NirType::Bool, 64) >> 32 != 0
+        });
+        assert!(bool_seen, "bits 32.. of a bool slot come from the draw");
+        let byte_seen = (0..256).filter(|&r| runs_unextended(r)).any(|run| {
+            let s = InitialState::new(DEFAULT_SEED, run);
+            s.argument_word_unextended(0, &NirType::Bool, 64) & 0xff > 1
+        });
+        assert!(byte_seen, "a bool-typed byte reaches 2..255");
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        for run in (0..256).filter(|&r| runs_unextended(r)) {
+            let s = InitialState::new(DEFAULT_SEED, run);
+            for i in 0..4 {
+                let w = s.argument_word_unextended(i, &u8_ty, 64);
+                assert_eq!(w, s.argument_word(i, &NirType::Unknown, 64), "run {run}");
+                let b = s.argument_word_unextended(i, &NirType::Bool, 64);
+                assert_eq!(b, w, "a bool's byte is any byte here");
+            }
+        }
+        assert!(runs_unextended(19));
+        assert!(!runs_unextended(EDGE_RUNS));
+        assert!(runs_unextended(4), "a short plan still has one");
+        assert!(!runs_unextended(3), "uniform and edge runs stay as drawn");
     }
 
     #[test]
@@ -667,5 +822,46 @@ mod tests {
             "synthetic_model"
         );
         assert_eq!(StateAdmissibility::Unknown.as_str(), "unknown");
+    }
+
+    #[test]
+    fn lp64_abis_sign_extend_32bit_argument_words_to_64_bits() {
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        // Find a run whose drawn 32-bit word has bit 31 = 1 while bit 63 = 0 (or vice versa),
+        // so raw `argument_word` disagrees with 64-bit sign-extension.
+        let sample = (4..64u32)
+            .map(|r| InitialState::new(DEFAULT_SEED, r))
+            .find(|s| {
+                let raw = s.argument_word(0, &i32_ty, 64);
+                raw != (i64::from(raw as i32) as u64)
+            })
+            .expect("drawn sample should find non-sign-extended 64-bit word");
+        let raw = sample.argument_word(0, &i32_ty, 64);
+        assert_eq!(
+            sample.argument_word_for_abi(0, &i32_ty, 64, CallingConvention::SystemVAmd64),
+            raw
+        );
+        for abi in [
+            CallingConvention::LoongArch64,
+            CallingConvention::Mips64,
+            CallingConvention::RiscV64,
+        ] {
+            assert!(is_extended_narrow_for_abi(&i32_ty, abi));
+            assert!(is_extended_narrow_for_abi(&u32_ty, abi));
+            let expected = i64::from(raw as i32) as u64;
+            assert_eq!(sample.argument_word_for_abi(0, &i32_ty, 64, abi), expected);
+            assert_eq!(sample.argument_word_for_abi(0, &u32_ty, 64, abi), expected);
+        }
+        assert!(!is_extended_narrow_for_abi(
+            &i32_ty,
+            CallingConvention::SystemVAmd64
+        ));
     }
 }

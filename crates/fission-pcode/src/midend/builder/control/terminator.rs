@@ -527,9 +527,97 @@ impl<'a> PreviewBuilder<'a> {
                     .filter(|output| {
                         self.register_namer().is_primary_return_register(output)
                             && !self.is_return_target_copy(op, output)
+                            && !self.is_unproduced_incidental_copy_register(output)
                     })
                     .map(|output| (op_idx, output.clone()))
             })
+    }
+
+    /// True when `vn` names a pspec `<incidentalcopy>` register and nothing in
+    /// the function gives any such register a value of its own.
+    ///
+    /// Ghidra's `<incidentalcopy>` contract: a COPY into one of these registers
+    /// is not evidence that the register carries a function output. x86 lists
+    /// the x87 stack `ST0`..`ST7`, which the physical-stack model rotates on
+    /// every push, pop, `FINCSTP` and `FNINIT`. When every write to the family
+    /// is such a rotation, `ST0` at the return holds some entry value of the
+    /// x87 stack, which this function did not produce and so is not its
+    /// return value. One real producer anywhere (a load, an arithmetic op, a
+    /// call that may leave a result) keeps today's behavior.
+    pub(in crate::midend::builder) fn is_unproduced_incidental_copy_register(
+        &self,
+        vn: &Varnode,
+    ) -> bool {
+        self.names_incidental_copy_register(vn)
+            && *self
+                .incidental_copy_rotation_cache
+                .get_or_init(|| self.incidental_copy_registers_only_rotate())
+    }
+
+    fn names_incidental_copy_register(&self, vn: &Varnode) -> bool {
+        let registers = &self.options.pspec_incidental_copy_registers;
+        if registers.is_empty() || !is_register_varnode(vn) {
+            return false;
+        }
+        // `hw_name_at` lowercases; the pspec keeps the spec's case.
+        self.sla_hw_name(vn.offset, vn.size)
+            .is_some_and(|name| registers.iter().any(|r| r.eq_ignore_ascii_case(&name)))
+    }
+
+    /// Every write to an incidental-copy register is a COPY whose source is
+    /// another one, directly or through a unique temp that is only ever such a
+    /// copy, and no call can leave a value in one.
+    fn incidental_copy_registers_only_rotate(&self) -> bool {
+        let ops = || self.pcode.blocks.iter().flat_map(|block| block.ops.iter());
+        if ops().any(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)) {
+            return false;
+        }
+        // Storage of the family, to catch a partial write that names none of it.
+        let ranges: Vec<(u64, u64)> = ops()
+            .flat_map(|op| op.output.iter().chain(op.inputs.iter()))
+            .filter(|vn| self.names_incidental_copy_register(vn))
+            .map(|vn| (vn.offset, vn.offset + u64::from(vn.size)))
+            .collect();
+        if ranges.is_empty() {
+            return false;
+        }
+        let mut rotation_temps: HashMap<(u64, u32), bool> = HashMap::default();
+        for op in ops() {
+            let Some(output) = op.output.as_ref() else {
+                continue;
+            };
+            if !is_unique_space_id(output.space_id) {
+                continue;
+            }
+            let copies_family = op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && self.names_incidental_copy_register(&op.inputs[0]);
+            *rotation_temps
+                .entry((output.offset, output.size))
+                .or_insert(true) &= copies_family;
+        }
+        ops().all(|op| {
+            let Some(output) = op.output.as_ref() else {
+                return true;
+            };
+            if !is_register_varnode(output) {
+                return true;
+            }
+            if !self.names_incidental_copy_register(output) {
+                let end = output.offset + u64::from(output.size);
+                return !ranges
+                    .iter()
+                    .any(|&(start, stop)| output.offset < stop && start < end);
+            }
+            op.opcode == PcodeOpcode::Copy
+                && op.inputs.len() == 1
+                && (self.names_incidental_copy_register(&op.inputs[0])
+                    || (is_unique_space_id(op.inputs[0].space_id)
+                        && rotation_temps
+                            .get(&(op.inputs[0].offset, op.inputs[0].size))
+                            .copied()
+                            .unwrap_or(false)))
+        })
     }
 
     fn arm32_return_pair_def_after_barrier(
@@ -727,6 +815,8 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::RiscV32
+                    | CallingConvention::Generic
             )
     }
 
@@ -861,13 +951,11 @@ impl<'a> PreviewBuilder<'a> {
         !self.side_effect_consumes_primary_return_register_before(block, term_idx)
     }
 
-    fn return_join_source_register(&self, return_idx: usize) -> Option<Varnode> {
-        let pcode_idx = self.pcode_block_idx(return_idx);
-        let block = self.pcode.blocks.get(pcode_idx)?;
-        let term_idx = self.block_terminator_index(block)?;
-        if block.ops[term_idx].opcode != PcodeOpcode::Return {
-            return None;
-        }
+    fn return_join_source_register(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Option<Varnode> {
         let (mut cursor_idx, mut cursor_vn) =
             self.last_primary_return_def_after_barrier(block, term_idx)?;
         loop {
@@ -887,6 +975,19 @@ impl<'a> PreviewBuilder<'a> {
                 return None;
             }
             if !self.register_namer().is_primary_return_register(input) {
+                // Only treat `input` as a predecessor live-in if `return_block`
+                // does not write (or alias-clobber) `input` before this copy/ext;
+                // otherwise the edge-bypass return skips `return_block`'s computation.
+                let redefined_before_cursor = block.ops[..cursor_idx].iter().any(|prior| {
+                    prior.output.as_ref().is_some_and(|prior_out| {
+                        self.varnode_aliases_value(prior_out, input)
+                            || self.varnode_aliases_value(input, prior_out)
+                            || predicate_matching::varnodes_overlap(prior_out, input)
+                    })
+                });
+                if redefined_before_cursor {
+                    return None;
+                }
                 return Some(input.clone());
             }
 
@@ -1037,8 +1138,31 @@ impl<'a> PreviewBuilder<'a> {
         pred_idx: usize,
         return_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        let return_pcode_idx = self.pcode_block_idx(return_idx);
+        let Some(return_block) = self.pcode.blocks.get(return_pcode_idx) else {
+            return Ok(None);
+        };
+        let Some(return_term_idx) = self.block_terminator_index(return_block) else {
+            return Ok(None);
+        };
+        // The caller may replace the entire incoming edge with a return.
+        // Recovering its value does not account for effects in the destination.
+        if return_block.ops[return_term_idx].opcode != PcodeOpcode::Return
+            || self
+                .last_call_barrier(return_block, return_term_idx)
+                .is_some()
+            || return_block.ops[..return_term_idx].iter().any(|op| {
+                op.opcode == PcodeOpcode::Store
+                    || op
+                        .output
+                        .as_ref()
+                        .is_some_and(|output| self.output_is_mapped_global_memory(output))
+            })
+        {
+            return Ok(None);
+        }
         if self.options.is_64bit
-            && let Some(source_vn) = self.return_join_source_register(return_idx)
+            && let Some(source_vn) = self.return_join_source_register(return_block, return_term_idx)
         {
             let pred_pcode_idx = self.pcode_block_idx(pred_idx);
             let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx).cloned() else {
@@ -1092,17 +1216,6 @@ impl<'a> PreviewBuilder<'a> {
         let pred_term_idx = self
             .block_terminator_index(&pred_block)
             .unwrap_or(pred_block.ops.len());
-        let return_pcode_idx = self.pcode_block_idx(return_idx);
-        if let Some(return_block) = self.pcode.blocks.get(return_pcode_idx)
-            && let Some(return_term_idx) = self.block_terminator_index(return_block)
-            && self
-                .side_effect_consumes_primary_return_register_before(return_block, return_term_idx)
-            && self
-                .last_primary_return_def_after_barrier(return_block, return_term_idx)
-                .is_none()
-        {
-            return Ok(None);
-        }
         if let Some(expr) =
             self.lower_primary_return_expr_from_block(pred_pcode_idx, &pred_block, pred_term_idx)?
         {
@@ -1764,19 +1877,21 @@ impl<'a> PreviewBuilder<'a> {
             },
             |this| this.lower_wrapped_varnode(&branch_op.inputs[1], &mut HashSet::default()),
         )?;
-        let default_expr = self.with_lowering_site(
+        let default_expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: branch_block_idx,
                 op_idx: default_op_idx,
             },
-            |this| this.lower_def_op(&branch_block.ops[default_op_idx], &mut HashSet::default()),
+            &branch_block.ops[default_op_idx],
+            &mut HashSet::default(),
         )?;
-        let alt_expr = self.with_lowering_site(
+        let alt_expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: copy_idx,
                 op_idx: 0,
             },
-            |this| this.lower_def_op(&copy_block.ops[0], &mut HashSet::default()),
+            &copy_block.ops[0],
+            &mut HashSet::default(),
         )?;
 
         Ok(Some(vec![
@@ -1900,9 +2015,17 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         idx: usize,
     ) -> Result<LoweredTerminator, MlilPreviewError> {
-        if let Some(cached) = self.terminator_cache.get(&idx) {
-            return Ok(cached.clone());
+        if self.join_web.aborted.get().is_some() {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web rebuild discarded",
+            ));
         }
+        if let Some(cached) = self.terminator_cache.get(&idx) {
+            let cached = cached.clone();
+            self.replay_terminator_web_reads(idx);
+            return Ok(cached);
+        }
+        let web_reads_before = self.join_web.web_reads;
 
         let pcode_idx = self.pcode_block_idx(idx);
         let block = &self.pcode.blocks[pcode_idx];
@@ -2603,27 +2726,89 @@ impl<'a> PreviewBuilder<'a> {
         // Cache invalidation does not revoke an emitted edge decision. The
         // actual plan, rather than a cache entry, owns its snapshot identity.
         if let LoweredTerminator::Cond { cond, .. } = &mut lowered
-            && let Some(snapshot) = self.ssa_conditional_snapshot(idx)
+            && let Some(snapshot) = self.ssa_conditional_snapshot(idx).map(str::to_owned)
         {
-            *cond = PreHirExpr::Var(snapshot.to_owned());
+            // The snapshot statement prints the condition the prelude
+            // lowered, before any web was named. A rebuild whose own
+            // lowering of this condition reads a web, or is structurally
+            // unequal to that expression, would emit a stale one.
+            let stale = !self.join_web.applied_is_empty()
+                && (self.join_web.web_reads != web_reads_before
+                    || self.ssa_conditional_edge_condition(idx) != Some(&*cond));
+            *cond = PreHirExpr::Var(snapshot);
+            if !self.join_web.applied_is_empty() {
+                self.join_web.conditional_checked.insert(idx);
+                if stale {
+                    let detail = (idx, "conditional-copy snapshot condition");
+                    self.join_web_abort(
+                        crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                        &detail,
+                    );
+                }
+            }
         }
         // A test, dispatch or return built from this terminator stands for
         // the block's terminating instruction.
         lowered.fill_origin(self.block_terminator_origin(idx));
+        if self.join_web.web_reads != web_reads_before {
+            self.join_web.terminator_web_reads.insert(idx);
+        }
         self.terminator_cache.insert(idx, lowered.clone());
         Ok(lowered)
+    }
+
+    /// A terminator served from `terminator_cache` was lowered at its own
+    /// branch; reused anywhere else it carries the web reads it made then
+    /// (V5). The placement is the pin or the outermost site being lowered; a
+    /// hit with no placement at all (a top-level call) places nothing and is
+    /// not recorded.
+    pub(in crate::midend::builder) fn replay_terminator_web_reads(&mut self, idx: usize) {
+        if !self.join_web.terminator_web_reads.contains(&idx) {
+            return;
+        }
+        let Some(placed) = self.join_web.pin.or(self.placement_site) else {
+            return;
+        };
+        let pcode_idx = self.pcode_block_idx(idx);
+        let term_idx = self
+            .pcode
+            .blocks
+            .get(pcode_idx)
+            .and_then(|block| self.block_terminator_index(block));
+        let record = crate::midend::builder::join_web::JoinWebPlacement {
+            read: term_idx.map(|op_idx| LoweringSite {
+                block_idx: pcode_idx,
+                op_idx,
+            }),
+            placed: Some(placed),
+            web: 0,
+        };
+        if record.read != record.placed {
+            if self.join_web_placement_declines(&record) {
+                self.join_web_abort(
+                    crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                    &record,
+                );
+            }
+            self.join_web.placements.push(record);
+        }
     }
 
     pub(in crate::midend::builder) fn lower_cbranch_condition_for_block(
         &mut self,
         idx: usize,
     ) -> Option<(u64, PreHirExpr)> {
+        if self.join_web.aborted.get().is_some() {
+            return None;
+        }
         if let Some(cached) = self.terminator_cache.get(&idx) {
             if let LoweredTerminator::Cond {
                 cond, true_target, ..
             } = cached
             {
-                return Some((*true_target, cond.clone()));
+                let result = (*true_target, cond.clone());
+                self.replay_terminator_web_reads(idx);
+                return Some(result);
             }
         }
         let block = self.pcode.blocks.get(idx)?;
@@ -2707,34 +2892,53 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        match self.lower_varnode(vn, visiting) {
-            Ok(expr) => Ok(expr),
-            Err(err) => {
-                let Some((_, op)) = self.lookup_def_site(vn) else {
-                    return Err(err);
-                };
-                match op.opcode {
-                    PcodeOpcode::Copy
-                    | PcodeOpcode::Cast
-                    | PcodeOpcode::IntZExt
-                    | PcodeOpcode::IntSExt
-                        if op.inputs.len() == 1 =>
+        const MAX_WRAPPER_PEEL_DEPTH: usize = 32;
+        let mut current = vn.clone();
+        let mut seen_defs: HashSet<(LoweringSite, VarnodeKey)> = HashSet::default();
+        for _ in 0..MAX_WRAPPER_PEEL_DEPTH {
+            match self.lower_varnode(&current, visiting) {
+                Ok(expr) => return Ok(expr),
+                Err(err) => {
+                    // An aborted join-web rebuild or exhausted work budget is fatal:
+                    // peeling wrappers cannot recover it and would spin forever when
+                    // `lookup_def_site(vn)` resolves back onto a wider self-extension
+                    // (e.g. `RAX = IntZExt(EAX)`).
+                    if self.join_web.aborted.get().is_some()
+                        || matches!(err, MlilPreviewError::BudgetExhausted(_))
                     {
-                        self.lower_wrapped_varnode(&op.inputs[0], visiting)
+                        return Err(err);
                     }
-                    PcodeOpcode::IntAdd | PcodeOpcode::IntSub if op.inputs.len() == 2 => {
-                        if const_offset(&op.inputs[0]) == Some(0) {
-                            self.lower_wrapped_varnode(&op.inputs[1], visiting)
-                        } else if const_offset(&op.inputs[1]) == Some(0) {
-                            self.lower_wrapped_varnode(&op.inputs[0], visiting)
-                        } else {
-                            Err(err)
+                    let Some((def_site, op)) = self.lookup_def_site(&current) else {
+                        return Err(err);
+                    };
+                    if !seen_defs.insert((def_site, VarnodeKey::from(&current))) {
+                        return Err(err);
+                    }
+                    let next = match op.opcode {
+                        PcodeOpcode::Copy
+                        | PcodeOpcode::Cast
+                        | PcodeOpcode::IntZExt
+                        | PcodeOpcode::IntSExt
+                            if op.inputs.len() == 1 =>
+                        {
+                            &op.inputs[0]
                         }
-                    }
-                    _ => Err(err),
+                        PcodeOpcode::IntAdd | PcodeOpcode::IntSub if op.inputs.len() == 2 => {
+                            if const_offset(&op.inputs[0]) == Some(0) {
+                                &op.inputs[1]
+                            } else if const_offset(&op.inputs[1]) == Some(0) {
+                                &op.inputs[0]
+                            } else {
+                                return Err(err);
+                            }
+                        }
+                        _ => return Err(err),
+                    };
+                    current = next.clone();
                 }
             }
         }
+        self.lower_varnode(&current, visiting)
     }
 
     fn branch_cond_too_complex(expr: &PreHirExpr) -> bool {
@@ -3008,7 +3212,10 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// The rewrite applies only when the input lowered at the producer is the
     /// same expression as the difference lowered right after it, which is
-    /// exactly the case where the two values share one name.
+    /// exactly the case where the two values share one name. A read through a
+    /// widening view of that name (`(uint64_t)x` for a 64-bit read of a
+    /// 32-bit carrier, see `name_emitted_for_definition`) still names the same
+    /// variable, so the view is looked through for the comparison.
     fn restate_rebound_compare_inputs(
         &mut self,
         operands: &X86CompareOperands,
@@ -3042,7 +3249,7 @@ impl<'a> PreviewBuilder<'a> {
         // lowered `IntAdd`/`IntSub`, so it takes their storage type; the
         // compare's signedness view is applied to it by the caller.
         let ty = pcode_output_type_from_size(PcodeOpcode::IntSub, value.size);
-        if value == operands.lhs && lhs == post {
+        if value == operands.lhs && self.same_rebound_name(&lhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
                 lhs: Box::new(post),
@@ -3051,7 +3258,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             return Ok((restored, rhs));
         }
-        if value == operands.rhs && rhs == post {
+        if value == operands.rhs && self.same_rebound_name(&rhs, &post) {
             let restored = PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
                 lhs: Box::new(lhs.clone()),
@@ -3061,6 +3268,32 @@ impl<'a> PreviewBuilder<'a> {
             return Ok((lhs, restored));
         }
         Ok((lhs, rhs))
+    }
+
+    /// Whether a compare input lowered at the producer and the difference
+    /// lowered after it are the same variable: equal expressions, or the
+    /// input is a widening integer cast of exactly that variable.
+    fn same_rebound_name(&self, input: &PreHirExpr, post: &PreHirExpr) -> bool {
+        if input == post {
+            return true;
+        }
+        let PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: view_bits, ..
+            },
+            expr,
+        } = input
+        else {
+            return false;
+        };
+        let PreHirExpr::Var(name) = expr.as_ref() else {
+            return false;
+        };
+        matches!(post, PreHirExpr::Var(post_name) if post_name == name)
+            && matches!(
+                self.lookup_expr_source_type(expr),
+                NirType::Int { bits, .. } if bits > 0 && bits < *view_bits
+            )
     }
 
     fn lower_unsigned_compare_operands(

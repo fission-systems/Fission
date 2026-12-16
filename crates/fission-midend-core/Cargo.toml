@@ -1,6 +1,6 @@
 [package]
 name = "fission-midend-core"
-version = "0.8.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Midend shared substrate: structured IR, action pipeline, wave stats"
@@ -20,3 +20,10 @@ thiserror = "2.0"
 
 [dev-dependencies]
 serde_json = "1.0"
+
+[[bench]]
+name = "midend_core_bench"
+harness = false
+
+[lints]
+workspace = true

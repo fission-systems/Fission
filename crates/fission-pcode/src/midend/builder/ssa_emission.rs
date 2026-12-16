@@ -1,18 +1,42 @@
 //! Emitted identities for complete scalar phi storage. Heritage owns the
 //! values; this plan owns only their names and placement of edge copies.
+use super::expr::binary_op_folds_to_constant_zero;
 use super::*;
 use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+/// The register space a lift numbers a register model's space id into.
+///
+/// The ABI's return register is spelled by the register model, which lists the
+/// legacy `REGISTER_SPACE_ID` first for x86, while a lift numbers its registers
+/// in `RUST_SLEIGH_REGISTER_SPACE_ID`. Only that one legacy id is translated:
+/// space ids are per-`.sla` indices (another architecture's `sysreg` or `csreg`
+/// space shares offsets with its general registers), so no other pair of ids is
+/// ever treated as the same file.
+fn lift_register_space(model_space: u64) -> u64 {
+    if model_space == REGISTER_SPACE_ID {
+        RUST_SLEIGH_REGISTER_SPACE_ID
+    } else {
+        model_space
+    }
+}
+
 /// Values reaching an operation input through the existing phi-copy graph.
-fn operand_live_values(ssa: &NirScalarSsa) -> BTreeSet<SsaValueId> {
+///
+/// `reads_nothing(block, op)` names operations that lowering folds to a
+/// constant: their inputs are not operand uses (#1986), here or through a phi.
+fn operand_live_values(
+    ssa: &NirScalarSsa,
+    reads_nothing: &dyn Fn(u32, u32) -> bool,
+) -> BTreeSet<SsaValueId> {
     if ssa.phis.values().all(Vec::is_empty) {
         return BTreeSet::new();
     }
     let mut live = ssa
         .operation_inputs
-        .values()
-        .flatten()
+        .iter()
+        .filter(|(site, _)| !reads_nothing(site.block, site.op))
+        .flat_map(|(_, pieces)| pieces)
         .map(|piece| piece.value)
         .collect::<BTreeSet<_>>();
     let mut predecessors = BTreeMap::<SsaValueId, Vec<SsaValueId>>::new();
@@ -46,7 +70,14 @@ pub(super) struct SsaEmissionPlan {
     /// (`ssa_dead_definition_pieces`); their piece assignments are not emitted.
     pub dead_pieces: BTreeSet<SsaValueId>,
     conditional_edges: BTreeMap<usize, SsaConditionalCopies>,
-    transported_phis: BTreeSet<SsaValueId>,
+    pub(super) transported_phis: BTreeSet<SsaValueId>,
+    /// One binding per lane web (`prepare_ssa_lane_webs`), by web index.
+    pub(super) lane_webs: Vec<String>,
+    /// Where each lane-web value sits inside its web's binding.
+    pub(super) lane_views: BTreeMap<SsaValueId, super::ssa_lane_webs::SsaLaneView>,
+    /// Values every definition of which is zero: the bytes a zero-extension
+    /// adds above its input, and the phis that merge only such values.
+    zero_values: BTreeSet<SsaValueId>,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +155,20 @@ impl SsaEmissionPlan {
             };
             if let Some(&previous) = owners.get(name.as_str()) {
                 let prior = ssa.value(previous).expect("validated binding owner");
+                // The lanes of one lane web share its binding by design.
+                let same_lane_web = match (self.lane_views.get(&previous), self.lane_views.get(&id))
+                {
+                    (Some(left), Some(right)) => {
+                        left.web == right.web
+                            && (prior.storage != value.storage
+                                || ssa.value_high_variables[previous.0 as usize]
+                                    == ssa.value_high_variables[id.0 as usize])
+                    }
+                    _ => false,
+                };
+                if same_lane_web {
+                    continue;
+                }
                 if prior.definition == SsaValueDefinition::Input
                     || value.definition == SsaValueDefinition::Input
                     || prior.storage != value.storage
@@ -176,6 +221,36 @@ impl SsaEmissionPlan {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    /// The branch conditions the prelude lowered for per-edge copy snapshots
+    /// (`bVarN = condition` is emitted from them).
+    pub(super) fn ssa_conditional_edge_conditions(&self) -> Vec<(usize, PreHirExpr)> {
+        self.ssa_emission
+            .conditional_edges
+            .iter()
+            .map(|(&block, copies)| (block, copies.condition.clone()))
+            .collect()
+    }
+
+    pub(super) fn ssa_conditional_edge_condition(&self, block: usize) -> Option<&PreHirExpr> {
+        self.ssa_emission
+            .conditional_edges
+            .get(&block)
+            .map(|copies| &copies.condition)
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_test_conditional_edge(&mut self, block: usize, condition: PreHirExpr) {
+        self.ssa_emission.conditional_edges.insert(
+            block,
+            SsaConditionalCopies {
+                condition,
+                snapshot: "bVarTest".to_string(),
+                true_successor: 0,
+                false_successor: 0,
+            },
+        );
+    }
+
     pub(super) fn ssa_conditional_snapshot(&self, block: usize) -> Option<&str> {
         self.ssa_emission
             .conditional_edges
@@ -193,39 +268,38 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    fn try_prepare_ssa_emission(&mut self) -> bool {
-        if !self.irreducible_edges.is_empty()
-            || !self.virtual_block_map.is_empty()
-            || self.successors != self.heritage_successors
-            || super::scalar_ssa::validate_scalar_ssa_with_context(
-                self.pcode,
-                &self.heritage_successors,
-                &self.heritage_predecessors,
-                &self.scalar_ssa,
-                self.options,
-                self.type_context,
-            )
-            .is_err()
-        {
-            return false;
-        }
-        let operand_live = operand_live_values(&self.scalar_ssa);
+    /// The storages the plan can emit, and (as a side effect) the phis it
+    /// transports. A phi read only by the Return's implicit ABI read is
+    /// transported when the register model names the return register in the
+    /// lift's own space; when it names it in another spelling (x86's legacy
+    /// space id) only if `with_translated_return` is set and the phi's value
+    /// reaches a Return.
+    fn ssa_admitted_storages(&mut self, with_translated_return: bool) -> BTreeSet<SsaStorageKey> {
+        let operand_live = operand_live_values(&self.scalar_ssa, &|block, op| {
+            binary_op_folds_to_constant_zero(&self.pcode.blocks[block as usize].ops[op as usize])
+        });
         self.ssa_emission.transported_phis = self
             .scalar_ssa
             .phis
-            .values()
-            .flatten()
-            .filter(|phi| {
-                operand_live.contains(&phi.output) || self.ssa_storage_is_return_piece(phi.storage)
+            .iter()
+            .flat_map(|(&block, phis)| phis.iter().map(move |phi| (block, phi)))
+            .filter(|(block, phi)| {
+                operand_live.contains(&phi.output)
+                    || self.ssa_storage_is_exact_return_piece(phi.storage)
+                    || (with_translated_return
+                        && self.ssa_storage_is_translated_return_piece(phi.storage)
+                        && self.ssa_storage_reaches_return(vec![(*block as usize, 0)], phi.storage))
             })
-            .map(|phi| phi.output)
+            .map(|(_, phi)| phi.output)
             .collect();
+        // ABI return reads do not appear among the raw Return inputs.
+        // Admit the storage for every phi the plan has agreed to transport.
         let mut candidates: BTreeSet<_> = self
             .scalar_ssa
             .phis
             .values()
             .flat_map(|phis| phis.iter())
-            .filter(|phi| operand_live.contains(&phi.output))
+            .filter(|phi| self.ssa_emission.transported_phis.contains(&phi.output))
             .map(|phi| phi.storage)
             .collect();
         // Entry and later definitions have distinct identities even without
@@ -294,6 +368,36 @@ impl<'a> PreviewBuilder<'a> {
                 break;
             }
         }
+        candidates
+    }
+
+    fn try_prepare_ssa_emission(&mut self) -> bool {
+        if !self.irreducible_edges.is_empty()
+            || !self.virtual_block_map.is_empty()
+            || self.successors != self.heritage_successors
+            || super::scalar_ssa::validate_scalar_ssa_with_context(
+                self.pcode,
+                &self.heritage_successors,
+                &self.heritage_predecessors,
+                &self.scalar_ssa,
+                self.options,
+                self.type_context,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        // The Return's implicit read is part of the plan only when taking it
+        // in costs no other storage its place: a rejected return storage drags
+        // its connected family out with it, and those storages were emitted
+        // correctly without it.
+        let without_return = self.ssa_admitted_storages(false);
+        let candidates = self.ssa_admitted_storages(true);
+        let candidates = if without_return.is_subset(&candidates) {
+            candidates
+        } else {
+            self.ssa_admitted_storages(false)
+        };
         for storage in candidates {
             let values: Vec<_> = self
                 .scalar_ssa
@@ -315,8 +419,16 @@ impl<'a> PreviewBuilder<'a> {
                     }
                     // Admission established a genuine ABI input; a scratch
                     // register's first read is never invented as a formal.
-                    self.register_param(&ssa_varnode(storage))
-                        .expect("validated entry input")
+                    let name = match self.register_param(&ssa_varnode(storage)) {
+                        Some(name) => Some(name),
+                        None => self.ssa_input_lane_binding(storage),
+                    };
+                    // The plan is prepared on a trial builder, so refusing it
+                    // here discards every binding made so far.
+                    let Some(name) = name else {
+                        return false;
+                    };
+                    name
                 } else {
                     let high = self.scalar_ssa.value_high_variables[value.id.0 as usize];
                     if let Some(name) = group_bindings.get(&high).cloned() {
@@ -359,12 +471,17 @@ impl<'a> PreviewBuilder<'a> {
             }
             self.ssa_emission.storages.insert(storage);
         }
+        self.prepare_ssa_lane_webs();
         for (site, pieces) in self.scalar_ssa.operation_outputs.clone() {
             if pieces.len() <= 1
                 || !pieces
                     .iter()
                     .all(|piece| self.ssa_emission.bindings.contains_key(&piece.value))
             {
+                continue;
+            }
+            if let Some(name) = self.ssa_lane_web_write_name(&pieces) {
+                self.ssa_emission.operation_bindings.insert(site, name);
                 continue;
             }
             let output = self.pcode.blocks[site.block as usize].ops[site.op as usize]
@@ -402,6 +519,7 @@ impl<'a> PreviewBuilder<'a> {
         if self.ssa_emission.storages.is_empty() {
             return false;
         }
+        self.ssa_emission.zero_values = self.ssa_zero_values();
         self.prepare_ssa_entry_values();
         self.terminator_cache.clear();
         if !self.prepare_ssa_conditional_copies() {
@@ -461,7 +579,25 @@ impl<'a> PreviewBuilder<'a> {
         bodies: &[Vec<PreHirStmt>],
         terminators: &[LoweredTerminator],
     ) -> bool {
-        let tracked = SsaTrackedNames::new(&self.ssa_initialization_tracked_names());
+        let bodies: Vec<&[PreHirStmt]> = bodies.iter().map(Vec::as_slice).collect();
+        let terminators: Vec<&LoweredTerminator> = terminators.iter().collect();
+        self.ssa_names_are_initialized(
+            &self.ssa_initialization_tracked_names(),
+            &bodies,
+            &terminators,
+        )
+    }
+
+    /// Whether every read of a name in `names` finds it written on every
+    /// path that reaches the read, over the lowered `bodies`.
+    pub(super) fn ssa_names_are_initialized(
+        &self,
+        names: &BTreeSet<String>,
+        bodies: &[&[PreHirStmt]],
+        terminators: &[&LoweredTerminator],
+    ) -> bool {
+        let tracked =
+            SsaTrackedNames::new(names).with_spill_origins(self.ssa_callee_saved_spill_origins());
         // Defined on entry: the parameters, temps with an initializer, and
         // global memory read before any write reaches it (memory holds a
         // value on entry).
@@ -585,21 +721,114 @@ impl<'a> PreviewBuilder<'a> {
         true
     }
 
+    /// A piece of the return register, in the register space the model names it
+    /// in. This is the spelling the lift uses for every non-x86 ABI.
+    fn ssa_storage_is_exact_return_piece(&self, storage: SsaStorageKey) -> bool {
+        self.ssa_storage_is_return_piece_in(storage, |space| space)
+    }
+
+    /// A piece of the return register that the model spells in its legacy
+    /// register space id and a lift numbers in its own. Nothing matched this
+    /// piece before the id was translated.
+    fn ssa_storage_is_translated_return_piece(&self, storage: SsaStorageKey) -> bool {
+        !self.ssa_storage_is_exact_return_piece(storage)
+            && self.ssa_storage_is_return_piece_in(storage, lift_register_space)
+    }
+
+    /// A piece of the return register, with the model's legacy x86 spelling
+    /// translated into the lift's register space.
     pub(super) fn ssa_storage_is_return_piece(&self, storage: SsaStorageKey) -> bool {
+        self.ssa_storage_is_exact_return_piece(storage)
+            || self.ssa_storage_is_translated_return_piece(storage)
+    }
+
+    fn ssa_storage_is_return_piece_in(
+        &self,
+        storage: SsaStorageKey,
+        space_of: impl Fn(u64) -> u64,
+    ) -> bool {
         self.register_namer()
             .primary_return_registers()
             .iter()
             .any(|vn| {
-                vn.space_id == storage.space_id
+                space_of(vn.space_id) == storage.space_id
                     && vn.offset <= storage.offset
                     && storage.offset.saturating_add(u64::from(storage.size))
                         <= vn.offset.saturating_add(u64::from(vn.size))
             })
     }
 
+    /// Whether a Return is reachable from any of the `(block, op)` starts
+    /// with nothing on the way writing all of `storage`: the Return's
+    /// implicit read of the register would then see the value held at the
+    /// start.
+    fn ssa_storage_reaches_return(
+        &self,
+        mut work: Vec<(usize, usize)>,
+        storage: SsaStorageKey,
+    ) -> bool {
+        let covers = |vn: &Varnode| {
+            vn.space_id == storage.space_id
+                && vn.offset <= storage.offset
+                && storage.offset + u64::from(storage.size) <= vn.offset + u64::from(vn.size)
+        };
+        let mut seen = BTreeSet::new();
+        while let Some((block_idx, start)) = work.pop() {
+            let Some(block) = self.pcode.blocks.get(block_idx) else {
+                continue;
+            };
+            let mut killed = false;
+            for op in block.ops.iter().skip(start) {
+                if op.opcode == PcodeOpcode::Return {
+                    return true;
+                }
+                if op.output.as_ref().is_some_and(covers) {
+                    killed = true;
+                    break;
+                }
+            }
+            if killed {
+                continue;
+            }
+            for &next in self
+                .heritage_successors
+                .get(block_idx)
+                .into_iter()
+                .flatten()
+            {
+                if seen.insert(next) {
+                    work.push((next, 0));
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether a call can reach a Return with nothing on the way writing the
+    /// return piece: the Return's implicit read would then see the value from
+    /// before the call, which the scalar SSA does not know the call replaced.
+    fn ssa_storage_reaches_return_across_call(&self, storage: SsaStorageKey) -> bool {
+        let mut starts = Vec::new();
+        for (block_idx, block) in self.pcode.blocks.iter().enumerate() {
+            for (op_idx, op) in block.ops.iter().enumerate() {
+                let barrier = match op.opcode {
+                    PcodeOpcode::Call | PcodeOpcode::CallInd => true,
+                    PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, op_idx),
+                    _ => false,
+                };
+                if barrier {
+                    starts.push((block_idx, op_idx + 1));
+                }
+            }
+        }
+        self.ssa_storage_reaches_return(starts, storage)
+    }
+
     /// Storages among `candidates` with a value live across a call or user
     /// op: defined before it and still read after it. A phi counts as read
-    /// when its value reaches an operation input (`operand_live`).
+    /// when its value reaches an operation input (`operand_live`). The
+    /// Return's implicit ABI read is not an operand; the caller rejects
+    /// return pieces separately.
     fn ssa_storages_live_across_calls(
         &self,
         candidates: &BTreeSet<SsaStorageKey>,
@@ -623,6 +852,82 @@ impl<'a> PreviewBuilder<'a> {
         .into_iter()
         .map(|value| self.scalar_ssa.values[value.0 as usize].storage)
         .collect()
+    }
+
+    /// The ABI parameter register whose upper piece `storage` is, with its
+    /// slot: `edi` reads the low half of `rdi`, which cuts the register into
+    /// two lanes, and the upper lane's entry value is the parameter's own bits
+    /// `[32,64)`. Which lane holds the low bits follows the byte order (the
+    /// last bytes on a big-endian target). The lane holding the low bits is
+    /// the parameter's own storage, not a piece of it, so it is not found here.
+    fn ssa_input_lane_param(&self, storage: SsaStorageKey) -> Option<(Varnode, usize)> {
+        if !is_register_space_id(storage.space_id) {
+            return None;
+        }
+        let arity = self.named_entry_param_arity();
+        let abi = self.abi_state();
+        abi.effective_param_offsets()
+            .iter()
+            .take(arity)
+            .enumerate()
+            .find_map(|(slot, &offset)| {
+                input_lane_shift(
+                    offset,
+                    self.options.pointer_size,
+                    storage,
+                    self.options.is_big_endian,
+                )?;
+                Some((
+                    Varnode {
+                        space_id: storage.space_id,
+                        offset,
+                        size: self.options.pointer_size,
+                        is_constant: false,
+                        constant_val: 0,
+                    },
+                    slot,
+                ))
+            })
+    }
+
+    /// A binding for the entry value of an upper lane of a parameter
+    /// register, initialized from the parameter: `uint hi = (uint)(param_1 >> 32)`.
+    fn ssa_input_lane_binding(&mut self, storage: SsaStorageKey) -> Option<String> {
+        let (register, slot) = self.ssa_input_lane_param(storage)?;
+        let param = self.register_param(&register)?;
+        // The lane is an observed value of the register's upper bits, so the
+        // parameter is as wide as the register.
+        self.record_register_param_width_evidence(slot, register.size.saturating_mul(8));
+        let wide = type_from_size(register.size, false);
+        let shift = input_lane_shift(
+            register.offset,
+            register.size,
+            storage,
+            self.options.is_big_endian,
+        )?;
+        let upper = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: wide.clone(),
+                expr: Box::new(PreHirExpr::Var(param)),
+            }),
+            rhs: Box::new(PreHirExpr::Const(i64::from(shift), wide.clone())),
+            ty: wide,
+        };
+        let ty = ssa_piece_type(storage.size);
+        let name = self.next_unused_temp_binding_name(&ty);
+        self.temps.insert(
+            name.clone(),
+            PreHirBinding {
+                name: name.clone(),
+                ty,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::TempPreserved),
+                initializer: Some(ssa_piece_view(upper, storage.size)),
+            },
+        );
+        record_register_origin(&name, storage.offset, storage.size);
+        Some(name)
     }
 
     fn ssa_storage_can_be_emitted(
@@ -661,13 +966,37 @@ impl<'a> PreviewBuilder<'a> {
         {
             reject!();
         }
-        let has_calls = self.pcode.blocks.iter().any(|block| {
-            block.ops.iter().any(|op| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
-                )
+        // Switch recovery reads the dispatch target as the expression that
+        // computes it (`base + table[index]`). A plan variable standing for the
+        // target hides that shape, and the switch is then taken on the target
+        // address instead of the index.
+        if self
+            .pcode
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .any(|op| {
+                op.opcode == PcodeOpcode::BranchInd
+                    && op.inputs.first().is_some_and(|target| {
+                        target.space_id == storage.space_id
+                            && target.offset < storage.offset + u64::from(storage.size)
+                            && storage.offset < target.offset + u64::from(target.size)
+                    })
             })
+        {
+            reject!();
+        }
+        let has_calls = self.pcode.blocks.iter().any(|block| {
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .any(|(idx, op)| match op.opcode {
+                    PcodeOpcode::Call | PcodeOpcode::CallInd => true,
+                    // Return-target bookkeeping does not clobber ABI slots.
+                    PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, idx),
+                    _ => false,
+                })
         });
         if has_calls {
             let preserved = self
@@ -693,8 +1022,16 @@ impl<'a> PreviewBuilder<'a> {
             // exact for it and its merges can be emitted; refusing them sent
             // a join of loop-exit values to the legacy lookup, which named it
             // after a dominating write that does not reach it.
+            //
+            // The Return's own ABI read is not an operand, so a value read
+            // only there is invisible to the liveness above. A return piece
+            // therefore keeps the restriction outright; matching the primary
+            // register by offset alone would miss a piece such as `ah`.
             if (!preserved && live_across_calls.contains(&storage))
                 || self.register_namer().is_primary_return_register(&vn)
+                || self.ssa_storage_is_exact_return_piece(storage)
+                || (self.ssa_storage_is_return_piece(storage)
+                    && self.ssa_storage_reaches_return_across_call(storage))
             {
                 reject!();
             }
@@ -708,10 +1045,13 @@ impl<'a> PreviewBuilder<'a> {
             match value.definition {
                 SsaValueDefinition::Input if self.ssa_value_has_observable_use(value.id) => {
                     if self.suppress_entry_register_params
-                        || !self
+                        || !(self
                             .abi_state()
                             .param_slot_for_varnode(&vn)
                             .is_some_and(|slot| slot < self.named_entry_param_arity())
+                            || (self.ssa_input_lane_param(storage).is_some()
+                                && self.ssa_value_is_phi_operand(value.id)
+                                && self.register_upper_lane_is_consumed(value.id)))
                     {
                         reject!();
                     }
@@ -914,6 +1254,128 @@ impl<'a> PreviewBuilder<'a> {
     /// observable the query has already answered `true`. Unwinding it on the
     /// way out made the walk enumerate every path instead of every value,
     /// which is exponential in the length of a chain of register swaps.
+    /// A store of a preserved register's entry value into the function's own
+    /// frame is the callee-save scaffold, not a use of the register's value.
+    ///
+    /// `is_callee_saved_push_store` proves the `push` form. MSVC x64 saves
+    /// into the caller-provided home area instead (`mov [rsp+0x10], rsi`
+    /// before the frame is allocated), and the epilogue reloads it. That
+    /// store read the entry value of the whole register, so every piece of
+    /// it (`sil`) looked like it carried a caller value in, the storage was
+    /// refused, and the legacy lookup printed `rsi` while the `xor sil, sil`
+    /// and `mov sil, 1` that reach the read were emitted under temps and
+    /// deleted as dead (#2125 C). Only the entry value is exempt, and only
+    /// for a register the convention preserves and a frame address.
+    fn is_callee_saved_entry_spill(
+        &self,
+        site: SsaUseSite,
+        op: &PcodeOp,
+        value: SsaValueId,
+    ) -> bool {
+        if !self
+            .scalar_ssa
+            .value(value)
+            .is_some_and(|value| value.definition == SsaValueDefinition::Input)
+        {
+            return false;
+        }
+        let block = &self.pcode.blocks[site.block as usize];
+        // The register is stored directly, or (the SLEIGH x86 form) copied
+        // into an instruction-local temporary that the same instruction
+        // stores and nothing else reads. Only the stored value counts: a
+        // preserved register used in the address is a real read.
+        let (saved, store_idx) = match op.opcode {
+            PcodeOpcode::Store if site.input == 2 && op.inputs.len() >= 3 => {
+                (&op.inputs[2], site.op as usize)
+            }
+            PcodeOpcode::Copy if site.input == 0 => {
+                let Some(temp) = op.output.as_ref().filter(|out| !is_register_varnode(out)) else {
+                    return false;
+                };
+                let same_instruction = block
+                    .ops
+                    .iter()
+                    .enumerate()
+                    .skip(site.op as usize + 1)
+                    .take_while(|(_, later)| later.address == op.address);
+                let mut store_idx = None;
+                for (idx, later) in same_instruction {
+                    if later.output.as_ref() == Some(temp) {
+                        return false;
+                    }
+                    if !later.inputs.contains(temp) {
+                        continue;
+                    }
+                    let stores_it = later.opcode == PcodeOpcode::Store
+                        && later.inputs.len() >= 3
+                        && &later.inputs[2] == temp
+                        && later.inputs[..2].iter().all(|input| input != temp);
+                    if !stores_it || store_idx.replace(idx).is_some() {
+                        return false;
+                    }
+                }
+                let Some(store_idx) = store_idx else {
+                    return false;
+                };
+                (&op.inputs[0], store_idx)
+            }
+            _ => return false,
+        };
+        if !is_register_varnode(saved) || !self.is_callee_saved_register_varnode(saved) {
+            return false;
+        }
+        let store = &block.ops[store_idx];
+        let use_site = LoweringSite {
+            block_idx: site.block as usize,
+            op_idx: store_idx,
+        };
+        // The slot must lie in the caller's frame, above the entry stack
+        // pointer (a register-parameter home area). A push into the callee's
+        // own frame is the prologue's save, which `is_callee_saved_push_store`
+        // owns; admitting it here let the plan emit a frame-saved register
+        // whose redefinitions it then lost.
+        matches!(
+            self.resolve_fixed_frame_stack_address_at(
+                &store.inputs[1],
+                use_site,
+                &mut HashSet::default(),
+            ),
+            Some((StackBase::Rsp, offset)) if offset > self.stack_frame_size
+        )
+    }
+
+    /// Instructions that save a preserved register's entry value for the
+    /// callee-save scaffold. The statement lowered from one copies the
+    /// register into its frame slot; the register holds the caller's value
+    /// there, so that read is not a read of an uninitialized binding. Without
+    /// this, emitting any piece of the register declined the whole plan.
+    fn ssa_callee_saved_spill_origins(&self) -> BTreeSet<u64> {
+        self.scalar_ssa
+            .operation_inputs
+            .iter()
+            .filter_map(|(site, pieces)| {
+                let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
+                pieces
+                    .iter()
+                    .any(|piece| self.is_callee_saved_entry_spill(*site, op, piece.value))
+                    .then_some(op.address)
+            })
+            .collect()
+    }
+
+    /// Whether `value` is an incoming value of some phi. An upper lane of a
+    /// parameter register that is only read where it is defined is rebuilt
+    /// into the whole parameter by the legacy lookup; one that meets another
+    /// definition at a join has no such name, and dropping it dropped the
+    /// definitions that do not reach the join on every path.
+    fn ssa_value_is_phi_operand(&self, value: SsaValueId) -> bool {
+        self.scalar_ssa
+            .phis
+            .values()
+            .flatten()
+            .any(|phi| phi.operands.iter().any(|operand| operand.value == value))
+    }
+
     fn ssa_value_has_observable_use(&self, value: SsaValueId) -> bool {
         self.ssa_value_has_observable_use_inner(value, &mut BTreeSet::new())
     }
@@ -944,7 +1406,18 @@ impl<'a> PreviewBuilder<'a> {
                     return false;
                 }
                 let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
-                if self.is_callee_saved_push_store(op) {
+                if self.is_callee_saved_push_store(op)
+                    || self.is_callee_saved_entry_spill(*site, op, value)
+                {
+                    return false;
+                }
+                // An operation that operand lowering folds to a constant
+                // (`xor r, r`, `sub r, r`, `and r, 0`, `mult r, 0`) reads
+                // nothing: no emitted statement mentions its inputs. Counted
+                // as a read, `xor edx, edx` makes the register look like it
+                // carries a caller value in, and its whole storage is refused
+                // (#1986). The predicate is the one `lower_binary_op` folds by.
+                if binary_op_folds_to_constant_zero(op) {
                     return false;
                 }
                 if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
@@ -1134,6 +1607,14 @@ impl<'a> PreviewBuilder<'a> {
                 })
             })
             .cloned();
+        // Only the Return's implicit read names the register model's own
+        // spelling of the return register; every other synthetic read (a
+        // call's argument slots) is looked up exactly as it is written.
+        let read_space = if operation.is_some_and(|op| op.opcode == PcodeOpcode::Return) {
+            lift_register_space(vn.space_id)
+        } else {
+            vn.space_id
+        };
         let pieces = pieces.or_else(|| {
             // Synthetic ABI/return reads must have an exact reaching SSA
             // identity as well. A missing phi for an implicit join read is
@@ -1142,7 +1623,7 @@ impl<'a> PreviewBuilder<'a> {
             let mut offset = 0;
             while offset < vn.size {
                 let storage = self.ssa_emission.storages.iter().find(|storage| {
-                    storage.space_id == vn.space_id
+                    storage.space_id == read_space
                         && storage.offset == vn.offset + u64::from(offset)
                         && storage.size <= vn.size - offset
                 })?;
@@ -1217,15 +1698,30 @@ impl<'a> PreviewBuilder<'a> {
             };
             return Some(ssa_piece_view(shifted, vn.size));
         }
+        if let Some(window) = self.ssa_lane_web_read(&pieces, vn.size) {
+            return Some(window);
+        }
         let ty = type_from_size(vn.size, false);
         let mut combined = None;
+        // The Return's ABI read takes the register's whole width, but a piece
+        // that is zero on every path adds nothing to the value it returns.
+        let at_return = operation.is_some_and(|op| op.opcode == PcodeOpcode::Return);
         for piece in &pieces {
             let value = self.scalar_ssa.value(piece.value)?;
+            if at_return
+                && self.ssa_emission.zero_values.contains(&piece.value)
+                && self.ssa_storage_is_translated_return_piece(value.storage)
+            {
+                continue;
+            }
             let name = self.ssa_emission.bindings.get(&piece.value)?;
-            if pieces.len() == 1 && value.storage.size == vn.size {
+            let lane = self.ssa_lane_piece(piece.value, value.storage.size);
+            if lane.is_none() && pieces.len() == 1 && value.storage.size == vn.size {
                 return Some(PreHirExpr::Var(name.clone()));
             }
-            let narrowed = ssa_piece_view(PreHirExpr::Var(name.clone()), value.storage.size);
+            let narrowed = lane.unwrap_or_else(|| {
+                ssa_piece_view(PreHirExpr::Var(name.clone()), value.storage.size)
+            });
             let widened = PreHirExpr::Cast {
                 ty: ty.clone(),
                 expr: Box::new(narrowed),
@@ -1251,7 +1747,7 @@ impl<'a> PreviewBuilder<'a> {
                 },
             });
         }
-        combined
+        combined.or_else(|| Some(PreHirExpr::Const(0, ty)))
     }
 
     pub(in crate::midend) fn ssa_emitted_definition(
@@ -1273,13 +1769,72 @@ impl<'a> PreviewBuilder<'a> {
         self.ssa_emission.bindings.get(&piece.value).cloned()
     }
 
-    fn ssa_piece_shift(&self, size: u32, offset: u32, piece_size: u32) -> u32 {
+    pub(super) fn ssa_piece_shift(&self, size: u32, offset: u32, piece_size: u32) -> u32 {
         let bytes = if self.options.is_big_endian {
             size.saturating_sub(offset.saturating_add(piece_size))
         } else {
             offset
         };
         bytes * 8
+    }
+
+    /// The values that are zero on every path.
+    ///
+    /// A zero-extension writes nothing but zeros above its input, so a piece
+    /// of its output wholly past that input is zero. A phi is zero when every
+    /// operand is; a loop-carried one is read optimistically (its own value
+    /// around the back edge is zero if the other operands are).
+    fn ssa_zero_values(&self) -> BTreeSet<SsaValueId> {
+        let mut zero = BTreeSet::new();
+        for (site, pieces) in &self.scalar_ssa.operation_outputs {
+            let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
+            let (Some(output), Some(input)) = (op.output.as_ref(), op.inputs.first()) else {
+                continue;
+            };
+            for piece in pieces {
+                let size = self.scalar_ssa.values[piece.value.0 as usize].storage.size;
+                let byte = self.ssa_piece_shift(output.size, piece.byte_offset, size) / 8;
+                let is_zero = match op.opcode {
+                    PcodeOpcode::IntZExt => byte >= input.size,
+                    // The window of a constant that holds no set bit.
+                    PcodeOpcode::Copy if input.is_constant && input.size == output.size => {
+                        let window = 1u128.checked_shl(size * 8).map_or(u128::MAX, |bit| bit - 1);
+                        (u128::from(input.constant_val as u64)
+                            .checked_shr(byte * 8)
+                            .unwrap_or(0))
+                            & window
+                            == 0
+                    }
+                    _ => false,
+                };
+                if is_zero {
+                    zero.insert(piece.value);
+                }
+            }
+        }
+        let phis: Vec<&NirPhiNode> = self.scalar_ssa.phis.values().flatten().collect();
+        let mut candidates: BTreeSet<SsaValueId> = phis
+            .iter()
+            .filter(|phi| !phi.operands.is_empty())
+            .map(|phi| phi.output)
+            .collect();
+        loop {
+            let before = candidates.len();
+            for phi in &phis {
+                if candidates.contains(&phi.output)
+                    && !phi.operands.iter().all(|operand| {
+                        zero.contains(&operand.value) || candidates.contains(&operand.value)
+                    })
+                {
+                    candidates.remove(&phi.output);
+                }
+            }
+            if candidates.len() == before {
+                break;
+            }
+        }
+        zero.extend(candidates);
+        zero
     }
 
     pub(super) fn ssa_definition_piece_stmts(
@@ -1300,6 +1855,10 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Vec::new();
         };
+        if self.ssa_write_is_lane_web(pieces) {
+            // The write assigned the web's binding itself.
+            return Vec::new();
+        }
         let size = self.pcode.blocks[block].ops[op]
             .output
             .as_ref()
@@ -1453,6 +2012,9 @@ impl<'a> PreviewBuilder<'a> {
 struct SsaTrackedNames {
     names: Vec<String>,
     index: HashMap<String, usize>,
+    /// Instructions whose register-to-slot copy reads a preserved
+    /// register's entry value (`ssa_callee_saved_spill_origins`).
+    spill_origins: BTreeSet<u64>,
 }
 
 /// Which tracked names are defined at a point; bit `i` is `names[i]`.
@@ -1489,7 +2051,25 @@ impl SsaTrackedNames {
             .enumerate()
             .map(|(bit, name)| (name.clone(), bit))
             .collect();
-        Self { names, index }
+        Self {
+            names,
+            index,
+            spill_origins: BTreeSet::new(),
+        }
+    }
+
+    fn with_spill_origins(mut self, origins: BTreeSet<u64>) -> Self {
+        self.spill_origins = origins;
+        self
+    }
+
+    /// A callee-save spill: a bare register copied into a slot by a save
+    /// instruction reads the caller's value, which is defined on entry.
+    fn reads_entry_value(&self, rhs: &PreHirExpr, origin: StmtOrigin) -> bool {
+        matches!(rhs, PreHirExpr::Var(_))
+            && origin
+                .address()
+                .is_some_and(|address| self.spill_origins.contains(&address))
     }
 
     fn empty(&self) -> SsaInitState {
@@ -1571,8 +2151,13 @@ fn ssa_transfer_definitions(
 ) -> bool {
     for stmt in body {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs, .. } => {
-                if check_reads && !ssa_expr_initialized(rhs, state, tracked) {
+            PreHirStmt::Assign {
+                lhs, rhs, origin, ..
+            } => {
+                if check_reads
+                    && !tracked.reads_entry_value(rhs, *origin)
+                    && !ssa_expr_initialized(rhs, state, tracked)
+                {
                     return false;
                 }
                 let destination_exprs: Vec<&PreHirExpr> = match lhs {
@@ -1657,7 +2242,7 @@ fn ssa_transfer_definitions(
     true
 }
 
-fn ssa_piece_type(size: u32) -> NirType {
+pub(super) fn ssa_piece_type(size: u32) -> NirType {
     type_from_size(size.next_power_of_two(), false)
 }
 
@@ -1813,7 +2398,7 @@ mod initialization_tests {
     }
 }
 
-fn ssa_piece_view(expr: PreHirExpr, size: u32) -> PreHirExpr {
+pub(super) fn ssa_piece_view(expr: PreHirExpr, size: u32) -> PreHirExpr {
     let ty = ssa_piece_type(size);
     let narrowed = PreHirExpr::Cast {
         ty: ty.clone(),
@@ -1979,9 +2564,57 @@ fn ssa_varnode(storage: SsaStorageKey) -> Varnode {
     }
 }
 
+/// The bit position of lane `storage` within the register of `register_size`
+/// bytes starting at `register_offset`, when the lane is a strict piece of the
+/// register above its low bits. Which bytes hold the low bits follows the byte
+/// order: the first ones on a little-endian target, the last on a big-endian
+/// one. The lane holding the low bits is the register's own narrow view, not
+/// an upper lane, so it has no shift here.
+fn input_lane_shift(
+    register_offset: u64,
+    register_size: u32,
+    storage: SsaStorageKey,
+    big_endian: bool,
+) -> Option<u32> {
+    let lane_offset = storage.offset.checked_sub(register_offset)?;
+    let lane_end = lane_offset.checked_add(u64::from(storage.size))?;
+    if lane_end > u64::from(register_size) {
+        return None;
+    }
+    let lane_offset = u32::try_from(lane_offset).ok()?;
+    let low_bytes = if big_endian {
+        register_size - lane_offset - storage.size
+    } else {
+        lane_offset
+    };
+    (low_bytes > 0).then(|| low_bytes * 8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_input_lane_is_placed_by_the_target_byte_order() {
+        let lane = |offset, size| SsaStorageKey {
+            space_id: 1,
+            offset,
+            size,
+        };
+        // `rdi` at 0x38: the upper half is the last four bytes on a
+        // little-endian target and the first four on a big-endian one.
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3c, 4), false), Some(32));
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x38, 4), true), Some(32));
+        // The lane holding the low bits is the register's own narrow view.
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x38, 4), false), None);
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3c, 4), true), None);
+        // A middle byte sits at the same distance from either end here.
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3a, 2), true), Some(32));
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3a, 2), false), Some(16));
+        // Pieces outside the register are not its lanes.
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x3c, 8), false), None);
+        assert_eq!(input_lane_shift(0x38, 8, lane(0x30, 4), false), None);
+    }
 
     fn legacy_operand_use(
         ssa: &NirScalarSsa,
@@ -2047,7 +2680,7 @@ mod tests {
                         }
                     }
                 }
-                let live = operand_live_values(&ssa);
+                let live = operand_live_values(&ssa, &|_, _| false);
                 for id in 0..3u32 {
                     assert_eq!(
                         live.contains(&SsaValueId(id)),
@@ -2073,7 +2706,54 @@ mod tests {
                 value: SsaValueId(0),
             }],
         );
-        assert!(operand_live_values(&ssa).is_empty());
+        assert!(operand_live_values(&ssa, &|_, _| false).is_empty());
+    }
+
+    /// #1986: a phi read only by an operation that lowering folds to a constant
+    /// (`xor ecx, ecx` at the top of an outer loop) is not operand-live, and
+    /// neither is the value that flows into that phi. Counted live, the phi was
+    /// transported and its entry-edge input became an observable read, which
+    /// refused the whole register.
+    #[test]
+    fn a_phi_read_only_by_a_folded_operation_is_not_operand_live() {
+        let storage = SsaStorageKey {
+            space_id: 4,
+            offset: 4,
+            size: 4,
+        };
+        let mut ssa = NirScalarSsa::default();
+        // Value 0 (the entry input) flows into value 1 (a phi); only
+        // operation (0, 0) reads value 1.
+        ssa.out_of_ssa_copies.push(SsaOutOfSsaCopy {
+            successor: 1,
+            predecessor: 0,
+            storage,
+            source: SsaValueId(0),
+            destination: SsaValueId(1),
+        });
+        ssa.phis
+            .entry(1)
+            .or_default()
+            .push(fission_midend_core::ir::NirPhiNode {
+                storage,
+                output: SsaValueId(1),
+                operands: Vec::new(),
+            });
+        ssa.operation_inputs.insert(
+            SsaUseSite {
+                block: 0,
+                op: 0,
+                input: 0,
+            },
+            vec![SsaAccessPiece {
+                byte_offset: 0,
+                value: SsaValueId(1),
+            }],
+        );
+        let live = operand_live_values(&ssa, &|_, _| false);
+        assert!(live.contains(&SsaValueId(1)) && live.contains(&SsaValueId(0)));
+        // The same graph with that operation folded: nothing reads anything.
+        assert!(operand_live_values(&ssa, &|block, op| (block, op) == (0, 0)).is_empty());
     }
 
     /// A twelve-byte piece is not a power of two, so it is masked down from the

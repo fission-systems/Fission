@@ -1,6 +1,6 @@
 [package]
 name = "fission-midend-prehir"
-version = "0.8.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "PreHIR midend substrate: the mutable pre-structuring AST, action pipeline, and value-set analysis used before HIR materialization"
@@ -18,3 +18,10 @@ rustc-hash = "2.1"
 tracing = "0.1"
 
 [dev-dependencies]
+
+[[bench]]
+name = "midend_prehir_bench"
+harness = false
+
+[lints]
+workspace = true

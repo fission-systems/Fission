@@ -887,6 +887,78 @@ fn wide_ops_on_a_big_endian_guest_follow_its_byte_order() {
     assert_eq!(get_bytes(&mut state, &w32_out), shifted, "INT_LEFT");
 }
 
+/// STORE copies the value varnode's bytes to memory as they are, and LOAD
+/// copies them back, in either byte order and at every size: the bytes
+/// `read_varnode_bytes` would give, including a constant's, which is laid
+/// out most significant byte first on a big-endian guest.
+#[test]
+fn store_and_load_move_bytes_unchanged_in_either_byte_order() {
+    for big_endian in [false, true] {
+        for size in [1u32, 2, 3, 4, 5, 7, 8, 16] {
+            let mut state = MachineState::new();
+            state.spaces_layout.big_endian = big_endian;
+            let ram = state.ram_space();
+            let at = 0x4000u64;
+            let store = |state: &mut MachineState, value: Varnode| {
+                let op = PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Store,
+                    address: 0x1000,
+                    output: None,
+                    inputs: vec![constant(ram, 8), constant(at, 8), value],
+                    asm_mnemonic: None,
+                };
+                let mut solver = Solver::new();
+                let step = Evaluator::new(state, &mut solver).step(&op).expect("STORE");
+                assert!(matches!(step, StepResult::Next));
+            };
+            let read_ram =
+                |state: &mut MachineState| state.read_space(ram, at, size as usize).unwrap();
+
+            // A register: memory gets its bytes, and LOAD brings them back.
+            let reg = slot(0x00, size);
+            let bytes: Vec<u8> = (0..size as u8)
+                .map(|i| 0x81u8.wrapping_add(0x13u8.wrapping_mul(i)))
+                .collect();
+            put_bytes(&mut state, &reg, &bytes);
+            store(&mut state, reg.clone());
+            assert_eq!(
+                read_ram(&mut state),
+                bytes,
+                "STORE reg, be={big_endian} size={size}"
+            );
+            let back = slot(0x100, size);
+            run_wide_op(
+                &mut state,
+                PcodeOpcode::Load,
+                &[constant(ram, 8), constant(at, 8)],
+                &back,
+            );
+            assert_eq!(
+                get_bytes(&mut state, &back),
+                bytes,
+                "LOAD, be={big_endian} size={size}"
+            );
+
+            // A constant: its low `size` bytes, in the guest's order.
+            if size <= 8 {
+                let value = 0x0102_0304_0506_0708u64;
+                store(&mut state, constant(value, size));
+                let expected = if big_endian {
+                    value.to_be_bytes()[8 - size as usize..].to_vec()
+                } else {
+                    value.to_le_bytes()[..size as usize].to_vec()
+                };
+                assert_eq!(
+                    read_ram(&mut state),
+                    expected,
+                    "STORE const, be={big_endian} size={size}"
+                );
+            }
+        }
+    }
+}
+
 /// An op the wide paths leave to the `u64` arms writes only the low eight
 /// bytes of its output. On a big-endian guest those are the *last* eight:
 /// `read_varnode_u64` already reads them from there, and the write put them

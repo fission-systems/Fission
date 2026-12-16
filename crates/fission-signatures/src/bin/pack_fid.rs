@@ -7,7 +7,7 @@
 //! conversion that loses a flag fails here rather than silently weakening
 //! matching later.
 //!
-//! Usage: cargo run -p fission-signatures --bin pack_fid -- <src-dir> <out-dir>
+//! Usage: cargo run -p fission-signatures --bin pack_fid -- `src-dir` `out-dir`
 
 use fission_signatures::fidbf::{fpk_store, parse_fidbf};
 use std::path::{Path, PathBuf};

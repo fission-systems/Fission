@@ -123,6 +123,86 @@ impl InstructionCoverage {
             Err(_) => false,
         }
     }
+
+    /// Walk uncovered candidate starts in caller-supplied priority order, skipping
+    /// any candidate that falls inside an instruction range already covered by an
+    /// earlier accepted start in the same batch.
+    pub(super) fn filter_and_add_uncovered_starts(
+        &mut self,
+        binary: &mut LoadedBinary,
+        frontend: &RuntimeSleighFrontend,
+        ordered_candidates: &[(u64, bool)],
+        executable_ranges: &[(u64, u64)],
+        decodes: &DecodeCache,
+    ) -> Vec<u64> {
+        use std::collections::BTreeMap;
+
+        let mut added_intervals: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut accepted = Vec::new();
+        let mut walks = Vec::new();
+
+        for &(addr, low_bit_mode) in ordered_candidates {
+            if self.covers(addr)
+                || self.known_functions.contains(&addr)
+                || interval_map_contains(&added_intervals, addr)
+            {
+                continue;
+            }
+            if low_bit_mode {
+                binary.mark_low_bit_mode_start(addr);
+            }
+            self.known_functions.insert(addr);
+            let walk = walk_function(
+                binary,
+                frontend,
+                addr,
+                &self.known_functions,
+                executable_ranges,
+                decodes,
+            );
+            for &(start, end) in &walk.boundaries {
+                if start < end {
+                    interval_map_insert(&mut added_intervals, start, end);
+                }
+            }
+            accepted.push(addr);
+            walks.push(walk);
+        }
+
+        self.absorb(walks);
+        accepted
+    }
+}
+
+fn interval_map_contains(map: &std::collections::BTreeMap<u64, u64>, addr: u64) -> bool {
+    map.range(..=addr)
+        .next_back()
+        .is_some_and(|(&start, &end)| addr >= start && addr < end)
+}
+
+fn interval_map_insert(
+    map: &mut std::collections::BTreeMap<u64, u64>,
+    mut start: u64,
+    mut end: u64,
+) {
+    if start >= end {
+        return;
+    }
+    if let Some((&prev_start, &prev_end)) = map.range(..=start).next_back()
+        && prev_end >= start
+    {
+        start = prev_start;
+        end = end.max(prev_end);
+        map.remove(&prev_start);
+    }
+    while let Some((&next_start, &next_end)) = map.range(start..).next() {
+        if next_start > end {
+            break;
+        }
+        end = end.max(next_end);
+        map.remove(&next_start);
+    }
+    map.insert(start, end);
 }
 
 #[cfg(test)]
@@ -244,7 +324,7 @@ fn walk_function(
                     CoverageFlow::Call(target) => {
                         let target = normalize_target(binary, target);
                         call_targets.push(target);
-                        if decodes.is_no_return_target(binary, target) {
+                        if decodes.is_no_return_target(binary, frontend, target) {
                             break;
                         }
                     }
@@ -365,7 +445,7 @@ fn ends_without_fallthrough(
         match instruction.flow_kind {
             DecodedFlowKind::Return | DecodedFlowKind::Jump => true,
             DecodedFlowKind::Call => instruction.call_target().is_some_and(|target| {
-                decodes.is_no_return_target(binary, normalize_target(binary, target))
+                decodes.is_no_return_target(binary, frontend, normalize_target(binary, target))
             }),
             _ => false,
         }
@@ -390,6 +470,27 @@ fn instruction_alignment(binary: &LoadedBinary) -> Option<u64> {
 /// Check for evidence of an instruction boundary before a possible function start.
 /// The x86 path recognizes padding and terminating opcodes. Other processors
 /// use the architecture's alignment and, when available, its SLEIGH decoder.
+pub(super) fn is_plausible_function_boundary_for_candidate(
+    binary: &LoadedBinary,
+    decoder: Option<(&RuntimeSleighFrontend, &DecodeCache)>,
+    addr: u64,
+    low_bit_mode: bool,
+) -> bool {
+    if is_x86(binary) || !low_bit_mode {
+        return is_plausible_function_boundary(binary, decoder, addr);
+    }
+    if is_plausible_function_boundary(binary, decoder, addr) {
+        return true;
+    }
+    let Some((frontend, _)) = decoder else {
+        return false;
+    };
+    let Some(alt) = frontend.low_bit_code_mode_override() else {
+        return false;
+    };
+    non_x86_function_boundary(binary, decoder, Some(alt.into()), addr)
+}
+
 pub(super) fn is_plausible_function_boundary(
     binary: &LoadedBinary,
     decoder: Option<(&RuntimeSleighFrontend, &DecodeCache)>,

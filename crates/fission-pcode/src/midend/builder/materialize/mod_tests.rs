@@ -15,6 +15,46 @@ fn register(space_id: u64, offset: u64, size: u32) -> Varnode {
     }
 }
 
+/// A register-named local declared by a narrower write of the register is
+/// widened when a wider read goes through it, and never narrowed.
+#[test]
+fn a_register_binding_is_declared_as_wide_as_its_widest_read() {
+    let rbx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let pcode = pcode_function(vec![block(vec![op(
+        0,
+        PcodeOpcode::Copy,
+        Some(rbx.clone()),
+        vec![rbx],
+    )])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.temps.insert(
+        "rbx".to_string(),
+        PreHirBinding {
+            name: "rbx".to_string(),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        },
+    );
+    assert_eq!(builder.ensure_live_register_binding("rbx", 8), "rbx");
+    assert!(
+        matches!(builder.temps["rbx"].ty, NirType::Int { bits: 64, .. }),
+        "{:?}",
+        builder.temps["rbx"].ty
+    );
+    builder.ensure_live_register_binding("rbx", 4);
+    assert!(
+        matches!(builder.temps["rbx"].ty, NirType::Int { bits: 64, .. }),
+        "{:?}",
+        builder.temps["rbx"].ty
+    );
+}
+
 #[test]
 fn escaped_fixed_frame_accesses_share_one_byte_backing_object() {
     let rsp = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x20, 8);
@@ -864,6 +904,56 @@ fn same_block_register_binding_never_skips_unmaterialized_definition() {
         builder.same_block_prior_register_binding_name(&block, 2, &rax),
         None
     );
+}
+
+fn int_temp(name: &str, bits: u32) -> PreHirBinding {
+    PreHirBinding {
+        name: name.to_string(),
+        ty: NirType::Int { bits, signed: true },
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    }
+}
+
+#[test]
+fn a_binding_a_wider_definition_joins_is_widened_to_hold_it() {
+    // A name a merge or loop shares cannot be replaced by a fresh one, so a
+    // wider definition joining it widens the declaration; a narrower one
+    // leaves it alone.
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let al = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 1);
+    let first = op(1, PcodeOpcode::Copy, Some(eax.clone()), vec![constant(1)]);
+    let second = op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(2)]);
+    let third = op(3, PcodeOpcode::Copy, Some(al.clone()), vec![constant(3)]);
+    let pcode = pcode_function(vec![block(vec![
+        first.clone(),
+        second.clone(),
+        third.clone(),
+    ])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .temps
+        .insert("shared".to_string(), int_temp("shared", 32));
+
+    builder.bind_materialized_output_to_existing_name(&first, &eax, "shared", false);
+    assert!(matches!(
+        builder.temps["shared"].ty,
+        NirType::Int { bits: 32, .. }
+    ));
+    builder.bind_materialized_output_to_existing_name(&second, &rax, "shared", false);
+    assert!(
+        matches!(builder.temps["shared"].ty, NirType::Int { bits: 64, .. }),
+        "{:?}",
+        builder.temps["shared"].ty
+    );
+    builder.bind_materialized_output_to_existing_name(&third, &al, "shared", false);
+    assert!(matches!(
+        builder.temps["shared"].ty,
+        NirType::Int { bits: 64, .. }
+    ));
 }
 
 #[test]
@@ -6700,11 +6790,17 @@ fn a_definition_named_in_pieces_joins_its_block_as_statements() {
     let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xa0, 8);
     // The merge reads the whole register, so both halves are read there; a
     // half nothing reads is not emitted at all.
-    let pcode = ssa_widened_register_triangle(Some(wide.clone()));
+    let mut pcode = ssa_widened_register_triangle(Some(wide.clone()));
+    // The arm writes only the low half (`r12d = 7`), so the halves can hold
+    // values of different writes and keep names of their own.
+    pcode.blocks[1]
+        .ops
+        .retain(|op| op.opcode != PcodeOpcode::IntZExt);
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
     assert!(builder.ssa_emission_owns(&wide));
+    assert!(builder.ssa_emission.lane_webs.is_empty());
     // `r12 = zext(r12d)` is one op and two emitted halves.
     let halves = builder.ssa_definition_piece_stmts(0, 1, "whole");
     assert_eq!(halves.len(), 2, "{halves:?}");
@@ -6726,6 +6822,29 @@ fn a_definition_named_in_pieces_joins_its_block_as_statements() {
             "{lhs:?} {entry:?}"
         );
     }
+}
+
+#[test]
+fn halves_every_write_covers_whole_share_one_name_and_no_piece_statements() {
+    let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xa0, 8);
+    // Both arms write `r12 = zext(r12d)`: every write covers both halves.
+    let pcode = ssa_widened_register_triangle(Some(wide.clone()));
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(builder.ssa_emission_owns(&wide));
+    let [web] = builder.ssa_emission.lane_webs.as_slice() else {
+        panic!("one lane web: {:?}", builder.ssa_emission.lane_webs);
+    };
+    let web = web.clone();
+    assert!(builder.ssa_definition_piece_stmts(0, 1, "whole").is_empty());
+    let entry = builder.lower_block_stmts(&pcode.blocks[0]).unwrap();
+    assert!(
+        entry.iter().any(
+            |stmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if *name == web)
+        ),
+        "{web} {entry:?}"
+    );
 }
 
 #[test]
@@ -6847,14 +6966,23 @@ fn a_definition_whose_input_is_rewritten_before_its_use_is_not_inlined() {
         .expect("an assignment")
         .trim();
     // Whatever the load dereferences, it is not the variable that already
-    // holds the advanced pointer.
+    // holds the advanced pointer. Names are compared whole: `*ptr` is not a
+    // dereference of `p`.
+    let forms = [
+        format!("*{incremented}"),
+        format!("*({incremented})"),
+        format!("*(unsigned long long *)({incremented})"),
+        format!("*(unsigned long long *){incremented}"),
+    ];
     assert!(
-        !lines[increment + 1..]
-            .iter()
-            .any(|line| line.contains(&format!("*{incremented}"))
-                || line.contains(&format!("*({incremented})"))
-                || line.contains(&format!("*(unsigned long long *)({incremented})"))
-                || line.contains(&format!("*(unsigned long long *){incremented}"))),
+        !lines[increment + 1..].iter().any(|line| {
+            forms.iter().any(|form| {
+                line.match_indices(form.as_str()).any(|(at, found)| {
+                    !line[at + found.len()..]
+                        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+        }),
         "the load reads the pointer after its increment:\n{code}"
     );
 }
@@ -7351,26 +7479,1543 @@ fn a_write_before_a_call_is_not_the_exit_value_of_a_join() {
 
 #[test]
 fn aarch64_guarded_loop_exit_recovers_common_low_lane_carrier() {
-    let (pcode, query_x0, w0) = guarded_low_lane_loop_pcode(0x0, 0x1234, false);
+    let (pcode, query_x0, _w0) = guarded_low_lane_loop_pcode(0x0, 0x1234, false);
     let mut options = crate::midend::builder::materialize::test_support::test_options();
     options.calling_convention = CallingConvention::AArch64;
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
 
-    let expected_name = builder
-        .sla_hw_name(w0.offset, w0.size)
-        .expect("w0 hardware name");
+    // The entry seeds x0 whole and the loop writes it whole (`x0 =
+    // zext(w0 + 1)`), so the plan names x0 once, as a lane web: the carrier
+    // is that binding, as wide as the query.
+    let [expected_name] = builder.ssa_emission.lane_webs.as_slice() else {
+        panic!("one lane web: {:?}", builder.ssa_emission.lane_webs);
+    };
+    let expected_name = expected_name.clone();
     builder.current_lowering_site = Some(LoweringSite {
         block_idx: 2,
         op_idx: 0,
     });
     let recovered = builder.loop_exit_materialized_register_binding(&query_x0);
     assert!(
-        matches!(
-            recovered,
-            Some(PreHirExpr::Cast { ref expr, .. })
-                if matches!(expr.as_ref(), PreHirExpr::Var(name) if name == &expected_name)
+        matches!(recovered, Some(PreHirExpr::Var(ref name)) if name == &expected_name),
+        "expected AArch64 carrier `{expected_name}`, got {recovered:?}"
+    );
+}
+
+/// `call f; test eax, eax` when the call's result is also read as `rax`: the
+/// result binding is 64 bits wide (the widest read), so the 32-bit read is
+/// its low half, not the whole register. Without the narrowing, `eax == 0`
+/// lowers to `rax == 0`, which also tests the upper half the machine ignores.
+#[test]
+fn a_narrow_read_of_a_wider_call_result_is_its_low_part() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+    let saved = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let lower_after_call = |reads: Vec<Varnode>, read: &Varnode| {
+        let mut ops = vec![op(0, PcodeOpcode::Call, None, vec![constant(0x2000)])];
+        for (i, r) in reads.iter().enumerate() {
+            // A narrow read projects into a unique temp, the one shape the
+            // width proof admits; a full read goes to another register.
+            let out = if r.size == 8 {
+                saved.clone()
+            } else {
+                Varnode {
+                    size: r.size,
+                    ..crate::midend::builder::materialize::test_support::varnode(
+                        0x100 + i as u64 * 0x10,
+                    )
+                }
+            };
+            ops.push(op(
+                i as u32 + 1,
+                PcodeOpcode::Copy,
+                Some(out),
+                vec![r.clone()],
+            ));
+        }
+        // A full overwrite ends the result's life, so only these reads size it.
+        ops.push(op(
+            9,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(0)],
+        ));
+        let pcode = pcode_function(vec![block(ops)]);
+        let options = crate::midend::builder::materialize::test_support::test_options();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let site = LoweringSite {
+            block_idx: 0,
+            op_idx: 0,
+        };
+        let name = builder.ensure_call_result_binding(site, &pcode.blocks[0].ops[0]);
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 0,
+            op_idx: 1,
+        });
+        let lowered = builder
+            .lower_varnode(read, &mut HashSet::default())
+            .expect("lowers");
+        (name, lowered)
+    };
+
+    // Read as both `eax` and `rax`: the binding is 64-bit, `eax` its low half.
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &eax);
+    assert_eq!(
+        lowered,
+        PreHirExpr::Cast {
+            ty: type_from_size(4, false),
+            expr: Box::new(PreHirExpr::Var(name.clone())),
+        }
+    );
+    // The full-width read is the binding itself.
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &rax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
+    // Read only as `eax`: the binding is already 32-bit, nothing to narrow.
+    let (name, lowered) = lower_after_call(vec![eax.clone()], &eax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
+    // A read that is not the carrier's low bytes -- the float return register
+    // beside an integer result -- is not a truncation of that result.
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let probe = pcode_function(vec![block(Vec::new())]);
+    let float_ret = PreviewBuilder::new(&probe, &options, None)
+        .register_namer()
+        .float_return_registers()
+        .into_iter()
+        .next()
+        .expect("x64 cspec has a float return register");
+    let xmm0_low = Varnode {
+        size: 4,
+        ..float_ret
+    };
+    let (_, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &xmm0_low);
+    assert!(!matches!(lowered, PreHirExpr::Cast { .. }), "{lowered:?}");
+    // A read in another address space than the carrier: the unique-space
+    // `eax` spelling beside a register-space `rax` carrier. Offsets in
+    // different spaces are not comparable, so the read is not claimed as the
+    // carrier's low part and keeps the binding as before.
+    let unique_eax = register(UNIQUE_SPACE_ID, crate::arch::x86::X86_REG_BASE, 4);
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &unique_eax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
+}
+
+/// Diamond whose join returns the ABI return register without naming it in
+/// the Return inputs. The join phi is read only implicitly by the Return.
+fn implicit_return_diamond(join_prefix: Vec<PcodeOp>) -> PcodeFunction {
+    implicit_return_diamond_at(0, 8, join_prefix)
+}
+
+/// The diamond joining the `size`-byte register at `offset` in a phi that
+/// only the operand-less Return reads.
+fn implicit_return_diamond_at(offset: u64, size: u32, join_prefix: Vec<PcodeOp>) -> PcodeFunction {
+    implicit_return_diamond_in(REGISTER_SPACE_ID, offset, size, join_prefix)
+}
+
+/// The same diamond with the joined register in `space_id`. A lift numbers its
+/// registers in `RUST_SLEIGH_REGISTER_SPACE_ID`; the legacy numbering is only
+/// what the register model lists first for x86.
+fn implicit_return_diamond_in(
+    space_id: u64,
+    offset: u64,
+    size: u32,
+    join_prefix: Vec<PcodeOp>,
+) -> PcodeFunction {
+    let rax = register(space_id, offset, size);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x200, 1);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x3000), cond],
+        )],
+    );
+    entry.successors = vec![1, 2];
+    let mut arm_a = block_at(
+        0x2000,
+        1,
+        vec![
+            op(
+                1,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![Varnode::constant(1, size)],
+            ),
+            op(9, PcodeOpcode::Branch, None, vec![constant(0x4000)]),
+        ],
+    );
+    arm_a.successors = vec![3];
+    let mut arm_b = block_at(
+        0x3000,
+        2,
+        vec![op(
+            2,
+            PcodeOpcode::Copy,
+            Some(rax),
+            vec![Varnode::constant(2, size)],
+        )],
+    );
+    arm_b.successors = vec![3];
+    // The join is one instruction: any prefix op shares the Return's address.
+    let mut join_ops = join_prefix;
+    join_ops.push(op(3, PcodeOpcode::Return, None, vec![]));
+    for join_op in &mut join_ops {
+        join_op.address = 0x4000;
+    }
+    let join = block_at(0x4000, 3, join_ops);
+    pcode_function(vec![entry, arm_a, arm_b, join])
+}
+
+fn return_register_storage() -> SsaStorageKey {
+    SsaStorageKey {
+        space_id: REGISTER_SPACE_ID,
+        offset: 0,
+        size: 8,
+    }
+}
+
+#[test]
+fn ssa_admits_return_register_phi_read_only_by_the_return() {
+    let pcode = implicit_return_diamond(Vec::new());
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let storage = return_register_storage();
+    assert!(
+        builder
+            .scalar_ssa
+            .phis
+            .values()
+            .flatten()
+            .any(|phi| phi.storage == storage),
+        "the diamond must join the return register in a phi"
+    );
+    builder.prepare_ssa_emission();
+    assert!(
+        builder.ssa_emission.storages.contains(&storage),
+        "a phi planned for transport must also be admitted as storage: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+#[test]
+fn ssa_admission_ignores_return_target_callother_bookkeeping() {
+    // `CALLOTHER` with no output in the Return's own instruction is
+    // return-target bookkeeping: it clobbers no ABI slot.
+    let pcode =
+        implicit_return_diamond(vec![op(4, PcodeOpcode::CallOther, None, vec![constant(7)])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let join = &pcode.blocks[3];
+    assert!(
+        builder.call_is_return_target_artifact(join, 0),
+        "fixture must be classified as return-target bookkeeping"
+    );
+    builder.prepare_ssa_emission();
+    assert!(
+        builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "bookkeeping must not count as a value-clobbering call: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+#[test]
+fn ssa_admission_still_rejects_return_register_across_a_real_call() {
+    let pcode =
+        implicit_return_diamond(vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        !builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "a real call keeps the admission restriction"
+    );
+}
+
+/// A `CallOther` that is not return-target bookkeeping may clobber ABI
+/// slots, so it keeps the return-register restriction (hunk (b) must not
+/// widen into "every CallOther is ignored").
+#[test]
+fn ssa_admission_rejects_return_register_across_a_non_artifact_callother_in_the_join() {
+    let mut pcode =
+        implicit_return_diamond(vec![op(4, PcodeOpcode::CallOther, None, vec![constant(7)])]);
+    // A different instruction than the Return's.
+    pcode.blocks[3].ops[0].address = 0x3ff8;
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        !builder.call_is_return_target_artifact(&pcode.blocks[3], 0),
+        "a CallOther at another address is not return-target bookkeeping"
+    );
+    builder.prepare_ssa_emission();
+    assert!(
+        !builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "a real CallOther keeps the admission restriction: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+#[test]
+fn ssa_admission_rejects_return_register_across_a_callother_in_an_arm() {
+    let mut pcode = implicit_return_diamond(Vec::new());
+    // The arm is not a Return block, so the op cannot be return bookkeeping.
+    pcode.blocks[1]
+        .ops
+        .insert(1, op(5, PcodeOpcode::CallOther, None, vec![constant(7)]));
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(!builder.call_is_return_target_artifact(&pcode.blocks[1], 1));
+    builder.prepare_ssa_emission();
+    assert!(
+        !builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "a CallOther in an arm keeps the admission restriction: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+fn ah_storage() -> SsaStorageKey {
+    SsaStorageKey {
+        space_id: REGISTER_SPACE_ID,
+        offset: 1,
+        size: 1,
+    }
+}
+
+/// `ah` is a return piece at a non-zero offset, so the offset-equality test
+/// `is_primary_return_register` does not cover it. A real call in the join,
+/// between the phi and the Return's implicit read, must still reject it.
+#[test]
+fn ssa_admission_rejects_implicitly_returned_piece_across_a_call_in_the_join() {
+    let mut pcode = implicit_return_diamond_at(
+        1,
+        1,
+        vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])],
+    );
+    // A call in its own instruction, before the Return's.
+    pcode.blocks[3].ops[0].address = 0x3ff8;
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let ah = ah_storage();
+    assert!(
+        builder.ssa_storage_is_return_piece(ah)
+            && !builder
+                .register_namer()
+                .is_primary_return_register(&register(ah.space_id, ah.offset, ah.size)),
+        "the fixture needs a return piece the offset-only guard misses"
+    );
+    assert!(
+        builder
+            .scalar_ssa
+            .phis
+            .values()
+            .flatten()
+            .any(|phi| phi.storage == ah),
+        "the diamond must join the piece in a phi"
+    );
+    builder.prepare_ssa_emission();
+    assert!(
+        !builder.ssa_emission.storages.contains(&ah),
+        "a piece the Return reads after a call must not be admitted: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// #2072: the lifted-space twin of the call-in-the-join rejection. The Return
+/// of an x86 lift reads the call's result in `eax`, which the scalar SSA
+/// cannot see, so the joined piece must stay out of the plan.
+#[test]
+fn lifted_space_return_piece_read_after_a_call_is_not_admitted() {
+    let mut pcode = implicit_return_diamond_in(
+        RUST_SLEIGH_REGISTER_SPACE_ID,
+        4,
+        4,
+        vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])],
+    );
+    pcode.blocks[3].ops[0].address = 0x3ff8;
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        !builder.ssa_emission.storages.contains(&SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 4,
+            size: 4,
+        }),
+        "a piece the Return reads after a call must not be admitted: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// #2072: a call before the join does not reach the Return when the join
+/// writes the register first, so the piece stays in the plan.
+#[test]
+fn lifted_space_return_piece_rewritten_after_a_call_is_admitted() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 4, 4);
+    let mut pcode = implicit_return_diamond_in(RUST_SLEIGH_REGISTER_SPACE_ID, 4, 4, Vec::new());
+    // The call sits in the first arm, ahead of that arm's write of `eax`.
+    pcode.blocks[1]
+        .ops
+        .insert(0, op(7, PcodeOpcode::Call, None, vec![constant(0x9000)]));
+    pcode.blocks[1].ops[0].address = 0x1ff8;
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        builder.ssa_emission.storages.contains(&SsaStorageKey {
+            space_id: eax.space_id,
+            offset: 4,
+            size: 4,
+        }),
+        "the call is overwritten before the Return: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// #2072: a register that is the target of an indirect branch stays out of
+/// the plan, so switch recovery still sees the expression that computes it.
+#[test]
+fn indirect_branch_target_register_is_not_admitted() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x200, 1);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x3000), cond],
+        )],
+    );
+    entry.successors = vec![1, 2];
+    let mut arm_a = block_at(
+        0x2000,
+        1,
+        vec![
+            op(
+                1,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![constant(0x5000)],
+            ),
+            op(9, PcodeOpcode::Branch, None, vec![constant(0x4000)]),
+        ],
+    );
+    arm_a.successors = vec![3];
+    let mut arm_b = block_at(
+        0x3000,
+        2,
+        vec![op(
+            2,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(0x6000)],
+        )],
+    );
+    arm_b.successors = vec![3];
+    let join = block_at(
+        0x4000,
+        3,
+        vec![op(3, PcodeOpcode::BranchInd, None, vec![rax])],
+    );
+    let pcode = pcode_function(vec![entry, arm_a, arm_b, join]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        builder
+            .ssa_emission
+            .storages
+            .iter()
+            .all(
+                |storage| !(storage.space_id == RUST_SLEIGH_REGISTER_SPACE_ID
+                    && storage.offset < 8)
+            ),
+        "the dispatch target register must stay on the expression path: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// #2072: the lift's own register space. The Return reads `eax` through a
+/// varnode the register model spells in another space id; the plan must still
+/// find the joined storage, or the Return reads a binding that no path wrote.
+#[test]
+fn implicit_return_read_finds_the_lifted_register_space_storage() {
+    let pcode = implicit_return_diamond_in(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4, Vec::new());
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let storage = SsaStorageKey {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0,
+        size: 4,
+    };
+    assert!(
+        builder.ssa_storage_is_return_piece(storage),
+        "a lifted-space piece of the return register is a return piece"
+    );
+    builder.prepare_ssa_emission();
+    assert!(
+        builder.ssa_emission.storages.contains(&storage),
+        "the joined return register must be admitted: {:?}",
+        builder.ssa_emission.storages
+    );
+    let code = render_mlil_preview(&pcode, "diamond", 0x1000, &options).expect("render");
+    let returns: Vec<&str> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("return"))
+        .collect();
+    assert_eq!(returns, ["return 1;", "return 2;"], "{code}");
+}
+
+/// #2072: a counter written as `EAX = EAX + 1; RAX = zext(EAX)` and read only
+/// by the operand-less Return. The update must stay in the loop, and the bytes
+/// above `EAX` (zero by the zero-extension) must not reach the returned value.
+#[test]
+fn counter_read_only_by_the_return_keeps_its_update_and_stays_32_bits() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x00, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x200, 1);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![
+            op(1, PcodeOpcode::Copy, Some(eax.clone()), vec![constant(0)]),
+            op(
+                2,
+                PcodeOpcode::IntZExt,
+                Some(rax.clone()),
+                vec![eax.clone()],
+            ),
+        ],
+    );
+    entry.successors = vec![1];
+    let mut header = block_at(
+        0x1010,
+        1,
+        vec![op(
+            3,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x1030), cond],
+        )],
+    );
+    header.successors = vec![2, 3];
+    let mut body = block_at(
+        0x1020,
+        2,
+        vec![
+            op(
+                4,
+                PcodeOpcode::IntAdd,
+                Some(eax.clone()),
+                vec![eax.clone(), constant(1)],
+            ),
+            op(
+                5,
+                PcodeOpcode::IntZExt,
+                Some(rax.clone()),
+                vec![eax.clone()],
+            ),
+            op(6, PcodeOpcode::Branch, None, vec![constant(0x1010)]),
+        ],
+    );
+    body.successors = vec![1];
+    let exit = block_at(0x1030, 3, vec![op(7, PcodeOpcode::Return, None, vec![])]);
+    let pcode = pcode_function(vec![entry, header, body, exit]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let code = render_mlil_preview(&pcode, "counter", 0x1000, &options).expect("render");
+    assert!(
+        code.contains("+ 1") || code.contains("++"),
+        "the loop must keep its update: {code}"
+    );
+    assert!(
+        !code.contains("<< 32"),
+        "bytes the zero-extension fixes at zero are not part of the value: {code}"
+    );
+}
+
+/// The admitted diamond renders the value of each path.
+#[test]
+fn implicit_return_diamond_renders_each_path_value() {
+    let pcode = implicit_return_diamond(Vec::new());
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "the render below must run on the admitted path"
+    );
+    let code = render_mlil_preview(&pcode, "diamond", 0x1000, &options).expect("render");
+    // `cond` selects arm_b (the CBranch target): it returns 2; the
+    // fall-through arm_a returns 1. Each return keeps its own constant.
+    let returns: Vec<&str> = code
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("return"))
+        .collect();
+    assert_eq!(returns, ["return 1;", "return 2;"], "{code}");
+    let first = code.find("return 1;").unwrap();
+    let branch = code.find("else").expect("two-way branch");
+    assert!(first < branch, "fall-through arm first: {code}");
+}
+
+/// `movt rd, #imm` lifts as `rd = (zext(imm) << 16) | (rd & 0xffff)` through
+/// unique temporaries, so the final op never lists `rd` as an input. It is
+/// still a bit-field update of `rd`. When another block reads `rd` by name,
+/// both definitions must be one variable: a fresh temporary for the second
+/// leaves that read bound to the `movw` half alone (#2060). A value read only
+/// inside its block keeps its own name so the halves still fold together.
+#[test]
+fn partial_update_through_temps_shares_the_register_name_when_read_in_another_block() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg32 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x18,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let tmp = |offset: u64| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq: u32, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: 0x1000 + u64::from(seq),
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let (hi, shifted, lo, addr) = (tmp(0x100), tmp(0x108), tmp(0x110), tmp(0x118));
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    // movw: reg = zext(0x835c)
+                    op(
+                        0,
+                        PcodeOpcode::IntZExt,
+                        Some(reg32.clone()),
+                        vec![Varnode::constant(0x835c, 2)],
+                    ),
+                    // movt: reg = (zext(6) << 16) | (reg & 0xffff)
+                    op(
+                        1,
+                        PcodeOpcode::IntZExt,
+                        Some(hi.clone()),
+                        vec![Varnode::constant(6, 2)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntLeft,
+                        Some(shifted.clone()),
+                        vec![hi, Varnode::constant(16, 4)],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::IntAnd,
+                        Some(lo.clone()),
+                        vec![reg32.clone(), Varnode::constant(0xffff, 4)],
+                    ),
+                    op(
+                        4,
+                        PcodeOpcode::IntOr,
+                        Some(reg32.clone()),
+                        vec![shifted, lo],
+                    ),
+                    op(
+                        5,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(0x2000, 8)],
+                    ),
+                ],
+            },
+            // A later block reads the register, as `ldr rX, [reg, #0x10]`.
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        6,
+                        PcodeOpcode::IntAdd,
+                        Some(addr.clone()),
+                        vec![reg32, Varnode::constant(0x10, 4)],
+                    ),
+                    op(
+                        7,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![Varnode::constant(0, 8), addr],
+                    ),
+                ],
+            },
+        ],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower movw/movt pair");
+    let dump = format!("{stmts:?}");
+
+    let mut assigned = Vec::new();
+    fn collect(stmt: &PreHirStmt, out: &mut Vec<String>) {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                ..
+            } => out.push(name.clone()),
+            PreHirStmt::Block(inner) => inner.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    stmts.iter().for_each(|stmt| collect(stmt, &mut assigned));
+    // The temporaries (`hi`, `shifted`, `lo`) are not the register; the two
+    // register definitions are the first and the last assignments carrying
+    // the register's name. Both must be the same variable.
+    let movw_name = assigned.first().cloned();
+    let movt_name = assigned
+        .iter()
+        .rev()
+        .find(|name| Some(*name) == movw_name.as_ref())
+        .cloned();
+    assert!(
+        movw_name.is_some()
+            && movw_name == movt_name
+            && assigned
+                .iter()
+                .filter(|n| Some(*n) == movw_name.as_ref())
+                .count()
+                >= 2,
+        "the movt redefinition must reuse the movw definition's name, got {assigned:?}: {dump}"
+    );
+}
+
+/// An AArch64 `and w8, w8, #m` lifts as `x8 = zext(subpiece(x8) & m)`: it
+/// reads the old value but replaces the whole register (the upper half is
+/// zeroed), so it is a new value, not a bit-field update. It must not share
+/// the previous definition's name even when another block reads the register.
+#[test]
+fn zero_extending_narrow_write_is_not_a_bit_field_update() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg64 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x40,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let tmp = |offset: u64, size: u32| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq: u32, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: 0x1000 + u64::from(seq),
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let (narrow, masked, sum) = (tmp(0x100, 4), tmp(0x108, 4), tmp(0x110, 8));
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntZExt,
+                        Some(reg64.clone()),
+                        vec![Varnode::constant(0x1234, 2)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::SubPiece,
+                        Some(narrow.clone()),
+                        vec![reg64.clone(), Varnode::constant(0, 4)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntAnd,
+                        Some(masked.clone()),
+                        vec![narrow, Varnode::constant(0x7fff_ffff, 4)],
+                    ),
+                    op(3, PcodeOpcode::IntZExt, Some(reg64.clone()), vec![masked]),
+                    op(
+                        4,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(0x2000, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        5,
+                        PcodeOpcode::IntAdd,
+                        Some(sum.clone()),
+                        vec![reg64, Varnode::constant(0x10, 8)],
+                    ),
+                    op(
+                        6,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![Varnode::constant(0, 8), sum],
+                    ),
+                ],
+            },
+        ],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower narrow write");
+    let mut assigned = Vec::new();
+    fn collect(stmt: &PreHirStmt, out: &mut Vec<String>) {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                ..
+            } => out.push(name.clone()),
+            PreHirStmt::Block(inner) => inner.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    stmts.iter().for_each(|stmt| collect(stmt, &mut assigned));
+    let first = assigned.first().cloned().expect("an assignment");
+    let reg_defs = assigned.iter().filter(|n| **n == first).count();
+    assert_eq!(
+        reg_defs, 1,
+        "a zero-extending narrow write is a new value and keeps its own name: {assigned:?}"
+    );
+}
+
+/// A reader in another block can ask for a definition before the definition's
+/// own block is lowered (cross-block lowering). The reader is then bound to
+/// that definition's name. When the block is lowered afterwards, the movt
+/// half of a movw/movt pair must keep the name its reader already holds, not
+/// be renamed to the movw half's name: that left the reader naming a register
+/// no statement assigns (mg `0x19a88`: `r9 = *(r10)` with no `r10 = ...`).
+/// The harness cannot drive the function-level lowering order, so this checks
+/// the naming rule directly: a definition that already carries a name is not
+/// renamed by the bit-field-update join.
+#[test]
+fn movt_definition_that_already_has_a_name_is_not_renamed_by_the_join() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+
+    let reg32 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x48,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let tmp = |offset: u64| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq: u32, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: 0x1000 + u64::from(seq),
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let (hi, shifted, lo, addr) = (tmp(0x100), tmp(0x108), tmp(0x110), tmp(0x118));
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntZExt,
+                        Some(reg32.clone()),
+                        vec![Varnode::constant(0x3e8, 2)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::IntZExt,
+                        Some(hi.clone()),
+                        vec![Varnode::constant(6, 2)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntLeft,
+                        Some(shifted.clone()),
+                        vec![hi, Varnode::constant(16, 4)],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::IntAnd,
+                        Some(lo.clone()),
+                        vec![reg32.clone(), Varnode::constant(0xffff, 4)],
+                    ),
+                    op(
+                        4,
+                        PcodeOpcode::IntOr,
+                        Some(reg32.clone()),
+                        vec![shifted, lo],
+                    ),
+                    op(
+                        5,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(0x2000, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        6,
+                        PcodeOpcode::IntAdd,
+                        Some(addr.clone()),
+                        vec![reg32.clone(), Varnode::constant(0x10, 4)],
+                    ),
+                    op(
+                        7,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![Varnode::constant(0, 8), addr],
+                    ),
+                ],
+            },
+        ],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower movw/movt pair");
+    let movt_idx = 4;
+    // Control: lowered in order, the movt definition shares the movw name.
+    let key =
+        crate::midend::builder::MaterializedVarnodeKey::new(&reg32, &pcode.blocks[0].ops[movt_idx]);
+    let named = builder.materialized_vns.remove(&key);
+    assert!(
+        named.is_some(),
+        "the movt definition is bound after lowering"
+    );
+    assert!(
+        builder
+            .same_block_prior_register_binding_name(&pcode.blocks[0], movt_idx, &reg32)
+            .is_some(),
+        "an unnamed movt definition read from another block shares the movw name"
+    );
+    // A definition a cross-block reader has already been given a name for
+    // keeps it.
+    builder.materialized_vns.insert(key, named.unwrap());
+    assert_eq!(
+        builder.same_block_prior_register_binding_name(&pcode.blocks[0], movt_idx, &reg32),
+        None,
+        "a definition that already carries a name must not be renamed"
+    );
+}
+
+/// Behaviour-level companion of the test above (#2060, mg `sub_1982c`): a
+/// cross-block reader has already been given the name `r10` for the movt
+/// definition. Lowering the movw/movt block afterwards must still assign
+/// `r10` the full value; before the guard the movt was re-bound to the movw's
+/// temp and no statement assigned `r10`.
+#[test]
+fn movt_definition_a_reader_already_named_is_assigned_under_that_name() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg32 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x48,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let tmp = |offset: u64| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq: u32, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: 0x1000 + u64::from(seq),
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let (hi, shifted, lo, addr) = (tmp(0x100), tmp(0x108), tmp(0x110), tmp(0x118));
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntZExt,
+                        Some(reg32.clone()),
+                        vec![Varnode::constant(0x3e8, 2)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::IntZExt,
+                        Some(hi.clone()),
+                        vec![Varnode::constant(6, 2)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntLeft,
+                        Some(shifted.clone()),
+                        vec![hi, Varnode::constant(16, 4)],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::IntAnd,
+                        Some(lo.clone()),
+                        vec![reg32.clone(), Varnode::constant(0xffff, 4)],
+                    ),
+                    op(
+                        4,
+                        PcodeOpcode::IntOr,
+                        Some(reg32.clone()),
+                        vec![shifted, lo],
+                    ),
+                    op(
+                        5,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(0x2000, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        6,
+                        PcodeOpcode::IntAdd,
+                        Some(addr.clone()),
+                        vec![reg32.clone(), Varnode::constant(0x10, 4)],
+                    ),
+                    op(
+                        7,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![Varnode::constant(0, 8), addr],
+                    ),
+                ],
+            },
+        ],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    // The reader (block 1) asked for the movt definition first and was named
+    // `r10`: seed that binding for the movt definition (op 4).
+    let name = builder.ensure_live_register_binding("r10", 4);
+    let key = crate::midend::builder::MaterializedVarnodeKey::new(&reg32, &pcode.blocks[0].ops[4]);
+    builder.materialized_vns.insert(key, name);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower movw/movt pair");
+    fn r10_assignments(stmt: &PreHirStmt, out: &mut Vec<String>) {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+                ..
+            } if name == "r10" => out.push(format!("{rhs:?}")),
+            PreHirStmt::Block(inner) => inner.iter().for_each(|s| r10_assignments(s, out)),
+            _ => {}
+        }
+    }
+    let mut rhs_of_r10 = Vec::new();
+    stmts
+        .iter()
+        .for_each(|stmt| r10_assignments(stmt, &mut rhs_of_r10));
+    assert!(
+        !rhs_of_r10.is_empty(),
+        "no statement assigns `r10`, the name its reader holds: {stmts:?}"
+    );
+    // The movt's combined value (`hi | lo`), not the movw half alone.
+    assert!(
+        rhs_of_r10.iter().any(|rhs| rhs.contains("op: Or")),
+        "`r10` is assigned, but not the movt value: {rhs_of_r10:?}"
+    );
+}
+
+/// Issue #2092: a `CBranch`-guarded same-block `cmov` overriding `RAX` before
+/// `Return` must not be treated as an unconditional kill of the preceding
+/// `CALL`'s return register; on the `cmov`-not-taken path the call result still
+/// reaches `Return`.
+#[test]
+fn call_result_preserved_across_same_block_cmov_override() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt};
+
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let rsi_lo = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 4);
+    let zf = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x206, 1);
+
+    let block = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+            op(
+                1,
+                PcodeOpcode::IntEqual,
+                Some(zf.clone()),
+                vec![rsi_lo, Varnode::constant(0, 4)],
+            ),
+            // Relative skip over op 3 (seq 2 -> seq 4).
+            op(
+                2,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(2, 4), zf],
+            ),
+            op(3, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op(4, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    );
+    let pcode = pcode_function(vec![block.clone()]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    apply_preview_cspec(&mut options);
+
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        builder.call_result_is_observed(&block, 0),
+        "guarded cmov override must not kill observation of the preceding call result"
+    );
+
+    let func = builder
+        .build_hir("call_cmov", 0x1000)
+        .expect("build PreHirFunction for call+cmov");
+
+    let mut call_lhs: Option<String> = None;
+    let mut cmov_lhs: Option<String> = None;
+    let mut bare_call = false;
+    fn inspect_stmts(
+        stmts: &[PreHirStmt],
+        call_lhs: &mut Option<String>,
+        cmov_lhs: &mut Option<String>,
+        bare_call: &mut bool,
+    ) {
+        for stmt in stmts {
+            match stmt {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    rhs: PreHirExpr::Call { .. },
+                    ..
+                } => *call_lhs = Some(name.clone()),
+                PreHirStmt::Expr(PreHirExpr::Call { .. }, _) => *bare_call = true,
+                PreHirStmt::If { then_body, .. } => {
+                    for inner in then_body.iter() {
+                        if let PreHirStmt::Assign {
+                            lhs: PreHirLValue::Var(name),
+                            ..
+                        } = inner
+                        {
+                            *cmov_lhs = Some(name.clone());
+                        }
+                    }
+                }
+                PreHirStmt::Block(inner) => inspect_stmts(inner, call_lhs, cmov_lhs, bare_call),
+                _ => {}
+            }
+        }
+    }
+    inspect_stmts(&func.body, &mut call_lhs, &mut cmov_lhs, &mut bare_call);
+    assert!(
+        !bare_call && call_lhs.is_some(),
+        "call result must be assigned to a carrier instead of discarded: {func:?}"
+    );
+    assert_eq!(
+        call_lhs, cmov_lhs,
+        "cmov override must write the same carrier variable as the call result: {func:?}"
+    );
+}
+
+/// Negative control for #2092: an *unconditional* overwrite of `RAX` before
+/// `Return` still kills observation of the preceding call's return register.
+#[test]
+fn call_result_unconditional_overwrite_still_kills_return_reg() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let block = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+            op(1, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op(2, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    );
+    let pcode = pcode_function(vec![block.clone()]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    apply_preview_cspec(&mut options);
+
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        !builder.call_result_is_observed(&block, 0),
+        "unconditional overwrite of RAX must still suppress call-result observation"
+    );
+    let func = builder
+        .build_hir("call_killed", 0x1000)
+        .expect("build PreHirFunction for killed call");
+    assert!(
+        func.body.iter().any(|s| matches!(
+            s,
+            fission_midend_prehir::PreHirStmt::Expr(
+                fission_midend_prehir::PreHirExpr::Call { .. },
+                _
+            )
+        )),
+        "unconditional overwrite of RAX should still emit the call as a bare expression: {func:?}"
+    );
+}
+
+/// Issue #2092: when a widening op (`RDX = IntZExt(EDX)`) shares a narrower
+/// 32-bit materialized binding (`u32`) under same-block register joining,
+/// reading the wider `RDX` varnode via `name_emitted_for_definition` must
+/// re-state the widening `Cast` rather than returning a bare 32-bit `Var`.
+/// Reading an already-64-bit carrier (`rax: u64`) stays a bare `Var`.
+#[test]
+fn widening_zext_read_of_narrow_materialized_binding_preserves_cast() {
+    use fission_midend_core::ir::{NirBindingOrigin, NirType};
+    use fission_midend_prehir::{PreHirBinding, PreHirExpr};
+
+    let edx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+
+    let block = block(vec![
+        op(0, PcodeOpcode::Copy, Some(edx.clone()), vec![constant(1)]),
+        op(
+            1,
+            PcodeOpcode::IntZExt,
+            Some(rdx.clone()),
+            vec![edx.clone()],
         ),
-        "expected AArch64 low-lane carrier `{expected_name}`, got {recovered:?}"
+        op(2, PcodeOpcode::Copy, Some(eax.clone()), vec![constant(2)]),
+        op(
+            3,
+            PcodeOpcode::IntZExt,
+            Some(rax.clone()),
+            vec![eax.clone()],
+        ),
+    ]);
+    let pcode = pcode_function(vec![block.clone()]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rdx, &block.ops[1]),
+        "uVar6".to_string(),
+    );
+    builder.temps.insert(
+        "uVar6".to_string(),
+        PreHirBinding {
+            name: "uVar6".to_string(),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        },
+    );
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &block.ops[3]),
+        "rax".to_string(),
+    );
+    builder.temps.insert(
+        "rax".to_string(),
+        PreHirBinding {
+            name: "rax".to_string(),
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        },
+    );
+
+    assert_eq!(
+        builder.name_emitted_for_definition(
+            &rdx,
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 1,
+            },
+            &block.ops[1],
+        ),
+        Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+            expr: Box::new(PreHirExpr::Var("uVar6".to_string())),
+        }),
+        "8-byte RDX = IntZExt(EDX) bound to 32-bit uVar6 must emit an explicit 64-bit unsigned cast"
+    );
+    assert_eq!(
+        builder.name_emitted_for_definition(
+            &rax,
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 3,
+            },
+            &block.ops[3],
+        ),
+        Some(PreHirExpr::Var("rax".to_string())),
+        "8-byte RAX = IntZExt(EAX) bound to 64-bit carrier rax should stay a bare Var"
+    );
+}
+
+/// Issue #2092 end-to-end: when a function calls a helper (`CALL`), computes
+/// a 32-bit hash in `EDX` retyped to `int` via signed flag inspection
+/// (`IntSLess(EDX, 0)`) alongside x86-64's implicit `RDX = IntZExt(EDX)`, and
+/// conditionally overrides `RAX` in a same-block `cmov` (`CBranch` + `RAX = Copy(RDX)`),
+/// rendered C must both keep the call result assignment (`= sub_2000(...)`)
+/// and cast the 32-bit `int` carrier as `(uint)` before zero-extending to
+/// 64-bit `unsigned long long` (`(unsigned long long)(uint)`).
+#[test]
+fn call_cmov_zext_preserves_call_result_and_unsigned_widening() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x8, 4);
+    let edx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let esi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 4);
+    let sf = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x207, 1);
+
+    let op_addr = |seq: u32, addr: u64, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: addr,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op_addr(0, 0x1000, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+            op_addr(
+                1,
+                0x1005,
+                PcodeOpcode::IntMult,
+                Some(ecx.clone()),
+                vec![esi.clone(), Varnode::constant(0x9e37_79b1, 4)],
+            ),
+            op_addr(
+                2,
+                0x1008,
+                PcodeOpcode::IntRight,
+                Some(edx.clone()),
+                vec![esi, Varnode::constant(7, 4)],
+            ),
+            op_addr(
+                3,
+                0x100b,
+                PcodeOpcode::IntXor,
+                Some(edx.clone()),
+                vec![edx.clone(), ecx],
+            ),
+            op_addr(
+                4,
+                0x100b,
+                PcodeOpcode::IntZExt,
+                Some(rdx.clone()),
+                vec![edx.clone()],
+            ),
+            op_addr(
+                5,
+                0x100b,
+                PcodeOpcode::IntSLess,
+                Some(sf.clone()),
+                vec![edx, Varnode::constant(0, 4)],
+            ),
+            // Relative skip over op 6 (seq 6 -> seq 8).
+            op_addr(
+                6,
+                0x100e,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(2, 4), sf],
+            ),
+            op_addr(7, 0x100e, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op_addr(8, 0x1012, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    )]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    apply_preview_cspec(&mut options);
+
+    let code = render_mlil_preview(&pcode, "call_cmov_zext", 0x1000, &options).expect("preview");
+    assert!(
+        code.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.contains("= sub_2000(") || trimmed.contains("=sub_2000(")
+        }),
+        "call result must be assigned to a carrier instead of discarded:\n{code}"
+    );
+    assert!(
+        code.contains("(unsigned long long)(uint)"),
+        "64-bit cmov override of a signed-retyped 32-bit IntZExt source must zero-extend via (unsigned long long)(uint):\n{code}"
+    );
+}
+
+#[test]
+fn prove_definition_reaches_return_follows_cbranch_past_return_artifact() {
+    let v0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 4);
+    let a0 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+    let a1 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x14, 4);
+    let ra = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x7c, 4);
+    let cond = crate::midend::builder::materialize::test_support::varnode(0x100);
+    let make_op = |seq_num: u32,
+                   address: u64,
+                   opcode: PcodeOpcode,
+                   output: Option<Varnode>,
+                   inputs: Vec<Varnode>| PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let pcode = pcode_function(vec![block(vec![
+        make_op(
+            0,
+            0x1000,
+            PcodeOpcode::IntSLess,
+            Some(cond.clone()),
+            vec![a0.clone(), a1.clone()],
+        ),
+        make_op(
+            1,
+            0x1000,
+            PcodeOpcode::IntAdd,
+            Some(v0.clone()),
+            vec![a0, Varnode::constant(3, 4)],
+        ),
+        make_op(
+            2,
+            0x1004,
+            PcodeOpcode::CallOther,
+            None,
+            vec![Varnode::constant(5, 4), ra.clone()],
+        ),
+        make_op(
+            3,
+            0x1008,
+            PcodeOpcode::CBranch,
+            None,
+            vec![Varnode::constant(2, 4), cond],
+        ),
+        make_op(4, 0x1008, PcodeOpcode::Copy, Some(v0.clone()), vec![a1]),
+        make_op(5, 0x1004, PcodeOpcode::Return, None, vec![ra]),
+    ])]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    options.calling_convention = CallingConvention::Mips32;
+    options.is_64bit = false;
+    options.pointer_size = 4;
+    options.pe_x64_only = false;
+    options.format = "ELF32".to_string();
+    crate::midend::cspec::test_maps::apply_preview_cspec(&mut options);
+    let builder = PreviewBuilder::new(&pcode, &options, None);
+    let proof = builder.prove_definition_reaches_return(0, 1, &v0);
+    assert!(
+        proof.is_some(),
+        "definition before a return artifact CallOther and intra-block CBranch should still reach Return"
+    );
+
+    let rendered = render_mlil_preview(&pcode, "pick_like", 0x1000, &options)
+        .expect("render mips32 pick_like");
+    assert!(
+        rendered.contains("+ 3"),
+        "pre-cmov default addition must survive normalization:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("uVar"),
+        "both cmov arms must share the return binding without leaving an unassigned temp:\n{rendered}"
     );
 }

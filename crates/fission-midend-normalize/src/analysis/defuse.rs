@@ -7,9 +7,9 @@
 ///   function body (all nesting levels), without any name-pattern assumption.
 /// - [`constant_folding_pass`] evaluates binary and unary expressions whose
 ///   operands are both compile-time constants.  Pure algebra, binary-independent.
-/// - [`defuse_dead_assignment_pass`] removes flat-level assignments to any
-///   variable whose use count is zero in the whole function body and whose
-///   RHS has no observable side effects.
+/// - [`defuse_dead_assignment_pass`] removes assignments to pure temps whose
+///   value reaches no observable use (directly or through other temps) and
+///   whose RHS has no observable side effects.
 use super::super::cleanup::{expr_has_side_effects, prune_unused_temp_bindings};
 use crate::analysis::expr_key::pure_expr_key;
 use crate::pipeline::normalize_expr;
@@ -41,22 +41,51 @@ pub struct DefUseMap {
     pub def_count: HashMap<String, usize>,
 }
 
-impl DefUseMap {
-    pub fn build(stmts: &[PreHirStmt]) -> Self {
+/// Borrowed counterpart to [`DefUseMap`] avoiding `String::clone` allocations
+/// when callers only inspect counts while borrowing the statement slice.
+pub struct DefUseRefMap<'a> {
+    pub use_count: HashMap<&'a str, usize>,
+    pub def_count: HashMap<&'a str, usize>,
+}
+
+impl<'a> DefUseRefMap<'a> {
+    pub fn build(stmts: &'a [PreHirStmt]) -> Self {
         let mut map = Self {
             use_count: HashMap::default(),
             def_count: HashMap::default(),
         };
         for stmt in stmts {
-            map.count_stmt(stmt);
+            map.count_stmt(stmt, true);
         }
         map
     }
 
-    fn count_stmt(&mut self, stmt: &PreHirStmt) {
+    pub fn build_uses(stmts: &'a [PreHirStmt]) -> HashMap<&'a str, usize> {
+        let mut map = Self {
+            use_count: HashMap::default(),
+            def_count: HashMap::default(),
+        };
+        for stmt in stmts {
+            map.count_stmt(stmt, false);
+        }
+        map.use_count
+    }
+
+    /// Rvalue uses inside one expression, counted the way [`Self::build_uses`]
+    /// counts them in a statement body.
+    pub fn expr_uses(expr: &'a PreHirExpr) -> HashMap<&'a str, usize> {
+        let mut map = Self {
+            use_count: HashMap::default(),
+            def_count: HashMap::default(),
+        };
+        map.count_expr(expr);
+        map.use_count
+    }
+
+    fn count_stmt(&mut self, stmt: &'a PreHirStmt, count_defs: bool) {
         match stmt {
             PreHirStmt::Assign { lhs, rhs, .. } => {
-                self.count_lvalue(lhs);
+                self.count_lvalue(lhs, count_defs);
                 self.count_expr(rhs);
             }
             PreHirStmt::VaStart { va_list, .. } => self.count_expr(va_list),
@@ -68,7 +97,7 @@ impl DefUseMap {
             | PreHirStmt::Goto(_) => {}
             PreHirStmt::Block(stmts) => {
                 for s in stmts.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
             PreHirStmt::If {
@@ -79,21 +108,21 @@ impl DefUseMap {
             } => {
                 self.count_expr(cond);
                 for s in then_body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
                 for s in else_body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
             PreHirStmt::While { cond, body, .. } => {
                 self.count_expr(cond);
                 for s in body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
             PreHirStmt::DoWhile { body, cond, .. } => {
                 for s in body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
                 self.count_expr(cond);
             }
@@ -105,16 +134,16 @@ impl DefUseMap {
                 ..
             } => {
                 if let Some(i) = init {
-                    self.count_stmt(i);
+                    self.count_stmt(i, count_defs);
                 }
                 if let Some(c) = cond {
                     self.count_expr(c);
                 }
                 if let Some(u) = update {
-                    self.count_stmt(u);
+                    self.count_stmt(u, count_defs);
                 }
                 for s in body.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
             PreHirStmt::Switch {
@@ -126,25 +155,21 @@ impl DefUseMap {
                 self.count_expr(expr);
                 for case in cases {
                     for s in case.body.iter() {
-                        self.count_stmt(s);
+                        self.count_stmt(s, count_defs);
                     }
                 }
                 for s in default.iter() {
-                    self.count_stmt(s);
+                    self.count_stmt(s, count_defs);
                 }
             }
         }
     }
 
-    fn count_lvalue(&mut self, lhs: &PreHirLValue) {
+    fn count_lvalue(&mut self, lhs: &'a PreHirLValue, count_defs: bool) {
         match lhs {
-            // The defined name is a write site — not an rvalue use, so it
-            // belongs in `def_count` rather than `use_count`.
             PreHirLValue::Var(name) => {
-                if let Some(count) = self.def_count.get_mut(name.as_str()) {
-                    *count += 1;
-                } else {
-                    self.def_count.insert(name.clone(), 1);
+                if count_defs {
+                    *self.def_count.entry(name.as_str()).or_default() += 1;
                 }
             }
             PreHirLValue::Deref { ptr, .. } => self.count_expr(ptr),
@@ -156,24 +181,20 @@ impl DefUseMap {
         }
     }
 
-    fn count_expr(&mut self, expr: &PreHirExpr) {
+    fn count_expr(&mut self, expr: &'a PreHirExpr) {
         match expr {
             PreHirExpr::Var(name)
             | PreHirExpr::AddressOfGlobal(name)
             | PreHirExpr::AddressOfLocal(name) => {
-                if let Some(count) = self.use_count.get_mut(name.as_str()) {
-                    *count += 1;
-                } else {
-                    self.use_count.insert(name.clone(), 1);
-                }
+                *self.use_count.entry(name.as_str()).or_default() += 1;
             }
             PreHirExpr::Const(_, _) => {}
             PreHirExpr::Cast { expr, .. }
             | PreHirExpr::Unary { expr, .. }
             | PreHirExpr::Load { ptr: expr, .. }
             | PreHirExpr::PtrOffset { base: expr, .. }
-            | PreHirExpr::AggregateCopy { src: expr, .. } => self.count_expr(expr),
-            PreHirExpr::FieldAccess { base, .. } => self.count_expr(base),
+            | PreHirExpr::AggregateCopy { src: expr, .. }
+            | PreHirExpr::FieldAccess { base: expr, .. } => self.count_expr(expr),
             PreHirExpr::Binary { lhs, rhs, .. } => {
                 self.count_expr(lhs);
                 self.count_expr(rhs);
@@ -198,6 +219,37 @@ impl DefUseMap {
                 self.count_expr(else_expr);
             }
         }
+    }
+}
+
+impl DefUseMap {
+    pub fn build(stmts: &[PreHirStmt]) -> Self {
+        let refs = DefUseRefMap::build(stmts);
+        let mut use_count = HashMap::default();
+        use_count.reserve(refs.use_count.len());
+        for (name, count) in refs.use_count {
+            use_count.insert(name.to_owned(), count);
+        }
+        let mut def_count = HashMap::default();
+        def_count.reserve(refs.def_count.len());
+        for (name, count) in refs.def_count {
+            def_count.insert(name.to_owned(), count);
+        }
+        Self {
+            use_count,
+            def_count,
+        }
+    }
+
+    /// Count only rvalue variable uses, skipping `def_count` map population.
+    pub fn build_uses(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
+        let refs = DefUseRefMap::build_uses(stmts);
+        let mut use_count = HashMap::default();
+        use_count.reserve(refs.len());
+        for (name, count) in refs {
+            use_count.insert(name.to_owned(), count);
+        }
+        use_count
     }
 }
 
@@ -528,8 +580,10 @@ fn collect_address_provenance_vars(expr: &PreHirExpr, out: &mut HashSet<String>)
             out.insert(name.clone());
         }
         PreHirExpr::Cast { ty, expr } => {
-            if !matches!(ty, NirType::Bool | NirType::Float { .. })
-                && !matches!(ty, NirType::Int { bits, .. } if *bits < 32)
+            if !matches!(
+                ty,
+                NirType::Bool | NirType::Float { .. } | NirType::Vector(_)
+            ) && !matches!(ty, NirType::Int { bits, .. } if *bits < 32)
             {
                 collect_address_provenance_vars(expr, out);
             }
@@ -771,6 +825,23 @@ pub fn collect_assigned_names<'a>(stmts: &'a [PreHirStmt], assigned: &mut HashSe
             _ => {}
         }
     }
+}
+
+/// Every name read by a binding initializer (params and locals).
+///
+/// `DefUseMap` walks `func.body` only. A binding's `initializer` is the one
+/// other expression-bearing field of a function, so a pass that deletes a
+/// declaration on a body-only count must also consult this set, or the
+/// initializer that still names the variable is left reading an undeclared
+/// one (subvariable flow's `x_sub32 = (uint)x` is the shape that does it).
+pub fn names_read_by_initializers(func: &PreHirFunction) -> HashSet<String> {
+    let mut out = HashSet::default();
+    for binding in func.params.iter().chain(func.locals.iter()) {
+        if let Some(init) = &binding.initializer {
+            collect_expr_vars(init, &mut out);
+        }
+    }
+    out
 }
 
 pub fn collect_expr_vars(expr: &PreHirExpr, out: &mut HashSet<String>) {
@@ -1406,32 +1477,39 @@ fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option
 
 /// Fold `(dst_ty)Const(a, src_ty)`.
 ///
-/// A widening `Cast` does not say whether it extends by sign or by zero: the
-/// builder lowers `INT_SEXT` to a cast to the *signed* wider type and leaves
-/// the operand's own type alone, so an `imul r64, r/m64, imm32` immediate
-/// arrives as `(long long)Const(-0x6db6db6d, u32)`. Extending by the source's
-/// signedness turned that into `0x92492493`. The constant's stored `i64`
-/// already carries the extension the lowering meant, so it is kept and only
-/// truncated to the destination width. A float source is a conversion, not a
-/// bit copy, and is not folded.
+/// In this IR a widening `Cast`'s *destination* names the extension, the way
+/// `SLt` and `Sar` name theirs: the builder lowers `INT_SEXT` to a cast to the
+/// signed wider type and `INT_ZEXT` to one to the unsigned wider type (see
+/// `cleanup/casts.rs`). So a widening cast to a signed type sign-extends the
+/// constant from the source width (`(long long)(int)0x92492493` is
+/// `-1840700269`), and a widening cast to an unsigned type zero-extends it:
+/// mask to the source width first, even when the stored `i64` is negative.
+/// A signed wider cast of an already sign-stored unsigned immediate (such as
+/// `(long long)Const(-0x6db6db6d, u32)`) keeps its existing representation.
+/// A narrowing or
+/// same-width cast truncates. A float source is a conversion, not a bit copy,
+/// and is not folded.
 fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
     let dst_bits = int_or_bool_bits(dst_ty)?;
     match src_ty {
-        NirType::Int {
-            bits: src_bits,
-            signed: true,
-        } if *src_bits > 0 && *src_bits < dst_bits => {
-            let extended = sign_extend_bits(a, *src_bits);
-            if matches!(dst_ty, NirType::Int { signed: true, .. }) {
-                Some(sign_extend_bits(extended, dst_bits))
-            } else {
-                Some(mask_to_bits(extended, dst_bits))
-            }
+        NirType::Int { bits, .. }
+            if *bits > 0
+                && *bits < dst_bits
+                && matches!(dst_ty, NirType::Int { signed: false, .. }) =>
+        {
+            Some(mask_to_bits(zero_extend_bits(a, *bits) as i64, dst_bits))
+        }
+        NirType::Int { bits, signed: true }
+            if *bits > 0
+                && *bits < dst_bits
+                && matches!(dst_ty, NirType::Int { signed: true, .. }) =>
+        {
+            Some(mask_to_bits(sign_extend_bits(a, *bits), dst_bits))
         }
         NirType::Int { .. } | NirType::Bool | NirType::Ptr(_) | NirType::Unknown => {
             Some(mask_to_bits(a, dst_bits))
         }
-        NirType::Float { .. } | NirType::Aggregate { .. } => None,
+        NirType::Float { .. } | NirType::Vector(_) | NirType::Aggregate { .. } => None,
     }
 }
 
@@ -1482,9 +1560,10 @@ fn mask_to_bits(value: i64, bits: u32) -> i64 {
 
 // ── Dead assignment pass ──────────────────────────────────────────────────────
 
-/// Remove assignments `name = rhs` at any level of the body where
-/// `use_count[name] == 0` (never read anywhere in the whole function) and the
-/// RHS has no side effects.
+/// Remove assignments `name = rhs` at any level of the body whose value no
+/// observable use can read (see [`dead_temp_names`]) and whose RHS has no side
+/// effects. A name never read anywhere is the simplest case; a temp read only
+/// by its own updates, or by other such temps, is dead too.
 ///
 /// This generalises [`super::cleanup::eliminate_dead_temp_assigns`] to ALL
 /// variable names — not only trivially-named temps — using a function-level
@@ -1507,9 +1586,13 @@ pub fn defuse_dead_assignment_pass(func: &mut PreHirFunction) -> bool {
         return false;
     }
 
-    let map = DefUseMap::build(&func.body);
+    let read_by_initializers = names_read_by_initializers(func);
+    let dead = dead_temp_names(&func.body, &temp_names, &read_by_initializers);
+    if dead.is_empty() {
+        return false;
+    }
     let mut changed = false;
-    remove_dead_in_stmts(&mut func.body, &map, &temp_names, &mut changed);
+    remove_dead_in_stmts(&mut func.body, &dead, &mut changed);
     if changed {
         // Remove temp bindings that became unreferenced.
         prune_unused_temp_bindings(func);
@@ -1597,32 +1680,146 @@ fn count_hir_stmts_for_wide_dead_assignment(stmts: &[PreHirStmt]) -> usize {
     stmts.iter().map(count_stmt).sum()
 }
 
+/// Temps no observable use can read: every read of one is in the right-hand
+/// side of a side-effect-free assignment to another such temp (or to itself).
+///
+/// A read is observable -- a root -- anywhere else: a condition, a return, a
+/// call argument, an address, a store, an assignment to a non-temp, an
+/// assignment whose right-hand side has a side effect, or a binding's
+/// initializer (`roots`). A temp is live when a
+/// root reads it or when it feeds a pure assignment to a live temp; the rest
+/// are dead. Names merge every definition of a variable, so the result is a
+/// may-reach over-approximation: a temp is dead only when no definition of it
+/// reaches a root through any chain of pure temp assignments. That is what a
+/// use count of zero cannot see: `x = x & m;` inside a loop reads `x`, so `x`
+/// is never unused, yet nothing outside the update ever reads it.
+fn dead_temp_names(
+    body: &[PreHirStmt],
+    temp_names: &crate::HashSet<String>,
+    roots: &crate::HashSet<String>,
+) -> crate::HashSet<String> {
+    let mut assigns: Vec<(&str, &PreHirExpr)> = Vec::new();
+    collect_pure_temp_assigns(body, temp_names, &mut assigns);
+
+    // Reads inside pure temp right-hand sides, and what each temp's
+    // definitions read.
+    let mut inner: HashMap<&str, usize> = HashMap::default();
+    let mut reads_of: HashMap<&str, Vec<&str>> = HashMap::default();
+    for (lhs, rhs) in &assigns {
+        let uses = DefUseRefMap::expr_uses(rhs);
+        let entry = reads_of.entry(*lhs).or_default();
+        for (name, count) in uses {
+            *inner.entry(name).or_default() += count;
+            entry.push(name);
+        }
+    }
+
+    let total = DefUseRefMap::build_uses(body);
+    let mut live: crate::HashSet<&str> = total
+        .iter()
+        .filter(|(name, count)| **count > inner.get(*name).copied().unwrap_or(0))
+        .map(|(name, _)| *name)
+        .chain(roots.iter().map(String::as_str))
+        .collect();
+    let mut work: Vec<&str> = live.iter().copied().collect();
+    while let Some(name) = work.pop() {
+        if let Some(reads) = reads_of.get(name) {
+            for read in reads {
+                if live.insert(read) {
+                    work.push(read);
+                }
+            }
+        }
+    }
+
+    temp_names
+        .iter()
+        .filter(|name| !live.contains(name.as_str()))
+        .cloned()
+        .collect()
+}
+
+/// `name = rhs` statements, at any depth, that assign a temp a value with no
+/// side effect.
+fn collect_pure_temp_assigns<'a>(
+    stmts: &'a [PreHirStmt],
+    temp_names: &crate::HashSet<String>,
+    out: &mut Vec<(&'a str, &'a PreHirExpr)>,
+) {
+    for stmt in stmts {
+        collect_pure_temp_assigns_in(stmt, temp_names, out);
+    }
+}
+
+fn collect_pure_temp_assigns_in<'a>(
+    stmt: &'a PreHirStmt,
+    temp_names: &crate::HashSet<String>,
+    out: &mut Vec<(&'a str, &'a PreHirExpr)>,
+) {
+    match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            ..
+        } => {
+            if temp_names.contains(name.as_str()) && !expr_has_side_effects(rhs) {
+                out.push((name.as_str(), rhs));
+            }
+        }
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. } => collect_pure_temp_assigns(body, temp_names, out),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            collect_pure_temp_assigns(then_body, temp_names, out);
+            collect_pure_temp_assigns(else_body, temp_names, out);
+        }
+        PreHirStmt::For {
+            init, update, body, ..
+        } => {
+            if let Some(init) = init {
+                collect_pure_temp_assigns_in(init, temp_names, out);
+            }
+            if let Some(update) = update {
+                collect_pure_temp_assigns_in(update, temp_names, out);
+            }
+            collect_pure_temp_assigns(body, temp_names, out);
+        }
+        PreHirStmt::Switch { cases, default, .. } => {
+            for case in cases {
+                collect_pure_temp_assigns(&case.body, temp_names, out);
+            }
+            collect_pure_temp_assigns(default, temp_names, out);
+        }
+        _ => {}
+    }
+}
+
 fn remove_dead_in_stmts(
     stmts: &mut Vec<PreHirStmt>,
-    map: &DefUseMap,
-    temp_names: &crate::HashSet<String>,
+    dead: &crate::HashSet<String>,
     changed: &mut bool,
 ) {
     // First recurse into nested bodies.
     for stmt in stmts.iter_mut() {
-        remove_dead_in_stmt_nested(stmt, map, temp_names, changed);
+        remove_dead_in_stmt_nested(stmt, dead, changed);
     }
 
-    // Then remove flat-level dead assignments to pure temps.
+    // Then remove flat-level assignments to dead temps.
     stmts.retain(|stmt| {
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
             ..
         } = stmt
+            && dead.contains(name.as_str())
+            && !expr_has_side_effects(rhs)
         {
-            if temp_names.contains(name.as_str()) {
-                let uses = map.use_count.get(name.as_str()).copied().unwrap_or(0);
-                if uses == 0 && !expr_has_side_effects(rhs) {
-                    *changed = true;
-                    return false;
-                }
-            }
+            *changed = true;
+            return false;
         }
         true
     });
@@ -1630,15 +1827,13 @@ fn remove_dead_in_stmts(
 
 fn remove_dead_in_stmt_nested(
     stmt: &mut PreHirStmt,
-    map: &DefUseMap,
-    temp_names: &crate::HashSet<String>,
+    dead: &crate::HashSet<String>,
     changed: &mut bool,
 ) {
     match stmt {
         PreHirStmt::Block(stmts) => remove_dead_in_stmts(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts),
-            map,
-            temp_names,
+            dead,
             changed,
         ),
         PreHirStmt::If {
@@ -1648,22 +1843,19 @@ fn remove_dead_in_stmt_nested(
         } => {
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
         }
         PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
         }
@@ -1671,15 +1863,14 @@ fn remove_dead_in_stmt_nested(
             init, update, body, ..
         } => {
             if let Some(i) = init {
-                remove_dead_in_stmt_nested(i, map, temp_names, changed);
+                remove_dead_in_stmt_nested(i, dead, changed);
             }
             if let Some(u) = update {
-                remove_dead_in_stmt_nested(u, map, temp_names, changed);
+                remove_dead_in_stmt_nested(u, dead, changed);
             }
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
         }
@@ -1687,15 +1878,13 @@ fn remove_dead_in_stmt_nested(
             for case in cases.iter_mut() {
                 remove_dead_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
-                    map,
-                    temp_names,
+                    dead,
                     changed,
                 );
             }
             remove_dead_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                map,
-                temp_names,
+                dead,
                 changed,
             );
         }
@@ -1872,6 +2061,175 @@ fn count_any_mention_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn u32_ty() -> NirType {
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        }
+    }
+
+    fn var(name: &str) -> PreHirExpr {
+        PreHirExpr::Var(name.to_string())
+    }
+
+    fn bin(op: PreHirBinaryOp, lhs: PreHirExpr, rhs: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: u32_ty(),
+        }
+    }
+
+    fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    /// `do { counter = counter - 1; <body> } while (counter != 0); return counter;`
+    /// with `counter` a temp the loop condition and the return read.
+    fn counted_loop(body: Vec<PreHirStmt>, locals: &[&str]) -> PreHirFunction {
+        let mut stmts = vec![assign(
+            "uVar0",
+            bin(
+                PreHirBinaryOp::Sub,
+                var("uVar0"),
+                PreHirExpr::Const(1, u32_ty()),
+            ),
+        )];
+        stmts.extend(body);
+        let mut func = test_func(0, 0);
+        func.locals = std::iter::once("uVar0")
+            .chain(locals.iter().copied())
+            .map(temp_binding)
+            .collect();
+        func.body = vec![
+            PreHirStmt::DoWhile {
+                origin: Default::default(),
+                body: stmts.into(),
+                cond: bin(
+                    PreHirBinaryOp::Ne,
+                    var("uVar0"),
+                    PreHirExpr::Const(0, u32_ty()),
+                ),
+            },
+            PreHirStmt::Return(Some(var("uVar0")), Default::default()),
+        ];
+        func
+    }
+
+    fn assigned_names(func: &PreHirFunction) -> HashSet<String> {
+        let mut out = HashSet::default();
+        collect_assigned_names(&func.body, &mut out);
+        out.into_iter().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_temp_only_its_own_update_reads_is_dead() {
+        // `xVar1 = xVar1 & 0xc7ff` each iteration: read, but only by itself.
+        let mut func = counted_loop(
+            vec![assign(
+                "xVar1",
+                bin(
+                    PreHirBinaryOp::And,
+                    var("xVar1"),
+                    PreHirExpr::Const(0xc7ff, u32_ty()),
+                ),
+            )],
+            &["xVar1"],
+        );
+        assert!(defuse_dead_assignment_pass(&mut func));
+        let names = assigned_names(&func);
+        assert!(!names.contains("xVar1"), "{:?}", func.body);
+        assert!(names.contains("uVar0"), "{:?}", func.body);
+    }
+
+    #[test]
+    fn temps_that_only_read_each_other_are_dead() {
+        // `xVar1 = xVar2 + 1; xVar2 = xVar1 & 7;` -- a cycle nothing else reads.
+        let mut func = counted_loop(
+            vec![
+                assign(
+                    "xVar1",
+                    bin(
+                        PreHirBinaryOp::Add,
+                        var("xVar2"),
+                        PreHirExpr::Const(1, u32_ty()),
+                    ),
+                ),
+                assign(
+                    "xVar2",
+                    bin(
+                        PreHirBinaryOp::And,
+                        var("xVar1"),
+                        PreHirExpr::Const(7, u32_ty()),
+                    ),
+                ),
+            ],
+            &["xVar1", "xVar2"],
+        );
+        assert!(defuse_dead_assignment_pass(&mut func));
+        let names = assigned_names(&func);
+        assert!(
+            !names.contains("xVar1") && !names.contains("xVar2"),
+            "{:?}",
+            func.body
+        );
+    }
+
+    #[test]
+    fn a_temp_chain_that_feeds_a_condition_is_kept() {
+        // `xVar1` updates itself and feeds `uVar0`, which the loop condition
+        // and the return read: every link is live.
+        let mut func = counted_loop(
+            vec![
+                assign(
+                    "xVar1",
+                    bin(
+                        PreHirBinaryOp::And,
+                        var("xVar1"),
+                        PreHirExpr::Const(7, u32_ty()),
+                    ),
+                ),
+                assign(
+                    "uVar0",
+                    bin(PreHirBinaryOp::Add, var("uVar0"), var("xVar1")),
+                ),
+            ],
+            &["xVar1"],
+        );
+        assert!(!defuse_dead_assignment_pass(&mut func));
+        let names = assigned_names(&func);
+        assert!(
+            names.contains("xVar1") && names.contains("uVar0"),
+            "{:?}",
+            func.body
+        );
+    }
+
+    #[test]
+    fn a_temp_read_by_a_binding_initializer_is_kept() {
+        let mut func = counted_loop(
+            vec![assign(
+                "xVar1",
+                bin(
+                    PreHirBinaryOp::And,
+                    var("xVar1"),
+                    PreHirExpr::Const(7, u32_ty()),
+                ),
+            )],
+            &["xVar1"],
+        );
+        let mut reader = temp_binding("xVar9");
+        reader.initializer = Some(var("xVar1"));
+        func.locals.push(reader);
+        assert!(!defuse_dead_assignment_pass(&mut func));
+        assert!(assigned_names(&func).contains("xVar1"), "{:?}", func.body);
+    }
+
     // prelude via parent
     use std::sync::{Mutex, MutexGuard};
 
@@ -1898,6 +2256,37 @@ mod tests {
                 std::env::remove_var("FISSION_ENABLE_WIDE_DEAD_ASSIGNMENT_RERUN_ADMISSION");
             }
         }
+    }
+
+    #[test]
+    fn unsigned_widening_masks_sign_stored_constant_to_source_width() {
+        let ity = |bits, signed| NirType::Int { bits, signed };
+        for (bits, raw, expected) in [
+            (8, -1, 0xff),
+            (16, -2, 0xfffe),
+            (32, -1, 0xffff_ffff),
+            (32, -1_840_700_269, 0x9249_2493),
+        ] {
+            for signed in [false, true] {
+                let mut expr = PreHirExpr::Cast {
+                    ty: ity(64, false),
+                    expr: Box::new(PreHirExpr::Const(raw, ity(bits, signed))),
+                };
+                let before = eval_hir_expr_with_const_env(&expr, &HashMap::default()).unwrap();
+                assert_eq!(before.0, expected);
+                assert!(fold_expr_hir(&mut expr));
+                assert_eq!(expr, PreHirExpr::Const(expected, ity(64, false)));
+            }
+        }
+        // Retain the existing sign-stored signed extension semantics.
+        assert_eq!(
+            eval_cast_const(-1, &ity(32, true), &ity(64, true)),
+            Some(-1)
+        );
+        assert_eq!(
+            eval_cast_const(-1_840_700_269, &ity(32, false), &ity(64, true)),
+            Some(-1_840_700_269)
+        );
     }
 
     fn temp_binding(name: &str) -> PreHirBinding {
@@ -2519,9 +2908,10 @@ mod tests {
             "{sext_imm:?}"
         );
 
-        // Signed 32-to-64 widening of a negative constant cast:
-        // `(long long)(int)Const(0xffff_fff5, u32)` -> `-11`, not `+4294967285`.
-        let mut signed_widen = PreHirExpr::Cast {
+        // The lowering states `INT_SEXT` of a narrow value as a cast to the
+        // operand's own signed width first: `(long long)(int)Const(0x92492493)`
+        // sign-extends. Folding it zero-extended it into 2454267027.
+        let mut sext_stated = PreHirExpr::Cast {
             ty: NirType::Int {
                 bits: 64,
                 signed: true,
@@ -2532,7 +2922,7 @@ mod tests {
                     signed: true,
                 },
                 expr: Box::new(PreHirExpr::Const(
-                    0xffff_fff5,
+                    0x9249_2493,
                     NirType::Int {
                         bits: 32,
                         signed: false,
@@ -2540,10 +2930,39 @@ mod tests {
                 )),
             }),
         };
-        assert!(fold_expr_hir(&mut signed_widen));
+        assert!(fold_expr_hir(&mut sext_stated));
         assert!(
-            matches!(signed_widen, PreHirExpr::Const(-11, _)),
-            "{signed_widen:?}"
+            matches!(sext_stated, PreHirExpr::Const(-1_840_700_269, _)),
+            "{sext_stated:?}"
+        );
+
+        // Zero-extension negative controls: the destination is unsigned, so the
+        // source's signedness must not turn it into a sign extension.
+        let ity = |bits: u32, signed: bool| NirType::Int { bits, signed };
+        let mut zext_signed_typed = PreHirExpr::Cast {
+            ty: ity(64, false),
+            expr: Box::new(PreHirExpr::Const(0x8000_0000, ity(32, true))),
+        };
+        assert!(fold_expr_hir(&mut zext_signed_typed));
+        assert!(
+            matches!(zext_signed_typed, PreHirExpr::Const(0x8000_0000, _)),
+            "{zext_signed_typed:?}"
+        );
+        // INT_SEXT 0xffff:2 -> 4, then INT_ZEXT -> 8 is 0xFFFF_FFFF.
+        let mut sext_then_zext = PreHirExpr::Cast {
+            ty: ity(64, false),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: ity(32, true),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: ity(16, true),
+                    expr: Box::new(PreHirExpr::Const(0xffff, ity(16, false))),
+                }),
+            }),
+        };
+        assert!(fold_expr_hir(&mut sext_then_zext));
+        assert!(
+            matches!(sext_then_zext, PreHirExpr::Const(0xFFFF_FFFF, _)),
+            "{sext_then_zext:?}"
         );
 
         // Signed 32-bit MIN / -1 must not fold.
@@ -3085,4 +3504,89 @@ fn temp_name_suffix(name: &str) -> Option<u32> {
     matches!(prefix, "bVar" | "iVar" | "uVar" | "xVar")
         .then(|| name[digit_start..].parse::<u32>().ok())
         .flatten()
+}
+
+#[cfg(test)]
+mod defuse_ref_tests {
+    use super::*;
+    use fission_midend_prehir::{PreHirBinaryOp, PreHirSwitchCase};
+
+    #[test]
+    fn defuse_ref_map_and_build_uses_match_owned_build() {
+        let var = |s: &str| PreHirExpr::Var(s.to_string());
+        let stmts = vec![
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("a".to_string()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(var("b")),
+                    rhs: Box::new(PreHirExpr::AddressOfLocal("c".to_string())),
+                    ty: NirType::Unknown,
+                },
+                origin: StmtOrigin::NONE,
+            },
+            PreHirStmt::If {
+                cond: PreHirExpr::AddressOfGlobal("g".to_string()),
+                then_body: std::rc::Rc::new(vec![PreHirStmt::Assign {
+                    lhs: PreHirLValue::Index {
+                        base: Box::new(var("arr")),
+                        index: Box::new(var("b")),
+                        elem_ty: NirType::Unknown,
+                    },
+                    rhs: PreHirExpr::Select {
+                        cond: Box::new(var("cond")),
+                        then_expr: Box::new(var("x")),
+                        else_expr: Box::new(var("y")),
+                        ty: NirType::Unknown,
+                    },
+                    origin: StmtOrigin::NONE,
+                }]),
+                else_body: std::rc::Rc::new(vec![PreHirStmt::Switch {
+                    expr: var("sw"),
+                    cases: vec![PreHirSwitchCase {
+                        values: vec![1],
+                        body: std::rc::Rc::new(vec![PreHirStmt::Return(
+                            Some(PreHirExpr::FieldAccess {
+                                base: Box::new(var("obj")),
+                                offset: 4,
+                                field_name: "f".to_string(),
+                                ty: NirType::Unknown,
+                            }),
+                            StmtOrigin::NONE,
+                        )]),
+                    }],
+                    default: std::rc::Rc::new(vec![PreHirStmt::VaStart {
+                        va_list: var("va"),
+                        last_named_param: "last".to_string(),
+                    }]),
+                    origin: StmtOrigin::NONE,
+                }]),
+                origin: StmtOrigin::NONE,
+            },
+        ];
+
+        let owned = DefUseMap::build(&stmts);
+        let owned_uses = DefUseMap::build_uses(&stmts);
+        let borrowed = DefUseRefMap::build(&stmts);
+        let borrowed_uses = DefUseRefMap::build_uses(&stmts);
+
+        assert_eq!(owned_uses, owned.use_count);
+        assert_eq!(
+            borrowed
+                .use_count
+                .iter()
+                .map(|(k, &v)| ((*k).to_string(), v))
+                .collect::<HashMap<_, _>>(),
+            owned.use_count
+        );
+        assert_eq!(
+            borrowed
+                .def_count
+                .iter()
+                .map(|(k, &v)| ((*k).to_string(), v))
+                .collect::<HashMap<_, _>>(),
+            owned.def_count
+        );
+        assert_eq!(borrowed_uses, borrowed.use_count);
+    }
 }

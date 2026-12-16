@@ -6,6 +6,7 @@
 //! canonical frame address. A string literal is the bytes the decompiler
 //! read it from.
 
+use fission_dir::product::UnresolvedEffectKind;
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
     EmulatorHarness, GroundTruthReport, Grounding, RunPlan, check_ground_truth_report,
@@ -273,7 +274,7 @@ fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
 /// observable. The decompiler's object for it is the whole 104-byte frame
 /// backing, which also covers the saved `rbp` and the spilled parameter --
 /// bytes only the machine stores. Those cannot be told apart from a dropped
-/// store, so such runs are not agreement (they are unknown); what this test
+/// store, so such runs remain unknown memory, not agreement; what this test
 /// pins is that no run diverges, i.e. the call argument is the machine's.
 #[test]
 fn a_frame_with_two_bases_places_each_slot_by_its_own() {
@@ -283,14 +284,28 @@ fn a_frame_with_two_bases_places_each_slot_by_its_own() {
 fn assert_frame_agreement(report: GroundTruthReport) {
     let counts = report.denominators;
     assert_eq!(counts.planned_runs, RUNS, "{counts:?}");
-    assert_eq!(
-        counts.unknown_runs, counts.unjustified_frame_runs,
+    assert!(
+        counts.unjustified_frame_runs <= counts.unknown_runs,
         "{counts:?}"
     );
     assert_eq!(counts.agreed_runs + counts.unknown_runs, RUNS, "{counts:?}");
     match report.outcome {
-        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
-        VerifyOutcome::Inconclusive { .. } => assert!(counts.unjustified_frame_runs > 0),
+        VerifyOutcome::Equivalent { checked } => {
+            assert_eq!(checked, RUNS);
+            assert_eq!(counts.unknown_runs, 0, "{counts:?}");
+        }
+        VerifyOutcome::Inconclusive { .. } => {
+            assert!(counts.unknown_runs > 0, "{counts:?}");
+            assert!(report.unresolved_effects.iter().any(|effect| {
+                effect.kind == UnresolvedEffectKind::MemoryAlias
+                    && (effect
+                        .description
+                        .contains("escaped-frame memory is unknown")
+                        || effect
+                            .description
+                            .contains("unjustified private-frame exclusion"))
+            }));
+        }
         other => panic!("expected sampled frame agreement, got {other:?}"),
     }
 }

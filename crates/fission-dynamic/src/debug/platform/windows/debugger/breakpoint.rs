@@ -15,14 +15,14 @@ impl WindowsDebugger {
             .into_iter()
             .next()
             .ok_or_else(|| FissionError::debug(format!("Failed to read byte at 0x{address:x}")))?;
-        if original_byte == 0xCC {
+        if original_byte == BREAKPOINT_BYTE {
             return Err(FissionError::debug(
                 "Breakpoint already exists at this address",
             ));
         }
 
         // Patch with INT3 (0xCC)
-        self.write_memory(address, &[0xCC])?;
+        self.write_memory(address, &[BREAKPOINT_BYTE])?;
 
         let bp = crate::debug::types::Breakpoint {
             address,
@@ -81,6 +81,11 @@ impl WindowsDebugger {
         let h_process = self
             .process_handle
             .ok_or_else(|| FissionError::debug("Process handle not available"))?;
+        // SAFETY: `h_process` is the open process handle from `self.process_handle`. `buffer` is a
+        // `Vec` of `size` bytes and `size` is the length passed, so the API writes at most `size`
+        // bytes into it; `bytes_read` is a local. `address` names memory in the debuggee and is
+        // passed as an integer-cast pointer, never dereferenced here. The count is checked against
+        // `size` after the call.
         unsafe {
             let mut buffer = vec![0u8; size];
             let mut bytes_read = 0;
@@ -148,6 +153,12 @@ impl WindowsDebugger {
         }
 
         let h_process = self.ensure_process_handle()?;
+        // SAFETY: `h_process` is the open handle returned by `ensure_process_handle`. `address`
+        // names memory in the debuggee, passed as an integer-cast pointer and never dereferenced
+        // here. `data` is a live slice and `data.len()` is the length passed to `VirtualProtectEx`
+        // and `WriteProcessMemory`, so the API reads at most `data.len()` bytes from it.
+        // `old_protect` and `bytes_written` are locals, and the protection is put back on every
+        // path.
         unsafe {
             let mut old_protect = PAGE_PROTECTION_FLAGS::default();
             VirtualProtectEx(
@@ -231,8 +242,8 @@ impl WindowsDebugger {
                     .ok_or_else(|| {
                         FissionError::debug(format!("Failed to read byte at 0x{next_rip:x}"))
                     })?;
-                if original_byte != 0xCC {
-                    self.write_memory(next_rip, &[0xCC])?;
+                if original_byte != BREAKPOINT_BYTE {
+                    self.write_memory(next_rip, &[BREAKPOINT_BYTE])?;
                     self.state.breakpoints.insert(
                         next_rip,
                         Breakpoint {
@@ -287,8 +298,8 @@ impl WindowsDebugger {
                 .ok_or_else(|| {
                     FissionError::debug(format!("Failed to read byte at 0x{ret_addr:x}"))
                 })?;
-            if original_byte != 0xCC {
-                self.write_memory(ret_addr, &[0xCC])?;
+            if original_byte != BREAKPOINT_BYTE {
+                self.write_memory(ret_addr, &[BREAKPOINT_BYTE])?;
                 self.state.breakpoints.insert(
                     ret_addr,
                     Breakpoint {
@@ -618,7 +629,7 @@ impl WindowsDebugger {
             .into_iter()
             .next()
             .ok_or_else(|| FissionError::debug(format!("Failed to read byte at 0x{address:x}")))?;
-        self.write_memory(address, &[0xCC])?;
+        self.write_memory(address, &[BREAKPOINT_BYTE])?;
         let bp = self
             .state
             .breakpoints

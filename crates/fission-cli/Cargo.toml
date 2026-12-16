@@ -1,6 +1,6 @@
 [package]
 name = "fission-cli"
-version = "0.8.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission CLI and entrypoint"
@@ -76,6 +76,7 @@ fission-sleigh = { path = "../fission-sleigh" }
 fission-emulator = { path = "../fission-emulator" }
 fission-fuzz = { path = "../fission-fuzz", optional = true }
 fission-dir = { path = "../fission-dir" }
+fission-crypto = { path = "../fission-crypto" }
 fission-quotient = { path = "../fission-quotient" }
 fission-mcp = { path = "../fission-mcp" }
 fission-dynamic = { path = "../fission-dynamic", optional = true, features = ["interactive_runtime"] }
@@ -119,3 +120,10 @@ disabled-strategies = ["quick-install", "compile"]
 
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
 pkg-fmt = "zip"
+
+[[bench]]
+name = "cli_bench"
+harness = false
+
+[lints]
+workspace = true

@@ -115,10 +115,7 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
-    pub(in crate::midend::builder) fn varnode_covers(
-        candidate: &Varnode,
-        requested: &Varnode,
-    ) -> bool {
+    fn varnode_covers(candidate: &Varnode, requested: &Varnode) -> bool {
         let candidate_key = VarnodeKey::from(candidate);
         let requested_key = VarnodeKey::from(requested);
         Self::register_key_covers(&candidate_key, &requested_key)
@@ -637,6 +634,12 @@ impl<'a> PreviewBuilder<'a> {
                 op: def_idx as u32,
             };
             if let Some(pieces) = self.scalar_ssa.operation_outputs.get(&site) {
+                // A write that is a lane web's assignment carries the whole
+                // output under the web's one binding.
+                if let Some(name) = self.ssa_lane_web_write_name(pieces) {
+                    carriers.push((name, vn.size));
+                    return carriers;
+                }
                 for piece in pieces {
                     let Some(value) = self.scalar_ssa.value(piece.value) else {
                         continue;

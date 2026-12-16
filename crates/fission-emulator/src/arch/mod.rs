@@ -1,6 +1,7 @@
 pub mod aarch64;
 pub mod calling_convention;
 pub mod cortex_m;
+pub mod typed_abi;
 pub mod vector;
 pub use calling_convention::*;
 
@@ -48,11 +49,12 @@ pub enum DefaultNan {
     /// Sign bit clear: AArch64/ARM `FPDefaultNaN`, PowerPC, RISC-V's
     /// canonical NaN, and MIPS with `NaN2008` (all `0x7FC00000` for binary32).
     ///
-    /// Not modelled: pre-NaN2008 MIPS (MIPS32 before Release 6 by default)
-    /// returns `0x7FBFFFFF`, the quiet bit inverted. The MIPS entries below
-    /// take this variant, so a legacy-NaN MIPS guest gets the wrong default
-    /// NaN until a variant for it exists.
+    /// MIPS entries below still use this until live FCSR mode and ELF
+    /// initialization are integrated.
     Positive,
+    /// Legacy MIPS quiet NaN has its quiet bit clear and all lower payload
+    /// bits set (binary32 0x7fbfffff; binary64 0x7ff7ffffffffffff).
+    LegacyMips,
     /// Not yet checked against the architecture's manual. Some ISAs use
     /// neither pattern above (a legacy-MIPS-style `0x7FBFFFFF`, with the
     /// quiet bit clear, cannot be written as a sign), so a guess could be
@@ -93,11 +95,52 @@ pub enum TruncOverflow {
     /// NaN, an infinity and an out-of-range value alike. x86 `CVTT*2SI` and
     /// x87 `FIST*` (Intel SDM Vol. 2A, Vol. 1 §8.2.2).
     Indefinite,
+    /// Saturate at the destination signed width; NaN maps to zero.
+    /// MIPS FCSR.NAN2008=1, with Invalid Operation disabled.
+    SaturateSigned,
+    /// Every invalid conversion yields the destination signed maximum.
+    /// MIPS FCSR.NAN2008=0, with Invalid Operation disabled.
+    SignedMaximum,
     /// The low bits of the exact truncated integer, modulo 2^width; a NaN and
     /// an infinity are 0. AArch64 `FJCVTZS` (JavaScript `ToInt32`, Arm ARM
     /// `FPToFixedJS`), the one A64 conversion the SLEIGH spec leaves to a raw
     /// `FLOAT_TRUNC`.
     Modulo,
+}
+
+/// MIPS floating-point default-result mode (FCSR.NAN2008, bit 18).
+///
+/// MIPS Architecture for Programmers Vol. I-A / I-B, "Default Result for
+/// IEEE Invalid Operation Exception", and Volume II-A TRUNC.W. These are
+/// the nontrapping result rules, not exception-enable or FCSR flag semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MipsNanMode {
+    Legacy,
+    Nan2008,
+}
+
+impl MipsNanMode {
+    pub fn from_fcsr(fcsr: u32) -> Self {
+        if fcsr & (1 << 18) != 0 {
+            Self::Nan2008
+        } else {
+            Self::Legacy
+        }
+    }
+
+    pub fn default_nan(self) -> DefaultNan {
+        match self {
+            Self::Legacy => DefaultNan::LegacyMips,
+            Self::Nan2008 => DefaultNan::Positive,
+        }
+    }
+
+    pub fn trunc_overflow(self) -> TruncOverflow {
+        match self {
+            Self::Legacy => TruncOverflow::SignedMaximum,
+            Self::Nan2008 => TruncOverflow::SaturateSigned,
+        }
+    }
 }
 
 /// Whether the guest's floating point is the IEEE 754 arithmetic the
@@ -293,6 +336,7 @@ impl ArchInfo {
             default_nan: DefaultNan::Positive,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
             float_arithmetic: FloatArithmetic::Ieee754,
+            // The ARM spec names r13/r14/r15 `sp`/`lr`/`pc` (ARM.sinc).
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -303,24 +347,12 @@ impl ArchInfo {
         }
     }
 
-    /// ARM32 big-endian (AAPCS)
-    pub fn arm32_be() -> Self {
+    /// Big-endian ARM32 (AAPCS).
+    pub fn arm32be() -> Self {
         Self {
             name: "ARM:BE:32:v7",
-            pointer_size: 4,
             endian: Endianness::Big,
-            // Float facts: the ARM32 rules: byte order does not change them.
-            nan_policy: NanPolicy::SignalingFirst,
-            default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
-            float_arithmetic: FloatArithmetic::Ieee754,
-            pc_reg: "pc",
-            sp_reg: "sp",
-            gp_regs: &[
-                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
-                "lr",
-            ],
-            cc: Box::new(Arm32Cc),
+            ..Self::arm32()
         }
     }
 
@@ -340,7 +372,7 @@ impl ArchInfo {
             sp_reg: "sp",
             gp_regs: &[
                 "A0", "A1", "A2", "A3", "V0", "V1", "T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7",
-                "T8", "T9", "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "GP", "RA", "FP",
+                "T8", "T9", "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "GP", "RA", "s8",
             ],
             cc: Box::new(MipsO32Cc),
         }
@@ -360,7 +392,7 @@ impl ArchInfo {
             sp_reg: "sp",
             gp_regs: &[
                 "A0", "A1", "A2", "A3", "V0", "V1", "T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7",
-                "T8", "T9", "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "GP", "RA", "FP",
+                "T8", "T9", "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "GP", "RA", "s8",
             ],
             cc: Box::new(MipsO32Cc),
         }
@@ -372,16 +404,15 @@ impl ArchInfo {
             name: "MIPS:BE:64:default",
             pointer_size: 8,
             endian: Endianness::Big,
-            // Float facts: the MIPS32 rules: the FPU is the same at either width or byte order.
-            nan_policy: NanPolicy::FirstOperand,
-            default_nan: DefaultNan::Positive,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
-                "A0", "A1", "A2", "A3", "V0", "V1", "T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7",
-                "T8", "T9", "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "GP", "RA", "S8",
+                "a0", "a1", "a2", "a3", "v0", "v1", "at", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
+                "t7", "t8", "t9", "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "gp", "ra", "s8",
             ],
             cc: Box::new(Mips64Cc),
         }
@@ -391,20 +422,52 @@ impl ArchInfo {
     pub fn mips64le() -> Self {
         Self {
             name: "MIPS:LE:64:default",
+            endian: Endianness::Little,
+            ..Self::mips64be()
+        }
+    }
+
+    /// LoongArch 64-bit little-endian (LP64 ABI)
+    pub fn loongarch64() -> Self {
+        Self {
+            name: "Loongarch:LE:64:lp64d",
             pointer_size: 8,
             endian: Endianness::Little,
-            // Float facts: the MIPS32 rules: the FPU is the same at either width or byte order.
-            nan_policy: NanPolicy::FirstOperand,
-            default_nan: DefaultNan::Positive,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
             float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
-                "A0", "A1", "A2", "A3", "V0", "V1", "T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7",
-                "T8", "T9", "S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "GP", "RA", "S8",
+                "ra", "tp", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3",
+                "t4", "t5", "t6", "t7", "t8", "r21", "fp", "s0", "s1", "s2", "s3", "s4", "s5",
+                "s6", "s7", "s8",
             ],
-            cc: Box::new(Mips64Cc),
+            cc: Box::new(LoongArch64Cc),
+        }
+    }
+
+    /// LoongArch 32-bit (ILP32 ABI)
+    pub fn loongarch32() -> Self {
+        Self {
+            name: "Loongarch:LE:32:ilp32d",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            // No float rule checked against this ISA's manual yet: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; none checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "ra", "tp", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3",
+                "t4", "t5", "t6", "t7", "t8", "r21", "fp", "s0", "s1", "s2", "s3", "s4", "s5",
+                "s6", "s7", "s8",
+            ],
+            cc: Box::new(LoongArch32Cc),
         }
     }
 
@@ -526,115 +589,8 @@ impl ArchInfo {
     pub fn ppc64le() -> Self {
         Self {
             name: "PowerPC:LE:64:default",
-            pointer_size: 8,
             endian: Endianness::Little,
-            // Float facts: the big-endian PowerPC rules: byte order does not change them.
-            nan_policy: NanPolicy::FirstOperand,
-            default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
-            float_arithmetic: FloatArithmetic::Ieee754,
-            pc_reg: "pc",
-            sp_reg: "r1",
-            gp_regs: &[
-                "r0", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
-                "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
-                "r26", "r27", "r28", "r29", "r30", "r31", "LR", "CTR",
-            ],
-            cc: Box::new(PpcElfCc),
-        }
-    }
-
-    // ── RISC-V & LoongArch ───────────────────────────────────────────────────
-
-    /// RISC-V 64-bit (LP64 ABI)
-    pub fn riscv64() -> Self {
-        Self {
-            name: "RISCV:LE:64:default",
-            pointer_size: 8,
-            endian: Endianness::Little,
-            // No float rule checked against this ISA's manual yet: fail closed.
-            nan_policy: NanPolicy::Unverified,
-            default_nan: DefaultNan::Unverified,
-            // The evaluator's pre-rule default; none checked for this ISA.
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
-            float_arithmetic: FloatArithmetic::Ieee754,
-            pc_reg: "pc",
-            sp_reg: "sp",
-            gp_regs: &[
-                "ra", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
-                "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3",
-                "t4", "t5", "t6",
-            ],
-            cc: Box::new(Riscv64Cc),
-        }
-    }
-
-    /// RISC-V 32-bit (ILP32 ABI)
-    pub fn riscv32() -> Self {
-        Self {
-            name: "RISCV:LE:32:default",
-            pointer_size: 4,
-            endian: Endianness::Little,
-            // No float rule checked against this ISA's manual yet: fail closed.
-            nan_policy: NanPolicy::Unverified,
-            default_nan: DefaultNan::Unverified,
-            // The evaluator's pre-rule default; none checked for this ISA.
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
-            float_arithmetic: FloatArithmetic::Ieee754,
-            pc_reg: "pc",
-            sp_reg: "sp",
-            gp_regs: &[
-                "ra", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
-                "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3",
-                "t4", "t5", "t6",
-            ],
-            cc: Box::new(Riscv32Cc),
-        }
-    }
-
-    /// LoongArch 64-bit (LP64 ABI)
-    pub fn loongarch64() -> Self {
-        Self {
-            name: "Loongarch:LE:64:lp64d",
-            pointer_size: 8,
-            endian: Endianness::Little,
-            // No float rule checked against this ISA's manual yet: fail closed.
-            nan_policy: NanPolicy::Unverified,
-            default_nan: DefaultNan::Unverified,
-            // The evaluator's pre-rule default; none checked for this ISA.
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
-            float_arithmetic: FloatArithmetic::Ieee754,
-            pc_reg: "pc",
-            sp_reg: "sp",
-            gp_regs: &[
-                "ra", "tp", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3",
-                "t4", "t5", "t6", "t7", "t8", "r21", "fp", "s0", "s1", "s2", "s3", "s4", "s5",
-                "s6", "s7", "s8",
-            ],
-            cc: Box::new(LoongArch64Cc),
-        }
-    }
-
-    /// LoongArch 32-bit (ILP32 ABI)
-    pub fn loongarch32() -> Self {
-        Self {
-            name: "Loongarch:LE:32:ilp32d",
-            pointer_size: 4,
-            endian: Endianness::Little,
-            // No float rule checked against this ISA's manual yet: fail closed.
-            nan_policy: NanPolicy::Unverified,
-            default_nan: DefaultNan::Unverified,
-            // The evaluator's pre-rule default; none checked for this ISA.
-            trunc_overflow: TruncOverflow::SaturateI64Mask,
-            float_arithmetic: FloatArithmetic::Ieee754,
-            pc_reg: "pc",
-            sp_reg: "sp",
-            gp_regs: &[
-                "ra", "tp", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1", "t2", "t3",
-                "t4", "t5", "t6", "t7", "t8", "r21", "fp", "s0", "s1", "s2", "s3", "s4", "s5",
-                "s6", "s7", "s8",
-            ],
-            cc: Box::new(LoongArch32Cc),
+            ..Self::ppc64()
         }
     }
 
@@ -680,9 +636,642 @@ impl ArchInfo {
             sp_reg: "SP",
             gp_regs: &[
                 "v0", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "s0", "s1", "s2", "s3", "s4",
-                "s5", "FP", "a0", "a1", "a2", "a3", "a4", "a5", "ra", "GP", "SP",
+                "s5", "FP", "a0", "a1", "a2", "a3", "a4", "a5", "t8", "t9", "t10", "t11", "ra",
+                "pv", "at", "GP", "SP",
             ],
             cc: Box::new(AlphaUnixCc),
+        }
+    }
+
+    /// DEC Alpha 64-bit little-endian Windows NT PE
+    pub fn alpha_nt() -> Self {
+        Self {
+            name: "21264:LE:64:nt",
+            // alphant.cspec: Windows NT for Alpha uses 32-bit pointers carried
+            // sign-extended in the 64-bit registers.
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "sp",
+            gp_regs: &[
+                "v0", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "s0", "s1", "s2", "s3", "s4",
+                "s5", "fp", "a0", "a1", "a2", "a3", "a4", "a5", "t8", "t9", "t10", "t11", "t12",
+                "ra", "at", "gp", "sp",
+            ],
+            cc: Box::new(AlphaNtCc),
+        }
+    }
+
+    /// DEC Alpha 64-bit little-endian OpenVMS
+    pub fn alpha_vms() -> Self {
+        Self {
+            name: "21264:LE:64:vms",
+            // alphavms.cspec: DEC C / OpenVMS default to 32-bit pointers.
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24",
+                "AI", "RA", "PV", "R28", "FP", "SP",
+            ],
+            cc: Box::new(AlphaVmsCc),
+        }
+    }
+
+    /// Xilinx MicroBlaze 64-bit ELF
+    pub fn microblaze64(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "MicroBlaze:BE:64:default"
+            } else {
+                "MicroBlaze:LE:64:default"
+            },
+            pointer_size: 8,
+            ..Self::microblaze32(big_endian)
+        }
+    }
+
+    /// Lattice LatticeMico32 32-bit ELF
+    pub fn lm32(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "lm32:BE:32:default"
+            } else {
+                "lm32:LE:32:default"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24",
+                "r25", "gp", "fp", "sp", "ra",
+            ],
+            cc: Box::new(Lm32Cc),
+        }
+    }
+
+    /// Ethereum Virtual Machine (Cancun)
+    pub fn evm() -> Self {
+        Self {
+            name: "EVM:BE:32:Cancun",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["RV"],
+            cc: Box::new(EvmCc),
+        }
+    }
+
+    /// WDC 65816 16-bit little-endian
+    pub fn w65816() -> Self {
+        Self {
+            name: "65816:LE:16:default",
+            pointer_size: 3,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC_FULL",
+            sp_reg: "SP",
+            gp_regs: &["A", "B", "C", "X", "Y", "DP", "SP"],
+            cc: Box::new(W65816Cc),
+        }
+    }
+
+    /// Motorola 6800 family (MC6800, MC6801, HD6301, MC68HC11)
+    pub fn m6800(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "S",
+            gp_regs: &["A", "B", "X", "S"],
+            cc: Box::new(M6800Cc),
+        }
+    }
+
+    /// Panasonic / Matsushita MN10300 (`default`, `am33`, `mn10300`)
+    pub fn mn103(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "D0", "D1", "D2", "D3", "A0", "A1", "A2", "A3", "MDR", "R0", "R1", "R2", "R3",
+                "ZF", "NF", "CF", "VF", "SP",
+            ],
+            cc: Box::new(Mn103Cc),
+        }
+    }
+
+    /// Telink TC32 32-bit little-endian ELF
+    pub fn tc32() -> Self {
+        Self {
+            name: "TC32:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "sl", "fp", "ip", "sp",
+                "lr",
+            ],
+            cc: Box::new(Tc32Cc),
+        }
+    }
+
+    /// Broadcom VideoCore IV 32-bit little-endian ELF
+    pub fn videocore4() -> Self {
+        Self {
+            name: "vc4:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "gp",
+                "sp", "lr", "r27", "r28", "r29", "sr",
+            ],
+            cc: Box::new(VideoCore4Cc),
+        }
+    }
+
+    /// Intel i860 32-bit little-endian ELF (`XP`, `XR`)
+    pub fn i860(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r1", "sp", "fp", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24",
+                "r25", "r26", "r27", "r28", "r29", "r30", "r31",
+            ],
+            cc: Box::new(I860Cc),
+        }
+    }
+
+    /// Rabbit 2000 / 3000 / 4000 / 6000 16-bit little-endian
+    pub fn rabbit(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["AF", "BC", "DE", "HL", "IX", "IY", "SP"],
+            cc: Box::new(RabbitCc),
+        }
+    }
+
+    /// Padauk PDK microcontroller (`pdk13`, `pms132`, `pms134`, `pms152`, `pmc884`)
+    pub fn pdk(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "IP",
+            sp_reg: "sp",
+            gp_regs: &["A", "sp", "flag"],
+            cc: Box::new(PdkCc),
+        }
+    }
+
+    /// CPython 3.12 bytecode VM
+    pub fn cpython312() -> Self {
+        Self {
+            name: "CPython:LE:32:3.12",
+            // cpython.cspec declares pointer_size 8 (64-bit CPython values on
+            // the 32-bit bytecode language).
+            pointer_size: 8,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "RV", "SP", "fast0", "fast1", "fast2", "fast3", "fast4", "fast5", "fast6", "fast7",
+            ],
+            cc: Box::new(CPythonCc),
+        }
+    }
+
+    /// Lua 5.1-5.4 VM bytecode
+    pub fn lua(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "LR", "SP", "RV", "CR", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7",
+            ],
+            cc: Box::new(LuaCc),
+        }
+    }
+
+    /// NEC V30MZ (WonderSwan): 8086/80186 real-mode core.
+    pub fn v30mz() -> Self {
+        Self {
+            name: "V30MZ:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "IP",
+            sp_reg: "SP",
+            gp_regs: &[
+                "AX", "CX", "DX", "BX", "SP", "BP", "SI", "DI", "ES", "CS", "SS", "DS",
+            ],
+            cc: Box::new(V30mzCc),
+        }
+    }
+
+    /// Nintendo 64 RSP scalar core (MIPS I subset, big-endian).
+    pub fn n64rsp() -> Self {
+        Self {
+            name: "RSP:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+                "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
+                "r26", "r27", "r28", "sp", "r30", "ra",
+            ],
+            cc: Box::new(RspCc),
+        }
+    }
+
+    /// CHIP-8 interpreter bytecode (VIP or SUPER-CHIP 1.1).
+    pub fn chip8(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "V0", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "VA", "VB", "VC", "VD",
+                "VE", "VF", "I", "DT", "ST", "SP",
+            ],
+            cc: Box::new(Chip8Cc),
+        }
+    }
+
+    /// Sharp SM83 (Game Boy CPU).
+    pub fn sm83() -> Self {
+        Self {
+            name: "SM83:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "F", "A", "C", "B", "E", "D", "L", "H", "AF", "BC", "DE", "HL", "SP",
+            ],
+            cc: Box::new(Sm83Cc),
+        }
+    }
+
+    /// NEC V810 (uPD70732, Virtual Boy / PC-FX CPU).
+    pub fn v810() -> Self {
+        Self {
+            name: "V810:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "sp", "gp", "tp", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24",
+                "r25", "r26", "r27", "r28", "r29", "r30", "lp",
+            ],
+            cc: Box::new(V810Cc),
+        }
+    }
+
+    /// RCA CDP1802 COSMAC microprocessor.
+    pub fn cdp1802(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "R2",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "RA", "RB", "RC", "RD",
+                "RE", "RF", "D", "DF", "Q", "IE", "T", "P",
+            ],
+            cc: Box::new(Cdp1802Cc),
+        }
+    }
+
+    /// Intel 8008 8-bit CPU.
+    pub fn intel8008() -> Self {
+        Self {
+            name: "8008:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "B", "C", "D", "E", "H", "L", "SP", "S_flag", "Z_flag", "P_flag", "CY_flag",
+            ],
+            cc: Box::new(Intel8008Cc),
+        }
+    }
+
+    /// Intel 4004 / 4040 4-bit CPU.
+    pub fn intel4004() -> Self {
+        Self {
+            name: "4004:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "A", "CY", "SRC", "CM", "SP",
+            ],
+            cc: Box::new(Intel4004Cc),
+        }
+    }
+
+    /// Uxn stack virtual machine (Varvara).
+    pub fn uxn() -> Self {
+        Self {
+            name: "Uxn:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "WP",
+            gp_regs: &["WP", "RP"],
+            cc: Box::new(UxnCc),
+        }
+    }
+
+    /// Zilog eZ80 in 24-bit ADL mode.
+    pub fn ez80_adl() -> Self {
+        Self {
+            name: "eZ80:LE:24:ADL",
+            pointer_size: 3,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SPL",
+            gp_regs: &[
+                "A", "F", "AF", "B", "C", "D", "E", "H", "L", "BC", "DE", "HL", "IX", "IY", "SPL",
+                "SPS", "BCs", "DEs", "HLs", "IXs", "IYs",
+            ],
+            cc: Box::new(Ez80AdlCc),
+        }
+    }
+
+    /// Zilog eZ80 in 16-bit Z80 mode.
+    pub fn ez80_z80() -> Self {
+        Self {
+            name: "eZ80:LE:24:Z80",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SPS",
+            gp_regs: &[
+                "A", "F", "AF", "B", "C", "D", "E", "H", "L", "BC", "DE", "HL", "IX", "IY", "SPL",
+                "SPS", "BCs", "DEs", "HLs", "IXs", "IYs",
+            ],
+            cc: Box::new(Ez80Z80Cc),
+        }
+    }
+
+    /// Zilog Z8 (internal or external stack).
+    pub fn z8(name: &'static str, external_stack: bool) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: if external_stack { "SP" } else { "SPL" },
+            gp_regs: &["SP", "SPH", "SPL", "C", "Z", "S", "V", "D", "H", "FLAGS"],
+            cc: Box::new(Z8Cc),
+        }
+    }
+
+    /// SPC700 (SNES audio CPU, native or 65816-style mnemonic variant).
+    pub fn spc700(name: &'static str) -> Self {
+        Self {
+            name,
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "X", "Y", "SP", "YA", "CF", "ZF", "IF", "HF", "BF", "PF", "VF", "NF",
+            ],
+            cc: Box::new(Spc700Cc),
+        }
+    }
+
+    /// Seiko Epson S1C88 core (Pokemon mini CPU).
+    pub fn s1c88() -> Self {
+        Self {
+            name: "S1C88:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "A", "B", "L", "H", "BA", "HL", "IX", "IY", "SP", "Z", "C", "V", "N", "D", "U",
+                "I0", "I1", "BR", "SC",
+            ],
+            cc: Box::new(S1c88Cc),
+        }
+    }
+
+    /// Signetics 2650 / 2650A / 2650B.
+    pub fn s2650() -> Self {
+        Self {
+            name: "2650:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R1p", "R2p", "R3p", "CC", "IDC", "OVF", "C", "PSU", "SP",
+            ],
+            cc: Box::new(S2650Cc),
+        }
+    }
+
+    /// Texas Instruments TMS9900.
+    pub fn tms9900() -> Self {
+        Self {
+            name: "TMS9900:BE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "R10",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "WP", "LGT", "AGT", "EQ", "C", "OV", "OP", "XOPF", "INTM",
+            ],
+            cc: Box::new(Tms9900Cc),
+        }
+    }
+
+    /// Moxie 32-bit RISC (`moxie_be` / `moxie_le`).
+    pub fn moxie(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "moxie:BE:32:default"
+            } else {
+                "moxie:LE:32:default"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Unverified,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "fp", "sp", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10",
+                "r11", "r12", "r13",
+            ],
+            cc: Box::new(MoxieCc),
         }
     }
 
@@ -777,10 +1366,15 @@ impl ArchInfo {
         }
     }
 
-    /// Renesas RX 32-bit little-endian ELF
+    /// Renesas RX 32-bit little-endian ELF (`RXv1` / `RXv2` / `RXv3`)
     pub fn rx32() -> Self {
+        Self::rx32_variant("RX:LE:32:RXv3")
+    }
+
+    /// Renesas RX 32-bit little-endian ELF, named by its own language id.
+    pub fn rx32_variant(name: &'static str) -> Self {
         Self {
-            name: "RX:LE:32:RXv3",
+            name,
             pointer_size: 4,
             endian: Endianness::Little,
             nan_policy: NanPolicy::Unverified,
@@ -843,6 +1437,329 @@ impl ArchInfo {
         }
     }
 
+    /// DEC VAX 32-bit little-endian ELF
+    pub fn vax32() -> Self {
+        Self {
+            name: "VAX:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            // VAX F/D/G/H_floating are not IEEE 754 formats (no infinities or
+            // NaNs; a reserved operand faults): refuse float ops.
+            float_arithmetic: FloatArithmetic::NotModelled,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "AP",
+                "FP", "SP",
+            ],
+            cc: Box::new(VaxCc),
+        }
+    }
+
+    /// Lanai v11 32-bit big-endian ELF
+    pub fn lanai32() -> Self {
+        Self {
+            name: "lanai:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r3", "sp", "fp", "r6", "r7", "rv", "r9", "rr1", "rr2", "r12", "r13", "r14", "rca",
+                "r16", "r17", "r18", "r19", "r20", "r21",
+            ],
+            cc: Box::new(LanaiCc),
+        }
+    }
+
+    /// XMOS xCORE 32-bit little-endian ELF (`XS1` / `XS2` / `XS3`)
+    pub fn xcore32(variant: &'static str) -> Self {
+        Self {
+            name: match variant {
+                "XS1" => "xCORE:LE:32:XS1",
+                "XS2" => "xCORE:LE:32:XS2",
+                _ => "xCORE:LE:32:XS3",
+            },
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "cp",
+                "dp", "sp", "lr",
+            ],
+            cc: Box::new(XcoreCc),
+        }
+    }
+
+    /// Solana sBPF 64-bit little-endian ELF (`v1` / `v2`)
+    pub fn sbpf64(v2: bool) -> Self {
+        Self {
+            name: if v2 { "sBPF:LE:64:v2" } else { "sBPF:LE:64:v1" },
+            pointer_size: 8,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "r10",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "RA",
+            ],
+            cc: Box::new(SbpfCc),
+        }
+    }
+
+    /// WebAssembly 32-bit little-endian lowered 16-byte IR
+    pub fn wasm32() -> Self {
+        Self {
+            name: "Wasm:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &["ri0", "a0", "a1", "a2", "a3", "sp"],
+            cc: Box::new(WasmCc),
+        }
+    }
+
+    pub fn ebc(is_64bit: bool) -> Self {
+        Self {
+            name: if is_64bit {
+                "EBC:LE:64:default"
+            } else {
+                "EBC:LE:32:default"
+            },
+            pointer_size: if is_64bit { 8 } else { 4 },
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "IP",
+            sp_reg: if is_64bit { "R0" } else { "SP32" },
+            gp_regs: &["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"],
+            cc: Box::new(EbcCc {
+                arg_stride: if is_64bit { 8 } else { 4 },
+            }),
+        }
+    }
+
+    pub fn amdgpu() -> Self {
+        Self {
+            name: "AMDGPU:LE:64:GFX10",
+            pointer_size: 8,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "s32",
+            gp_regs: &[
+                "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "v0", "v1", "v2", "v3",
+            ],
+            cc: Box::new(AmdgpuCc),
+        }
+    }
+
+    pub fn arc32(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "ARC:BE:32:ARCv2"
+            } else {
+                "ARC:LE:32:ARCv2"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "gp", "fp", "sp", "blink",
+            ],
+            cc: Box::new(ArcCc),
+        }
+    }
+
+    pub fn csky32(big_endian: bool, is_v1: bool) -> Self {
+        Self {
+            name: match (big_endian, is_v1) {
+                (true, true) => "CSKY:BE:32:v1",
+                (false, true) => "CSKY:LE:32:v1",
+                (true, false) => "CSKY:BE:32:v2",
+                (false, false) => "CSKY:LE:32:v2",
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: if is_v1 { "r0" } else { "r14" },
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15",
+            ],
+            cc: if is_v1 {
+                Box::new(CskyV1Cc)
+            } else {
+                Box::new(CskyV2Cc)
+            },
+        }
+    }
+
+    pub fn blackfin32() -> Self {
+        Self {
+            name: "Blackfin:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "P0", "P1", "P2", "P3", "P4", "P5",
+                "SP", "FP", "RETS",
+            ],
+            cc: Box::new(BlackfinCc),
+        }
+    }
+
+    pub fn rl78() -> Self {
+        Self {
+            name: "RL78:LE:16:default",
+            pointer_size: 2,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &["X", "A", "C", "B", "E", "D", "L", "H"],
+            cc: Box::new(Rl78Cc),
+        }
+    }
+
+    pub fn pru32() -> Self {
+        Self {
+            name: "PRU:LE:32:v4",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "PC",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "sp", "ra", "fp", "r5", "r6", "r7", "r14", "r15", "r16", "r17", "r18",
+                "r19",
+            ],
+            cc: Box::new(PruCc),
+        }
+    }
+
+    pub fn m32r32() -> Self {
+        Self {
+            name: "M32R:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "fp", "lr", "sp",
+            ],
+            cc: Box::new(M32rCc),
+        }
+    }
+
+    pub fn cellspu() -> Self {
+        Self {
+            name: "SPU:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
+            // The evaluator's pre-rule default; no manual checked for this ISA.
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            // The SPU's single-precision unit is not IEEE 754 (no NaNs or
+            // infinities; it truncates and saturates): refuse float ops.
+            float_arithmetic: FloatArithmetic::NotModelled,
+            pc_reg: "pc",
+            sp_reg: "sp_w0",
+            gp_regs: &[
+                "lr_w0", "sp_w0", "r2_w0", "r3_w0", "r4_w0", "r5_w0", "r6_w0", "r7_w0", "r8_w0",
+                "r9_w0", "r10_w0",
+            ],
+            cc: Box::new(SpuCc),
+        }
+    }
+
     /// EmotionEngine R5900 (PS2) 32-bit little-endian ELF: the Allegrex
     /// facts for the shared MIPS core, with float ops refused
     /// ([`FloatArithmetic::NotModelled`]).
@@ -851,6 +1768,53 @@ impl ArchInfo {
             name: "r5900:LE:32:default",
             float_arithmetic: FloatArithmetic::NotModelled,
             ..Self::allegrex()
+        }
+    }
+
+    // ── RISC-V ───────────────────────────────────────────────────────────────
+
+    /// RISC-V 64-bit little-endian ELF (LP64 ABI)
+    pub fn riscv64() -> Self {
+        Self {
+            name: "RISCV:LE:64:default",
+            pointer_size: 8,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            // RISC-V produces a canonical quiet NaN rather than propagating
+            // an input NaN payload; fail closed on NaN propagation until
+            // canonical-NaN mode is wired into the float evaluator.
+            default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4",
+                "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11",
+                "t3", "t4", "t5", "t6",
+            ],
+            cc: Box::new(Riscv64Cc),
+        }
+    }
+
+    /// RISC-V 32-bit little-endian ELF (ILP32 ABI)
+    pub fn riscv32() -> Self {
+        Self {
+            name: "RISCV:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::Unverified,
+            default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4",
+                "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11",
+                "t3", "t4", "t5", "t6",
+            ],
+            cc: Box::new(Riscv32Cc),
         }
     }
 
@@ -882,22 +1846,24 @@ impl ArchInfo {
             }
             s if s.contains("AARCH64:BE") || s.contains("AArch64:BE") => ArchInfo::aarch64_be(),
             s if s.contains("AARCH64") || s.contains("AArch64") => ArchInfo::aarch64(),
-            s if s.contains("ARM:BE:32") => ArchInfo::arm32_be(),
             s if s.contains("ARM:LE:32") => ArchInfo::arm32(),
+            s if s.contains("ARM:BE:32") => ArchInfo::arm32be(),
             s if s.contains("MIPS:BE:32") => ArchInfo::mips32be(),
             s if s.contains("MIPS:LE:32") => ArchInfo::mips32le(),
             s if s.contains("MIPS:BE:64") => ArchInfo::mips64be(),
             s if s.contains("MIPS:LE:64") => ArchInfo::mips64le(),
-            s if s.contains("sparc:BE:64") => ArchInfo::sparc64(),
-            s if s.contains("sparc:BE:32") => ArchInfo::sparc32(),
+            s if s.starts_with("Loongarch:LE:64") || s.starts_with("LoongArch:LE:64") => {
+                ArchInfo::loongarch64()
+            }
+            s if s.starts_with("Loongarch:LE:32") || s.starts_with("LoongArch:LE:32") => {
+                ArchInfo::loongarch32()
+            }
             s if s.contains("PowerPC:BE:32") => ArchInfo::ppc32(),
             s if s.contains("PowerPC:BE:64") => ArchInfo::ppc64(),
             s if s.contains("PowerPC:LE:32") => ArchInfo::ppc32le(),
             s if s.contains("PowerPC:LE:64") => ArchInfo::ppc64le(),
-            s if s.contains("RISCV:LE:64") => ArchInfo::riscv64(),
-            s if s.contains("RISCV:LE:32") => ArchInfo::riscv32(),
-            s if s.contains("Loongarch:LE:64") => ArchInfo::loongarch64(),
-            s if s.contains("Loongarch:LE:32") => ArchInfo::loongarch32(),
+            s if s.contains("sparc:BE:64") => ArchInfo::sparc64(),
+            s if s.contains("sparc:BE:32") => ArchInfo::sparc32(),
             s if s.starts_with("s390x:BE:64") => ArchInfo::s390x(),
             s if (s.starts_with("21064:LE:64")
                 || s.starts_with("21164:LE:64")
@@ -908,8 +1874,79 @@ impl ArchInfo {
             {
                 ArchInfo::alpha_unix()
             }
+            s if (s.starts_with("21064:LE:64")
+                || s.starts_with("21164:LE:64")
+                || s.starts_with("21264:LE:64")
+                || s.starts_with("21364:LE:64")
+                || s.starts_with("21464:LE:64"))
+                && s.ends_with(":nt") =>
+            {
+                ArchInfo::alpha_nt()
+            }
+            s if (s.starts_with("21064:LE:64")
+                || s.starts_with("21164:LE:64")
+                || s.starts_with("21264:LE:64")
+                || s.starts_with("21364:LE:64")
+                || s.starts_with("21464:LE:64"))
+                && s.ends_with(":vms") =>
+            {
+                ArchInfo::alpha_vms()
+            }
             s if s.starts_with("MicroBlaze:BE:32") => ArchInfo::microblaze32(true),
             s if s.starts_with("MicroBlaze:LE:32") => ArchInfo::microblaze32(false),
+            s if s.starts_with("MicroBlaze:BE:64") => ArchInfo::microblaze64(true),
+            s if s.starts_with("MicroBlaze:LE:64") => ArchInfo::microblaze64(false),
+            s if s.starts_with("lm32:BE:32") => ArchInfo::lm32(true),
+            s if s.starts_with("lm32:LE:32") => ArchInfo::lm32(false),
+            s if s.starts_with("EVM:BE:32") => ArchInfo::evm(),
+            s if s.starts_with("65816:LE:16") => ArchInfo::w65816(),
+            s if s.starts_with("HD6301:BE:16") => ArchInfo::m6800("HD6301:BE:16:default"),
+            s if s.starts_with("MC6800:BE:16") => ArchInfo::m6800("MC6800:BE:16:default"),
+            s if s.starts_with("MC6801:BE:16") => ArchInfo::m6800("MC6801:BE:16:default"),
+            s if s.starts_with("MC68HC11:BE:16") => ArchInfo::m6800("MC68HC11:BE:16:default"),
+            s if s.starts_with("mn10300:LE:32:am33") => ArchInfo::mn103("mn10300:LE:32:am33"),
+            s if s.starts_with("mn10300:LE:32:mn10300") => ArchInfo::mn103("mn10300:LE:32:mn10300"),
+            s if s.starts_with("mn10300:LE:32") => ArchInfo::mn103("mn10300:LE:32:default"),
+            s if s.starts_with("TC32:LE:32") => ArchInfo::tc32(),
+            s if s.starts_with("vc4:LE:32") => ArchInfo::videocore4(),
+            s if s.starts_with("i860:LE:32:XR") => ArchInfo::i860("i860:LE:32:XR"),
+            s if s.starts_with("i860:LE:32") => ArchInfo::i860("i860:LE:32:XP"),
+            s if s.starts_with("Rabbit2000:LE:16") => ArchInfo::rabbit("Rabbit2000:LE:16:default"),
+            s if s.starts_with("Rabbit3000:LE:16") => ArchInfo::rabbit("Rabbit3000:LE:16:default"),
+            s if s.starts_with("Rabbit4000:LE:16") => ArchInfo::rabbit("Rabbit4000:LE:16:default"),
+            s if s.starts_with("Rabbit6000:LE:16") => ArchInfo::rabbit("Rabbit6000:LE:16:default"),
+            s if s.starts_with("pmc884:LE:16") => ArchInfo::pdk("pmc884:LE:16:default"),
+            s if s.starts_with("pms132:LE:16") => ArchInfo::pdk("pms132:LE:16:default"),
+            s if s.starts_with("pms134:LE:16") => ArchInfo::pdk("pms134:LE:16:default"),
+            s if s.starts_with("pms152:LE:16") => ArchInfo::pdk("pms152:LE:16:default"),
+            s if s.starts_with("pdk13:LE:16") => ArchInfo::pdk("pdk13:LE:16:default"),
+            s if s.starts_with("CPython:LE:32:3.12") => ArchInfo::cpython312(),
+            s if s.starts_with("Lua:LE:32:5.1") => ArchInfo::lua("Lua:LE:32:5.1"),
+            s if s.starts_with("Lua:LE:32:5.2") => ArchInfo::lua("Lua:LE:32:5.2"),
+            s if s.starts_with("Lua:LE:32:5.3") => ArchInfo::lua("Lua:LE:32:5.3"),
+            s if s.starts_with("Lua:LE:32:5.4") => ArchInfo::lua("Lua:LE:32:5.4"),
+            s if s.starts_with("V30MZ:LE:16") => ArchInfo::v30mz(),
+            s if s.starts_with("RSP:BE:32") => ArchInfo::n64rsp(),
+            s if s.starts_with("CHIP8:BE:16:VIP") => ArchInfo::chip8("CHIP8:BE:16:VIP"),
+            s if s.starts_with("CHIP8:BE:16:SCHIP") => ArchInfo::chip8("CHIP8:BE:16:SCHIP"),
+            s if s.starts_with("SM83:LE:16") => ArchInfo::sm83(),
+            s if s.starts_with("V810:LE:32") => ArchInfo::v810(),
+            s if s.starts_with("CDP1802:BE:16:SCRT") => ArchInfo::cdp1802("CDP1802:BE:16:SCRT"),
+            s if s.starts_with("CDP1802:BE:16") => ArchInfo::cdp1802("CDP1802:BE:16:default"),
+            s if s.starts_with("8008:LE:16") => ArchInfo::intel8008(),
+            s if s.starts_with("4004:LE:16") => ArchInfo::intel4004(),
+            s if s.starts_with("Uxn:BE:16") => ArchInfo::uxn(),
+            s if s.starts_with("eZ80:LE:24:ADL") => ArchInfo::ez80_adl(),
+            s if s.starts_with("eZ80:LE:24:Z80") => ArchInfo::ez80_z80(),
+            s if s.starts_with("Z8:BE:16:extstack") => ArchInfo::z8("Z8:BE:16:extstack", true),
+            s if s.starts_with("Z8:BE:16") => ArchInfo::z8("Z8:BE:16:default", false),
+            s if s.starts_with("spc700:LE:16:65816") => ArchInfo::spc700("spc700:LE:16:65816"),
+            s if s.starts_with("spc700:LE:16") => ArchInfo::spc700("spc700:LE:16:default"),
+            s if s.starts_with("S1C88:LE:16") => ArchInfo::s1c88(),
+            s if s.starts_with("2650:BE:16") => ArchInfo::s2650(),
+            s if s.starts_with("TMS9900:BE:16") => ArchInfo::tms9900(),
+            s if s.starts_with("moxie:BE:32") => ArchInfo::moxie(true),
+            s if s.starts_with("moxie:LE:32") => ArchInfo::moxie(false),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
             s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
@@ -919,10 +1956,36 @@ impl ArchInfo {
             s if s.starts_with("sh3e:LE:32") => ArchInfo::superh32("sh3e:LE:32:default"),
             s if s.starts_with("SH4ALDSP:BE:32") => ArchInfo::superh32("SH4ALDSP:BE:32:default"),
             s if s.starts_with("SH4ALDSP:LE:32") => ArchInfo::superh32("SH4ALDSP:LE:32:default"),
+            s if s.starts_with("RX:LE:32:RXv1") => ArchInfo::rx32_variant("RX:LE:32:RXv1"),
+            s if s.starts_with("RX:LE:32:RXv2") => ArchInfo::rx32_variant("RX:LE:32:RXv2"),
             s if s.starts_with("RX:LE:32") => ArchInfo::rx32(),
+            s if s.starts_with("RISCV:LE:64") => ArchInfo::riscv64(),
+            s if s.starts_with("RISCV:LE:32") => ArchInfo::riscv32(),
             s if s.starts_with("MMIX:BE:64") => ArchInfo::mmix(),
             s if s.starts_with("Allegrex:LE:32") => ArchInfo::allegrex(),
             s if s.starts_with("r5900:LE:32") => ArchInfo::r5900(),
+            s if s.starts_with("VAX:LE:32") => ArchInfo::vax32(),
+            s if s.starts_with("lanai:BE:32") => ArchInfo::lanai32(),
+            s if s.starts_with("xCORE:LE:32:XS1") => ArchInfo::xcore32("XS1"),
+            s if s.starts_with("xCORE:LE:32:XS2") => ArchInfo::xcore32("XS2"),
+            s if s.starts_with("xCORE:LE:32") => ArchInfo::xcore32("XS3"),
+            s if s.starts_with("sBPF:LE:64:v2") => ArchInfo::sbpf64(true),
+            s if s.starts_with("sBPF:LE:64") => ArchInfo::sbpf64(false),
+            s if s.starts_with("Wasm:LE:32") => ArchInfo::wasm32(),
+            s if s.starts_with("EBC:LE:64") => ArchInfo::ebc(true),
+            s if s.starts_with("EBC:LE:32") => ArchInfo::ebc(false),
+            s if s.starts_with("AMDGPU:LE:64") => ArchInfo::amdgpu(),
+            s if s.starts_with("ARC:BE:32") => ArchInfo::arc32(true),
+            s if s.starts_with("ARC:LE:32") => ArchInfo::arc32(false),
+            s if s.starts_with("CSKY:LE:32:v1") => ArchInfo::csky32(false, true),
+            s if s.starts_with("CSKY:BE:32:v1") => ArchInfo::csky32(true, true),
+            s if s.starts_with("CSKY:BE:32") => ArchInfo::csky32(true, false),
+            s if s.starts_with("CSKY:LE:32") => ArchInfo::csky32(false, false),
+            s if s.starts_with("Blackfin:LE:32") => ArchInfo::blackfin32(),
+            s if s.starts_with("RL78:LE:16") => ArchInfo::rl78(),
+            s if s.starts_with("PRU:LE:32") => ArchInfo::pru32(),
+            s if s.starts_with("M32R:BE:32") => ArchInfo::m32r32(),
+            s if s.starts_with("SPU:BE:32") => ArchInfo::cellspu(),
             _ => bail!("Unsupported Sleigh Language ID: {}", lang_id),
         };
         tracing::debug!(
@@ -938,6 +2001,34 @@ impl ArchInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arm32_language_byte_order_selects_the_aapcs_return_pair() {
+        for (id, endian, words) in [
+            (
+                "ARM:LE:32:v7",
+                Endianness::Little,
+                [0x5566_7788_u64, 0x1122_3344],
+            ),
+            ("ARM:BE:32:v7", Endianness::Big, [0x1122_3344, 0x5566_7788]),
+            ("ARM:BE:32:v8", Endianness::Big, [0x1122_3344, 0x5566_7788]),
+        ] {
+            let arch = ArchInfo::from_language_id(id, None).unwrap();
+            assert_eq!(arch.endian, endian, "{id}");
+            assert_eq!(arch.pointer_size, 4);
+            let [low, high] = arch.cc.wide_return_regs(arch.endian).unwrap();
+            let read = |reg| match reg {
+                "r0" => words[0],
+                "r1" => words[1],
+                _ => panic!("unexpected return register {reg}"),
+            };
+            assert_eq!(
+                (read(high) << 32) | read(low),
+                0x1122_3344_5566_7788,
+                "{id}"
+            );
+        }
+    }
 
     /// Each SuperH variant keeps its own language id; SH-2E and SH4AL-DSP
     /// were reported as `sh3`.

@@ -18,10 +18,15 @@ const DEFAULT_DECOMP_STACK_MB: usize = 32;
 const DEFAULT_CANCEL_GRACE_MS: u64 = 50;
 const DEFAULT_SHUTDOWN_GRACE_MS: u64 = 100;
 const CANCEL_POLL_TICK: Duration = Duration::from_millis(25);
+const BATCH_PROGRESS_INTERVAL: Duration = Duration::from_secs(10);
 
-pub(crate) fn resolve_worker_count(total_functions: usize) -> usize {
+pub(crate) fn resolve_worker_count(total_functions: usize, cli_jobs: Option<usize>) -> usize {
     if total_functions <= 1 {
         return 1;
+    }
+
+    if let Some(jobs) = cli_jobs {
+        return jobs.max(1).min(total_functions);
     }
 
     if let Ok(value) = std::env::var("FISSION_RUST_DECOMP_WORKERS") {
@@ -820,15 +825,17 @@ struct BatchProgressTracker {
     /// Per task: state in the low 8 bits, claiming worker + 1 above them
     /// (0 = no claimant), so a claim is one compare-and-swap.
     slots: Vec<AtomicU64>,
+    started_at: Option<Mutex<Vec<Option<Instant>>>>,
     rejected_transitions: AtomicUsize,
 }
 
 impl BatchProgressTracker {
-    fn new(len: usize) -> Self {
+    fn new(len: usize, track_started_at: bool) -> Self {
         Self {
             slots: (0..len)
                 .map(|_| AtomicU64::new(Self::pack(STATE_ACCEPTED, None)))
                 .collect(),
+            started_at: track_started_at.then(|| Mutex::new(vec![None; len])),
             rejected_transitions: AtomicUsize::new(0),
         }
     }
@@ -881,7 +888,45 @@ impl BatchProgressTracker {
     /// task is queued and unclaimed; a worker must not render a task it
     /// failed to claim.
     fn try_claim(&self, task_id: BatchTaskId, worker: WorkerId) -> bool {
-        self.transition(task_id, STATE_QUEUED, STATE_RUNNING, Some(worker))
+        let claimed = self.transition(task_id, STATE_QUEUED, STATE_RUNNING, Some(worker));
+        if claimed
+            && let Some(started_at) = &self.started_at
+            && let Ok(mut started_at) = started_at.lock()
+            && let Some(slot) = started_at.get_mut(task_id.0)
+        {
+            *slot = Some(Instant::now());
+        }
+        claimed
+    }
+
+    fn mark_finished(&self, task_id: BatchTaskId) {
+        if let Some(started_at) = &self.started_at
+            && let Ok(mut started_at) = started_at.lock()
+            && let Some(slot) = started_at.get_mut(task_id.0)
+        {
+            *slot = None;
+        }
+    }
+
+    fn running_tasks(&self, now: Instant) -> Vec<(BatchTaskId, Duration)> {
+        let Some(started_at) = &self.started_at else {
+            return Vec::new();
+        };
+        let Ok(started_at) = started_at.lock() else {
+            return Vec::new();
+        };
+        started_at
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, started)| {
+                let task_id = BatchTaskId(idx);
+                let (state, _) = self.snapshot(task_id);
+                (state == STATE_RUNNING)
+                    .then(|| started.and_then(|at| now.checked_duration_since(at)))
+                    .flatten()
+                    .map(|elapsed| (task_id, elapsed))
+            })
+            .collect()
     }
 
     fn mark_cancelled(&self, task_id: BatchTaskId, worker: WorkerId) -> bool {
@@ -898,6 +943,40 @@ impl BatchProgressTracker {
     fn rejected_transitions(&self) -> usize {
         self.rejected_transitions.load(Ordering::Relaxed)
     }
+}
+
+fn batch_progress_line(
+    completed: usize,
+    total: usize,
+    functions: &[FunctionInfo],
+    running: &[(BatchTaskId, Duration)],
+    elapsed: Duration,
+) -> String {
+    let details = running
+        .iter()
+        .take(4)
+        .filter_map(|(task_id, task_elapsed)| {
+            let func = functions.get(task_id.0)?;
+            Some(format!(
+                "{:?} at 0x{:x} ({:.0}s)",
+                func.name,
+                func.address,
+                task_elapsed.as_secs_f64()
+            ))
+        })
+        .collect::<Vec<_>>();
+    let omitted = running.len().saturating_sub(details.len());
+    let running_text = if details.is_empty() {
+        "waiting for a worker".to_string()
+    } else if omitted == 0 {
+        details.join(", ")
+    } else {
+        format!("{} and {omitted} more", details.join(", "))
+    };
+    format!(
+        "[*] decomp --all progress: {completed}/{total} functions complete after {:.0}s; running: {running_text}",
+        elapsed.as_secs_f64()
+    )
 }
 
 struct TaskLedgerEntry {
@@ -1028,6 +1107,7 @@ impl BatchTaskLedger {
             return Ok(());
         }
 
+        progress.mark_finished(task_id);
         let result = completion.result;
         let entry = &mut self.entries[task_id.0];
         match on_result(task_id, &result) {
@@ -1603,7 +1683,7 @@ fn run_sequential_batch_with_policy(
     render_fn: RenderFn,
 ) -> BatchFanoutReport {
     let mut ledger = BatchTaskLedger::new(functions);
-    let progress = BatchProgressTracker::new(functions.len());
+    let progress = BatchProgressTracker::new(functions.len(), false);
     let tracker = WorkerSlotTracker::new(policy.max_live_workers);
 
     for idx in 0..functions.len() {
@@ -1692,7 +1772,7 @@ fn run_worker_fanout_fanin_with_policy(
     batch_token: CancellationToken,
     render_fn: RenderFn,
 ) -> BatchFanoutReport {
-    run_worker_fanout_fanin_with_hooks_and_policy(
+    run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
         binary,
         facts,
         functions,
@@ -1705,6 +1785,8 @@ fn run_worker_fanout_fanin_with_policy(
         policy,
         render_fn,
         |_, _| Ok(()),
+        Some(BATCH_PROGRESS_INTERVAL),
+        |line| eprintln!("{line}"),
     )
 }
 
@@ -1742,7 +1824,45 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn run_worker_fanout_fanin_with_hooks_and_policy<S, C>(
+    binary: Arc<LoadedBinary>,
+    facts: Arc<FactStore>,
+    functions: &[FunctionInfo],
+    config: RenderConfig,
+    worker_count: usize,
+    stack_size_bytes: usize,
+    spawn_supervisor: S,
+    cancel: Arc<AtomicBool>,
+    batch_token: CancellationToken,
+    policy: WorkerLifecyclePolicy,
+    render_fn: RenderFn,
+    on_result: C,
+) -> BatchFanoutReport
+where
+    S: FnMut(WorkerSupervisorContext) -> Result<thread::JoinHandle<()>, std::io::Error>,
+    C: FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
+{
+    run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
+        binary,
+        facts,
+        functions,
+        config,
+        worker_count,
+        stack_size_bytes,
+        spawn_supervisor,
+        cancel,
+        batch_token,
+        policy,
+        render_fn,
+        on_result,
+        None,
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_worker_fanout_fanin_with_hooks_and_policy_and_progress<S, C, P>(
     binary: Arc<LoadedBinary>,
     facts: Arc<FactStore>,
     functions: &[FunctionInfo],
@@ -1755,13 +1875,23 @@ fn run_worker_fanout_fanin_with_hooks_and_policy<S, C>(
     policy: WorkerLifecyclePolicy,
     render_fn: RenderFn,
     mut on_result: C,
+    progress_interval: Option<Duration>,
+    mut on_progress: P,
 ) -> BatchFanoutReport
 where
     S: FnMut(WorkerSupervisorContext) -> Result<thread::JoinHandle<()>, std::io::Error>,
     C: FnMut(BatchTaskId, &FunctionRenderResult) -> Result<(), String>,
+    P: FnMut(String),
 {
     let mut ledger = BatchTaskLedger::new(functions);
-    let progress = Arc::new(BatchProgressTracker::new(functions.len()));
+    let batch_started_at = Instant::now();
+    let mut next_progress_at = progress_interval
+        .filter(|interval| !interval.is_zero())
+        .map(|interval| batch_started_at + interval);
+    let progress = Arc::new(BatchProgressTracker::new(
+        functions.len(),
+        progress_interval.is_some_and(|interval| !interval.is_zero()),
+    ));
     let stop_dispatch = Arc::new(AtomicBool::new(false));
     let slot_tracker = WorkerSlotTracker::new(policy.max_live_workers);
 
@@ -1932,7 +2062,40 @@ where
     // Drain until all worker `Sender`s close rather than counting messages:
     // counting would let duplicate or stale completions end the loop early
     // and drop legitimate late task results.
-    while let Ok(completion) = result_rx.recv() {
+    loop {
+        let received =
+            if let (Some(interval), Some(next_at)) = (progress_interval, next_progress_at) {
+                let wait = next_at.saturating_duration_since(Instant::now());
+                match result_rx.recv_timeout(wait) {
+                    Ok(completion) => Some(completion),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let now = Instant::now();
+                        let running = progress.running_tasks(now);
+                        let completed = ledger
+                            .entries
+                            .iter()
+                            .filter(|entry| entry.terminal.is_some())
+                            .count();
+                        if completed < functions.len() {
+                            on_progress(batch_progress_line(
+                                completed,
+                                functions.len(),
+                                functions,
+                                &running,
+                                now.duration_since(batch_started_at),
+                            ));
+                        }
+                        next_progress_at = Some(now + interval);
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                }
+            } else {
+                result_rx.recv().ok()
+            };
+        let Some(completion) = received else {
+            break;
+        };
         if ledger
             .record_completion(
                 completion,
@@ -1969,8 +2132,120 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{render_timeout_message, resolve_render_timeout_ms, resolve_resource_limits};
+    use super::{
+        CancellationToken, RenderFn, WorkerLifecyclePolicy, render_timeout_message,
+        resolve_render_timeout_ms, resolve_resource_limits,
+        run_worker_fanout_fanin_with_hooks_and_policy_and_progress, spawn_production_supervisor,
+    };
     use fission_decompiler::midend_core::ir::ResourceLimits;
+
+    #[test]
+    fn slow_batch_reports_the_running_function_on_the_progress_sink() {
+        use super::super::record::InfrastructureFailureKind;
+        use super::super::{RenderConfig, make_infrastructure_error_result};
+        use fission_loader::loader::{
+            BinaryLoadSpec, DataBuffer, FunctionInfo, LoadedBinaryBuilder, SectionInfo,
+        };
+        use fission_static::analysis::decomp::facts::FactStore;
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        use std::thread;
+        use std::time::Duration;
+
+        let binary = Arc::new(
+            LoadedBinaryBuilder::new(
+                "progress-test.elf".into(),
+                DataBuffer::Heap(vec![0xc3; 0x20]),
+            )
+            .format("ELF")
+            .image_base(0x1000)
+            .entry_point(0x1000)
+            .is_64bit(true)
+            .load_spec(BinaryLoadSpec::new(
+                "ELF",
+                0x1000,
+                "x86:LE:64:default",
+                "gcc",
+                "synthetic-test",
+            ))
+            .add_section(SectionInfo {
+                name: ".text".into(),
+                virtual_address: 0x1000,
+                virtual_size: 0x20,
+                file_offset: 0,
+                file_size: 0x20,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .add_functions([
+                FunctionInfo {
+                    name: "slow_first".into(),
+                    address: 0x1000,
+                    size: 1,
+                    ..Default::default()
+                },
+                FunctionInfo {
+                    name: "slow_second".into(),
+                    address: 0x1010,
+                    size: 1,
+                    ..Default::default()
+                },
+            ])
+            .build()
+            .expect("build progress test binary"),
+        );
+        let facts = Arc::new(FactStore::from_binary_without_signature_matches(&binary));
+        let functions = binary.functions.clone();
+        let config = RenderConfig {
+            benchmark: false,
+            ghidra_compat: false,
+            effective_no_warnings: true,
+            debug_decomp: false,
+            debug_decomp_bundle: false,
+            requested_address: None,
+            timeout_ms: Some(0),
+            resource_limits: Default::default(),
+            prehir: false,
+            output_language: Default::default(),
+        };
+        let render_fn: RenderFn = Arc::new(|binary, _, func, config| {
+            thread::sleep(Duration::from_millis(50));
+            make_infrastructure_error_result(
+                binary,
+                func,
+                InfrastructureFailureKind::WorkerUnavailable,
+                "synthetic test result".to_string(),
+                config,
+            )
+        });
+        let mut progress_lines = Vec::new();
+
+        let report = run_worker_fanout_fanin_with_hooks_and_policy_and_progress(
+            Arc::clone(&binary),
+            facts,
+            &functions,
+            config,
+            1,
+            8 * 1024 * 1024,
+            spawn_production_supervisor,
+            Arc::new(AtomicBool::new(false)),
+            CancellationToken::new(),
+            WorkerLifecyclePolicy::for_workers(1),
+            render_fn,
+            |_, _| Ok(()),
+            Some(Duration::from_millis(5)),
+            |line| progress_lines.push(line),
+        );
+
+        assert!(report.accounting.reconciles());
+        assert!(
+            progress_lines
+                .iter()
+                .any(|line| line.contains("slow_first") && line.contains("0x1000")),
+            "expected live progress to identify the slow function; got {progress_lines:?}"
+        );
+    }
 
     #[test]
     fn configured_timeout_is_used_when_cli_does_not_override_it() {
@@ -2274,11 +2549,11 @@ mod tests {
             // Presentation order: (address ASC, original task_id ASC) -> alias_first (1) before alias_second (2), then fn_other (0).
             assert_eq!(report.results.len(), 3);
             assert_eq!(report.results[0].task_id(), Some(BatchTaskId(1)));
-            assert_eq!(report.results[0].plain_output, "// alias_first");
+            assert_eq!(report.results[0].plain_output(), "// alias_first");
             assert_eq!(report.results[1].task_id(), Some(BatchTaskId(2)));
-            assert_eq!(report.results[1].plain_output, "// alias_second");
+            assert_eq!(report.results[1].plain_output(), "// alias_second");
             assert_eq!(report.results[2].task_id(), Some(BatchTaskId(0)));
-            assert_eq!(report.results[2].plain_output, "// fn_other");
+            assert_eq!(report.results[2].plain_output(), "// fn_other");
             assert!(report.accounting.reconciles());
             assert_eq!(report.accounting.accepted, 3);
             assert_eq!(report.accounting.analysis_completed, 3);
@@ -2337,7 +2612,7 @@ mod tests {
                     "alias_first"
                 };
                 assert_ne!(
-                    row.plain_output,
+                    row.plain_output(),
                     format!("// {other}"),
                     "row for {own} carries the other alias's result"
                 );
@@ -2348,13 +2623,14 @@ mod tests {
             assert!(report.accounting.reconciles());
             assert_one_row_per_task(&report, 2);
             for row in &report.results {
-                assert_eq!(row.json_entry["job_status"], "infrastructure_failed");
+                let entry = row.json_entry();
+                assert_eq!(entry["job_status"], "infrastructure_failed");
                 assert!(
-                    row.json_entry["error"]
+                    entry["error"]
                         .as_str()
                         .is_some_and(|e| e.contains("rendered for a different task")),
                     "{}",
-                    row.json_entry["error"]
+                    entry["error"]
                 );
             }
         }
@@ -2409,8 +2685,8 @@ mod tests {
                     assert_eq!(report.accounting.infrastructure_failed, 2);
                 } else {
                     assert_eq!(report.accounting.identity_mismatches, 0);
-                    assert_eq!(report.results[0].plain_output, "// task 0");
-                    assert_eq!(report.results[1].plain_output, "// task 1");
+                    assert_eq!(report.results[0].plain_output(), "// task 0");
+                    assert_eq!(report.results[1].plain_output(), "// task 1");
                 }
             }
         }
@@ -2458,9 +2734,9 @@ mod tests {
                 |_, _| Ok(()),
             );
 
-            assert_eq!(report.results[0].plain_output, "real:fn_0");
-            assert_ne!(report.results[1].plain_output, "forged");
-            assert_eq!(report.results[1].json_entry["job_status"], "not_started");
+            assert_eq!(report.results[0].plain_output(), "real:fn_0");
+            assert_ne!(report.results[1].plain_output(), "forged");
+            assert_eq!(report.results[1].json_entry()["job_status"], "not_started");
             assert_eq!(report.accounting.analysis_completed, 1);
             assert_eq!(report.accounting.not_started, 1);
             assert_eq!(report.accounting.unexpected_completions, 1);
@@ -2526,7 +2802,7 @@ mod tests {
                 |_, _| Ok(()),
             );
 
-            assert_eq!(report.results[0].plain_output, "real");
+            assert_eq!(report.results[0].plain_output(), "real");
             assert_eq!(report.accounting.unexpected_completions, 1);
             assert_eq!(report.accounting.duplicate_completions, 0);
             assert_eq!(report.accounting.analysis_completed, 1);
@@ -2539,7 +2815,7 @@ mod tests {
         /// cancel after a claim is refused and counted.
         #[test]
         fn progress_tracker_refuses_illegal_transitions() {
-            let tracker = super::super::BatchProgressTracker::new(2);
+            let tracker = super::super::BatchProgressTracker::new(2, false);
             let (t0, t1) = (BatchTaskId(0), BatchTaskId(1));
             let (w0, w1) = (super::super::WorkerId(0), super::super::WorkerId(1));
             assert!(!tracker.try_claim(t0, w0), "claim before queueing");
@@ -2570,12 +2846,13 @@ mod tests {
                 panic!("simulated decompiler defect")
             });
             assert_eq!(result.outcome_kind, RenderOutcomeKind::AnalysisAborted);
-            assert_eq!(result.json_entry["failure_domain"], "analysis");
-            assert_eq!(result.json_entry["analysis_status"], "panicked");
-            assert!(result.json_entry.get("job_status").is_none());
+            let entry = result.json_entry();
+            assert_eq!(entry["failure_domain"], "analysis");
+            assert_eq!(entry["analysis_status"], "panicked");
+            assert!(entry.get("job_status").is_none());
             // The pre-split value is kept for existing consumers.
             assert_eq!(
-                result.json_entry["fallback_reason"],
+                entry["fallback_reason"],
                 "rust_sleigh:worker_internal_error"
             );
         }
@@ -2609,10 +2886,11 @@ mod tests {
                     super::super::InfrastructureFailureKind::TimedOut
                 )
             );
-            assert_eq!(result.json_entry["failure_domain"], "job_infrastructure");
-            assert_eq!(result.json_entry["job_status"], "timed_out");
-            assert_eq!(result.json_entry["timed_out"], true);
-            assert!(result.json_entry.get("analysis_status").is_none());
+            let entry = result.json_entry();
+            assert_eq!(entry["failure_domain"], "job_infrastructure");
+            assert_eq!(entry["job_status"], "timed_out");
+            assert_eq!(entry["timed_out"], true);
+            assert!(entry.get("analysis_status").is_none());
         }
 
         #[test]
@@ -2682,16 +2960,11 @@ mod tests {
 
             let panicked_row = &report.results[0];
             assert_eq!(panicked_row.task_id(), Some(BatchTaskId(0)));
+            let panicked_entry = panicked_row.json_entry();
+            assert_eq!(panicked_entry["failure_domain"], "job_infrastructure");
+            assert_eq!(panicked_entry["job_status"], "infrastructure_failed");
             assert_eq!(
-                panicked_row.json_entry["failure_domain"],
-                "job_infrastructure"
-            );
-            assert_eq!(
-                panicked_row.json_entry["job_status"],
-                "infrastructure_failed"
-            );
-            assert_eq!(
-                panicked_row.json_entry["fallback_reason"],
+                panicked_entry["fallback_reason"],
                 "rust_sleigh:worker_internal_error"
             );
         }
@@ -2773,12 +3046,10 @@ mod tests {
             assert!(immediate_exit.accounting.send_errors <= 1);
             assert!(immediate_exit.accounting.reconciles());
             for row in &immediate_exit.results {
-                assert_eq!(row.json_entry["failure_domain"], "job_infrastructure");
-                assert_eq!(row.json_entry["job_status"], "not_started");
-                assert_eq!(
-                    row.json_entry["fallback_reason"],
-                    "rust_sleigh:worker_not_started"
-                );
+                let entry = row.json_entry();
+                assert_eq!(entry["failure_domain"], "job_infrastructure");
+                assert_eq!(entry["job_status"], "not_started");
+                assert_eq!(entry["fallback_reason"], "rust_sleigh:worker_not_started");
             }
 
             // Worker completes 1 task then closes channel unexpectedly while queued work remains.
@@ -2881,8 +3152,8 @@ mod tests {
             );
 
             assert_eq!(report.results.len(), 2);
-            assert_eq!(report.results[0].plain_output, "first:fn_first");
-            assert_eq!(report.results[1].plain_output, "first:fn_second");
+            assert_eq!(report.results[0].plain_output(), "first:fn_first");
+            assert_eq!(report.results[1].plain_output(), "first:fn_second");
             assert_eq!(report.accounting.stale_completions, 1);
             assert_eq!(report.accounting.identity_mismatches, 1);
             assert_eq!(report.accounting.duplicate_completions, 2);
@@ -2940,17 +3211,12 @@ mod tests {
             assert_eq!(report.accounting.cancelled, 2);
             assert_eq!(report.accounting.synthesized_rows, 2);
             assert!(report.accounting.reconciles());
-            assert_eq!(report.results[0].json_entry["code"], "done");
+            assert_eq!(report.results[0].json_entry()["code"], "done");
             for cancelled_row in &report.results[1..] {
-                assert_eq!(
-                    cancelled_row.json_entry["failure_domain"],
-                    "job_infrastructure"
-                );
-                assert_eq!(cancelled_row.json_entry["job_status"], "cancelled");
-                assert_eq!(
-                    cancelled_row.json_entry["fallback_reason"],
-                    "rust_sleigh:worker_cancelled"
-                );
+                let entry = cancelled_row.json_entry();
+                assert_eq!(entry["failure_domain"], "job_infrastructure");
+                assert_eq!(entry["job_status"], "cancelled");
+                assert_eq!(entry["fallback_reason"], "rust_sleigh:worker_cancelled");
             }
         }
 
@@ -3183,13 +3449,13 @@ mod tests {
             assert!(report.accounting.reconciles());
 
             // Analysis failure keeps normal `rust_sleigh: ...` fallback_reason without job_infrastructure tag.
-            let analysis_row = &report.results[0].json_entry;
+            let analysis_row = report.results[0].json_entry();
             assert_eq!(analysis_row["fallback_reason"], "rust_sleigh: bad pcode");
             assert!(analysis_row.get("failure_domain").is_none());
             assert!(analysis_row.get("job_status").is_none());
 
             // Infrastructure failure carries explicit job failure classification.
-            let infra_row = &report.results[1].json_entry;
+            let infra_row = report.results[1].json_entry();
             assert_eq!(infra_row["failure_domain"], "job_infrastructure");
             assert_eq!(infra_row["job_status"], "infrastructure_failed");
             assert_eq!(
@@ -3281,20 +3547,17 @@ mod tests {
                 report.accounting
             );
             assert!(
-                report
-                    .results
-                    .iter()
-                    .all(|r| r.json_entry.get("code").is_some()
-                        && r.json_entry["fell_back"] == serde_json::json!(true)),
+                report.results.iter().all(|r| {
+                    let entry = r.json_entry();
+                    entry.get("code").is_some() && entry["fell_back"] == serde_json::json!(true)
+                }),
                 "stuck/exhausted batch must not emit non-fallback Success"
             );
-            assert!(
-                report
-                    .results
-                    .iter()
-                    .any(|r| r.json_entry["job_status"] == "worker_unavailable"
-                        && r.json_entry["fallback_reason"] == "rust_sleigh:worker_unavailable")
-            );
+            assert!(report.results.iter().any(|r| {
+                let entry = r.json_entry();
+                entry["job_status"] == "worker_unavailable"
+                    && entry["fallback_reason"] == "rust_sleigh:worker_unavailable"
+            }));
             // Retained Arcs are bounded by the live workers (<= design bound) plus this test handle.
             assert!(Arc::strong_count(&binary) <= 1 + 2 * bound);
             assert!(Arc::strong_count(&facts) <= 1 + bound);
@@ -3373,12 +3636,13 @@ mod tests {
                 report.accounting.reclaimed_workers
             );
             for row in &report.results[..3] {
-                assert_eq!(row.json_entry["failure_domain"], "job_infrastructure");
-                assert_eq!(row.json_entry["timed_out"], true);
+                let entry = row.json_entry();
+                assert_eq!(entry["failure_domain"], "job_infrastructure");
+                assert_eq!(entry["timed_out"], true);
             }
             assert_eq!(report.accounting.timed_out, 3);
-            assert_eq!(report.results[3].plain_output, "fast_ok");
-            assert_eq!(report.results[3].json_entry["fell_back"], false);
+            assert_eq!(report.results[3].plain_output(), "fast_ok");
+            assert_eq!(report.results[3].json_entry()["fell_back"], false);
 
             drop(report);
             assert_eq!(Arc::strong_count(&binary), 1);
@@ -3440,14 +3704,14 @@ mod tests {
                 let rendered = report
                     .results
                     .iter()
-                    .filter(|r| r.json_entry["fell_back"] == serde_json::json!(false))
+                    .filter(|r| r.json_entry()["fell_back"] == serde_json::json!(false))
                     .count();
                 assert_eq!(rendered, 30, "{lane}: every healthy job must render");
                 assert!(
                     report
                         .results
                         .iter()
-                        .all(|r| r.json_entry["job_status"] != "worker_unavailable"),
+                        .all(|r| r.json_entry()["job_status"] != "worker_unavailable"),
                     "{lane}"
                 );
             }
@@ -3488,7 +3752,7 @@ mod tests {
                 fission_core::CancellationToken::new(),
                 Arc::clone(&coop_render),
             );
-            assert_eq!(seq_timed.results[0].json_entry["timed_out"], true);
+            assert_eq!(seq_timed.results[0].json_entry()["timed_out"], true);
             assert_eq!(seq_timed.accounting.still_running_workers, 0);
 
             // 2. Sequential fallback (worker_count == 0) honors wall timeout cleanly.
@@ -3504,7 +3768,7 @@ mod tests {
                 Arc::clone(&coop_render),
             );
             assert!(zero_worker_timed.accounting.sequential_fallback);
-            assert_eq!(zero_worker_timed.results[0].json_entry["timed_out"], true);
+            assert_eq!(zero_worker_timed.results[0].json_entry()["timed_out"], true);
 
             // 3. Coordinator fallback after OS spawn failure still honors cooperative timeout.
             let spawn_fail_timed = super::super::run_worker_fanout_fanin_with_hooks_and_policy(
@@ -3528,7 +3792,7 @@ mod tests {
             );
             assert!(spawn_fail_timed.accounting.sequential_fallback);
             assert_eq!(spawn_fail_timed.accounting.spawn_errors, 1);
-            assert_eq!(spawn_fail_timed.results[0].json_entry["timed_out"], true);
+            assert_eq!(spawn_fail_timed.results[0].json_entry()["timed_out"], true);
 
             // 4. `--timeout-ms=0` disables wall deadline so a slow job finishes, while explicit cancel still aborts it.
             let mut zero_cfg = test_config();
@@ -3544,7 +3808,7 @@ mod tests {
                 fission_core::CancellationToken::new(),
                 Arc::clone(&coop_render),
             );
-            assert_eq!(zero_ok.results[0].plain_output, "completed");
+            assert_eq!(zero_ok.results[0].plain_output(), "completed");
 
             let cancel_token = fission_core::CancellationToken::new();
             let canceller = cancel_token.clone();
@@ -3564,7 +3828,7 @@ mod tests {
                 cancel_token,
                 race_render,
             );
-            assert_eq!(cancelled.results[0].json_entry["job_status"], "cancelled");
+            assert_eq!(cancelled.results[0].json_entry()["job_status"], "cancelled");
 
             // 5. Direct single-function large-stack wrapper returns cleanest outcome cleanly.
             let direct = super::super::render_one_function_on_large_stack(

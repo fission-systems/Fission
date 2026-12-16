@@ -1,6 +1,6 @@
 [package]
 name = "fission-core"
-version = "0.8.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission core utilities"
@@ -26,3 +26,10 @@ rkyv = { version = "0.8", features = ["bytecheck"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 
 [dev-dependencies]
+
+[[bench]]
+name = "core_bench"
+harness = false
+
+[lints]
+workspace = true

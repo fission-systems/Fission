@@ -1,8 +1,14 @@
-use super::Endianness;
+use super::{Endianness, typed_abi::TypedAbi};
 
 /// Describes how a particular ABI passes arguments, receives return values,
 /// and manages the return address for HLE function interception.
 pub trait CallingConvention: Send + Sync {
+    /// Fixed-prototype typed call support; unknown ABIs refuse rather than
+    /// falling back to integer argument slots.
+    fn typed_abi(&self) -> Option<TypedAbi> {
+        None
+    }
+
     /// Names of the registers used for the first N integer arguments (in order).
     /// If the caller needs more args than this list covers, `stack_arg_offset` is used.
     fn arg_regs(&self) -> &[&'static str];
@@ -70,6 +76,13 @@ pub trait CallingConvention: Send + Sync {
     fn callee_pop_bytes(&self, _func_name: &str) -> u64 {
         0
     }
+
+    /// Whether [`Self::callee_pop_bytes`] is an answer for `func_name` rather
+    /// than a default. A convention whose callee never pops (everything but
+    /// x86-32 `stdcall`) always knows.
+    fn callee_pop_known(&self, _func_name: &str) -> bool {
+        true
+    }
 }
 
 // --- Concrete implementations ---
@@ -78,6 +91,9 @@ pub trait CallingConvention: Send + Sync {
 /// Integer args: RCX, RDX, R8, R9; shadow space = 0x20 bytes
 pub struct Win64Cc;
 impl CallingConvention for Win64Cc {
+    fn typed_abi(&self) -> Option<TypedAbi> {
+        Some(TypedAbi::Win64)
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["rax", "rcx", "rdx", "r8", "r9", "r10", "r11"]
     }
@@ -99,6 +115,9 @@ impl CallingConvention for Win64Cc {
 /// Integer args: RDI, RSI, RDX, RCX, R8, R9; no shadow space
 pub struct SysV64Cc;
 impl CallingConvention for SysV64Cc {
+    fn typed_abi(&self) -> Option<TypedAbi> {
+        Some(TypedAbi::SysV64)
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9", "r10", "r11"]
     }
@@ -164,11 +183,25 @@ impl CallingConvention for Stdcall32Cc {
     fn callee_pop_bytes(&self, func_name: &str) -> u64 {
         win32_stdcall_pop_bytes(func_name)
     }
+    fn callee_pop_known(&self, func_name: &str) -> bool {
+        win32_stdcall_pop_known(func_name).is_some()
+    }
 }
 
 /// Callee-cleaned stack byte count (`ret N`) for 32-bit Windows `__stdcall` APIs.
-/// Returns `0` for `cdecl` CRT routines (`malloc`, `printf`, `memcpy`, etc.) or zero-arg Win32 APIs.
+/// Returns `0` for `cdecl` CRT routines (`malloc`, `printf`, `memcpy`, etc.) or zero-arg Win32 APIs,
+/// and also for a name the table has never heard of -- see [`win32_stdcall_pop_known`].
 pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
+    win32_stdcall_pop_known(func_name).unwrap_or(0)
+}
+
+/// The same table, but an API it does not list is `None` rather than `0`.
+///
+/// `0` is a real answer (`GetLastError`, every `cdecl` routine), so a caller
+/// that cannot tell "pops nothing" from "no idea" will pop nothing for an
+/// stdcall API that takes arguments and leave the guest's stack that many
+/// bytes short. `None` is what lets the HLE refuse instead.
+pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
     let base = func_name
         .rsplit_once('!')
         .or_else(|| func_name.rsplit_once('.'))
@@ -176,7 +209,7 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         .unwrap_or(func_name);
     if let Some((_, suffix)) = base.rsplit_once('@') {
         if let Ok(bytes) = suffix.parse::<u64>() {
-            return bytes;
+            return Some(bytes);
         }
     }
     let clean = base.strip_prefix('_').unwrap_or(base);
@@ -202,7 +235,9 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "GetTickCount"
         | "GetTickCount64"
         | "GetConsoleCP"
-        | "GetConsoleOutputCP" => 0,
+        | "GetConsoleOutputCP"
+        // `wsprintf` is the one `cdecl` export of USER32: the caller pops.
+        | "wsprintfA" => Some(0),
 
         // 1 arg (4 bytes)
         "LoadLibraryA"
@@ -265,7 +300,20 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "SetEvent"
         | "ResetEvent"
         | "ResumeThread"
-        | "SuspendThread" => 4,
+        | "SuspendThread"
+        // The Local*/Global* memory family, and `_lclose` (the leading
+        // underscore is stripped above).
+        | "LocalFree"
+        | "LocalLock"
+        | "LocalUnlock"
+        | "LocalSize"
+        | "LocalHandle"
+        | "GlobalFree"
+        | "GlobalLock"
+        | "GlobalUnlock"
+        | "GlobalSize"
+        | "GlobalHandle"
+        | "lclose" => Some(4),
 
         // 2 args (8 bytes)
         "GetProcAddress"
@@ -297,7 +345,10 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "GetSystemDirectoryW"
         | "GetWindowsDirectoryA"
         | "GetWindowsDirectoryW"
-        | "GetCPInfo" => 8,
+        | "GetCPInfo"
+        | "LocalAlloc"
+        | "GlobalAlloc"
+        | "lopen" => Some(8),
 
         // 3 args (12 bytes)
         "LoadLibraryExA"
@@ -321,16 +372,23 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "GetModuleFileNameA"
         | "GetModuleFileNameW"
         | "GetEnvironmentVariableA"
-        | "GetEnvironmentVariableW" => 12,
+        | "GetEnvironmentVariableW"
+        | "LocalReAlloc"
+        | "GlobalReAlloc"
+        | "OpenFile"
+        | "lread"
+        | "llseek"
+        | "MulDiv" => Some(12),
 
         // 4 args (16 bytes)
-        "SetFilePointer" | "VirtualAlloc" | "VirtualProtect" | "VirtualFreeEx" | "HeapReAlloc"
-        | "RtlReAllocateHeap" | "MessageBoxA" | "MessageBoxW" => 16,
+        "VirtualAlloc" | "VirtualProtect" | "VirtualFreeEx" | "HeapReAlloc"
+        | "RtlReAllocateHeap" | "MessageBoxA" | "MessageBoxW" | "GetPrivateProfileIntA"
+        | "LoadStringA" | "SetFilePointer" => Some(16),
 
         // 5 args / 20 bytes
         "VirtualAllocEx" | "WriteConsoleA" | "WriteConsoleW" | "WriteFile" | "ReadConsoleA"
         | "ReadConsoleW" | "ReadFile" | "SetFilePointerEx" | "GetStringTypeW" | "RegOpenKeyExA"
-        | "RegOpenKeyExW" => 20,
+        | "RegOpenKeyExW" | "NtQueryInformationProcess" => Some(20),
 
         // 6 args (24 bytes)
         "CreateThread"
@@ -338,27 +396,28 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
         | "LCMapStringA"
         | "LCMapStringW"
         | "RegQueryValueExA"
-        | "RegQueryValueExW" => 24,
+        | "RegQueryValueExW"
+        | "GetPrivateProfileStringA" => Some(24),
 
         // 7 args (28 bytes)
-        "CreateFileA" | "CreateFileW" | "DuplicateHandle" => 28,
+        "CreateFileA" | "CreateFileW" | "DuplicateHandle" => Some(28),
 
         // Thread and event objects.
-        "SleepEx" | "GetExitCodeThread" => 8,
+        "SleepEx" | "GetExitCodeThread" => Some(8),
         "CreateEventA"
         | "CreateEventW"
         | "CreateEventExA"
         | "CreateEventExW"
-        | "WaitForMultipleObjects" => 16,
-        "WaitForMultipleObjectsEx" => 20,
+        | "WaitForMultipleObjects" => Some(16),
+        "WaitForMultipleObjectsEx" => Some(20),
 
         // 8 args (32 bytes)
-        "WideCharToMultiByte" => 32,
+        "WideCharToMultiByte" => Some(32),
 
         // 9 args (36 bytes)
-        "LCMapStringEx" => 36,
+        "LCMapStringEx" => Some(36),
 
-        _ => 0,
+        _ => None,
     }
 }
 
@@ -366,6 +425,9 @@ pub fn win32_stdcall_pop_bytes(func_name: &str) -> u64 {
 /// Integer args: X0–X7; return address in LR (X30)
 pub struct Aarch64Cc;
 impl CallingConvention for Aarch64Cc {
+    fn typed_abi(&self) -> Option<TypedAbi> {
+        Some(TypedAbi::Aapcs64)
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &[
             "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
@@ -408,8 +470,8 @@ impl CallingConvention for Arm32Cc {
         "r0"
     }
     fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("lr")
-    }
+        Some("r14")
+    } // LR
     fn stack_arg_offset(&self, n: usize) -> u64 {
         n as u64 * 4
     }
@@ -480,189 +542,6 @@ impl CallingConvention for PpcElfCc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         0x08 + n as u64 * 4
-    }
-}
-
-/// RISC-V 64-bit LP64 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
-pub struct Riscv64Cc;
-impl CallingConvention for Riscv64Cc {
-    fn killed_by_call(&self) -> &[&'static str] {
-        &[
-            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a0", "a1", "a2", "a3", "a4", "a5",
-            "a6", "a7",
-        ]
-    }
-    fn arg_regs(&self) -> &[&'static str] {
-        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
-    }
-    fn return_reg(&self) -> &'static str {
-        "a0"
-    }
-    fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("ra")
-    }
-    fn stack_arg_offset(&self, n: usize) -> u64 {
-        n as u64 * 8
-    }
-}
-
-/// RISC-V 32-bit ILP32 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
-pub struct Riscv32Cc;
-impl CallingConvention for Riscv32Cc {
-    fn killed_by_call(&self) -> &[&'static str] {
-        &[
-            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a0", "a1", "a2", "a3", "a4", "a5",
-            "a6", "a7",
-        ]
-    }
-    fn arg_regs(&self) -> &[&'static str] {
-        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
-    }
-    fn return_reg(&self) -> &'static str {
-        "a0"
-    }
-    fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("ra")
-    }
-    fn stack_arg_offset(&self, n: usize) -> u64 {
-        n as u64 * 4
-    }
-}
-
-/// LoongArch 64-bit LP64 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
-pub struct LoongArch64Cc;
-impl CallingConvention for LoongArch64Cc {
-    fn killed_by_call(&self) -> &[&'static str] {
-        &[
-            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "a0", "a1", "a2", "a3",
-            "a4", "a5", "a6", "a7",
-        ]
-    }
-    fn arg_regs(&self) -> &[&'static str] {
-        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
-    }
-    fn return_reg(&self) -> &'static str {
-        "a0"
-    }
-    fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("ra")
-    }
-    fn stack_arg_offset(&self, n: usize) -> u64 {
-        n as u64 * 8
-    }
-}
-
-/// LoongArch 32-bit ILP32 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
-pub struct LoongArch32Cc;
-impl CallingConvention for LoongArch32Cc {
-    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
-        // LoongArch procedure call standard (la-abi-specs `lapcs.adoc`, which
-        // covers LA32): a value returns as the first named argument of its
-        // type would be passed, and a scalar of up to 2×GRLEN bits is passed
-        // in adjacent GARs with the low-order GRLEN bits in the lower-numbered
-        // one. So a 64-bit integer on LA32 returns low word in a0, high in a1.
-        Some(["a0", "a1"])
-    }
-    fn killed_by_call(&self) -> &[&'static str] {
-        &[
-            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "a0", "a1", "a2", "a3",
-            "a4", "a5", "a6", "a7",
-        ]
-    }
-    fn arg_regs(&self) -> &[&'static str] {
-        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
-    }
-    fn return_reg(&self) -> &'static str {
-        "a0"
-    }
-    fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("ra")
-    }
-    fn stack_arg_offset(&self, n: usize) -> u64 {
-        n as u64 * 4
-    }
-}
-
-/// MIPS64 N64 ABI (`a0`–`a3`, `t0`–`t3` in Ghidra SLA `$4..$11`, return in `v0`, link in `ra`)
-pub struct Mips64Cc;
-impl CallingConvention for Mips64Cc {
-    fn killed_by_call(&self) -> &[&'static str] {
-        &[
-            "AT", "V0", "V1", "A0", "A1", "A2", "A3", "T0", "T1", "T2", "T3", "T4", "T5", "T6",
-            "T7", "T8", "T9", "RA",
-        ]
-    }
-    fn arg_regs(&self) -> &[&'static str] {
-        &["A0", "A1", "A2", "A3", "T0", "T1", "T2", "T3"]
-    }
-    fn return_reg(&self) -> &'static str {
-        "V0"
-    }
-    fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("RA")
-    }
-    fn stack_arg_offset(&self, n: usize) -> u64 {
-        n as u64 * 8
-    }
-}
-
-/// SPARC 64-bit V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
-pub struct Sparc64Cc;
-impl CallingConvention for Sparc64Cc {
-    fn killed_by_call(&self) -> &[&'static str] {
-        &[
-            "G1", "G2", "G3", "G4", "G5", "O0", "O1", "O2", "O3", "O4", "O5", "O7",
-        ]
-    }
-    fn arg_regs(&self) -> &[&'static str] {
-        &["O0", "O1", "O2", "O3", "O4", "O5"]
-    }
-    fn return_reg(&self) -> &'static str {
-        "O0"
-    }
-    fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("O7")
-    }
-    /// SPARC V9 (SCD 2.4.1 / Linux): above the biased `%sp` sit the 16-word
-    /// register-window save area (128 B) and six 8-byte home slots for the
-    /// register arguments (48 B), so the 7th argument is at
-    /// `%sp + 0x7ff + 0xb0` (clang emits `ldx [%sp+0x8af]`).
-    fn stack_arg_offset(&self, n: usize) -> u64 {
-        self.stack_bias() + 0xb0 + (n as u64) * 8
-    }
-    fn stack_bias(&self) -> u64 {
-        0x7ff
-    }
-    fn return_addr_offset(&self) -> u64 {
-        8
-    }
-    fn register_window_save_bytes(&self) -> u64 {
-        16 * 8
-    }
-}
-
-/// SPARC 32-bit V8/V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
-pub struct Sparc32Cc;
-impl CallingConvention for Sparc32Cc {
-    fn killed_by_call(&self) -> &[&'static str] {
-        &[
-            "G1", "G2", "G3", "G4", "G5", "O0", "O1", "O2", "O3", "O4", "O5", "O7",
-        ]
-    }
-    fn arg_regs(&self) -> &[&'static str] {
-        &["O0", "O1", "O2", "O3", "O4", "O5"]
-    }
-    fn return_reg(&self) -> &'static str {
-        "O0"
-    }
-    fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("O7")
-    }
-    fn stack_arg_offset(&self, n: usize) -> u64 {
-        0x5c + (n as u64) * 4
-    }
-    fn return_addr_offset(&self) -> u64 {
-        8
     }
 }
 
@@ -825,6 +704,1224 @@ impl CallingConvention for MmixCc {
     }
 }
 
+/// DEC VAX 32-bit CALLS ABI (`vax.cspec`)
+pub struct VaxCc;
+impl CallingConvention for VaxCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// Lanai v11 32-bit ABI (`lanai.cspec`)
+pub struct LanaiCc;
+impl CallingConvention for LanaiCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r3", "r6", "r7", "rv", "r9", "rr1", "rr2", "r12", "r13", "r14", "rca", "r16", "r17",
+            "r18", "r19",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r6", "r7", "r18", "r19"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "rv"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("rca")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// XMOS xCORE 32-bit ABI (`xcore.cspec`)
+pub struct XcoreCc;
+impl CallingConvention for XcoreCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r11", "lr"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// Solana sBPF 64-bit ABI (`sbpf.cspec`)
+pub struct SbpfCc;
+impl CallingConvention for SbpfCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "RA"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r1", "r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("RA")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// WebAssembly 32-bit lowered ABI (`Wasm.cspec`)
+pub struct WasmCc;
+impl CallingConvention for WasmCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ri0", "rl0", "rf0", "rd0", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "ri0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 16
+    }
+}
+
+/// EFI Byte Code (EBC, UEFI Spec Ch. 22)
+/// Args on stack starting at R0+8 (64-bit) or SP32+8 (32-bit); result in R7.
+pub struct EbcCc {
+    pub arg_stride: u64,
+}
+impl CallingConvention for EbcCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R4", "R5", "R6", "R7"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R7"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        8 + n as u64 * self.arg_stride
+    }
+}
+
+/// AMDGPU (GCN / RDNA / CDNA) scalar+vector default kernel ABI
+pub struct AmdgpuCc;
+impl CallingConvention for AmdgpuCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["s0_1", "s2_3", "s4_5", "s6_7", "s8_9", "v0", "v1", "v2"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["s0_1", "s2_3", "s4_5", "s6_7", "s8_9", "v0", "v1", "v2"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "v0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("s30_31")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Synopsys ARC (ARCompact / ARCv2 ELF ABI)
+/// Integer args in r0-r7, return value in r0, return address in blink.
+pub struct ArcCc;
+impl CallingConvention for ArcCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+            "blink",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("blink")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// C-SKY ABIv2 (CK801-CK860)
+/// Integer args in r0-r3, return value in r0, return address in r15.
+pub struct CskyV2Cc;
+impl CallingConvention for CskyV2Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r12", "r13", "r15"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r15")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// C-SKY ABIv1 (CK510 / CK610)
+/// Integer args in r2-r7, return value in r2, return address in r15.
+pub struct CskyV1Cc;
+impl CallingConvention for CskyV1Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r15"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r15")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Analog Devices Blackfin ABI
+/// Args in R0-R2, result in R0, return address in RETS.
+pub struct BlackfinCc;
+impl CallingConvention for BlackfinCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "P0", "P1", "P2", "RETS"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("RETS")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        12 + n as u64 * 4
+    }
+}
+
+/// Renesas RL78 GCC ABI
+/// Stack-passed arguments starting at SP+4; return value in RB1_AX (r8-r9).
+pub struct Rl78Cc;
+impl CallingConvention for Rl78Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "BC", "DE", "HL", "RB1_X", "RB1_AX", "RB1_BCAX"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RB1_AX"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 2
+    }
+}
+
+/// TI PRU EABI
+/// Args in r14-r19, return value in r14, return address in ra.w2.
+pub struct PruCc;
+impl CallingConvention for PruCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r14", "r15", "r16", "r17", "r18", "r19", "ra.w2",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r14", "r15", "r16", "r17", "r18", "r19"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r14"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra.w2")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Renesas M32R ABI
+/// Args in r0-r3, return value in r0, link register in lr.
+pub struct M32rCc;
+impl CallingConvention for M32rCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "lr"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Cell Broadband Engine SPU ABI
+/// Scalar word0 args in r3_w0..r8_w0, return value in r3_w0, link in lr_w0.
+pub struct SpuCc;
+impl CallingConvention for SpuCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r3_w0", "r4_w0", "r5_w0", "r6_w0", "r7_w0", "r8_w0", "lr_w0",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r3_w0", "r4_w0", "r5_w0", "r6_w0", "r7_w0", "r8_w0"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r3_w0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr_w0")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        32 + n as u64 * 16
+    }
+}
+
+/// RISC-V 64-bit LP64 ABI (`riscv64.cspec`)
+/// Integer args: a0–a7; return values in a0/a1; link register in ra.
+/// Integer convention only (soft-float, the `riscv64.cspec` subset): the
+/// LP64D floating-point arguments and returns in fa0–fa7 are not modeled,
+/// and the ft*/fa* registers are not listed as killed by a call.
+pub struct Riscv64Cc;
+impl CallingConvention for Riscv64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t3", "t4",
+            "t5", "t6",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// RISC-V 32-bit ILP32 ABI (`riscv32.cspec`)
+/// Integer args: a0–a7; return values in a0/a1; link register in ra.
+/// Integer convention only (soft-float, the `riscv32.cspec` subset): the
+/// ILP32D/ILP32F floating-point arguments and returns in fa0–fa7 are not
+/// modeled, and the ft*/fa* registers are not listed as killed by a call.
+pub struct Riscv32Cc;
+impl CallingConvention for Riscv32Cc {
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        match endian {
+            Endianness::Little => Some(["a0", "a1"]),
+            Endianness::Big => Some(["a1", "a0"]),
+        }
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t3", "t4",
+            "t5", "t6",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// MIPS64 N64 ABI (`mips64le.cspec` / `mips64be.cspec`)
+/// Integer args: a0–a3, t0–t3 (GPR 4..11); return values in v0/v1; link in ra.
+pub struct Mips64Cc;
+impl CallingConvention for Mips64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
+            "t7", "t8", "t9", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "v0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// LoongArch 64-bit LP64 ABI (`lp64d.cspec`)
+/// Integer args: a0–a7; return value in a0; link register in ra.
+pub struct LoongArch64Cc;
+impl CallingConvention for LoongArch64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "a0", "a1", "a2", "a3",
+            "a4", "a5", "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// LoongArch 32-bit ILP32 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
+pub struct LoongArch32Cc;
+impl CallingConvention for LoongArch32Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // LoongArch procedure call standard (la-abi-specs `lapcs.adoc`, which
+        // covers LA32): a value returns as the first named argument of its
+        // type would be passed, and a scalar of up to 2×GRLEN bits is passed
+        // in adjacent GARs with the low-order GRLEN bits in the lower-numbered
+        // one. So a 64-bit integer on LA32 returns low word in a0, high in a1.
+        Some(["a0", "a1"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "a0", "a1", "a2", "a3",
+            "a4", "a5", "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// SPARC 64-bit V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
+pub struct Sparc64Cc;
+impl CallingConvention for Sparc64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "G1", "G2", "G3", "G4", "G5", "O0", "O1", "O2", "O3", "O4", "O5", "O7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["O0", "O1", "O2", "O3", "O4", "O5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "O0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("O7")
+    }
+    /// SPARC V9 (SCD 2.4.1 / Linux): above the biased `%sp` sit the 16-word
+    /// register-window save area (128 B) and six 8-byte home slots for the
+    /// register arguments (48 B), so the 7th argument is at
+    /// `%sp + 0x7ff + 0xb0` (clang emits `ldx [%sp+0x8af]`).
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        self.stack_bias() + 0xb0 + (n as u64) * 8
+    }
+    fn stack_bias(&self) -> u64 {
+        0x7ff
+    }
+    fn return_addr_offset(&self) -> u64 {
+        8
+    }
+    fn register_window_save_bytes(&self) -> u64 {
+        16 * 8
+    }
+}
+
+/// SPARC 32-bit V8/V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
+pub struct Sparc32Cc;
+impl CallingConvention for Sparc32Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "G1", "G2", "G3", "G4", "G5", "O0", "O1", "O2", "O3", "O4", "O5", "O7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["O0", "O1", "O2", "O3", "O4", "O5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "O0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("O7")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        0x5c + (n as u64) * 4
+    }
+    fn return_addr_offset(&self) -> u64 {
+        8
+    }
+}
+
+/// DEC Alpha Windows NT ABI (`alphant.cspec`)
+pub struct AlphaNtCc;
+impl CallingConvention for AlphaNtCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "v0", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "t11", "t12",
+            "a0", "a1", "a2", "a3", "a4", "a5", "at", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "v0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// DEC Alpha OpenVMS ABI (`alphavms.cspec`)
+pub struct AlphaVmsCc;
+impl CallingConvention for AlphaVmsCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "R0", "R1", "R16", "R17", "R18", "R19", "R20", "R21", "R22", "R23", "R24", "AI", "RA",
+            "PV", "R28",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R16", "R17", "R18", "R19", "R20", "R21"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("RA")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// LatticeMico32 ELF ABI (`lm32.cspec`)
+pub struct Lm32Cc;
+impl CallingConvention for Lm32Cc {
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        // lm32.cspec: 64-bit result joins piece1=r1, piece2=r2; the high piece
+        // is first on little-endian, so the low word is r2 there and r1 on BE.
+        Some(match endian {
+            Endianness::Little => ["r2", "r1"],
+            Endianness::Big => ["r1", "r2"],
+        })
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r1"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// Ethereum Virtual Machine Cancun (`evm.cspec`)
+pub struct EvmCc;
+impl CallingConvention for EvmCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["RV"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RV"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 32
+    }
+}
+
+/// WDC 65816 (`65816.cspec`)
+pub struct W65816Cc;
+impl CallingConvention for W65816Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        1 + n as u64 * 2
+    }
+}
+
+/// Motorola M6800 / M6801 / HD6301 / MC68HC11 (`mc6800.cspec`)
+pub struct M6800Cc;
+impl CallingConvention for M6800Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "B", "X"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "X"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Panasonic / Matsushita MN10300 (`mn103.cspec`)
+pub struct Mn103Cc;
+impl CallingConvention for Mn103Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // mn103.cspec: 64-bit result in d1:d0 (piece1=D1 high, piece2=D0 low).
+        Some(["D0", "D1"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "D0", "D1", "A0", "A1", "MDR", "ZF", "NF", "CF", "VF", "R0", "R1", "R2", "R3",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["D0", "D1"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "D0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        12 + n as u64 * 4
+    }
+}
+
+/// Telink TC32 (`tc32.cspec`)
+pub struct Tc32Cc;
+impl CallingConvention for Tc32Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // tc32.cspec: 64-bit result joins piece1=r1 (high), piece2=r0 (low).
+        Some(["r0", "r1"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        // tc32.cspec kills r0-r3 and ip; lr is the link register and is not
+        // listed unaffected, so it is caller-visible scratch too.
+        &["r0", "r1", "r2", "r3", "ip", "lr"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Broadcom VideoCore IV (`vc4.cspec`)
+pub struct VideoCore4Cc;
+impl CallingConvention for VideoCore4Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // vc4.cspec: 64-bit result joins piece1=r1 (high), piece2=r0 (low).
+        Some(["r0", "r1"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "sr"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Intel i860 XR/XP (`i860.cspec`)
+pub struct I860Cc;
+impl CallingConvention for I860Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // i860.cspec: 64-bit integer result joins piece1=r17 (high), piece2=r16 (low).
+        Some(["r16", "r17"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26",
+            "r27", "r28", "r29", "r30", "r31",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[
+            "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27",
+        ]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r16"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r1")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Rabbit 2000/3000/4000/6000 (`rabbit.cspec`)
+pub struct RabbitCc;
+impl CallingConvention for RabbitCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["AF", "BC", "DE", "HL", "IY"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["HL"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "HL"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Padauk PDK microcontroller (`pdk13.cspec`)
+pub struct PdkCc;
+impl CallingConvention for PdkCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// CPython 3.12 bytecode (`cpython.cspec`)
+pub struct CPythonCc;
+impl CallingConvention for CPythonCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "RV", "fast0", "fast1", "fast2", "fast3", "fast4", "fast5", "fast6", "fast7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[
+            "fast0", "fast1", "fast2", "fast3", "fast4", "fast5", "fast6", "fast7",
+        ]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RV"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// Lua 5.1-5.4 VM bytecode (`lua.cspec`)
+pub struct LuaCc;
+impl CallingConvention for LuaCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["RV", "CR", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RV"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("LR")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// NEC V30MZ (WonderSwan) hand-written register convention (`__wsasm`).
+pub struct V30mzCc;
+impl CallingConvention for V30mzCc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // v30mz.cspec: 32-bit returns join DX:AX (piece1=DX high, piece2=AX low).
+        Some(["AX", "DX"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["AX", "BX", "CX", "DX", "SI", "DI", "ES", "BP"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["AX", "BX", "CX", "DX", "SI", "DI", "ES", "BP"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "AX"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Nintendo 64 RSP scalar convention (`rsp.cspec`).
+pub struct RspCc;
+impl CallingConvention for RspCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+            "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25",
+            "r26", "r27", "r28", "r30", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r4"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r1"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// CHIP-8 interpreter bytecode convention (`chip8.cspec`).
+pub struct Chip8Cc;
+impl CallingConvention for Chip8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "V0", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "VA", "VB", "VC", "VD",
+            "VE", "VF",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["V0", "V1", "V2", "V3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "V0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Sharp SM83 (Game Boy CPU) bare-metal convention (`sm83.cspec`).
+pub struct Sm83Cc;
+impl CallingConvention for Sm83Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "HL", "BC", "DE"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "HL", "BC", "DE"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64
+    }
+}
+
+/// NEC V810 (`v810.cspec`).
+pub struct V810Cc;
+impl CallingConvention for V810Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // v810.cspec: 64-bit return joins r11:r10 (piece1=r11 high, piece2=r10 low).
+        Some(["r10", "r11"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r1", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17",
+            "r18", "r19", "r30",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r6", "r7", "r8", "r9"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r10"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lp")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        16 + n as u64 * 4
+    }
+}
+
+/// RCA CDP1802 bare-metal convention (`1802.cspec`).
+pub struct Cdp1802Cc;
+impl CallingConvention for Cdp1802Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "D", "DF", "Q", "T", "P", "R0", "R1", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "RA",
+            "RB", "RC", "RD", "RE", "RF",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "D"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Intel 8080-style convention for the Intel 8008 (`8008.cspec`).
+pub struct Intel8008Cc;
+impl CallingConvention for Intel8008Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "A", "B", "C", "D", "E", "H", "L", "S_flag", "Z_flag", "P_flag", "CY_flag",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "C", "D", "E"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Intel 4004/4040 bare-metal convention (`4004.cspec`).
+pub struct Intel4004Cc;
+impl CallingConvention for Intel4004Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "CY", "SRC"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// Uxn stack VM (`uxn.cspec`): values pass on the working/return stacks.
+pub struct UxnCc;
+impl CallingConvention for UxnCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["WP", "RP"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // Stack VM has no register return; the stack pointer is the only
+        // standing result carrier this table can name.
+        "WP"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64
+    }
+}
+
+/// Zilog eZ80 24-bit ADL mode (`ez80_adl.cspec`).
+pub struct Ez80AdlCc;
+impl CallingConvention for Ez80AdlCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "BC", "DE", "HL"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        3 + n as u64 * 3
+    }
+}
+
+/// Zilog eZ80 16-bit Z80 mode (`ez80_z80.cspec`).
+pub struct Ez80Z80Cc;
+impl CallingConvention for Ez80Z80Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "F", "BCs", "DEs", "HLs"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Zilog Z8 assembly convention (`z8.cspec` / `z8_extstack.cspec`).
+pub struct Z8Cc;
+impl CallingConvention for Z8Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["C", "Z", "S", "V", "D", "H"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        // The __asm prototype has no register output; SP is the frame carrier.
+        "SP"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// SPC700 bare-metal convention (`spc700.cspec`).
+pub struct Spc700Cc;
+impl CallingConvention for Spc700Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "Y", "YA"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "X", "Y"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Seiko Epson S1C88 bare-metal convention (`s1c88.cspec`).
+pub struct S1c88Cc;
+impl CallingConvention for S1c88Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "A", "B", "L", "H", "BA", "HL", "IX", "IY", "Z", "C", "V", "N",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A", "B", "L", "H", "IX", "IY"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "A"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Signetics 2650 bare-metal convention (`2650.cspec`).
+pub struct S2650Cc;
+impl CallingConvention for S2650Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "CC", "C"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        2 + n as u64 * 2
+    }
+}
+
+/// Texas Instruments TMS9900 workspace-register convention (`tms9900.cspec`).
+pub struct Tms9900Cc;
+impl CallingConvention for Tms9900Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R11", "R12", "R13", "R14",
+            "R15",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 2
+    }
+}
+
+/// Moxie `__stdcall` convention (`moxie.cspec`).
+pub struct MoxieCc;
+impl CallingConvention for MoxieCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r12", "r13"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        12 + n as u64 * 4
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -863,6 +1960,43 @@ mod tests {
         assert_eq!(cc.callee_pop_bytes("memcpy"), 0);
     }
 
+    /// `0` ("pops nothing") and "not in the table" are different answers: the
+    /// second is what lets the HLE refuse to guess for an API with arguments.
+    #[test]
+    fn stdcall32_table_tells_zero_bytes_from_unknown() {
+        let cc = Stdcall32Cc;
+        assert_eq!(win32_stdcall_pop_known("GetLastError"), Some(0));
+        assert_eq!(
+            win32_stdcall_pop_known("wsprintfA"),
+            Some(0),
+            "cdecl: the caller pops"
+        );
+        assert_eq!(win32_stdcall_pop_known("LocalAlloc"), Some(8));
+        assert_eq!(
+            win32_stdcall_pop_known("KERNEL32.dll!GlobalReAlloc"),
+            Some(12)
+        );
+        assert_eq!(
+            win32_stdcall_pop_known("_lopen"),
+            Some(8),
+            "the leading underscore is not part of the name"
+        );
+        assert_eq!(
+            win32_stdcall_pop_known("_Custom@12"),
+            Some(12),
+            "a decorated name states its size"
+        );
+        assert_eq!(win32_stdcall_pop_known("GetLogicalDriveStringsA"), None);
+        assert_eq!(win32_stdcall_pop_known("malloc"), None);
+        assert!(cc.callee_pop_known("MulDiv"));
+        assert!(!cc.callee_pop_known("GetLogicalDriveStringsA"));
+        // The byte count itself is unchanged for the unknown: no pop.
+        assert_eq!(cc.callee_pop_bytes("GetLogicalDriveStringsA"), 0);
+        // Conventions whose callee never pops always know.
+        assert!(Cdecl32Cc.callee_pop_known("GetLogicalDriveStringsA"));
+        assert!(Win64Cc.callee_pop_known("GetLogicalDriveStringsA"));
+    }
+
     #[test]
     fn from_language_id_selects_stdcall32_for_pe_and_cdecl32_for_elf() {
         let pe = LoadedBinaryBuilder::new("app.exe".into(), DataBuffer::Heap(Vec::new()))
@@ -892,7 +2026,10 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 22] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 68] = [
+            (&LoongArch32Cc, &[]),
+            (&Sparc64Cc, &[]),
+            (&Sparc32Cc, &[]),
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -908,13 +2045,56 @@ mod killed_by_call_tests {
             (&SuperH32Cc, &[]),
             (&RxCc, &[]),
             (&MmixCc, &[]),
-            (&Mips64Cc, &[]),
+            (&VaxCc, &[]),
+            (&LanaiCc, &[]),
+            (&XcoreCc, &[]),
+            (&SbpfCc, &[]),
+            (&WasmCc, &[]),
+            (&EbcCc { arg_stride: 8 }, &[]),
+            (&EbcCc { arg_stride: 4 }, &[]),
+            (&AmdgpuCc, &[]),
+            (&ArcCc, &[]),
+            (&CskyV2Cc, &[]),
+            (&CskyV1Cc, &[]),
+            (&BlackfinCc, &[]),
+            (&Rl78Cc, &[]),
+            (&PruCc, &[]),
+            (&M32rCc, &[]),
+            (&SpuCc, &[]),
             (&Riscv64Cc, &[]),
             (&Riscv32Cc, &[]),
+            (&Mips64Cc, &[]),
             (&LoongArch64Cc, &[]),
-            (&LoongArch32Cc, &[]),
-            (&Sparc64Cc, &[]),
-            (&Sparc32Cc, &[]),
+            (&AlphaNtCc, &[]),
+            (&AlphaVmsCc, &[]),
+            (&Lm32Cc, &[]),
+            (&EvmCc, &[]),
+            (&W65816Cc, &[]),
+            (&M6800Cc, &[]),
+            (&Mn103Cc, &[]),
+            (&Tc32Cc, &[]),
+            (&VideoCore4Cc, &[]),
+            (&I860Cc, &[]),
+            (&RabbitCc, &[]),
+            (&PdkCc, &[]),
+            (&CPythonCc, &[]),
+            (&LuaCc, &[]),
+            (&V30mzCc, &[]),
+            (&RspCc, &[]),
+            (&Chip8Cc, &[]),
+            (&Sm83Cc, &[]),
+            (&V810Cc, &[]),
+            (&Cdp1802Cc, &[]),
+            (&Intel8008Cc, &[]),
+            (&Intel4004Cc, &[]),
+            (&UxnCc, &[]),
+            (&Ez80AdlCc, &[]),
+            (&Ez80Z80Cc, &[]),
+            (&Spc700Cc, &[]),
+            (&S1c88Cc, &[]),
+            (&S2650Cc, &[]),
+            (&Tms9900Cc, &[]),
+            (&MoxieCc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
@@ -962,12 +2142,29 @@ mod wide_return_tests {
         assert_eq!(MipsO32Cc.wide_return_regs(Big), Some(["v1", "v0"]));
         assert_eq!(PpcElfCc.wide_return_regs(Big), Some(["r4", "r3"]));
         assert_eq!(PpcElfCc.wide_return_regs(Little), None);
+        assert_eq!(Riscv32Cc.wide_return_regs(Little), Some(["a0", "a1"]));
+        assert_eq!(Riscv32Cc.wide_return_regs(Big), Some(["a1", "a0"]));
+        assert_eq!(Riscv64Cc.wide_return_regs(Little), None);
+        assert_eq!(Lm32Cc.wide_return_regs(Little), Some(["r2", "r1"]));
+        assert_eq!(Lm32Cc.wide_return_regs(Big), Some(["r1", "r2"]));
+        assert_eq!(Mn103Cc.wide_return_regs(Little), Some(["D0", "D1"]));
+        assert_eq!(Tc32Cc.wide_return_regs(Little), Some(["r0", "r1"]));
+        assert_eq!(VideoCore4Cc.wide_return_regs(Little), Some(["r0", "r1"]));
+        assert_eq!(I860Cc.wide_return_regs(Little), Some(["r16", "r17"]));
+        assert_eq!(V30mzCc.wide_return_regs(Little), Some(["AX", "DX"]));
+        assert_eq!(V810Cc.wide_return_regs(Little), Some(["r10", "r11"]));
     }
 
     /// A 64-bit target returns the whole value in one register; it has no pair.
     #[test]
     fn a_64_bit_convention_has_no_pair() {
-        for cc in [&Win64Cc as &dyn CallingConvention, &SysV64Cc, &Aarch64Cc] {
+        for cc in [
+            &Win64Cc as &dyn CallingConvention,
+            &SysV64Cc,
+            &Aarch64Cc,
+            &Mips64Cc,
+            &LoongArch64Cc,
+        ] {
             assert_eq!(cc.wide_return_regs(Endianness::Little), None);
         }
     }
@@ -985,6 +2182,14 @@ mod wide_return_tests {
             ArchInfo::mips32be(),
             ArchInfo::mips32le(),
             ArchInfo::ppc32(),
+            ArchInfo::riscv32(),
+            ArchInfo::lm32(true),
+            ArchInfo::lm32(false),
+            ArchInfo::mn103("mn10300:LE:32:default"),
+            ArchInfo::tc32(),
+            ArchInfo::videocore4(),
+            ArchInfo::i860("i860:LE:32:XP"),
+            ArchInfo::v810(),
         ] {
             assert_eq!(arch.pointer_size, 4, "{}", arch.name);
             assert!(
@@ -1004,10 +2209,183 @@ mod wide_return_tests {
             (&Arm32Cc, Endianness::Little),
             (&MipsO32Cc, Endianness::Big),
             (&PpcElfCc, Endianness::Big),
+            (&Riscv32Cc, Endianness::Little),
+            (&Lm32Cc, Endianness::Little),
+            (&Mn103Cc, Endianness::Little),
+            (&Tc32Cc, Endianness::Little),
+            (&VideoCore4Cc, Endianness::Little),
+            (&I860Cc, Endianness::Little),
+            (&V810Cc, Endianness::Little),
         ] {
             let killed = cc.killed_by_call();
             for reg in cc.wide_return_regs(endian).expect("a pair") {
                 assert!(killed.contains(&reg), "{reg} missing from {killed:?}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cspec_parity_tests {
+    use crate::arch::ArchInfo;
+
+    fn cspec_doc(language_id: &str) -> fission_cspec::CspecDocument {
+        let root = fission_cspec::apply::sleigh_languages_root();
+        for compiler in ["default", "gcc", "d64"] {
+            if let Some(path) =
+                fission_cspec::loader::cspec_path_for_pair(&root, language_id, compiler)
+                && path.exists()
+            {
+                return fission_cspec::CspecDocument::parse_file(&path)
+                    .unwrap_or_else(|| panic!("parse cspec {path:?} for {language_id}"));
+            }
+        }
+        panic!("no cspec for {language_id} under {root:?}");
+    }
+
+    fn integer_inputs(proto: &fission_cspec::CspecPrototype) -> Vec<String> {
+        proto
+            .input
+            .iter()
+            .filter_map(|p| match p {
+                fission_cspec::CspecPentry::Register {
+                    name,
+                    metatype,
+                    storage,
+                    ..
+                } if metatype.as_deref() != Some("float") && storage.is_none() => {
+                    Some(name.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn output_registers(proto: &fission_cspec::CspecPrototype) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in &proto.output {
+            match p {
+                fission_cspec::CspecPentry::Register { name, .. } => out.push(name.clone()),
+                fission_cspec::CspecPentry::OutputJoin { register_names } => {
+                    out.extend(register_names.iter().cloned());
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The trait tables in this file are hand-written; every register a
+    /// convention names must be one the `.cspec` default prototype passes or
+    /// returns, and must be present in the emulator's `gp_regs` inventory.
+    #[test]
+    fn convention_tables_match_checked_in_cspecs_and_arch_inventories() {
+        let cases: Vec<(ArchInfo, &str)> = vec![
+            (ArchInfo::riscv32(), "RISCV:LE:32:default"),
+            (ArchInfo::riscv64(), "RISCV:LE:64:default"),
+            (ArchInfo::mips64be(), "MIPS:BE:64:default"),
+            (ArchInfo::mips64le(), "MIPS:LE:64:default"),
+            (ArchInfo::loongarch64(), "Loongarch:LE:64:lp64d"),
+            (ArchInfo::alpha_nt(), "21264:LE:64:nt"),
+            (ArchInfo::alpha_vms(), "21264:LE:64:vms"),
+            (ArchInfo::lm32(false), "lm32:LE:32:default"),
+            (ArchInfo::lm32(true), "lm32:BE:32:default"),
+            (ArchInfo::evm(), "EVM:BE:32:Cancun"),
+            (ArchInfo::w65816(), "65816:LE:16:default"),
+            (
+                ArchInfo::m6800("MC6800:BE:16:default"),
+                "MC6800:BE:16:default",
+            ),
+            (
+                ArchInfo::mn103("mn10300:LE:32:default"),
+                "mn10300:LE:32:default",
+            ),
+            (ArchInfo::tc32(), "TC32:LE:32:default"),
+            (ArchInfo::videocore4(), "vc4:LE:32:default"),
+            (ArchInfo::i860("i860:LE:32:XP"), "i860:LE:32:XP"),
+            (ArchInfo::i860("i860:LE:32:XR"), "i860:LE:32:XR"),
+            (
+                ArchInfo::rabbit("Rabbit2000:LE:16:default"),
+                "Rabbit2000:LE:16:default",
+            ),
+            (ArchInfo::pdk("pdk13:LE:16:default"), "pdk13:LE:16:default"),
+            (ArchInfo::cpython312(), "CPython:LE:32:3.12"),
+            (ArchInfo::lua("Lua:LE:32:5.4"), "Lua:LE:32:5.4"),
+            (ArchInfo::v30mz(), "V30MZ:LE:16:default"),
+            (ArchInfo::n64rsp(), "RSP:BE:32:default"),
+            (ArchInfo::chip8("CHIP8:BE:16:VIP"), "CHIP8:BE:16:VIP"),
+            (ArchInfo::chip8("CHIP8:BE:16:SCHIP"), "CHIP8:BE:16:SCHIP"),
+            (ArchInfo::sm83(), "SM83:LE:16:default"),
+            (ArchInfo::v810(), "V810:LE:32:default"),
+            (
+                ArchInfo::cdp1802("CDP1802:BE:16:default"),
+                "CDP1802:BE:16:default",
+            ),
+            (ArchInfo::intel8008(), "8008:LE:16:default"),
+            (ArchInfo::intel4004(), "4004:LE:16:default"),
+            (ArchInfo::uxn(), "Uxn:BE:16:default"),
+            (ArchInfo::ez80_adl(), "eZ80:LE:24:ADL"),
+            (ArchInfo::ez80_z80(), "eZ80:LE:24:Z80"),
+            (ArchInfo::z8("Z8:BE:16:default", false), "Z8:BE:16:default"),
+            (ArchInfo::z8("Z8:BE:16:extstack", true), "Z8:BE:16:extstack"),
+            (
+                ArchInfo::spc700("spc700:LE:16:default"),
+                "spc700:LE:16:default",
+            ),
+            (ArchInfo::spc700("spc700:LE:16:65816"), "spc700:LE:16:65816"),
+            (ArchInfo::s1c88(), "S1C88:LE:16:default"),
+            (ArchInfo::s2650(), "2650:BE:16:default"),
+            (ArchInfo::tms9900(), "TMS9900:BE:16:default"),
+            (ArchInfo::moxie(true), "moxie:BE:32:default"),
+            (ArchInfo::moxie(false), "moxie:LE:32:default"),
+        ];
+        for (arch, language_id) in cases {
+            let doc = cspec_doc(language_id);
+            let proto = doc.default_proto.as_ref().expect("default prototype");
+            let expected_inputs = integer_inputs(proto);
+            assert_eq!(
+                arch.cc.arg_regs(),
+                expected_inputs
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                "{language_id}: arg_regs disagree with .cspec input"
+            );
+            let outputs = output_registers(proto);
+            if !outputs.is_empty() {
+                assert!(
+                    outputs
+                        .iter()
+                        .any(|name| name.eq_ignore_ascii_case(arch.cc.return_reg())),
+                    "{language_id}: return_reg {} not in .cspec outputs {outputs:?}",
+                    arch.cc.return_reg()
+                );
+            } else {
+                // 65816/65816.cspec declares `type="unknown"` with empty input/output.
+                assert_eq!(arch.cc.arg_regs(), &[] as &[&str], "{language_id}");
+            }
+            // Every argument/return/killed register is in the arch inventory
+            // (apart from the stack pointer and return address, which ArchInfo
+            // names separately).
+            let inventory: Vec<String> = arch
+                .gp_regs
+                .iter()
+                .map(|s| s.to_ascii_lowercase())
+                .chain([arch.sp_reg.to_ascii_lowercase()])
+                .collect();
+            let mut named: Vec<&str> = Vec::new();
+            named.extend(arch.cc.arg_regs());
+            named.push(arch.cc.return_reg());
+            named.extend(arch.cc.killed_by_call());
+            if let Some(reg) = arch.cc.return_addr_reg() {
+                named.push(reg);
+            }
+            for reg in named {
+                assert!(
+                    inventory.contains(&reg.to_ascii_lowercase()),
+                    "{language_id}: convention register `{reg}` missing from ArchInfo gp_regs"
+                );
             }
         }
     }

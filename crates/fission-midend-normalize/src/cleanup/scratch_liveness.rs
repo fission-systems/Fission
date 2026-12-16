@@ -100,7 +100,12 @@ pub fn prune_unobservable_scratch(func: &mut PreHirFunction) -> bool {
     let mut changed = false;
     prune(&mut func.body, &dead, &mut changed);
     if changed {
-        func.locals.retain(|b| !dead.contains(&b.name));
+        // A binding's initializer is evaluated at its declaration, before the
+        // body, so body definitions of a name it reads are dead whatever the
+        // initializer reads; only the declaration must stay (`x_sub32 = (uint)x`).
+        let init_reads = crate::analysis::defuse::names_read_by_initializers(func);
+        func.locals
+            .retain(|b| !dead.contains(&b.name) || init_reads.contains(&b.name));
     }
     changed
 }
@@ -651,6 +656,46 @@ mod tests {
         ] {
             assert!(!is_builder_minted_temp(no), "{no} must not be scratch");
         }
+    }
+
+    /// A scratch name read by a binding initializer keeps its declaration, but
+    /// its body definitions are still dead, so what they read is pruned with
+    /// them and no read is left undeclared.
+    #[test]
+    fn reviewer_initializer_read_scratch_keeps_its_operands_declared() {
+        let mut narrow = local("xVar1_sub32");
+        narrow.initializer = Some(PreHirExpr::Cast {
+            ty: u32_ty(),
+            expr: Box::new(var("xVar1")),
+        });
+        let mut f = func(
+            vec![temp("xVar1"), temp("xVar2"), narrow],
+            vec![
+                set("xVar2", konst(3)),
+                set("xVar1", var("xVar2")),
+                PreHirStmt::Return(Some(var("xVar1_sub32")), Default::default()),
+            ],
+        );
+        prune_unobservable_scratch(&mut f);
+        let mut read = HashSet::default();
+        for s in &f.body {
+            if let PreHirStmt::Assign { rhs, .. } | PreHirStmt::Return(Some(rhs), _) = s {
+                collect_expr_vars(rhs, &mut read);
+            }
+        }
+        for b in &f.locals {
+            if let Some(init) = &b.initializer {
+                collect_expr_vars(init, &mut read);
+            }
+        }
+        let declared: HashSet<String> = f.locals.iter().map(|b| b.name.clone()).collect();
+        let undeclared: Vec<&String> = read.iter().filter(|n| !declared.contains(*n)).collect();
+        assert!(
+            undeclared.is_empty(),
+            "undeclared reads {undeclared:?}; body {:?}; locals {:?}",
+            f.body,
+            f.locals.iter().map(|b| &b.name).collect::<Vec<_>>()
+        );
     }
 
     /// Prunes inside nested structured bodies, not just at the top level.

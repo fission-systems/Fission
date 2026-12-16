@@ -404,8 +404,7 @@ impl TypeFlowState {
         };
         let mut extra_edges = Vec::new();
         let mut extra_incident: HashMap<String, Vec<usize>> = HashMap::default();
-        OPERAND_METATYPE_NAMES.with(|slot| {
-            let metatype_seeded = slot.borrow();
+        fission_midend_core::operand_metatypes::with_operand_metatype_names(|metatype_seeded| {
             for binding in func.params.iter().chain(func.locals.iter()) {
                 let locked = binding.surface_type_name.is_some();
                 let strength = if locked {
@@ -742,6 +741,7 @@ fn type_bits(ty: &NirType, pointer_bits: u32) -> Option<u32> {
         NirType::Int { bits, .. } | NirType::Float { bits } => Some(*bits),
         NirType::Ptr(_) => Some(pointer_bits),
         NirType::Aggregate { size, .. } => Some(size.saturating_mul(8)),
+        NirType::Vector(shape) => Some((shape.bytes() * 8) as u32),
         NirType::Unknown => None,
     }
 }
@@ -755,7 +755,7 @@ fn type_specificity(ty: &NirType) -> u8 {
         // Saturating: candidates are capped at MAX_PTR_NESTING_DEPTH, but a
         // seeded binding type comes from other passes and is not.
         NirType::Ptr(pointee) => type_specificity(pointee).saturating_add(4),
-        NirType::Aggregate { .. } => 8,
+        NirType::Aggregate { .. } | NirType::Vector(_) => 8,
     }
 }
 
@@ -809,12 +809,25 @@ fn refine_fact(current: &TypeFact, candidate: &TypeFact, pointer_bits: u32) -> O
             locked: false,
         });
     }
+    // Distinct vector shapes (or scalar/vector) are not interchangeable
+    // merely because their storage widths happen to agree.
+    if current.ty.contains_vector() || candidate.ty.contains_vector() {
+        return None;
+    }
     if !compatible_width(&current.ty, &candidate.ty, pointer_bits) {
         return None;
     }
     let stronger_evidence = candidate.strength > current.strength;
+    // Equal evidence for a truth value and an integer of the same width means
+    // the binding carries both kinds of value (`al = x == 0` on one path,
+    // `al = (uchar)p` on another). The integer holds both; `bool` truncates
+    // the other definition to 0/1, so it is never the more specific choice.
     let more_specific = candidate.strength == current.strength
-        && type_specificity(&candidate.ty) > type_specificity(&current.ty);
+        && match (&current.ty, &candidate.ty) {
+            (NirType::Bool, NirType::Int { .. }) => true,
+            (NirType::Int { .. }, NirType::Bool) => false,
+            _ => type_specificity(&candidate.ty) > type_specificity(&current.ty),
+        };
     (stronger_evidence || more_specific).then(|| TypeFact {
         ty: candidate.ty.clone(),
         strength: candidate.strength,
@@ -1132,38 +1145,9 @@ fn expr_mentions_var(expr: &PreHirExpr, name: &str) -> bool {
     }
 }
 
-thread_local! {
-    /// Names whose type came from an op-code operand metatype, set by the
-    /// p-code builder before normalization runs.
-    ///
-    /// A side channel rather than a field on `PreHirBinding`, which is built at
-    /// roughly 300 sites across the workspace -- the same reasoning (and the
-    /// same shape) as `REGISTER_ORIGINS` in the builder.
-    ///
-    /// Why this is needed at all: the seeded type reaches the solver as just
-    /// another declared binding type, at `EvidenceStrength::Binding`, which is
-    /// exactly what a width-derived guess also gets. `refine_fact` then wants
-    /// `stronger_evidence || more_specific`, and `int32` vs `uint32` is neither
-    /// -- so a correctly seeded temp could never push its signedness into the
-    /// local it flows to. Naming these lets them enter at `Semantic`, which is
-    /// what they are: evidence from what the instruction does, not from how
-    /// wide the storage is.
-    static OPERAND_METATYPE_NAMES: std::cell::RefCell<HashSet<String>> =
-        std::cell::RefCell::new(HashSet::default());
-}
-
-/// Record the names seeded from operand metatypes, for the next pass.
-pub fn set_operand_metatype_names(names: HashSet<String>) {
-    OPERAND_METATYPE_NAMES.with(|slot| *slot.borrow_mut() = names);
-}
-
-/// Read them. Deliberately a clone rather than a take: `apply_type_flow_pass`
-/// is driven to a fixed point, so taking would let only the first iteration see
-/// the seeds. The builder overwrites the channel per function, which is what
-/// keeps one function from inheriting another's names.
-fn operand_metatype_names() -> HashSet<String> {
-    OPERAND_METATYPE_NAMES.with(|slot| slot.borrow().clone())
-}
+pub use fission_midend_core::operand_metatypes::{
+    set_operand_metatype_names, snapshot_operand_metatype_names,
+};
 
 pub(super) fn apply_type_flow_pass(func: &mut PreHirFunction) -> bool {
     let graph = TypeFlowGraph::build(func);
@@ -1261,6 +1245,53 @@ mod tests {
             body,
             is_64bit: true,
             ..Default::default()
+        }
+    }
+
+    /// musl `memchr`: the low lane of the scan pointer is also where
+    /// `setz al` leaves a truth value. Both definitions are equal evidence;
+    /// whichever the solver saw first, the lane stays a byte, because a `bool`
+    /// declaration truncated the pointer's low byte to 0 or 1.
+    #[test]
+    fn a_binding_defined_as_both_a_truth_value_and_a_byte_stays_a_byte() {
+        let byte = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let word = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let truth = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("lane".into()),
+            rhs: PreHirExpr::Binary {
+                op: PreHirBinaryOp::Eq,
+                lhs: Box::new(PreHirExpr::Var("x".into())),
+                rhs: Box::new(PreHirExpr::Const(0, word.clone())),
+                ty: NirType::Bool,
+            },
+        };
+        let low_byte = PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var("lane".into()),
+            rhs: PreHirExpr::Cast {
+                ty: byte.clone(),
+                expr: Box::new(PreHirExpr::Var("x".into())),
+            },
+        };
+        for body in [vec![truth.clone(), low_byte.clone()], vec![low_byte, truth]] {
+            let mut func = function(
+                vec![],
+                vec![
+                    binding("x", word.clone(), NirBindingOrigin::Temp),
+                    binding("lane", byte.clone(), NirBindingOrigin::Temp),
+                ],
+                body,
+            );
+            apply_type_flow_pass(&mut func);
+            let lane = func.locals.iter().find(|b| b.name == "lane").unwrap();
+            assert_eq!(lane.ty, byte, "{:?}", func.body);
         }
     }
 

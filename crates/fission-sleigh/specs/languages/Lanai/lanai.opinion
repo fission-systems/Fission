@@ -1,0 +1,5 @@
+<opinions>
+    <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+        <constraint primary="244" processor="lanai" endian="big" size="32" variant="default"/>
+    </constraint>
+</opinions>

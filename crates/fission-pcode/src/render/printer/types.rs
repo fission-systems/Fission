@@ -2,6 +2,7 @@
 //! `print_type` and the return-type rule.
 
 use super::*;
+use fission_midend_core::ir::StructField;
 
 pub(super) fn print_binding_type(binding: &NirBinding) -> String {
     binding
@@ -37,6 +38,7 @@ pub(crate) fn type_byte_size(ty: &NirType) -> Option<u32> {
         }
         NirType::Ptr(_) => Some(8),
         NirType::Aggregate { size, .. } => Some(*size),
+        NirType::Vector(shape) => Some(shape.bytes() as u32),
         NirType::Unknown => None,
         NirType::Int { .. } | NirType::Float { .. } => None,
     }
@@ -206,7 +208,26 @@ pub(crate) fn print_type(ty: &NirType) -> String {
         },
         NirType::Ptr(inner) if matches!(inner.as_ref(), NirType::Unknown) => "void *".to_string(),
         NirType::Ptr(inner) => format!("{} *", print_type(inner)),
-        NirType::Aggregate { size, fields } => aggregate_type_name(*size, !fields.is_empty()),
+        NirType::Aggregate { size, fields } if fields.is_empty() => {
+            aggregate_type_name(*size, false)
+        }
+        NirType::Aggregate { size, fields } => {
+            aggregate_variant_type_name(*size, aggregate_variant_of(*size, fields))
+        }
+        NirType::Vector(shape) => {
+            use fission_midend_core::vector::LaneType;
+            // Integer lanes carry raw bits; signed interpretations belong to
+            // the operation (not the storage declaration).
+            let lane = match shape.lane() {
+                LaneType::I8 => "unsigned char",
+                LaneType::I16 => "unsigned short",
+                LaneType::I32 => "unsigned int",
+                LaneType::I64 => "unsigned long long",
+                LaneType::F32 => "float",
+                LaneType::F64 => "double",
+            };
+            format!("{lane} __attribute__((vector_size({})))", shape.bytes())
+        }
         NirType::Float { bits } => match *bits {
             32 => "float".to_string(),
             64 => "double".to_string(),
@@ -237,6 +258,71 @@ pub fn aggregate_type_name(size: u32, has_fields: bool) -> String {
     }
 }
 
+/// Identity of a recovered field set: what distinguishes two layouts that
+/// share a byte size. Sorted by offset, so the order a reference lists its
+/// fields in does not matter.
+pub(crate) type AggregateShapeKey = Vec<(u32, String, String)>;
+
+pub(crate) fn aggregate_shape_key(fields: &[StructField]) -> AggregateShapeKey {
+    let mut key: AggregateShapeKey = fields
+        .iter()
+        .map(|f| (f.offset, f.name.clone(), format!("{:?}", f.ty)))
+        .collect();
+    key.sort();
+    key
+}
+
+/// `variant` 0 is the plain `struct sN`; a later one is `struct sN_variant_K`
+/// (K = variant + 1), the spelling the project assembly already uses for
+/// same-sized layouts of different functions.
+pub(crate) fn aggregate_variant_type_name(size: u32, variant: u32) -> String {
+    if variant == 0 {
+        aggregate_type_name(size, true)
+    } else {
+        format!("struct s{size}_variant_{}", variant + 1)
+    }
+}
+
+pub(crate) type AggregateVariantTable = std::collections::BTreeMap<(u32, AggregateShapeKey), u32>;
+
+thread_local! {
+    static AGGREGATE_VARIANTS: RefCell<Option<AggregateVariantTable>> =
+        const { RefCell::new(None) };
+}
+
+/// While alive, same-sized layouts of one function that cannot share a
+/// definition print under distinct names (see `layered`'s clustering).
+///
+/// Functions that report type names beside the printed code take a reference
+/// to one, so their callers have to have entered a scope first. That is a
+/// convention checked by the signature, not a proof: `enter` is crate-visible
+/// and can be called with any table.
+pub(crate) struct AggregateVariantScope(Option<AggregateVariantTable>);
+
+impl AggregateVariantScope {
+    pub(crate) fn enter(table: AggregateVariantTable) -> Self {
+        Self(AGGREGATE_VARIANTS.with(|slot| slot.borrow_mut().replace(table)))
+    }
+}
+
+impl Drop for AggregateVariantScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        AGGREGATE_VARIANTS.with(|slot| *slot.borrow_mut() = previous);
+    }
+}
+
+pub(crate) fn aggregate_variant_of(size: u32, fields: &[StructField]) -> u32 {
+    AGGREGATE_VARIANTS.with(|slot| {
+        slot.borrow().as_ref().map_or(0, |table| {
+            table
+                .get(&(size, aggregate_shape_key(fields)))
+                .copied()
+                .unwrap_or(0)
+        })
+    })
+}
+
 /// Whether `name` is a spelling [`aggregate_type_name`] produces, with or
 /// without the `struct` keyword (`struct s16`, `s16`, `undefined24`).
 pub fn is_aggregate_type_name(name: &str) -> bool {
@@ -246,4 +332,24 @@ pub fn is_aggregate_type_name(name: &str) -> bool {
         .strip_prefix("undefined")
         .or_else(|| name.strip_prefix('s'));
     digits.is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(test)]
+mod explicit_vector_type_tests {
+    use super::*;
+    use fission_midend_core::vector::{LaneType, VectorType};
+
+    #[test]
+    fn vector_lane_shape_is_not_an_opaque_scalar_width() {
+        let float = NirType::Vector(VectorType::new(LaneType::F32, 8).unwrap());
+        let int = NirType::Vector(VectorType::new(LaneType::I32, 8).unwrap());
+        assert_eq!(type_byte_size(&float), Some(32));
+        assert_eq!(type_byte_size(&int), Some(32));
+        assert_eq!(print_type(&float), "float __attribute__((vector_size(32)))");
+        assert_eq!(
+            print_type(&int),
+            "unsigned int __attribute__((vector_size(32)))"
+        );
+        assert_ne!(float, int);
+    }
 }

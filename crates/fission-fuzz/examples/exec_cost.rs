@@ -1,6 +1,8 @@
 //! Per-execution cost on the planted fixture, by phase. Prints JSON.
 //! `cargo run --profile quick-release -p fission-fuzz --example exec_cost -- [N]`
-use fission_fuzz::harness::{ArgSpec, Harness, HarnessOptions, HarnessSpec, ProgramInput};
+use fission_fuzz::harness::{
+    ArgSpec, FuzzTarget, Harness, HarnessOptions, HarnessSpec, ProgramInput,
+};
 use std::time::Instant;
 
 fn main() {
@@ -9,7 +11,7 @@ fn main() {
         .map(|s| s.parse().unwrap())
         .unwrap_or(20_000);
     let fixture =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/planted_x64.elf");
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/planted_x64.elf");
     let opts = |edges: bool, cmplog: bool| HarnessOptions {
         edge_coverage: edges,
         cmplog,

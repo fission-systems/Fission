@@ -1,6 +1,6 @@
 [package]
 name = "fission-pcode-ir"
-version = "0.8.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "P-code IR, optimizer and block-level CFG facts for Fission"
@@ -14,3 +14,10 @@ categories = ["development-tools"]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 rustc-hash = "2.1"
+
+[[bench]]
+name = "pcode_ir_bench"
+harness = false
+
+[lints]
+workspace = true

@@ -25,6 +25,7 @@ pub static ISA: Isa = Isa {
         "XMM11", "XMM12", "XMM13", "XMM14", "XMM15",
     ],
     control: ("MXCSR", 0x1F80),
+    status: None,
     ignored_gprs: 0,
 };
 
@@ -366,6 +367,12 @@ const CURATED: &[(&str, &[u8])] = &[
     ("vcvtsd2si rax, xmm1", &[0xc4, 0xe1, 0xfb, 0x2d, 0xc1]),
     ("vcvttsd2si eax, xmm1", &[0xc4, 0xe1, 0x7b, 0x2c, 0xc1]),
     ("vcvttsd2si rax, xmm1", &[0xc4, 0xe1, 0xfb, 0x2c, 0xc1]),
+    // #1809: FMA lifts as a separate multiply and add. Curated so that the
+    // pull-request run reproduces it whatever the directed search picks.
+    (
+        "vfmsubadd213ps xmm2, xmm6, xmm9",
+        &[0xc4, 0xc2, 0x49, 0xa7, 0xd1],
+    ),
     ("minss xmm0, xmm1", &[0xf3, 0x0f, 0x5d, 0xc1]),
     ("maxss xmm0, xmm1", &[0xf3, 0x0f, 0x5f, 0xc1]),
     ("minsd xmm0, xmm1", &[0xf2, 0x0f, 0x5d, 0xc1]),
@@ -1167,6 +1174,8 @@ fn has_prefix(bytes: &[u8], prefix: u8) -> bool {
 #[cfg(target_arch = "x86_64")]
 fn extra() -> Vec<(&'static str, u64)> {
     let (cs, ss, ds, es): (u16, u16, u16, u16);
+    // SAFETY: `mov r16, sreg` reads a segment selector into a register. It is permitted at CPL 3,
+    // writes no memory and no flags, and the outputs are plain integers.
     unsafe {
         std::arch::asm!("mov {0:x}, cs", out(reg) cs);
         std::arch::asm!("mov {0:x}, ss", out(reg) ss);

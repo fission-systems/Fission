@@ -27,7 +27,7 @@ pub const TEST_ENV_KEYS: [&str; 2] = ["FISSION_REQUIRE_TEST_INPUTS", "RUST_BACKT
 
 /// Optional-feature suites: the selector flag that enables each, the
 /// `scripts/ci/feature_suite.sh` argument, and the test-workflow step.
-pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
+pub const FEATURE_SUITES: [(&str, &str, &str); 4] = [
     (
         "run_interactive_runtime_tests",
         "interactive_runtime",
@@ -42,11 +42,6 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
         "run_emulator_softfloat_check",
         "emulator_softfloat",
         "Check optional feature (emulator softfloat)",
-    ),
-    (
-        "run_plugin_interactive_check",
-        "plugin_interactive",
-        "Check optional feature (plugin interactive_runtime)",
     ),
     (
         "run_cli_alt_feature_checks",
@@ -383,6 +378,10 @@ pub fn plan(options: &Options, ci: &CiConfig, selection: &Selection, base: &str)
             Check::new("unrun-tests", "scripts/audit/unrun_tests_scan.py", &[])
                 .in_ci(LINT_WORKFLOW, "Tests nothing runs"),
         );
+        let mut machete = Check::new("unused-deps", "cargo", &["machete"])
+            .in_ci(LINT_WORKFLOW, "Unused dependencies");
+        machete.requires = Some("cargo-machete");
+        checks.push(machete);
     }
 
     if selection.job("run_pass_gate") {
@@ -1083,6 +1082,7 @@ mod tests {
                 "benchmark-fixture-refs",
                 "clippy",
                 "unrun-tests",
+                "unused-deps",
                 "pass-gate-patterns",
                 "max-structuring-passes",
                 "owner-boundaries",
