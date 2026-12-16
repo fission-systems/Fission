@@ -1225,6 +1225,8 @@ mod supervise {
     }
 }
 
+// The tests below that use these imports are `#[cfg(unix)]` (they run shell scripts as workers).
+#[cfg_attr(not(unix), allow(unused_imports))]
 #[cfg(test)]
 mod tests {
     use super::{

@@ -1494,10 +1494,24 @@ fn run_ground_truth_suite(
             tls: tls.as_ref(),
             grounding,
         });
+        // What a callee may write is decided from the arguments the printed
+        // call passes, on both sides. The machine's argument registers past
+        // that arity hold whatever the function left there, not a value it
+        // passes: a stale one that happens to point at a byte the function
+        // stored made the stub overwrite it on the machine side only, and the
+        // comparison then reported a divergence the decompiled code did not
+        // have.
+        let tree_call_arity: Vec<usize> = hir_r
+            .as_ref()
+            .map(|run| run.calls.iter().map(|call| call.args.len()).collect())
+            .unwrap_or_default();
         let stub_writes = |n: usize, c_args: &[u64]| -> Vec<(u64, u8)> {
+            let passed = tree_call_arity
+                .get(n)
+                .map_or(c_args, |&arity| &c_args[..arity.min(c_args.len())]);
             state_call_effects
                 .as_ref()
-                .map_or_else(Vec::new, |eff| eff.writes(n, c_args))
+                .map_or_else(Vec::new, |eff| eff.writes(n, passed))
         };
         let stub = if state_opt.is_some() {
             CallStub {

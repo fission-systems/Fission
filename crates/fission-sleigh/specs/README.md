@@ -135,9 +135,13 @@ and logged here.
 | 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
 | 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | #1872 |
 | 2026-12-06 | `x86/x86`, `x86/x86-64` | MXCSR rounding and integer indefinite for VEX `VCVT*` (`avx.sinc`) and MMX `CVT*PI` (`ia.sinc`) (#1396); control: unchanged source reproduced both pinned digests first | #1631 |
+| 2026-12-06 | `Loongarch/loongarch{32,64}_f{32,64}`, `PowerPC/ppc_64_{le,be}` | Fix LoongArch rotate/64-bit imm shift/`bstrins`; add Power ISA `isel` to `ppc_64_{le,be}` | #1921 |
 | 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
 | 2026-12-07 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | PowerPC `fctid[z]`/`fctiw[z]` select the saturating result and a NaN's most negative value instead of a raw `FLOAT_TRUNC` | #1996 |
 | 2026-12-07 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Fused single-rounding `NEON_fpmuladd`/`NEON_fpmulsub` for scalar `FMADD`/`FMSUB`/`FNMADD`/`FNMSUB` and vector/by-element `FMLA`/`FMLS` (`AARCH64neon.sinc`, `AARCH64instructions.sinc`); control: unchanged source reproduced all 381 digests first | #1072 |
+| 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 physical tag fields, logical ST rotation and TOP/status preservation; unchanged source reproduced both pinned streams before recompilation | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-arithmetic-control-context...feat/x87-physical-stack-state) |
+| 2026-12-10 | `x86/x86`, `x86/x86-64` | x87 checked simple pushes and register/extended stores, deferred pending-stack-fault checks; both previous streams reproduced before modification | [stacked change](https://github.com/fission-systems/Fission/compare/feat/x87-physical-stack-state...feat/x87-stack-fault-delivery) |
+| 2026-12-16 | `x86/x86`, `x86/x86-64` | x87 tag of a stored value written as `zext(!valid) * (2 - zext(zero))` instead of `2 - 2*zext(valid) - zext(zero)`: equal for every value (valid and zero exclude each other), but visibly never 3 (empty) to the decompiler's non-relational analysis; both previous streams reproduced before modification | #2301 |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -326,6 +330,29 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `XCHG m32, r32` zero-extends the register into 64 bits (`check_Reg32_dest`), as every
   32-bit register write does in 64-bit mode (#1060). Re-apply with
   `scripts/sleigh/apply_x86_xadd_xchg_memory_forms.py`.
+- `x86/ia.sinc` (both x86 entry streams): x87 non-faulting stack operations maintain
+  the physical Tag Word using `(TOP + logical_index) & 7`; logical ST views rotate
+  when TOP changes without discarding physical register bytes. Push and pop change
+  the physical slot tag, FFREE uses its encoded index, result writers classify
+  canonical ext80 payloads, and comparison preserves sticky status and TOP.
+  The existing 28-byte FLDENV layout rotates the views to the restored TOP;
+  FRSTOR loads logical ST values and synchronizes C0–C3. Re-apply with
+  `scripts/sleigh/apply_x86_x87_stack_state.py`. This is not full stack-fault
+  delivery, MMX aliasing, or coverage of alternate environment layouts.
+- `x86/ia.sinc` (both x86 entries): checked simple pushes and register/extended
+  stores preserve destination/TOP on unmasked stack faults, write indefinite
+  results when masked, and expose pending exceptions through `x87CheckPending`
+  on waiting instructions (not FN forms). Re-apply with
+  `scripts/sleigh/apply_x86_x87_stack_faults.py` after the stack-state script.
+  Arithmetic empty operands, composite pushes and narrow stores are not yet covered.
+- `x86/*.cspec` (all ten): two Fission additions read by `fission-cspec` for the decompiler;
+  the lifted p-code and every digest are unchanged. A `<callotherfixup
+  targetop="x87CheckPending">` with an empty body: Ghidra's contract, the decompiler sees
+  nothing in place of the op (the emulator still executes it). A `<fission_register_state>`
+  element (Fission's own, not a Ghidra element) with the x87 state the calling convention
+  fixes: an empty stack with TOP 0 on entry, and after a call an empty stack or one or two
+  return values (ST0, or ST0 and ST1). The decompiler proves the stack-fault checks above
+  from it (`KnownBitsAnalysis` in `fission-pcode-ir`).
 - `x86/ia.sinc` (and the compiled `x86.sla`, `x86-64.sla`): `0x90` is a NOP, and `F3 90`
   PAUSE, only when REX.B is 0; with REX.B it is `xchg r8d, eax` (`90+rd`), and REX.W/R/X
   alone no longer turn it into a 32-bit `xchg eax, eax` that clears RAX[63:32] (#1059). A
@@ -437,6 +464,26 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
   released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
   both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
+- `Loongarch/{loongarch32_instructions,loongarch64_instructions}.sinc` (and the four
+  compiled `Loongarch/*.sla`): (1) `rotr.w`, `rotri.w`, `rotr.d` and `rotri.d` now use
+  logical right shift (`>>`) and bitwise OR (`|`) instead of arithmetic right shift (`s>>`)
+  and `+`, which corrupted MSB=1 operands. (2) `slli.d`, `srai.d` and `srli.d` mask the
+  6-bit shift immediate with `& 0x3f` instead of `& 0x1f`, fixing 32..63-bit immediate shifts.
+  (3) `bstrins.w` and `bstrins.d` insert `(RJ & mask) << lsb` into `RD[msb:lsb]` instead of
+  upstream's `bstrpick` copy-paste that read `[msb:lsb]` into `RD[len-1:0]`. Evidence: the
+  LoongArch Reference Manual Vol. 1 v1.10, 2.2.2.1-2.2.2.4 (`ROTR`/`ROTRI` rotate the 32- or
+  64-bit value; the `.D` immediate shifts take a 6-bit `ui6`) and 2.2.3.8 (`BSTRINS.{W/D}`
+  replace `rd[msb:lsb]` with the low bits of `rj`), and Fission's emulator on raw blobs
+  (`fission_cli call`): `rotri.w` of `0x80000001` by 1 gives `0xffffffffc0000000` (upstream:
+  `0x40000000`), `srli.d` of `1<<63` by 37 gives `0x4000000` (upstream shifted by 5),
+  `bstrins.d a0, a1, 15, 8` with `a1 = 0xab` gives `0x111111111111ab11` (upstream cleared
+  `a0[7:0]` instead). Re-apply with `scripts/sleigh/apply_loongarch_rotate_shift_bitfield_fixes.py`.
+- `PowerPC/ppc_64_{le,be}.slaspec` (and compiled `PowerPC/ppc_64_{le,be}.sla`): include the
+  Power ISA `isel` constructor (identical to `quicciii.sinc`, which upstream includes only in
+  `ppc_64_isa_*`) so default 64-bit PowerPC ELF selection decodes `clang -O2` `iselgt`
+  instructions instead of failing with `DecodeNoMatch`. Evidence: Fission's emulator on a raw
+  `cmpd r4, r5; iselgt r3, r4, r5; blr` blob returns the larger of `r4` and `r5` (7 for 7/3,
+  9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
 - `ARM/ARMv8.sinc` and `ARM/ARMneon.sinc` (and the eight `ARM6`/`ARM7`/`ARM8`/`ARM8m` digests in
   `compiled.sha256`; `ARM4`/`ARM5` have no VFP): the `vcvt.{u32,s32}.{f32,f64}` constructors
   (`ARMv8.sinc`) and `vcvt<r>.s32.{f16,f32}` (`ARMneon.sinc`) select the result of Arm ARM F6.1.61

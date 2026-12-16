@@ -605,16 +605,20 @@ pub unsafe extern "C" fn fission_call(
     data_ptr: *const u8,
     data_len: usize,
 ) -> u32 {
-    // SAFETY: per the contract above. The slices are only used inside this
-    // call, so they are given the lifetime of this frame, not `'static`.
     let request_bytes: &[u8] = if request_ptr.is_null() || request_len == 0 {
         &[]
     } else {
+        // SAFETY: per the contract above, `request_ptr` addresses
+        // `request_len` initialised bytes (`u8` has alignment 1); the null and
+        // zero-length cases are handled by the branch. The slice is only used
+        // inside this call, so it gets the lifetime of this frame, not
+        // `'static`.
         unsafe { std::slice::from_raw_parts(request_ptr, request_len) }
     };
     let data_bytes: &[u8] = if data_ptr.is_null() || data_len == 0 {
         &[]
     } else {
+        // SAFETY: as for `request_bytes`, with `data_ptr` and `data_len`.
         unsafe { std::slice::from_raw_parts(data_ptr, data_len) }
     };
     let response = match std::str::from_utf8(request_bytes) {

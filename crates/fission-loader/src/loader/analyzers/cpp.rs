@@ -1766,9 +1766,13 @@ mod tests {
     /// The image without its PDB beside it, so no `??_R4` symbol reaches the
     /// loader and the structural scan is what finds the classes.
     fn load_without_pdb(name: &str) -> LoadedBinary {
+        // Two tests load the same fixture in one process; a shared directory
+        // let one delete it while the other was still reading it.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "fission-rtti-{}-{}",
+            "fission-rtti-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             name.replace('.', "_")
         ));
         std::fs::create_dir_all(&dir).unwrap();

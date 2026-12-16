@@ -352,6 +352,34 @@ pub struct NirRenderOptions {
     /// register-space varnodes that map to hidden registers.
     #[serde(default, skip)]
     pub pspec_hidden_registers: std::collections::HashSet<String>,
+
+    /// Register names from `.pspec` `<incidentalcopy>`.
+    ///
+    /// A COPY into one of these registers is bookkeeping, not evidence that the
+    /// register carries the function's output (Ghidra's semantics). On x86 these
+    /// are the x87 stack registers `ST0`..`ST7`, which the physical-stack model
+    /// rotates on every push, pop and `FNINIT`.
+    #[serde(default, skip)]
+    pub pspec_incidental_copy_registers: std::collections::HashSet<String>,
+
+    /// Userop names whose `.cspec` `<callotherfixup>` has an empty body.
+    ///
+    /// Ghidra's contract: the fixup body is what the decompiler sees in place
+    /// of the CALLOTHER, so an empty body means the op has no effect the
+    /// decompiler models. x86 declares `x87CheckPending` (delivery of a
+    /// pending unmasked x87 exception, which the emulator still executes).
+    #[serde(default, skip)]
+    pub cspec_callother_noops: std::collections::HashSet<String>,
+    /// `.cspec` `<fission_register_state><entry>`: `(register, mask, value)`
+    /// bits the calling convention fixes at function entry (x86: an empty x87
+    /// stack with TOP = 0).
+    #[serde(default, skip)]
+    pub cspec_entry_register_bits: Vec<(String, u64, u64)>,
+    /// `.cspec` `<fission_register_state><callreturn>`: the alternative states
+    /// a call may return in, each a list of `(register, mask, value)` bits that
+    /// hold together. Empty: nothing is known after a call.
+    #[serde(default, skip)]
+    pub cspec_call_return_register_bits: Vec<Vec<(String, u64, u64)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -845,12 +873,21 @@ impl NirRenderOptions {
             CallingConvention::WindowsX64
         };
 
+        let pointer_size = if binary.is_64bit {
+            8
+        } else {
+            match binary.architecture.as_ref().map(|a| a.bitness) {
+                Some(16) => 2,
+                _ => 4,
+            }
+        };
+
         let options = Self {
             pe_x64_only: true,
             is_64bit: binary.is_64bit,
             is_data_ref_origin: false,
             is_big_endian: !binary.is_little_endian(),
-            pointer_size: if binary.is_64bit { 8 } else { 4 },
+            pointer_size,
             format: binary.format.clone(),
             image_base: inner.image_base,
             sections,
@@ -883,6 +920,10 @@ impl NirRenderOptions {
             pspec_programcounter: None,
             pspec_tracked_context: Vec::new(),
             pspec_hidden_registers: std::collections::HashSet::new(),
+            pspec_incidental_copy_registers: std::collections::HashSet::new(),
+            cspec_callother_noops: std::collections::HashSet::new(),
+            cspec_entry_register_bits: Vec::new(),
+            cspec_call_return_register_bits: Vec::new(),
             // The scored objective by default; a caller wanting the
             // readable layer sets `SelectionAxis::Jumps` on the options it
             // passes, which is what makes the split per-layer rather than
@@ -1644,8 +1685,9 @@ mod resource_limits_tests {
             ("ARC:BE:32:ARCompact", false, true),
             ("nanoMIPS:LE:32:default", false, false),
             ("nanoMIPS:BE:32:default", false, true),
-            ("MMIX:BE:64:default", true, true),
             ("PDP-11:LE:16:default", false, false),
+            // Promoted siblings, each listed in `executable-imported-entries.txt`.
+            ("MMIX:BE:64:default", true, true),
             ("21264:LE:64:nt", true, false),
             ("MicroBlaze:BE:64:default", true, true),
             ("sBPF:LE:64:v1", true, false),

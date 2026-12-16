@@ -1,0 +1,153 @@
+name: Semantic fuzz
+
+# Csmith end-to-end semantic fuzzing (ADR 0026, docs/SEMANTIC_FUZZ.md):
+# generated programs are decompiled, recompiled and run against the original.
+# Not a gate (ADR 0016): it runs weekly in a fixed budget and reports into an
+# issue instead of turning a push red. Case IDs encode the source/build
+# matrix; reproducing a verdict also needs the recorded tool versions, Fission
+# binary and runtime options. Retained cases are attached to each run.
+on:
+  schedule:
+    # Mondays 04:30 UTC, clear of the nightly Fuzz (02:00) and Mutants (Sun 03:15).
+    - cron: "30 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "Csmith seeds; each runs as gcc and clang at -O0 and -O2"
+        default: "100"
+        required: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CASES: ${{ github.event.inputs.cases || '100' }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semantic-fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Semantic fuzz (x86-64, gcc and clang)
+    # The tool versions in xtask/semantic-fuzz-tools.lock are this image's
+    # packages; a different image only warns, and the run records what it used.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      detail: ${{ steps.result.outputs.detail }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          lfs: false
+          submodules: false
+          persist-credentials: false
+
+      - name: Setup Utils
+        uses: ./.github/actions/setup-utils
+
+      - name: Install Csmith, compilers and bubblewrap
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq csmith libcsmith-dev gcc clang binutils bubblewrap
+          # Ubuntu 24.04 lets AppArmor deny unprivileged user namespaces, which
+          # the sandbox needs. This affects only this throwaway runner.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - name: Cache Rust Build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: fission-semantic-fuzz-${{ runner.os }}
+          cache-on-failure: true
+
+      - name: Build fission-cli (release)
+        run: cargo build -p fission-cli --release --locked
+
+      # Both steps always run; the result step decides the job's outcome.
+      - name: Run a campaign
+        id: run
+        continue-on-error: true
+        env:
+          FISSION_RESOURCE_ROOT: ${{ github.workspace }}/utils
+        run: |
+          cargo xtask semantic-fuzz run --cases "$CASES" --seed "$GITHUB_RUN_NUMBER" \
+            --compiler gcc,clang --opt O0,O2 --jobs 4 --verify \
+            --max-retained 100 --max-disk-mb 1024
+
+      - name: Replay the regression corpus
+        id: corpus
+        continue-on-error: true
+        env:
+          FISSION_RESOURCE_ROOT: ${{ github.workspace }}/utils
+        run: cargo xtask semantic-fuzz corpus
+
+      - name: Summarize
+        id: result
+        if: always()
+        env:
+          RUN_OUTCOME: ${{ steps.run.outcome }}
+          CORPUS_OUTCOME: ${{ steps.corpus.outcome }}
+        run: |
+          set -euo pipefail
+          out=target/semantic-fuzz
+          run_dir="$(cat "$out/latest-run" 2>/dev/null || true)"
+          {
+            echo "## Semantic fuzz, seed $GITHUB_RUN_NUMBER"
+            echo
+            if [ -n "$run_dir" ] && [ -f "$run_dir/summary.txt" ]; then
+              echo '```'
+              cat "$run_dir/summary.txt"
+              echo '```'
+            else
+              echo "The campaign wrote no summary."
+            fi
+            echo
+            echo "### Regression corpus"
+            echo
+            echo '```'
+            cat "$out/corpus/summary.txt" 2>/dev/null || echo "The corpus replay wrote no summary."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          detail="campaign ${RUN_OUTCOME}, corpus ${CORPUS_OUTCOME}"
+          if [ -n "$run_dir" ] && [ -f "$run_dir/summary.json" ]; then
+            detail="$detail; $(python3 - "$run_dir/summary.json" <<'EOF'
+          import json, sys
+          s = json.load(open(sys.argv[1]))
+          print(f"equivalent of valid {s.get('equivalent_of_valid', '?')}, "
+                f"{s.get('behavioral_differences', '?')} behavioral differences")
+          EOF
+          )"
+          fi
+          detail="$detail; cases are attached as semantic-fuzz-$GITHUB_RUN_NUMBER"
+          echo "detail=$detail" >> "$GITHUB_OUTPUT"
+          echo "$detail"
+          [ "$RUN_OUTCOME" = success ] && [ "$CORPUS_OUTCOME" = success ]
+
+      - name: Upload retained cases
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: semantic-fuzz-${{ github.run_number }}
+          path: |
+            target/semantic-fuzz/runs/
+            target/semantic-fuzz/cases/
+            target/semantic-fuzz/corpus/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  report:
+    needs: fuzz
+    if: always()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/reusable-report-red.yml
+    with:
+      result: ${{ needs.fuzz.result }}
+      detail: ${{ needs.fuzz.outputs.detail }}

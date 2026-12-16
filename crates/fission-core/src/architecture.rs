@@ -1237,6 +1237,20 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .collect())
 }
 
+/// Resolve the preferred `compiler_spec_id` declared for `language_id` in the
+/// checked-in `.ldefs` definitions, preferring `"default"`, then `"gcc"`, then
+/// the first declared compiler ID.
+pub fn preferred_compiler_spec_id(language_id: &str) -> Option<String> {
+    let db = opinion_database().ok()?;
+    let lang = db.languages.iter().find(|lang| lang.id == language_id)?;
+    for preferred in ["default", "gcc"] {
+        if let Some(found) = lang.compiler_ids.iter().find(|id| id.as_str() == preferred) {
+            return Some(found.clone());
+        }
+    }
+    lang.compiler_ids.first().cloned()
+}
+
 fn collect_extra_executable_opinion_files(
     specs_root: &Path,
     languages_root: &Path,
@@ -1726,6 +1740,22 @@ mod tests {
                 "missing selectable language {language_id}"
             );
         }
+    }
+
+    #[test]
+    fn preferred_compiler_spec_id_falls_back_from_default_to_gcc() {
+        assert_eq!(
+            preferred_compiler_spec_id("RISCV:LE:64:default").as_deref(),
+            Some("gcc")
+        );
+        assert_eq!(
+            preferred_compiler_spec_id("avr8:LE:16:default").as_deref(),
+            Some("gcc")
+        );
+        assert_eq!(
+            preferred_compiler_spec_id("6502:LE:16:default").as_deref(),
+            Some("default")
+        );
     }
 
     /// The promoted imported set is data: `MANIFEST.sha256.json` says which

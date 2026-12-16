@@ -39,3 +39,6 @@ fission-loader = { path = "../fission-loader" }
 [[bench]]
 name = "benchmark"
 harness = false
+
+[lints]
+workspace = true
