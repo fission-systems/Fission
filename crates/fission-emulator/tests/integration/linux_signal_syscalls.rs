@@ -26,7 +26,7 @@ const EINVAL: i64 = 22;
 const SIGSET_SIZE: u64 = 8;
 
 fn build_x64_emulator() -> (LinuxEnv, Emulator) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/linux_x64_hello_sys.elf");
     let binary = LoadedBinary::from_file(path).expect("load x86-64 ELF fixture");
     let mut state = MachineState::new();
     let image =

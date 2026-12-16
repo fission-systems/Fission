@@ -164,6 +164,8 @@
             "fid_present",
             "functions_dir",
             "functions_present",
+            "types_dir",
+            "types_present",
             "fidb_java_dir",
             "fidb_java_present",
             "generic_clib_64_pipe_text",
@@ -216,6 +218,15 @@
               ]
             },
             "functions_present": {
+              "type": "boolean"
+            },
+            "types_dir": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "types_present": {
               "type": "boolean"
             },
             "fidb_java_dir": {

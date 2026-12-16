@@ -491,7 +491,7 @@ fn project_ops_edit_the_analysis_project() {
 
 fn testdata(name: &str) -> Option<Vec<u8>> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-emulator/testdata")
+        .join("../fission-emulator/fixtures")
         .join(name);
     std::fs::read(path).ok()
 }

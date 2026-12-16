@@ -21,7 +21,7 @@ fn build(stdin: &[u8]) -> Emulator {
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_concolic_branch_sys.elf")
 }
 
 fn build_with_inserted_code(stdin: &[u8], offset: usize, code: &[u8], suffix: &str) -> Emulator {
