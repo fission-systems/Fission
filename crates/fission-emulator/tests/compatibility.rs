@@ -3,7 +3,7 @@
 //! Structures the kernel writes into guest memory (`struct stat`, `struct
 //! iovec`), the registers a syscall and a call use, and the auxiliary vector
 //! all differ by architecture. Every fixture here is built from source in
-//! this repository (`testdata/src`); none is a corpus binary.
+//! this repository (`fixtures/src`); none is a corpus binary.
 
 use std::path::PathBuf;
 
@@ -17,7 +17,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(name)
 }
 

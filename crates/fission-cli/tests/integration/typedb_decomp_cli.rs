@@ -1,0 +1,209 @@
+//! TypeDB FPK kind 21 consumed during decompilation from a resource bundle:
+//! prototypes supply function signature hints and named structs supply field
+//! names for pointer-based aggregate recovery.
+
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+fn cli(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+        .args(args)
+        .env_remove("FISSION_CONTRACT")
+        .env_remove("FISSION_SIGNATURE_PATH")
+        .output()
+        .expect("run fission_cli")
+}
+
+fn json(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "not json ({error}): {}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+fn hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn envelope(dataset: &str) -> Value {
+    json!({
+        "schema_version": 1,
+        "dataset": dataset,
+        "library": {"name": "test", "version": "1", "license": "MIT"},
+        "target": {
+            "architecture": "x86_64",
+            "os": "linux",
+            "abi": "sysv",
+            "endianness": "little",
+            "pointer_bits": 64
+        },
+        "build": {
+            "compiler": "gcc",
+            "compiler_version": "13.3.0",
+            "optimization": "O2",
+            "flags": ["-g", "-O2"]
+        },
+        "objects": ["fixture.o"],
+        "structural_sha256": "0".repeat(64),
+        "layout_sha256": "0".repeat(64)
+    })
+}
+
+fn with_envelope(dataset: &str, fields: Value) -> String {
+    let mut value = envelope(dataset);
+    for (key, field) in fields.as_object().expect("object fields") {
+        value[key] = field.clone();
+    }
+    value.to_string()
+}
+
+/// `ground_truth_fixture.elf` has `list_len` at 0x2014b0 (size 38), with
+/// `.text` mapped at 0x201000 from file offset 0.
+#[test]
+fn decomp_uses_typedb_prototypes_and_struct_field_hints() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf");
+    let image = std::fs::read(&fixture).expect("read fixture");
+    let code = &image[0x4b0..0x4b0 + 38];
+    let hash = hex(&fission_util::sha256::sha256(code));
+
+    let function = with_envelope(
+        "functions/test/1/linux-x86_64-gcc-13.3.0/O2",
+        json!({
+            "object": "fixture.o",
+            "symbol": "list_len",
+            "binding": "global",
+            "address": 0,
+            "size": 38,
+            "source": {"file": "fixture.c", "line": 40},
+            "code_sha256": hash,
+            "normalized_code_sha256": hash,
+            "relocation_count": 0,
+            "relocations": []
+        }),
+    );
+    let function_pack = fission_signatures::fpk::pack_with(
+        &[format!("list_len|{function}")],
+        fission_signatures::functiondb::FUNCTION_FPK_KIND,
+        fission_signatures::fpk::CODEC_ZLIB,
+        0,
+        64 * 1024,
+    );
+
+    let struct_type = with_envelope(
+        "types/test/1/linux-x86_64-gcc-13.3.0/O2",
+        json!({
+            "type_id": "type:test:1:linux-x86_64:struct:node",
+            "kind": "struct",
+            "qualified_name": "node",
+            "layout": {"size": 16, "alignment": 8, "alignment_source": "inferred"},
+            "fields": [
+                {"name": "next", "type": "struct node*", "canonical_type": "ptr(struct:node)", "offset": 0, "size": 8},
+                {"name": "value", "type": "int", "canonical_type": "i32", "offset": 8, "size": 4}
+            ],
+            "enumerators": [],
+            "underlying_type": null,
+            "underlying_type_canonical": null,
+            "return_type": null,
+            "return_type_canonical": null,
+            "parameters": [],
+            "variadic": false,
+            "associated_function_ids": [],
+            "source": {"file": "fixture.c", "line": 12}
+        }),
+    );
+    let prototype = with_envelope(
+        "types/test/1/linux-x86_64-gcc-13.3.0/O2",
+        json!({
+            "type_id": "type:test:1:linux-x86_64:prototype:list_len",
+            "kind": "prototype",
+            "qualified_name": "list_len",
+            "layout": {"size": 0, "alignment": 0, "alignment_source": "none"},
+            "fields": [],
+            "enumerators": [],
+            "underlying_type": null,
+            "underlying_type_canonical": null,
+            "return_type": "int",
+            "return_type_canonical": "i32",
+            "parameters": [
+                {"name": "head", "type": "const struct node*", "canonical_type": "ptr(const(struct:node))"}
+            ],
+            "variadic": false,
+            "associated_function_ids": ["function:test:1:linux-x86_64:fixture.o:list_len"],
+            "source": {"file": "fixture.h", "line": 1}
+        }),
+    );
+    let type_pack = fission_signatures::fpk::pack_with(
+        &[
+            format!("type:test:1:linux-x86_64:struct:node|{struct_type}"),
+            format!("type:test:1:linux-x86_64:prototype:list_len|{prototype}"),
+        ],
+        fission_signatures::typedb::TYPE_FPK_KIND,
+        fission_signatures::fpk::CODEC_ZLIB,
+        0,
+        64 * 1024,
+    );
+
+    let root = fission_util::tempdir::tempdir().expect("temp root");
+    let functions_dir = root
+        .path()
+        .join("databases/functions/test/1/linux-x86_64-gcc-13.3.0/O2");
+    std::fs::create_dir_all(&functions_dir).expect("create FunctionDB dir");
+    std::fs::write(functions_dir.join("functions.fpk"), function_pack)
+        .expect("write FunctionDB FPK");
+    let types_dir = root
+        .path()
+        .join("databases/types/test/1/linux-x86_64-gcc-13.3.0/O2");
+    std::fs::create_dir_all(&types_dir).expect("create TypeDB dir");
+    std::fs::write(types_dir.join("types.fpk"), type_pack).expect("write TypeDB FPK");
+    let root_arg = root.path().to_string_lossy().into_owned();
+
+    let status = cli(&[
+        "--resource-root",
+        &root_arg,
+        "resources",
+        "status",
+        "--json",
+    ]);
+    assert_eq!(status.status.code(), Some(0), "{status:?}");
+    let status = json(&status);
+    assert_eq!(status["resources"]["types_present"], true, "{status}");
+    assert!(
+        status["resources"]["types_dir"]
+            .as_str()
+            .is_some_and(|dir| dir.ends_with("databases/types")),
+        "{status}"
+    );
+
+    let fixture_arg = fixture.to_string_lossy().into_owned();
+    let output = cli(&[
+        "--resource-root",
+        &root_arg,
+        "--no-db",
+        "decomp",
+        &fixture_arg,
+        "--addr",
+        "0x2014b0",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let body = json(&output);
+    let code = body[0]["code"].as_str().expect("decompiled code");
+    assert!(
+        code.contains("int list_len(const struct node* head)"),
+        "TypeDB prototype not applied:\n{code}"
+    );
+    assert!(
+        code.contains("head->next") && code.contains("next;") && code.contains("value;"),
+        "TypeDB struct field hints not applied:\n{code}"
+    );
+}

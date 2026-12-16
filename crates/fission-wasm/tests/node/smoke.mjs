@@ -15,7 +15,7 @@
 // carry no `kind`, and a second `verify` of one function must reuse what the
 // first built and answer the same.
 //
-// With a fourth argument (crates/fission-emulator/testdata/compress_o2_stripped.elf),
+// With a fourth argument (crates/fission-emulator/fixtures/compress_o2_stripped.elf),
 // also runs the debugger acceptance sequence: a 1,500-byte argument crashes the
 // program with SIGSEGV, the watched saved-return slot is reverse-continued to
 // the write that clobbered it, and that write is `strcpy`'s.
