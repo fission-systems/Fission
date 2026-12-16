@@ -6,7 +6,7 @@ authors = ["Fission Dev Team"]
 description = "Static analysis services and decompilation-facing facts for Fission"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
-readme = "../../README.md"
+readme = "README.md"
 keywords = ["fission", "decompiler", "reverse-engineering", "ghidra"]
 categories = ["development-tools::debugging"]
 

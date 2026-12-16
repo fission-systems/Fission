@@ -2101,7 +2101,7 @@ mod tests {
     /// The FID sweep decodes every discovered function and *caches* that
     /// decode for the decompile pipeline, so its decode-mode choice is not
     /// local to FID -- it becomes what gets decompiled. It lifted with a
-    /// hardcoded `None` context, which on a Thumb-only image (`testdata/
+    /// hardcoded `None` context, which on a Thumb-only image (`fixtures/
     /// armv7m_thumb_leaf.elf`: Cortex-M vector table, even entry, one leaf
     /// function with no `push` prologue) reads every function as ARM and
     /// silently succeeds.
@@ -2111,7 +2111,7 @@ mod tests {
             return;
         }
         use std::path::PathBuf;
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/armv7m_thumb_leaf.elf");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/armv7m_thumb_leaf.elf");
         let binary = LoadedBinary::from_file(&path).expect("load ARMv7-M fixture");
         let store = FactStore::from_binary(&binary);
 

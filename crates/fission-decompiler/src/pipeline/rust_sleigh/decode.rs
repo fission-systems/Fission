@@ -1387,7 +1387,7 @@ mod thumb_only_image_tests {
     use super::*;
     use std::path::PathBuf;
 
-    /// `testdata/armv7m_thumb_leaf.elf`: a Cortex-M image (vector table with
+    /// `fixtures/armv7m_thumb_leaf.elf`: a Cortex-M image (vector table with
     /// an SRAM stack pointer and Thumb-marked handlers) whose entry is even,
     /// holding one leaf function that opens `sub sp,#0x18` -- no `push`, so
     /// no Thumb prologue pattern matches it, and 4-byte-aligned, so the
@@ -1396,7 +1396,7 @@ mod thumb_only_image_tests {
     /// misread raises no error at all; it just decompiles the wrong program.
     fn fixture() -> LoadedBinary {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../fission-static/testdata/armv7m_thumb_leaf.elf");
+            .join("../fission-static/fixtures/armv7m_thumb_leaf.elf");
         LoadedBinary::from_file(&path).expect("load ARMv7-M fixture")
     }
 
