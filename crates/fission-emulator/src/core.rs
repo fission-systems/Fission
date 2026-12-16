@@ -26,6 +26,10 @@ pub const MAX_TAINT_MARKED_BYTES: u64 = 4 << 20;
 /// guest is told `EINTR`.
 pub(crate) const HOST_STDIN_EINTR_RETRIES: usize = 16;
 
+/// Most bytes of host stdin the TTD log keeps. Past it the log stops and a
+/// seek that would need the rest is refused, not guessed.
+pub(crate) const HOST_STDIN_LOG_LIMIT: usize = 16 << 20;
+
 /// Why a read from host standard input transferred nothing, and the Linux
 /// `errno` a guest `read(2)` reports for it.
 ///
@@ -144,10 +148,20 @@ pub struct Emulator {
     /// purpose, because a real terminal cannot be made to return `EINTR` or
     /// `EIO` on demand.
     pub(crate) host_stdin_reader: Option<Box<dyn std::io::Read + Send>>,
-    /// Bytes the guest has taken from host standard input. A host stream cannot
-    /// be rewound, so a TTD seek that would replay a read that already
-    /// consumed host bytes is refused (see [`Emulator::ttd_seek`]).
+    /// Bytes the guest has taken from host standard input: with
+    /// [`Self::host_stdin_outcomes`], where the guest is in the stream.
     pub(crate) host_stdin_consumed: u64,
+    /// Host stdin reads that returned no bytes (end of file or a failure).
+    pub(crate) host_stdin_outcomes: u64,
+    /// What host stdin returned, kept while TTD records so a seek can feed a
+    /// replay the same reads instead of asking a stream that cannot be
+    /// rewound. A seek the log does not cover is refused
+    /// ([`TtdSeekRefused::HostStdinNotLogged`]).
+    pub(crate) host_stdin_log: fission_ttd::trace::StdinLog,
+    /// Whether reads are logged and replayed from the log. Set by
+    /// [`Emulator::with_ttd`]; unlike `ttd_snapshot_interval` it stays on
+    /// while a seek re-executes.
+    host_stdin_log_enabled: bool,
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
@@ -460,8 +474,9 @@ pub const SEEK_SETTLE_DISPATCH_LIMIT: u64 = 1024;
 ///
 /// Not captured, because it is analysis state and not guest state: the taint
 /// hit log and control scopes, the solver's node history, metrics, observers.
-/// Host standard input cannot be rewound; a seek that would have to replay a
-/// read of it is refused (`host_stdin_consumed`).
+/// Host standard input cannot be rewound: a seek replays it from the TTD
+/// stdin log, and is refused when the log does not hold the reads
+/// (`host_stdin_consumed`, `host_stdin_outcomes`).
 struct TtdRuntimeSnapshot {
     runtime: GuestRuntimeState,
     /// Shared with the previous snapshot while the guest has not touched it.
@@ -658,6 +673,9 @@ impl Emulator {
             host_stdin: false,
             host_stdin_reader: None,
             host_stdin_consumed: 0,
+            host_stdin_outcomes: 0,
+            host_stdin_log: fission_ttd::trace::StdinLog::new(HOST_STDIN_LOG_LIMIT),
+            host_stdin_log_enabled: false,
             host_stdout: true,
             replay_quiet: false,
             ttd: TTDRecorder::new(),
@@ -2331,6 +2349,58 @@ impl Emulator {
     /// to commit and must leave guest memory, shadow memory and the stdin
     /// mock as they were.
     pub(crate) fn read_host_stdin(&mut self, buf: &mut [u8]) -> Result<usize, HostStdinError> {
+        use fission_ttd::trace::{StdinOutcome, StdinPosition, StdinReplay};
+        // Nothing to take, so nothing the stream could say: not an end of file.
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if !self.host_stdin_log_enabled {
+            return self.read_host_stdin_live(buf);
+        }
+        let at = StdinPosition {
+            bytes: self.host_stdin_consumed,
+            outcomes: self.host_stdin_outcomes,
+        };
+        // A replay is fed what the stream returned the first time.
+        match self.host_stdin_log.replay(at, buf.len()) {
+            StdinReplay::Data(data) => {
+                buf[..data.len()].copy_from_slice(data);
+                self.host_stdin_consumed += data.len() as u64;
+                return Ok(data.len());
+            }
+            StdinReplay::Outcome(outcome) => {
+                self.host_stdin_outcomes += 1;
+                return match outcome {
+                    StdinOutcome::Eof => Ok(0),
+                    StdinOutcome::Interrupted => Err(HostStdinError::Interrupted),
+                    StdinOutcome::WouldBlock => Err(HostStdinError::WouldBlock),
+                    StdinOutcome::Io => Err(HostStdinError::Io),
+                };
+            }
+            StdinReplay::Live => {}
+        }
+        let result = self.read_host_stdin_live(buf);
+        match &result {
+            Ok(0) => {
+                self.host_stdin_log.record_outcome(at, StdinOutcome::Eof);
+                self.host_stdin_outcomes += 1;
+            }
+            Ok(n) => self.host_stdin_log.record_data(at, &buf[..*n]),
+            Err(error) => {
+                let outcome = match error {
+                    HostStdinError::Interrupted => StdinOutcome::Interrupted,
+                    HostStdinError::WouldBlock => StdinOutcome::WouldBlock,
+                    HostStdinError::Io => StdinOutcome::Io,
+                };
+                self.host_stdin_log.record_outcome(at, outcome);
+                self.host_stdin_outcomes += 1;
+            }
+        }
+        result
+    }
+
+    /// One read of the host stream itself, with the retry and errno policy.
+    fn read_host_stdin_live(&mut self, buf: &mut [u8]) -> Result<usize, HostStdinError> {
         let mut interrupted = 0usize;
         loop {
             match self.host_stdin_read_raw(buf) {
@@ -2420,6 +2490,7 @@ impl Emulator {
         if interval > 0 {
             self.ttd.start_recording();
             self.state.tracing_memory = true;
+            self.host_stdin_log_enabled = true;
         }
         self
     }
@@ -3807,10 +3878,19 @@ impl Emulator {
             }
             .into());
         }
-        // Host standard input is a stream; bytes the guest took from it after
-        // the snapshot are gone, and the replay would read what follows them.
-        if self.host_stdin_consumed != runtime.runtime.host_stdin_consumed {
-            return Err(TtdSeekRefused::HostStdinConsumed {
+        // Host standard input is a stream, so a replay is fed from the log of
+        // what it returned. A guest that has read more than the log holds
+        // (the log is bounded) cannot be replayed: the host would hand it
+        // the bytes that follow, not the ones it saw.
+        let stdin_now = fission_ttd::trace::StdinPosition {
+            bytes: self.host_stdin_consumed,
+            outcomes: self.host_stdin_outcomes,
+        };
+        let covered = self.host_stdin_log_enabled && self.host_stdin_log.covers(stdin_now);
+        let stdin_moved = self.host_stdin_consumed != runtime.runtime.host_stdin_consumed
+            || self.host_stdin_outcomes != runtime.runtime.host_stdin_outcomes;
+        if stdin_moved && !covered {
+            return Err(TtdSeekRefused::HostStdinNotLogged {
                 step: snap.step_index,
                 bytes: self
                     .host_stdin_consumed
@@ -3836,6 +3916,10 @@ impl Emulator {
         // Bulk restore: drop register cache so restored values are authoritative.
         self.state.invalidate_reg_cache();
         self.restore_ttd_runtime(&runtime)?;
+        // Back to where the guest was in the stdin stream; the replay reads
+        // the log from there.
+        self.host_stdin_consumed = runtime.runtime.host_stdin_consumed;
+        self.host_stdin_outcomes = runtime.runtime.host_stdin_outcomes;
 
         // Restore registers
         // Whatever the snapshot recorded, and only that. This used to name
@@ -4974,13 +5058,14 @@ pub enum TtdSeekRefused {
          (VFS, stdin, allocator, OS layer, page map) to restore"
     )]
     RuntimeStateMissing { step: u64 },
-    /// The guest consumed host stdin since the snapshot; a replay cannot
-    /// read those bytes again.
+    /// The guest read host stdin since the snapshot and the log of it does
+    /// not hold those reads (the log is off or hit its limit), so a replay
+    /// cannot be fed them.
     #[error(
-        "step {step} cannot be restored: the guest has read {bytes} byte(s) of host stdin \
-         since that snapshot and a replay cannot read them again"
+        "step {step} cannot be restored: the guest has read host stdin since that snapshot \
+         ({bytes} byte(s)) and the TTD stdin log does not hold those reads"
     )]
-    HostStdinConsumed { step: u64, bytes: u64 },
+    HostStdinNotLogged { step: u64, bytes: u64 },
     /// The snapshot names a register this language's map does not have.
     #[error(
         "TTD snapshot at step {step} names register `{register}`, which this \
@@ -5398,12 +5483,46 @@ mod tests {
         );
     }
 
-    /// Host standard input is a stream. Bytes the guest took after a snapshot
-    /// are gone, and a replay from that snapshot would read the bytes that
-    /// follow them: not the machine a straight run had.
+    /// Host standard input is a stream, and a seek puts the guest back before
+    /// a read of it. The replay is handed the bytes the stream returned the
+    /// first time, then the stream goes on from where the guest had got to.
     #[test]
-    fn a_seek_over_a_host_stdin_read_is_refused_and_moves_nothing() {
+    fn a_seek_over_a_host_stdin_read_replays_it_from_the_log() {
         let mut emu = hand_recorded_emulator();
+        emu.host_stdin = true;
+        emu.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"abcdefgh".to_vec())));
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let before_read = emu.inst_count;
+        let mut buf = [0u8; 4];
+        assert_eq!(emu.read_host_stdin(&mut buf).expect("read"), 4);
+        assert_eq!(&buf, b"abcd");
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+
+        emu.ttd_seek(before_read).expect("seek back over the read");
+        assert_eq!(emu.inst_count, before_read);
+        assert_eq!(emu.host_stdin_consumed, 0, "the guest is before the read");
+
+        // The re-executed read gets the same bytes, in a smaller buffer too,
+        // and the stream then continues where the first run left it.
+        let mut again = [0u8; 2];
+        assert_eq!(emu.read_host_stdin(&mut again).expect("replay"), 2);
+        assert_eq!(&again, b"ab");
+        let mut rest = [0u8; 8];
+        assert_eq!(emu.read_host_stdin(&mut rest).expect("replay"), 2);
+        assert_eq!(&rest[..2], b"cd");
+        assert_eq!(emu.read_host_stdin(&mut rest).expect("live"), 4);
+        assert_eq!(&rest[..4], b"efgh");
+    }
+
+    /// The log is bounded. A read it could not hold cannot be fed to a replay,
+    /// and the seek that would need it is refused with the machine untouched
+    /// rather than reading whatever the stream has next.
+    #[test]
+    fn a_seek_over_a_host_stdin_read_the_log_dropped_is_refused_and_moves_nothing() {
+        let mut emu = hand_recorded_emulator();
+        emu.host_stdin_log = fission_ttd::trace::StdinLog::new(2);
         emu.host_stdin = true;
         emu.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"abcdefgh".to_vec())));
         emu.step_instruction().expect("step");
@@ -5418,12 +5537,13 @@ mod tests {
 
         let error = emu
             .ttd_seek(before_read)
-            .expect_err("a replay cannot re-read host stdin");
+            .expect_err("a replay cannot be fed a read the log dropped");
         assert!(error.to_string().contains("host stdin"), "{error:#}");
         assert_eq!(
             (emu.inst_count, emu.pc, emu.tick_count),
             (after_read, pc, tick)
         );
+        assert_eq!(emu.host_stdin_consumed, 4, "the stream position is unmoved");
 
         // Positive control: a snapshot taken after the read is restorable.
         emu.step_instruction().expect("step");

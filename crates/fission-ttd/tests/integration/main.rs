@@ -4,8 +4,10 @@
 //!
 //! - `recorder`: `TTDRecorder` recording, amending and seeking;
 //! - `snapshot`: `ExecutionSnapshot` memory accounting and deltas;
+//! - `stdin_log`: `trace::StdinLog` recording and replay of host stdin;
 //! - `types`: `RegisterState` and the per-ISA register names.
 
 mod recorder;
 mod snapshot;
+mod stdin_log;
 mod types;
