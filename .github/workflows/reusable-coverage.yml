@@ -33,6 +33,10 @@ env:
   FISSION_IN_WARN_THRESHOLD_PCT: ${{ inputs.warn_threshold_pct }}
   CARGO_TERM_COLOR: always
 
+# Callers grant job permissions; this caps the token at read for every job here.
+permissions:
+  contents: read
+
 jobs:
   coverage:
     name: Code Coverage

@@ -12,7 +12,7 @@ Run `fission_cli --help` for the installed command list and
 | Task | Commands |
 |---|---|
 | Inspect binaries | `info`, `list`, `disasm`, `strings`, `hex`, `search` |
-| Decompile and examine IR | `decomp`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
+| Decompile and examine IR | `decomp`, `runtime`, `raw-pcode`, `pcode-stages`, `pcode-topology`, `nir-stats` |
 | Follow references and recognize functions | `xrefs`, `callgraph`, `leads`, `identify`, `similar`, `fid` |
 | Look up types, addresses and APIs | `types`, `whatis`, `api` |
 | Run and verify behavior | `debug`, `sandbox`, `call`, `verify` |
@@ -96,15 +96,17 @@ On Unix, `install.sh` stores immutable versioned generations under `<prefix>/lib
 
 ### Installing FID databases
 
-FID databases are not part of every bundle and are not compiled in ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). They come from [`fission-systems/fission-data`](https://github.com/fission-systems/fission-data) releases, pinned by version and SHA-256 in [`resources.lock`](https://github.com/fission-systems/Fission/blob/main/resources.lock):
+FID databases are not part of every bundle and are not compiled in ([ADR 0022](adr/0022-one-binary-embedded-resources.md)). They are the legacy Ghidra-derived corpus from the [`fission-systems/fission-data`](https://github.com/fission-systems/fission-data) `fid-1` release, which that repository no longer builds or ships but keeps published, pinned by version and SHA-256 in [`resources.lock`](https://github.com/fission-systems/Fission/blob/main/resources.lock). They are an **optional** resource: the installer's default run skips them and says so, so name `fid` to install them:
 
 ```sh
-scripts/install-resources.sh                 # checkout; archives ship it as bin/fission-install-resources
+scripts/install-resources.sh fid             # checkout; archives ship it as bin/fission-install-resources
 ```
 
 ```powershell
-scripts\install-resources.ps1                # Windows; archives ship bin\fission-install-resources.ps1
+scripts\install-resources.ps1 fid            # Windows; archives ship bin\fission-install-resources.ps1
 ```
+
+Without FID, `identify` reports that it searched nothing (`fid_no_databases`, see [FID Build Command](#fid-build-command)); FunctionDB, TypeDB and the embedded resources work the same.
 
 The installer downloads the pinned archive, refuses it unless its SHA-256 matches the lock and every pack matches the archive's own sums, and unpacks it into the per-user bundle (`~/Library/Application Support/fission/resources` on macOS, `${XDG_DATA_HOME:-~/.local/share}/fission/resources` on Linux, `%LOCALAPPDATA%\fission\resources` on Windows). `--dest DIR` installs elsewhere, `--archive FILE` installs an archive you already downloaded (still hash-checked), and a second run with the same pin is a no-op. When the resolved bundle has no `signatures/fid`, FID databases are taken from an installed bundle, never from the working directory.
 
@@ -946,6 +948,14 @@ decompiled code and `decomp --json` records show restored names even in
 stripped binaries when function sizes are known. Addresses whose bytes match
 several different FunctionDB names are left with their loader names.
 
+Native TypeDB FPK tables (header kind `21`) are discovered under
+`databases/types/` in a resource root or `signatures/types/` in an installed
+bundle; `resources status --json` reports `types_dir` and `types_present`.
+Prototype records supply function-signature hints for known symbol names
+(keeping user and debug signatures authoritative), and named struct/union
+records supply aggregate field names during type recovery. TypeDB hints are
+applied by the same `decomp` pipeline without loading any extra tables.
+
 `identify` with no usable FID database for the binary (`resources status` shows
 `fid_dir: None`, or the databases there are for other languages or cannot be
 read) has nothing to search, so `functions_matched: 0` says nothing about the
@@ -1299,7 +1309,7 @@ fission_cli fuzz --minidump crash.dmp --corpus seeds --out fuzz-out --json
   symbol table needs `--addr`, not `--name`.
 - `--snapshot FILE` (instead of a binary) fuzzes a **Windows process
   snapshot**: a 32-bit PE process captured just before a parser runs
-  (`tools/winsnap/snapimg.c` writes the `FSNP` v1 file; design and
+  (`crates/fission-fuzz/fixtures/src/snapimg.c` writes the `FSNP` v1 file; design and
   measurements in
   `docs/proposals/2026-12-04-snapshot-fuzzing-closed-source-windows.md`).
   Every execution restores the captured pages, binds the input to the file the
@@ -1447,21 +1457,23 @@ still a failed row.
 
 ### Main options
 
-#### `--lang <c|go|rust>`
+#### `--lang <c|go|rust|python>`
 
 Selects the language the code is printed in. The default is `c`, the scored
-output surface. `go` and `rust` print the **same** structured tree (ADR 0015):
+output surface. `go`, `rust` and `python` print the **same** structured tree (ADR 0015):
 the statements, calls, loads and stores and their order are those of the C
 output; only the syntax differs, and where a construct does not exist in the
 target language it is spelled out (Go: explicit conversions, `?:` as `if`,
 `for` loops, `fallthrough`; Rust: `wrapping_*` arithmetic, labeled blocks and
 loops for `goto`, or a `loop { match state { ... } }` state machine when the
-jumps do not nest).
+jumps do not nest; Python: see below).
 
-This is syntax only. It does not recover Go or Rust *source* from Go or Rust
-binaries (goroutines, generics, traits and so on are out of scope).
+This is syntax only. It does not recover Go, Rust or Python *source* from
+binaries written in them (goroutines, generics, traits and so on are out of
+scope).
 
-- JSON rows in another language carry `"code_language": "go"` or `"rust"`;
+- JSON rows in another language carry `"code_language": "go"`, `"rust"` or
+  `"python"`;
   rows printed in C carry no such field, so default output is unchanged.
 - `line_mappings` are produced for C only.
 - Go output names the symbols it uses but does not define in
@@ -1470,9 +1482,77 @@ binaries (goroutines, generics, traits and so on are out of scope).
 - `--project` assembles a C translation unit and is refused with another
   language.
 
+**Python** output is CPython 3.10+ code meant to be read and run. It starts
+with a header naming the runtime it needs, then `from fission_rt import *`:
+
+```python
+# Python rendering (fission). Requires fission_rt api 1: fission_cli runtime python --out .
+from fission_rt import *
+# target: ptr_bits=64 little-endian
+```
+
+`fission_cli runtime python --out <dir>` writes `fission_rt.py` (standard
+library only). What C does implicitly is spelled with its short helpers:
+
+- Integers are Python `int`s held in range for their C type. A chain of
+  `+ - * & | ^ <<` wraps once, where the value is stored, passed, returned or
+  compared (`x = s32((n + 1) * 3)`); `/ % >>` and comparisons wrap their
+  operands first. Signed division and remainder truncate (`sdiv`, `smod`);
+  shifts by a variable or past the width use `shl`/`shr`/`sar`, which follow
+  p-code (a count at or past the width gives 0, or the sign for `sar`).
+- `float` (f32) results round through `f32(...)` after every operation;
+  division by anything but a nonzero constant is `fdiv` (IEEE inf/NaN, never
+  `ZeroDivisionError`). Float-to-int conversion is `ftoi`: NaN gives 0, other
+  values saturate to the 64-bit range and keep the low bits (the emulator's
+  default rule; p-code leaves it undefined). x87 80-bit values are held as
+  `float` (f64) and annotated `# x87 80-bit held as f64`; their memory form
+  is the 10-byte x87 encoding.
+- Memory is the runtime's sparse byte memory `mem`: `mem.u32[p]`,
+  `mem.s16[p + 2] = v`, `mem.read(p, 24)`. A store whose address and value
+  both call or read memory binds the address first (`_a1 = …`), so the
+  order matches C. Locals whose address is taken, and aggregates accessed by
+  field, live in `frame.slot(size)`. Globals are `addr("name")`, defined by
+  the header's `define("name", 0x…)` lines when the loader knows the
+  address; string literals are `cstr(b"…")`; calls through a pointer are
+  `icall(p, …)`.
+- Loops are `while`; a `for`/`do` whose body continues keeps its update and
+  condition once behind a `_first<n>` flag; a switch is `match`. A function
+  with a `goto` (or exits Python's loops cannot spell) prints as a
+  `_state = 0` / `while True:` / `match _state:` state machine.
+- A function nested deeper than CPython accepts is retried as the state
+  machine and otherwise fails as a row with `python: … exceeds CPython's
+  limit`.
+
+To run a printed function, import it next to `fission_rt.py` and set the
+runtime up the way the header says before the first call:
+
+```python
+import fission_rt, f                      # f.py: the printed function
+fission_rt.mem.configure(ptr_bits=32, big_endian=False)  # the "# target:" line
+fission_rt.mem.map(0x8049000, image_bytes)  # memory the function reads
+f.strlen = lambda p: ...                  # each "# extern def" it calls
+fission_rt.register(0x8049100, handler)   # targets of icall(p, ...)
+print(f.f(3, 4))
+fission_rt.frame.reset()                  # release locals between calls
+```
+
+Without `configure`, pointers are 64-bit little-endian. An extern that is
+never bound raises `NameError` (C names that collide with a Python keyword,
+builtin or runtime name print with a trailing `_`, so a builtin is never
+called by mistake); a global without a `define` raises `KeyError`, and a
+read of memory nobody wrote raises `Unmapped`. `frame.slot` and `cstr`
+raise `MemoryError` rather than overwrite memory you mapped. In text mode
+everything in a row that is not the printed function (errors, assembly
+fallbacks, `--prehir`) is a `#` comment.
+
+Fission never runs the Python it prints: correctness evidence stays
+`fission_cli verify` (ADR 0021).
+
 ```bash
 fission_cli decomp app.exe --addr 0x140001000 --lang rust
 fission_cli decomp app.exe --all --lang go --json
+fission_cli decomp app.exe --addr 0x140001000 --lang python --no-header > f.py
+fission_cli runtime python --out .
 ```
 
 #### `--timeout-ms <MS>`
@@ -1647,6 +1727,29 @@ Use this when you want output closer to current benchmark and comparison surface
 Adds timing metadata in JSON output.
 
 This is useful for benchmark/reporting workflows, but it does not turn `decomp` into the corpus benchmark runner.
+
+---
+
+## Runtime Command
+
+`fission_cli runtime python` prints the `fission_rt` module that code printed
+with `decomp --lang python` imports. The module is compiled into the binary,
+uses only the Python standard library (CPython 3.10+), and starts with the API
+number the printed header asks for (`# fission_rt api 1`).
+
+```bash
+fission_cli runtime python > fission_rt.py
+fission_cli runtime python --out .
+fission_cli runtime python --out lib/fission_rt.py --force
+fission_cli --contract v1 runtime python --out . --json
+```
+
+- `--out DIR` writes `DIR/fission_rt.py`; any other path is the file itself.
+- A file that differs from this build's module is left alone (non-zero exit)
+  unless `--force` is given; an identical one is not rewritten.
+- `--json` (with `--out`) reports `{language, api, path, written}`
+  (`docs/schemas/cli-runtime-data.v1.schema.json`).
+- Nothing is fetched and nothing is executed.
 
 ---
 

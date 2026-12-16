@@ -6,18 +6,25 @@
 //! now `<file>::<test>` in the binary `integration`; nextest still runs each
 //! test in a process of its own.
 //!
-//! Kept as binaries of their own: `corpus_dev_sweep`, `linux_guest_abi`.
-//! Each is run by name (`--test`), installs a global allocator, or changes
-//! the process environment in a way other tests must not share.
+//! Kept as binaries of their own: `compatibility` (the Linux guest ABI) sets
+//! the process-wide `FISSION_LIB_PATH`, which other tests must not share, and
+//! `native_differential` is run by name (`--test`) in CI.
 //!
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
+
+// Shared by `corpus_dev_sweep` and `hle_coverage_smoke`; declared once here so
+// the binary loads it once (clippy::duplicate_mod).
+#[path = "../common/hle_coverage.rs"]
+mod hle_coverage;
 
 mod behavior_observation_fidelity;
 mod breakpoints;
 mod call_stack;
 mod compress_debug;
+mod concolic_state_isolation;
 mod const_space_load;
+mod corpus_dev_sweep;
 mod cortex_m_system_registers;
 mod coverage_fidelity;
 mod cpuid_userop;
@@ -28,6 +35,7 @@ mod diag_sections;
 mod direct_memory_observation;
 mod float_varnodes;
 mod format_c;
+mod from_image;
 mod fuzz_support;
 mod guest_faults;
 mod hle_coverage_smoke;
@@ -39,11 +47,13 @@ mod interp_block_cache;
 mod interpreter_golden;
 mod interpreter_shadow;
 mod intra_instruction_branch;
+mod jvm_dalvik_machine;
 mod linux_guest_tasks;
 mod linux_libc_compare;
 mod linux_libc_files;
 mod linux_mmap_validation;
 mod linux_process_identity;
+mod linux_signal_syscalls;
 mod metrics_unit;
 mod mini_dynlink_closure;
 mod observe_coverage;
@@ -73,6 +83,7 @@ mod threaded_runs;
 mod throughput_bench;
 mod translation_coverage;
 mod ttd_launch_manifest;
+mod ttd_stdin_replay;
 mod ttd_sym_unit;
 mod ttd_travel;
 mod unanswered_dispatch_is_counted;

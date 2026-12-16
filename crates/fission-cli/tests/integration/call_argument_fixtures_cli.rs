@@ -115,7 +115,7 @@ fn aarch64_float_helper_does_not_return_an_integer_call_result() {
     // the result of the integer call `bl 0x102c010`, so `return x0` passes
     // that call's result as the function's float return value.
     let code = decompile(
-        "fission-emulator/testdata",
+        "fission-emulator/fixtures",
         "aarch64_control_flow.elf",
         "0x102fe5c",
     );

@@ -30,7 +30,7 @@ fn build_x64_linux_emu_with_env(
     concolic_stop: bool,
 ) -> (Emulator, Arc<LinuxEnv>) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("testdata")
+        .join("fixtures")
         .join(fixture);
     assert!(path.is_file(), "missing test fixture {}", path.display());
     let binary = LoadedBinary::from_file(&path).expect("load ELF fixture");

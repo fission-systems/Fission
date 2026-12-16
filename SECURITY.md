@@ -19,7 +19,13 @@ Include:
 - Minimal reproduction steps **without attaching malicious binaries**
 - Impact hypothesis (remote vs local, integrity vs confidentiality)
 
-Allow a reasonable coordination window before public disclosure.
+## What happens after a report
+
+- **Acknowledgement:** within 14 days of the report.
+- **Assessment:** within 30 days we confirm or decline the report and agree on a disclosure date with the reporter.
+- **Fix and disclosure:** a confirmed vulnerability is fixed on `main`, released in the next tagged release, and published as a GitHub security advisory (with a CVE when one applies) that credits the reporter unless they ask otherwise. The release notes link the advisory.
+
+Allow a reasonable coordination window before public disclosure; the default is 90 days from the report, sooner once a fixed release is out.
 
 ## Crash, malformed binary, and parser bugs
 
@@ -37,7 +43,7 @@ Do **not** attach malware, live offensive samples, or unsolicited exploit binari
 Preferred evidence:
 
 - **SHA256 hashes** (and format/size metadata) rather than raw bytes when possible
-- References to **benign** reproduction fixtures already in-repo (`crates/*/testdata/`) or **publicly documented** benign corpora
+- References to **benign** reproduction fixtures already in-repo (`crates/*/fixtures/`) or **publicly documented** benign corpora
 - **Password-protected archives** or private links **only after maintainer acknowledgement**, never dropped unsolicited into threads
 
 Operational expectations for CI fixtures and escalation: [`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md).

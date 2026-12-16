@@ -12,7 +12,7 @@ use fission_loader::loader::LoadedBinary;
 use fission_ttd::trace::{LaunchManifest, LaunchMismatch};
 
 fn testdata() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
 
 /// A scratch directory that is removed when it goes out of scope.

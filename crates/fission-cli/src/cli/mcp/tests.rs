@@ -995,10 +995,18 @@ fn resources_and_prompts_expose_skill_guide_and_workflows() {
         .unwrap(),
         ["decomp", "a.out", "--name=f", "--lang=go", "--json"]
     );
-    assert!(
+    assert_eq!(
         tool_argv(
             "decompile",
             &arguments(json!({"binary": "a.out", "name": "f", "lang": "python"}))
+        )
+        .unwrap(),
+        ["decomp", "a.out", "--name=f", "--lang=python", "--json"]
+    );
+    assert!(
+        tool_argv(
+            "decompile",
+            &arguments(json!({"binary": "a.out", "name": "f", "lang": "cobol"}))
         )
         .is_err()
     );

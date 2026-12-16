@@ -64,8 +64,11 @@ pub struct GuestRuntimeState {
     pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
     /// The ISA mode the decoder lifts in (ARM/Thumb), a fact the guest changes.
     pub(crate) decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
-    /// [`Emulator::host_stdin_consumed`]: not restorable, only comparable.
+    /// [`Emulator::host_stdin_consumed`] and [`Emulator::host_stdin_outcomes`]:
+    /// where the guest was in the host stdin stream. Not restored here (a
+    /// concolic path owns no stream); a TTD seek sets them and replays the log.
     pub(crate) host_stdin_consumed: u64,
+    pub(crate) host_stdin_outcomes: u64,
     /// How much of `MAX_SYMBOLIC_STDIN_BYTES` the guest's reads have marked
     /// symbolic. A replay marks the same bytes again, so a count that was
     /// not rewound would exhaust the budget early and the replay would leave
@@ -142,6 +145,7 @@ impl GuestRuntimeState {
             blocked_syscall_events: emu.blocked_syscall_events.clone(),
             decode_context: emu.decode_context,
             host_stdin_consumed: emu.host_stdin_consumed,
+            host_stdin_outcomes: emu.host_stdin_outcomes,
             symbolic_stdin_bytes: emu.symbolic_stdin_bytes,
             os_state,
         })
@@ -212,6 +216,7 @@ impl GuestRuntimeState {
             blocked_syscall_events,
             decode_context,
             host_stdin_consumed,
+            host_stdin_outcomes,
             symbolic_stdin_bytes,
             os_state,
         } = self;
@@ -233,7 +238,7 @@ impl GuestRuntimeState {
              halt={halt_requested} task_switch={task_switch_requested} \
              budget_pc={pcode_budget_pc:x?} pcode_ops={pcode_ops} insn_checkpoint={insn_checkpoint:?} \
              blocked={blocked_syscall_events:?} decode={decode_context:?} \
-             host_stdin={host_stdin_consumed} symbolic_stdin={symbolic_stdin_bytes} os_state={}",
+             host_stdin={host_stdin_consumed}+{host_stdin_outcomes} symbolic_stdin={symbolic_stdin_bytes} os_state={}",
             vfs.next_fd,
             match os_state {
                 Some(state) => emu.os.describe_concolic_state(state.as_ref()),

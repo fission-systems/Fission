@@ -1,5 +1,5 @@
 //! Acceptance fixture for debugging a whole stripped program: ncompress 4.2.4
-//! at `-O2`, stripped (see `testdata/compress_o2_stripped.PROVENANCE.md`).
+//! at `-O2`, stripped (see `fixtures/compress_o2_stripped.PROVENANCE.md`).
 //!
 //! Expected outcomes are the ones the program is documented to produce: a long
 //! first argument overflows a fixed buffer (CVE-2001-1413), a shorter one is
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 const SIGSEGV: i32 = 11;
 
 fn launch_compress(args: &[&str], stdin: Option<&[u8]>) -> Emulator {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/compress_o2_stripped.elf");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/compress_o2_stripped.elf");
     let binary = LoadedBinary::from_file(&path).unwrap();
     let mut state = MachineState::new();
     let mut argv = vec!["compress".to_string()];

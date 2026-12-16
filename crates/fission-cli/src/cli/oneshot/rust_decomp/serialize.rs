@@ -396,6 +396,37 @@ pub(crate) fn record_plain_output(entry: &CliRustDecompileRecord) -> String {
     }
 }
 
+/// The text-mode output of one row, in `language`.
+pub(crate) fn record_into_plain_output_in(
+    entry: CliRustDecompileRecord,
+    language: fission_decompiler::OutputLanguage,
+) -> String {
+    if language != fission_decompiler::OutputLanguage::Python {
+        return record_into_plain_output(entry);
+    }
+    // Only the printed function is Python; everything else is a comment.
+    let comment = |text: &str| {
+        text.lines()
+            .map(|line| format!("# {}", line.strip_prefix("// ").unwrap_or(line)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    match entry.outcome {
+        CliRustOutcome::Success {
+            mut code,
+            code_prehir,
+            ..
+        } => {
+            if let Some(prehir) = code_prehir {
+                code.push_str("\n\n# ===== PreHIR (pre-structuring) =====\n");
+                code.push_str(&comment(&prehir));
+            }
+            code
+        }
+        _ => comment(&record_into_plain_output(entry)),
+    }
+}
+
 pub(crate) fn record_into_plain_output(entry: CliRustDecompileRecord) -> String {
     match entry.outcome {
         CliRustOutcome::Success {
@@ -459,6 +490,60 @@ mod tests {
         let encoded = serde_json::to_string_pretty(&streaming).expect("stream serialize");
         let parsed: serde_json::Value = serde_json::from_str(&encoded).expect("valid json");
         assert_eq!(parsed, expected);
+    }
+
+    /// With `--lang python`, everything in a row's text that is not the
+    /// printed function (an error, an assembly fallback, the `--prehir`
+    /// section) is a `#` comment, so the text stays valid Python.
+    #[test]
+    fn python_text_rows_keep_everything_else_in_comments() {
+        use fission_decompiler::OutputLanguage;
+        let record = |outcome| CliRustDecompileRecord {
+            func: sample_func(),
+            outcome,
+        };
+        let failed = || {
+            record(CliRustOutcome::HardError {
+                error_text: "bad opcode".to_string(),
+                decomp_sec: 0.5,
+            })
+        };
+        assert_eq!(
+            record_into_plain_output_in(failed(), OutputLanguage::Python),
+            "# Error decompiling sample_fn (0x401234): bad opcode"
+        );
+        assert_eq!(
+            record_into_plain_output_in(failed(), OutputLanguage::C),
+            "// Error decompiling sample_fn (0x401234): bad opcode"
+        );
+        let fallback = record(CliRustOutcome::AssemblyFallback {
+            fallback_code: "// asm\nmov eax, 1".to_string(),
+            original_error: "failed".to_string(),
+            decomp_sec: 0.25,
+        });
+        assert_eq!(
+            record_into_plain_output_in(fallback, OutputLanguage::Python),
+            "# asm\n# mov eax, 1"
+        );
+        let with_prehir = record(CliRustOutcome::Success {
+            code: "def f() -> s32:\n    return 0\n".to_string(),
+            code_prehir: Some("return 0;".to_string()),
+            fell_back: false,
+            fallback_reason: None,
+            build_stats: None,
+            hint_stats: None,
+            decomp_sec: 0.0,
+            variables: Vec::new(),
+            line_mappings: Vec::new(),
+            globals: Vec::new(),
+            frame: Vec::new(),
+            declared_callees: Vec::new(),
+            code_language: OutputLanguage::Python,
+        });
+        assert_eq!(
+            record_into_plain_output_in(with_prehir, OutputLanguage::Python),
+            "def f() -> s32:\n    return 0\n\n\n# ===== PreHIR (pre-structuring) =====\n# return 0;"
+        );
     }
 
     #[test]
