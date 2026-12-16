@@ -486,3 +486,225 @@ fn project_ops_edit_the_analysis_project() {
     assert!(error(json!({"op": "db.import", "text": "{}"})).contains("is not a Fission project"));
     assert!(error(json!({"op": "db.show-all"})).contains("unknown op"));
 }
+
+// ---- debugger ops (Studio debugger, PR E) ---------------------------------
+
+fn testdata(name: &str) -> Option<Vec<u8>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-emulator/fixtures")
+        .join(name);
+    std::fs::read(path).ok()
+}
+
+fn hex_value(text: &Value) -> u64 {
+    u64::from_str_radix(
+        text.as_str().expect("hex string").trim_start_matches("0x"),
+        16,
+    )
+    .expect("hex value")
+}
+
+/// A name long enough to overflow `comprexx`'s buffer in its `strcpy`
+/// (testdata/compress_o2_stripped.PROVENANCE.md: 1,500 bytes ends in SIGSEGV).
+fn crash_compress() -> Option<u64> {
+    let bytes = testdata("compress_o2_stripped.elf")?;
+    ok(json!({"op": "load", "name": "compress.elf"}), &bytes);
+    ok(json!({"op": "emu.create", "args": ["A".repeat(1500)]}), &[]);
+    let ran = ok(json!({"op": "emu.continue", "budget": 5_000_000}), &[]);
+    assert_eq!(ran["result"]["stop"], "signal:11", "{ran}");
+    let regs = ok(json!({"op": "emu.read_regs"}), &[]);
+    let registers = &regs["result"]["registers"];
+    // The faulting `ret` popped the clobbered return address into the pc.
+    assert_eq!(registers["pc"], "0x4141414141414141", "{regs}");
+    Some(hex_value(&registers["rsp"]) - 8)
+}
+
+/// The acceptance scenario through the module: crash, backtrace, watch the
+/// clobbered return slot, reverse-continue to the write, which is `strcpy`'s.
+#[test]
+fn compress_crash_reverse_continues_to_strcpy() {
+    let Some(slot) = crash_compress() else {
+        return;
+    };
+    let trace = ok(json!({"op": "emu.backtrace"}), &[]);
+    assert_eq!(trace["result"]["action"], "backtrace");
+    assert!(trace["result"]["total"].as_u64().unwrap() >= 1, "{trace}");
+
+    let watch = ok(
+        json!({"op": "emu.set_watchpoint", "address": slot, "size": 8}),
+        &[],
+    );
+    assert_eq!(
+        watch["result"],
+        json!({
+            "action": "set_memory_breakpoint",
+            "address": format!("0x{slot:x}"), "size": 8, "kind": "write",
+        })
+    );
+    // A budget too small to reach the write is an error that says so, and
+    // the machine stays at the crash; without one the search finds it.
+    let crash = ok(json!({"op": "emu.state"}), &[]);
+    let starved = error(json!({"op": "emu.reverse_continue", "budget": 1}));
+    assert!(starved.contains("budget of 1"), "{starved}");
+    assert_eq!(
+        ok(json!({"op": "emu.state"}), &[])["result"],
+        crash["result"]
+    );
+    assert!(error(json!({"op": "emu.reverse_continue", "budget": "x"})).contains("budget"));
+    let found = ok(json!({"op": "emu.reverse_continue"}), &[]);
+    let result = &found["result"];
+    assert_eq!(result["action"], "reverse_continue", "{found}");
+    assert_eq!(result["outcome"], "hit", "{found}");
+    assert_eq!(result["hit"]["procedure"], "strcpy", "{found}");
+    assert_eq!(result["pc"], result["hit"]["pc"], "{found}");
+    assert_eq!(found["events"][0]["event"], "watchpoint_hit", "{found}");
+
+    let removed = ok(json!({"op": "emu.remove_watchpoint", "address": slot}), &[]);
+    assert_eq!(
+        removed["result"],
+        json!({"action": "remove_memory_breakpoint", "address": format!("0x{slot:x}")})
+    );
+}
+
+#[test]
+fn watchpoint_kinds_and_bad_requests() {
+    let Some(_) = crash_compress() else {
+        return;
+    };
+    for kind in ["read", "write", "access"] {
+        let set = ok(
+            json!({"op": "emu.set_watchpoint", "address": "0x1000", "size": 4, "kind": kind}),
+            &[],
+        );
+        assert_eq!(set["result"]["kind"], kind);
+    }
+    assert!(
+        error(json!({"op": "emu.set_watchpoint", "address": 8, "size": 1, "kind": "rwx"}))
+            .contains("kind")
+    );
+    assert!(error(json!({"op": "emu.set_watchpoint", "address": 8})).contains("size"));
+}
+
+#[test]
+fn create_with_stdin_feeds_read_and_output_reports_it() {
+    let Some(bytes) = testdata("x64_binary_stdin_sys.elf") else {
+        return;
+    };
+    ok(json!({"op": "load", "name": "stdin.elf"}), &bytes);
+    // "wxyz"; an empty string is immediate end-of-file, not "no stdin".
+    ok(json!({"op": "emu.create", "stdin": "77 78 79 7a"}), &[]);
+    ok(json!({"op": "emu.continue", "budget": 1_000_000}), &[]);
+    let out = ok(json!({"op": "emu.output"}), &[]);
+    assert_eq!(out["result"]["action"], "output");
+    assert_eq!(out["result"]["stdout"]["text"], "wxyz", "{out}");
+    assert_eq!(out["result"]["stdout"]["hex"], "7778797a", "{out}");
+    assert_eq!(out["result"]["stderr"]["bytes"], 0);
+
+    assert!(
+        error(json!({"op": "emu.create", "stdin": "7"})).contains("odd number"),
+        "bad hex is an error"
+    );
+    assert!(error(json!({"op": "emu.create", "stdin": 7})).contains("stdin"));
+}
+
+#[test]
+fn an_empty_stdin_is_end_of_file() {
+    let Some(bytes) = testdata("x64_binary_stdin_sys.elf") else {
+        return;
+    };
+    ok(json!({"op": "load", "name": "stdin.elf"}), &bytes);
+    ok(json!({"op": "emu.create", "stdin": ""}), &[]);
+    ok(json!({"op": "emu.continue", "budget": 1_000_000}), &[]);
+    let out = ok(json!({"op": "emu.output"}), &[]);
+    // The fixture echoes its 4-byte buffer whatever `read` returned: end of
+    // file leaves it zeroed, where "wxyz" would have filled it.
+    assert_eq!(out["result"]["stdout"]["hex"], "00000000", "{out}");
+}
+
+#[test]
+fn maps_and_partial_reads() {
+    let Some(_) = crash_compress() else {
+        return;
+    };
+    let maps = ok(json!({"op": "emu.maps"}), &[]);
+    assert_eq!(maps["result"]["action"], "maps");
+    let listed = maps["result"]["mappings"].as_array().unwrap();
+    assert!(listed.iter().any(|m| m["perms"] == "r-x"), "{maps}");
+
+    // Page 0 is never mapped: a normal read fails, a partial one says which
+    // bytes are missing.
+    assert_eq!(
+        handle(r#"{"op":"emu.read_mem","address":0,"size":4}"#, &[])["status"],
+        "error"
+    );
+    let partial = ok(
+        json!({"op": "emu.read_mem", "address": 0, "size": 4, "partial": true}),
+        &[],
+    );
+    assert_eq!(
+        partial["result"],
+        json!({
+            "action": "read", "address": "0x0", "size": 4,
+            "bytes": "????????", "unmapped": [["0x0", "0x4"]],
+        })
+    );
+}
+
+/// The CLI refuses a read over 1 MiB; the module is the same code. The
+/// request is answered with an error, never allocated.
+#[test]
+fn an_over_cap_read_is_an_error_not_an_allocation() {
+    let Some(_) = crash_compress() else {
+        return;
+    };
+    for partial in [false, true] {
+        for size in [(1u64 << 20) + 1, 1 << 40, u64::MAX] {
+            let message = error(json!({
+                "op": "emu.read_mem", "address": 0x400000, "size": size, "partial": partial,
+            }));
+            assert!(message.contains("a read is at most"), "{message}");
+        }
+    }
+    // At the cap is allowed: 1 MiB from the start of the image.
+    let at_cap = ok(
+        json!({"op": "emu.read_mem", "address": 0x400000, "size": 1 << 20, "partial": true}),
+        &[],
+    );
+    assert_eq!(at_cap["result"]["size"], 1 << 20);
+}
+
+/// `step_out` runs to the end of the current function, as the CLI's does.
+#[test]
+fn step_out_returns_to_the_caller() {
+    let Some(bytes) = fixture() else {
+        return;
+    };
+    ok(json!({"op": "load", "name": "fixture.elf"}), &bytes);
+    ok(json!({"op": "emu.create"}), &[]);
+    let regs = ok(json!({"op": "emu.read_regs"}), &[]);
+    let rsp = hex_value(&regs["result"]["registers"]["rsp"]) - 8;
+    ok(
+        json!({"op": "emu.write_mem", "address": BUFFER, "bytes": "01 02 03 04 05"}),
+        &[],
+    );
+    ok(
+        json!({"op": "emu.write_mem", "address": rsp, "bytes": "9016200000000000"}),
+        &[],
+    );
+    for (name, value) in [
+        ("RSP", json!(rsp)),
+        ("RDI", json!(BUFFER)),
+        ("RSI", json!(5)),
+        ("RIP", json!(SUM_BYTES)),
+    ] {
+        ok(
+            json!({"op": "emu.set_reg", "name": name, "value": value}),
+            &[],
+        );
+    }
+    let out = ok(json!({"op": "emu.step_out", "budget": 10_000}), &[]);
+    assert_eq!(out["result"]["action"], "step_out", "{out}");
+    assert_eq!(out["result"]["pc"], START, "{out}");
+    let regs = ok(json!({"op": "emu.read_regs"}), &[]);
+    assert_eq!(regs["result"]["registers"]["rax"], "0xf");
+}

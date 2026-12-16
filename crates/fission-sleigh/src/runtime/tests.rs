@@ -2627,74 +2627,73 @@ fn cfg_blocks_split_nonconstant_direct_branch_target() {
     assert_eq!(blocks[0].successors, vec![1, 2]);
 }
 
+/// Decode continues past a call whose target is not known to be no-return,
+/// and a block entry hint at the instruction after the call starts a block
+/// there.
+///
+/// The shape is a MinGW `WinMainCRTStartup`: the call into the CRT body
+/// exits the process in practice, but nothing in the decode context says
+/// so, and dropping the fallthrough loses the epilogue. A call alone does
+/// not end a block; on a real image the leader after it comes from the
+/// loader's block entry hints (`cfg_block_entry_hints_in_range`), which the
+/// second lift supplies. Bytes checked against llvm-mc.
 #[test]
-#[ignore]
-fn winmain_crt_startup_lift_includes_call_fallthrough() {
-    use fission_loader::loader::LoadedBinary;
-    use std::path::Path;
-
-    let binary_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmark")
-        .join(format!(
-            "binary/x86-64/window/small/binary/c/test_functions.ex{}",
-            "e"
-        ));
-    let binary = LoadedBinary::from_file(&binary_path).expect("load binary");
-    let load_spec = binary.load_spec().expect("load spec");
-    let frontends =
-        RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec).expect("frontends");
-    let frontend = frontends.first().expect("frontend");
-    let entry = 0x1400013e0u64;
-    let max_bytes = {
-        let inner = binary.inner();
-        let mut next = entry.saturating_add(256 * 1024);
-        for info in &inner.functions {
-            if info.address > entry && info.address < next {
-                next = info.address;
-            }
-        }
-        next.saturating_sub(entry) as usize
+fn lift_keeps_the_fallthrough_after_a_call_not_known_to_be_noreturn() {
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 runtime frontend");
+    let entry = 0x1000u64;
+    let bytes = [
+        0x48, 0x83, 0xec, 0x28, // 0x1000: sub rsp, 0x28
+        0xe8, 0xf7, 0x00, 0x00, 0x00, // 0x1004: call 0x1100
+        0x90, // 0x1009: nop
+        0x48, 0x83, 0xc4, 0x28, // 0x100a: add rsp, 0x28
+        0xc3, // 0x100e: ret
+    ];
+    let after_call = 0x1009u64;
+    let lift = |memory_context: &DecodeMemoryContext| {
+        frontend
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                entry,
+                DecodeContract::decomp_function(512),
+                memory_context,
+                None,
+            )
+            .expect("lift")
     };
-    let bytes = binary.view_bytes(entry, max_bytes).expect("bytes");
-    let memory_context = DecodeMemoryContext {
-        block_entry_hints: binary
-            .cfg_block_entry_hints_in_range(entry, entry.saturating_add(max_bytes as u64)),
-        ..DecodeMemoryContext::default()
-    };
-    let lifted = frontend
-        .lift_raw_pcode_function_with_context_and_memory_context(
-            bytes,
-            entry,
-            DecodeContract::decomp_function(512),
-            &memory_context,
-            None,
-        )
-        .expect("lift WinMainCRTStartup");
-
-    assert!(
+    let block_starts = |lifted: &DecodedPcodeFunction| {
         lifted
-            .reachable_instruction_addresses
-            .contains(&0x1400013f7),
-        "expected fallthrough after call; reachable={:?}",
-        lifted
-            .reachable_instruction_addresses
+            .function
+            .blocks
             .iter()
-            .map(|addr| format!("0x{addr:x}"))
+            .map(|block| block.start_address)
             .collect::<Vec<_>>()
+    };
+
+    let plain = lift(&DecodeMemoryContext::default());
+    assert_eq!(
+        plain.reachable_instruction_addresses,
+        vec![0x1000, 0x1004, after_call, 0x100a, 0x100e],
+        "expected fallthrough after call"
     );
-    assert!(
-        lifted
-            .function
-            .blocks
-            .iter()
-            .any(|block| block.start_address == 0x1400013f7),
-        "expected block leader at post-call nop; blocks={:?}",
-        lifted
-            .function
-            .blocks
-            .iter()
-            .map(|block| format!("0x{:x}", block.start_address))
-            .collect::<Vec<_>>()
+    assert_eq!(
+        block_starts(&plain),
+        vec![entry],
+        "a call does not end a block"
+    );
+
+    let hinted = lift(&DecodeMemoryContext {
+        block_entry_hints: vec![entry, after_call],
+        ..DecodeMemoryContext::default()
+    });
+    assert_eq!(
+        hinted.reachable_instruction_addresses, plain.reachable_instruction_addresses,
+        "a hint changes no reachability"
+    );
+    assert_eq!(
+        block_starts(&hinted),
+        vec![entry, after_call],
+        "expected block leader at post-call nop"
     );
 }
 
@@ -2727,7 +2726,7 @@ fn static_switch_dispatch_case_bodies_become_reachable_blocks() {
     use std::path::Path;
 
     let binary_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_switch_no_reloc.elf");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/x64_static_switch_no_reloc.elf");
     let binary = LoadedBinary::from_file(&binary_path).expect("load fixture");
     assert!(
         binary.inner().relocations.is_empty(),
@@ -2856,26 +2855,29 @@ fn static_switch_dispatch_case_bodies_become_reachable_blocks() {
     }
 }
 
+/// The branch inside `lock cmpxchg` (`if (ZF) goto <equal>` in
+/// `lockable.sinc`) stays inside the instruction: it must not split the
+/// basic block or add a successor. Bytes checked against llvm-mc.
 #[test]
-#[ignore]
 fn test_atomic_instruction_cfg_matches_single_block() {
-    use fission_loader::loader::LoadedBinary;
-    use std::path::Path;
+    let frontend =
+        RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 runtime frontend");
+    let entry = 0x1000u64;
+    let cmpxchg = [0xf0, 0x0f, 0xb1, 0x37]; // lock cmpxchg dword ptr [rdi], esi
+    let (ops, length) = frontend
+        .decode_and_lift_with_len(&cmpxchg, entry)
+        .expect("lift lock cmpxchg");
+    assert_eq!(length, cmpxchg.len() as u64);
+    assert!(
+        ops.iter().any(|op| op.opcode == PcodeOpcode::CBranch),
+        "precondition: cmpxchg lifts with an internal CBRANCH, else this test checks nothing"
+    );
 
-    let binary_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../benchmark")
-        .join("binary/x86-64/window/small/binary/c/instruction_matrix.exe");
-    let binary = LoadedBinary::from_file(&binary_path).expect("load binary");
-    let load_spec = binary.load_spec().expect("load spec");
-    let frontends =
-        RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec).expect("frontends");
-    let frontend = frontends.first().expect("frontend");
-    let entry = 0x1400014d0u64;
-    let max_bytes = 32usize;
-    let bytes = binary.view_bytes(entry, max_bytes).expect("bytes");
+    let mut bytes = cmpxchg.to_vec();
+    bytes.push(0xc3); // ret
     let lifted = frontend
         .lift_raw_pcode_function_with_context_and_memory_context(
-            bytes,
+            &bytes,
             entry,
             DecodeContract::decomp_function(32),
             &DecodeMemoryContext::default(),

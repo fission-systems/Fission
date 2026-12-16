@@ -87,19 +87,17 @@ pub fn handle_query_information_process(emu: &mut Emulator, process_id: u64) -> 
         emu.metrics.note_hle_miss("NtQueryInformationProcess");
         return emu.write_return_val(u64::from(STATUS_NOT_IMPLEMENTED));
     };
-    let ram = emu.state.ram_space();
     let status = if (length as usize) < data.len() {
         STATUS_INFO_LENGTH_MISMATCH
     } else if buffer == 0 {
         STATUS_ACCESS_VIOLATION
     } else {
-        emu.state.write_space(ram, buffer, &data)?;
+        emu.hle_write(buffer, &data)?;
         status
     };
     if return_length != 0 {
         // `PULONG`: four bytes on both widths.
-        emu.state
-            .write_space(ram, return_length, &(data.len() as u32).to_le_bytes())?;
+        emu.hle_write(return_length, &(data.len() as u32).to_le_bytes())?;
     }
     emu.write_return_val(u64::from(status))
 }

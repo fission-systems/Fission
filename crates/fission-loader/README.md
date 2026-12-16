@@ -59,17 +59,20 @@ cargo bench --profile quick-release -p fission-loader
   allocation far beyond the input; it installs a counting global allocator
   and a panic hook, so these tests do not share a binary with others.
 - `fixtures/` holds the compiled images (ELF, PE with PDB, Mach-O, COFF and
-  ELF objects, `ar` archives) with the sources and build lines beside them.
-  Some tests walk the whole directory and load every entry, so it stays
-  flat. Other crates read these files too: `fission-cli` (CLI and JSON
-  contract tests, `scripts/ci/check_contract_schemas.py`), `fission-static`,
-  `fission-decompiler`, `fission-emulator`, `fission-dir`, `fission-pcode`
-  (a comment names the source), the `fission-wasm` Node smoke test and the
-  web studio sample (`.github/workflows/studio-pages.yml`), and the fuzz
-  workflow, which seeds its corpus from them.
-- `tests/fixtures/<format>/` holds per-format inputs for the integration
-  tests (containers, UPX, DEX, Java, OMF, COFF, Android, PLT, ...), each
-  with a README on how it was made.
+  ELF objects, `ar` archives) at its top level, with the sources and build
+  lines beside them. The DiE identity tests (`src/detector/die_engine.rs`,
+  `src/loader/identity/die_compat.rs`) load every top-level file and skip
+  the subdirectories. Other crates read these files too: `fission-cli` (CLI
+  and JSON contract tests, `scripts/ci/check_contract_schemas.py`),
+  `fission-static`, `fission-decompiler`, `fission-emulator`, `fission-dir`,
+  `fission-pcode` (a comment names the source), the `fission-wasm` Node
+  smoke test and the web studio sample
+  (`.github/workflows/studio-pages.yml`), and the fuzz workflow, which seeds
+  its corpus from the top-level files.
+- `fixtures/<format>/` holds per-format inputs for the integration tests
+  (containers, UPX, DEX, Java, OMF, COFF, Android, PLT, ...), each with a
+  README on how it was made. `fission-analysis-db` (packing fact test) and
+  `fission-cli` (archive member and UPX CLI tests) read some of them too.
 
 `examples/profile_loader_fixture.rs` times two loads of a binary given on
 the command line. `fuzz/` is a cargo-fuzz workspace (`fuzz_any_format`,

@@ -77,6 +77,9 @@ nothing is uploaded, and only Fission's own emulator runs it.
 
 ## Install
 
+All install options, with a picker for your platform:
+<https://fission-systems.dev/install/>
+
 **Homebrew** (macOS, Linux):
 
 ```bash

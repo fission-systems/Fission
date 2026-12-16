@@ -264,11 +264,11 @@ jobs:
       - name: Check ELF and PE fixtures
         if: runner.os == 'Linux'
         run: |
-          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/testdata/a64_csel_select.so --symbol sel_two
+          python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/fixtures/a64_csel_select.so --symbol sel_two
           python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-loader/fixtures/x64_pdb_struct_test.exe --symbol start
       - name: Check x86-64 ELF fixture
         if: inputs.suite == 'decompiler'
-        run: python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/testdata/x64_stale_arg_register.elf
+        run: python3 scripts/ci/decompiler_smoke.py "$CLI" crates/fission-sleigh/fixtures/x64_stale_arg_register.elf
       - name: Check Mach-O fixture
         if: runner.os == 'macOS'
         run: |

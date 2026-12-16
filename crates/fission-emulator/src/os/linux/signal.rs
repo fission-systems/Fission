@@ -590,7 +590,7 @@ mod tests {
         let red_zone_slot = initial_sp - 64;
         let ram = emu.state.ram_space();
         emu.state
-            .write_space(ram, red_zone_slot, &0xdead_beef_cafe_babeu64.to_le_bytes())
+            .write_ram_unwatched(red_zone_slot, &0xdead_beef_cafe_babeu64.to_le_bytes())
             .unwrap();
 
         emu.pc = 0x400500;

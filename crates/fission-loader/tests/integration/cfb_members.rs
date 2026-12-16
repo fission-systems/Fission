@@ -1,4 +1,4 @@
-//! Compound file streams. `tests/fixtures/cfb/t.msi` is made by `msibuild`
+//! Compound file streams. `fixtures/cfb/t.msi` is made by `msibuild`
 //! (see its README); `msiinfo extract` writes the same bytes as the originals.
 
 use fission_loader::loader::containers::{
@@ -10,7 +10,7 @@ use std::path::Path;
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
+            .join("fixtures")
             .join(name),
     )
     .expect("read fixture")

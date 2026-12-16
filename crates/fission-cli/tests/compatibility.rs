@@ -776,3 +776,613 @@ fn windows_native_launch_reads_registers_of_the_thread_it_stopped() {
     let _ = session.next_response();
     session.close_input();
 }
+
+fn dyn_puts_fixture() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/fixtures/x64_dyn_puts.elf"
+    )
+    .to_string()
+}
+
+fn hex(text: &str) -> u64 {
+    u64::from_str_radix(text.trim_start_matches("0x"), 16).expect("a hex address")
+}
+
+/// `main`'s start and its one `call`'s site and target, all read from the
+/// fixture through the CLI's own `list` and `disasm`, so the test names no
+/// address of its own.
+fn dyn_puts_main_and_call() -> (u64, u64, u64) {
+    let listed = cli()
+        .args(["list", &dyn_puts_fixture(), "--json"])
+        .output()
+        .expect("run list");
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let functions: serde_json::Value =
+        serde_json::from_str(&text[text.find('[').expect("a JSON list")..]).expect("list JSON");
+    let main = functions
+        .as_array()
+        .expect("functions")
+        .iter()
+        .find(|f| f["name"] == "main")
+        .map(|f| hex(f["address"].as_str().expect("address")))
+        .expect("main in the fixture");
+    let disasm = cli()
+        .args([
+            "disasm",
+            &dyn_puts_fixture(),
+            "--name",
+            "main",
+            "--function",
+        ])
+        .output()
+        .expect("run disasm");
+    let text = String::from_utf8_lossy(&disasm.stdout);
+    let line = text
+        .lines()
+        .find(|l| l.contains(" call "))
+        .unwrap_or_else(|| panic!("no call in main:\n{text}"));
+    let mut words = line.split_whitespace();
+    let site = hex(words.next().expect("the call's address"));
+    let target = hex(words
+        .skip_while(|w| *w != "call")
+        .nth(1)
+        .expect("the call's target"));
+    (main, site, target)
+}
+
+/// Stopped on the first instruction of the PLT stub `main` calls, the
+/// innermost call is the one into the stub (no stub has run yet, so no
+/// procedure) and the one beneath it is `main`.
+#[test]
+fn debug_session_backtrace_on_fixture() {
+    let (main, site, target) = dyn_puts_main_and_call();
+    let output = cli()
+        .args([
+            "debug",
+            "--emulator",
+            "session",
+            &dyn_puts_fixture(),
+            "--json",
+        ])
+        .args([
+            "-c",
+            &format!("bp 0x{target:x}"),
+            "-c",
+            "continue",
+            "-c",
+            "backtrace",
+        ])
+        .output()
+        .expect("run the CLI");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let report: serde_json::Value =
+        serde_json::from_str(&text[text.find('{').expect("JSON")..]).expect("report JSON");
+    let trace = &report["results"][2];
+    assert_eq!(trace["status"], "ok", "{report:#}");
+    assert_eq!(trace["action"], "backtrace");
+    let frames = trace["frames"].as_array().expect("frames");
+    assert_eq!(trace["total"], frames.len(), "{report:#}");
+    assert_eq!(frames[0]["index"], 0);
+    assert_eq!(frames[0]["callee"], format!("0x{target:x}"), "{report:#}");
+    assert_eq!(frames[0]["call_site"], format!("0x{site:x}"), "{report:#}");
+    assert!(frames[0]["procedure"].is_null(), "{report:#}");
+    assert_eq!(frames[1]["callee"], format!("0x{main:x}"), "{report:#}");
+    assert_eq!(frames[1]["symbol"], "main", "{report:#}");
+}
+
+#[test]
+fn the_one_shot_backtrace_is_refused_by_name() {
+    let output = cli()
+        .args(["debug", "--emulator", "backtrace"])
+        .output()
+        .expect("run the CLI");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("backtrace"), "{stderr}");
+    assert!(stderr.contains("session"), "{stderr}");
+}
+
+/// One `debug --emulator session --record` over the dyn-puts fixture with
+/// `commands`, and its JSON report.
+fn recorded_dyn_puts_session(commands: &[String]) -> (bool, serde_json::Value) {
+    let mut command = cli();
+    command.args([
+        "debug",
+        "--emulator",
+        "session",
+        &dyn_puts_fixture(),
+        "--record",
+        "--json",
+    ]);
+    for c in commands {
+        command.args(["-c", c]);
+    }
+    let output = command.output().expect("run the CLI");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let report: serde_json::Value =
+        serde_json::from_str(&text[text.find('{').expect("JSON")..]).expect("report JSON");
+    (output.status.success(), report)
+}
+
+/// Stopped at a breakpoint on the PLT stub `main` calls, the stack pointer
+/// holds the return address the call just pushed. Watching that slot and
+/// reverse-continuing answers the call: the write is the one the last
+/// executed instruction made, at the current step, so the machine stays at
+/// the stub's first instruction.
+#[test]
+fn debug_session_reverse_continue_from_the_callee_entry_names_the_call() {
+    let (_, site, target) = dyn_puts_main_and_call();
+    let stop = || vec![format!("bp 0x{target:x}"), "continue".to_string()];
+    let (ok, report) = recorded_dyn_puts_session(&[stop(), vec!["regs".into()]].concat());
+    assert!(ok, "{report:#}");
+    let rsp = hex(report["results"][2]["registers"]["rsp"]
+        .as_str()
+        .expect("rsp"));
+    let stopped = report["results"][1]["step"].as_u64().expect("step");
+
+    let (ok, report) = recorded_dyn_puts_session(
+        &[
+            stop(),
+            vec![
+                format!("read 0x{rsp:x} -s 8"),
+                format!("mem-bp 0x{rsp:x} -s 8 -k write"),
+                "reverse-continue".into(),
+            ],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{report:#}");
+    let result = &report["results"][4];
+    assert_eq!(result["status"], "ok", "{report:#}");
+    assert_eq!(
+        result["outcome"], "hit",
+        "the slot holds a return address: {report:#}"
+    );
+    let hit = &result["hit"];
+    assert_eq!(hit["address"], format!("0x{rsp:x}"), "{report:#}");
+    assert_eq!(hit["pc"], format!("0x{site:x}"), "not the call: {report:#}");
+    assert!(hit["procedure"].is_null(), "{report:#}");
+    assert_eq!(hit["step"], stopped, "{report:#}");
+    assert_eq!(result["step"], stopped);
+    assert_eq!(result["pc"], format!("0x{target:x}"), "{report:#}");
+}
+
+/// One step past the PLT stub's entry (its jump writes no memory), the same
+/// watch and reverse-continue land on the call's step: the machine is where
+/// the call left it.
+#[test]
+fn debug_session_reverse_continue_on_fixture() {
+    let (_, site, target) = dyn_puts_main_and_call();
+    let stop = || {
+        vec![
+            format!("bp 0x{target:x}"),
+            "continue".to_string(),
+            "step".to_string(),
+        ]
+    };
+    let (ok, report) = recorded_dyn_puts_session(&[stop(), vec!["regs".into()]].concat());
+    assert!(ok, "{report:#}");
+    let rsp = hex(report["results"][3]["registers"]["rsp"]
+        .as_str()
+        .expect("rsp"));
+    let stepped = report["results"][2]["step"].as_u64().expect("step");
+
+    let (ok, report) = recorded_dyn_puts_session(
+        &[
+            stop(),
+            vec![
+                format!("mem-bp 0x{rsp:x} -s 8 -k write"),
+                "reverse-continue".into(),
+            ],
+        ]
+        .concat(),
+    );
+    assert!(ok, "{report:#}");
+    let result = &report["results"][4];
+    assert_eq!(result["status"], "ok", "{report:#}");
+    assert_eq!(result["action"], "reverse_continue");
+    assert_eq!(result["outcome"], "hit", "{report:#}");
+    assert!(result["first_step"].is_null());
+    let hit = &result["hit"];
+    assert_eq!(hit["address"], format!("0x{rsp:x}"), "{report:#}");
+    assert_eq!(hit["size"], 8);
+    assert_eq!(hit["pc"], format!("0x{site:x}"), "not the call: {report:#}");
+    assert!(hit["procedure"].is_null(), "{report:#}");
+    assert_eq!(hit["step"], stepped - 1, "{report:#}");
+    assert_eq!(result["step"], hit["step"]);
+    assert_eq!(result["pc"], format!("0x{target:x}"), "{report:#}");
+    assert_eq!(
+        result["stop"],
+        format!("watchpoint:0x{rsp:x}"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn debug_session_reverse_continue_without_a_watch_is_an_error() {
+    let (_, _, target) = dyn_puts_main_and_call();
+    let (ok, report) = recorded_dyn_puts_session(&[
+        format!("bp 0x{target:x}"),
+        "continue".into(),
+        "reverse-continue".into(),
+    ]);
+    assert!(!ok, "{report:#}");
+    let result = &report["results"][2];
+    assert_eq!(result["status"], "error", "{report:#}");
+    let error = result["error"].as_str().expect("an error message");
+    assert!(error.contains("no write watchpoint"), "{error}");
+}
+
+#[test]
+fn the_one_shot_reverse_continue_is_refused_by_name() {
+    let output = cli()
+        .args(["debug", "--emulator", "reverse-continue"])
+        .output()
+        .expect("run the CLI");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("reverse-continue"), "{stderr}");
+    assert!(stderr.contains("session"), "{stderr}");
+}
+
+fn compress_fixture() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/fixtures/compress_o2_stripped.elf"
+    )
+    .to_string()
+}
+
+/// A scratch file under the target directory's temp area, unique to `name`.
+fn scratch_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("fission-debug-session-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).expect("write scratch file");
+    path
+}
+
+/// One emulated session over `binary` with `extra` flags and `commands`, and
+/// its JSON report (the guest's own stderr and the config banner are noise
+/// around it).
+fn emulated_session(
+    binary: &str,
+    extra: &[&str],
+    commands: &[String],
+) -> (bool, serde_json::Value) {
+    let mut command = cli();
+    command.args(["debug", "--emulator", "session", binary, "--json"]);
+    command.args(extra);
+    for c in commands {
+        command.args(["-c", c]);
+    }
+    let output = command.output().expect("run the CLI");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let start = text.rfind("{\n  \"backend\"").unwrap_or_else(|| {
+        panic!(
+            "no report in output.\nstdout: {text}\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    let report = serde_json::from_str(&text[start..]).expect("report JSON");
+    (output.status.success(), report)
+}
+
+fn stdin_fixture() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/fixtures/x64_binary_stdin_sys.elf"
+    )
+    .to_string()
+}
+
+fn guest_output(report: &serde_json::Value) -> String {
+    report["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .flat_map(|r| r["events"].as_array().into_iter().flatten())
+        .filter(|e| e["event"] == "output")
+        .map(|e| e["message"].as_str().expect("message"))
+        .collect()
+}
+
+#[test]
+fn session_stdin_file_reaches_the_guest() {
+    let input = scratch_file("four.bin", b"wxyz");
+    let (ok, report) = emulated_session(
+        &stdin_fixture(),
+        &["--stdin", input.to_str().unwrap()],
+        &["continue".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    assert_eq!(guest_output(&report), "wxyz", "{report:#}");
+}
+
+/// The program's entry pushes nothing before the second instruction, so the
+/// stack pointer there plus 0x10 (the fixture's `sub rsp, 0x10`) is where the
+/// kernel left `argc`. The stack pointer is read from the session, not assumed.
+#[test]
+fn session_arg_reaches_argv() {
+    let stop = ["bp 0x40007c".to_string(), "continue".to_string()];
+    let (ok, report) = emulated_session(
+        &stdin_fixture(),
+        &["--arg", "foo", "--arg", "--bar"],
+        &[&stop[..], &["regs".to_string()]].concat(),
+    );
+    assert!(ok, "{report:#}");
+    let rsp = hex(report["results"][2]["registers"]["rsp"]
+        .as_str()
+        .expect("rsp"));
+    let argc_slot = rsp + 0x10;
+    let (ok, report) = emulated_session(
+        &stdin_fixture(),
+        &["--arg", "foo", "--arg", "--bar"],
+        &[&stop[..], &[format!("read 0x{argc_slot:x} -s 8")]].concat(),
+    );
+    assert!(ok, "{report:#}");
+    // argv[0] is the program; the two --arg values follow it.
+    assert_eq!(
+        report["results"][2]["bytes"], "0300000000000000",
+        "{report:#}"
+    );
+}
+
+#[test]
+fn stdin_with_native_backend_is_refused() {
+    let input = scratch_file("native.bin", b"x");
+    let output = cli()
+        .args(["debug", "session", &stdin_fixture(), "--stdin"])
+        .arg(&input)
+        .args(["-c", "continue"])
+        .output()
+        .expect("run the CLI");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--stdin"), "{stderr}");
+}
+
+#[test]
+fn stdin_dash_is_refused() {
+    let output = cli()
+        .args([
+            "debug",
+            "--emulator",
+            "session",
+            &stdin_fixture(),
+            "--stdin",
+            "-",
+            "-c",
+            "continue",
+        ])
+        .output()
+        .expect("run the CLI");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--stdin -"), "{stderr}");
+}
+
+/// A name long enough to overflow `comprexx`'s buffer in its `strcpy`
+/// (testdata/compress_o2_stripped.PROVENANCE.md: 1,500 bytes ends in SIGSEGV).
+fn overflowing_name() -> String {
+    "A".repeat(1500)
+}
+
+/// `rsp` read from a `regs` result.
+fn rsp_of(result: &serde_json::Value) -> u64 {
+    hex(result["registers"]["rsp"].as_str().expect("rsp"))
+}
+
+/// Run the overflowing name to the crash with recording on, watch the saved
+/// return slot (the eight bytes below the stack pointer after the faulting
+/// `ret`) and reverse-continue to the write that clobbered it.
+fn compress_reverse_continue() -> serde_json::Value {
+    let name = overflowing_name();
+    let (ok, report) = emulated_session(
+        &compress_fixture(),
+        &["--record", "--arg", &name],
+        &["continue".to_string(), "regs".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    assert_eq!(report["results"][0]["stop"], "signal:11", "{report:#}");
+    let slot = rsp_of(&report["results"][1]) - 8;
+    let (ok, report) = emulated_session(
+        &compress_fixture(),
+        &["--record", "--arg", &name],
+        &[
+            "continue".to_string(),
+            format!("mem-bp 0x{slot:x} -s 8 -k write"),
+            "reverse-continue".to_string(),
+            "regs".to_string(),
+        ],
+    );
+    assert!(ok, "{report:#}");
+    report
+}
+
+/// The acceptance scenario through the CLI: the crash's saved-return slot was
+/// written by `strcpy`, attributed to the guest `call` that made it, and the
+/// session stands on that call afterwards.
+#[test]
+fn debug_session_reverse_continue_on_compress() {
+    let report = compress_reverse_continue();
+    let result = &report["results"][2];
+    assert_eq!(result["status"], "ok", "{report:#}");
+    assert_eq!(result["outcome"], "hit", "{report:#}");
+    let hit = &result["hit"];
+    assert_eq!(hit["procedure"], "strcpy", "{report:#}");
+    let regs = &report["results"][3]["registers"];
+    assert_eq!(
+        regs["pc"], hit["pc"],
+        "the session is not on the call: {report:#}"
+    );
+}
+
+/// Stopped at the `strcpy` call, the innermost frame is the one the program
+/// is in (no stub entered, so no procedure) and its caller's callee is the
+/// start of the function that contains the call.
+///
+/// The call's address is the one reverse-continue reports for the overwritten
+/// return slot (found at test time, see above); the containing function's
+/// start is the greatest `list` address at or below it.
+#[test]
+fn debug_session_backtrace_on_compress() {
+    let site = hex(compress_reverse_continue()["results"][2]["hit"]["pc"]
+        .as_str()
+        .expect("the strcpy call"));
+    let listed = cli()
+        .args(["list", &compress_fixture(), "--json"])
+        .output()
+        .expect("run list");
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let functions: serde_json::Value =
+        serde_json::from_str(&text[text.find('[').expect("a JSON list")..]).expect("list JSON");
+    let containing = functions
+        .as_array()
+        .expect("functions")
+        .iter()
+        .map(|f| hex(f["address"].as_str().expect("address")))
+        .filter(|a| *a <= site)
+        .max()
+        .expect("a function at or below the call");
+
+    let name = overflowing_name();
+    let (ok, report) = emulated_session(
+        &compress_fixture(),
+        &["--arg", &name],
+        &[
+            format!("bp 0x{site:x}"),
+            "continue".to_string(),
+            "backtrace".to_string(),
+        ],
+    );
+    assert!(ok, "{report:#}");
+    assert_eq!(
+        report["results"][1]["stop"],
+        format!("breakpoint:0x{site:x}")
+    );
+    let trace = &report["results"][2];
+    assert_eq!(trace["status"], "ok", "{report:#}");
+    let frames = trace["frames"].as_array().expect("frames");
+    assert!(frames.len() >= 2, "{report:#}");
+    assert!(frames[0]["procedure"].is_null(), "{report:#}");
+    assert_eq!(
+        frames[0]["callee"],
+        format!("0x{containing:x}"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn session_output_reports_stdout_and_stderr() {
+    let (ok, report) = emulated_session(
+        &dyn_puts_fixture(),
+        &[],
+        &["continue".to_string(), "output".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    let out = &report["results"][1];
+    assert_eq!(out["status"], "ok", "{report:#}");
+    assert_eq!(out["action"], "output");
+    let bytes = out["stdout"]["bytes"].as_u64().expect("byte count");
+    assert!(bytes > 0, "{report:#}");
+    assert_eq!(
+        out["stdout"]["hex"].as_str().unwrap().len() as u64,
+        bytes * 2
+    );
+    assert_eq!(out["stderr"]["bytes"], 0);
+
+    // The stdin fixture echoes its input: the bytes come back exactly.
+    let input = scratch_file("out-echo.bin", b"wxyz");
+    let (ok, report) = emulated_session(
+        &stdin_fixture(),
+        &["--stdin", input.to_str().unwrap()],
+        &["continue".to_string(), "output".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    assert_eq!(report["results"][1]["stdout"]["text"], "wxyz", "{report:#}");
+    assert_eq!(report["results"][1]["stdout"]["hex"], "7778797a");
+}
+
+#[test]
+fn session_maps_lists_the_machine_layout() {
+    let (ok, report) = emulated_session(&dyn_puts_fixture(), &[], &["maps".to_string()]);
+    assert!(ok, "{report:#}");
+    let maps = &report["results"][0];
+    assert_eq!(maps["action"], "maps", "{report:#}");
+    let listed = maps["mappings"].as_array().expect("mappings");
+    assert!(listed.len() >= 2, "{report:#}");
+    assert!(listed.iter().any(|m| m["perms"] == "r-x"), "{report:#}");
+}
+
+#[test]
+fn session_read_partial_names_the_unmapped_tail() {
+    let (ok, report) = emulated_session(
+        &dyn_puts_fixture(),
+        &[],
+        &["maps".to_string(), "regs".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    let listed = report["results"][0]["mappings"]
+        .as_array()
+        .expect("mappings");
+    let top = hex(listed.last().expect("a mapping")["end"].as_str().unwrap());
+    let sp = hex(report["results"][1]["registers"]["rsp"].as_str().unwrap());
+
+    let (ok, report) = emulated_session(
+        &dyn_puts_fixture(),
+        &[],
+        &[
+            format!("read 0x{:x} -s 12 --partial", top - 4),
+            format!("read 0x{sp:x} -s 16 --partial"),
+            format!("read 0x{sp:x} -s 16"),
+        ],
+    );
+    assert!(ok, "{report:#}");
+    let cut = &report["results"][0];
+    assert_eq!(cut["status"], "ok", "{report:#}");
+    assert_eq!(cut["size"], 12);
+    let bytes = cut["bytes"].as_str().expect("hex");
+    assert!(bytes.ends_with("????????????????"), "{bytes}");
+    assert!(!bytes[..8].contains('?'), "{bytes}");
+    assert_eq!(
+        cut["unmapped"],
+        serde_json::json!([[format!("0x{top:x}"), format!("0x{:x}", top + 8)]])
+    );
+    // A range that is all mapped reads the same either way.
+    let whole = &report["results"][1];
+    assert_eq!(whole["bytes"], report["results"][2]["bytes"], "{report:#}");
+    assert_eq!(whole["unmapped"], serde_json::json!([]));
+}
+
+#[test]
+fn session_read_size_is_capped() {
+    let (ok, report) = emulated_session(
+        &dyn_puts_fixture(),
+        &[],
+        &["read 0x400000 -s 100000000".to_string()],
+    );
+    assert!(!ok || report["results"][0]["status"] != "ok", "{report:#}");
+    assert!(
+        report["results"][0]["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("at most")),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn the_one_shot_output_and_maps_are_refused_by_name() {
+    for command in ["output", "maps"] {
+        let output = cli()
+            .args(["debug", "--emulator", command])
+            .output()
+            .expect("run the CLI");
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(command), "{stderr}");
+        assert!(stderr.contains("session"), "{stderr}");
+    }
+}

@@ -978,13 +978,12 @@ fn set_errno(emu: &mut Emulator, errno: i64) -> Result<HleResult> {
 }
 
 fn write_tid(emu: &mut Emulator, address: u64, tid: u64) -> Result<()> {
-    let ram = emu.state.ram_space();
     let tid = tid as u32;
     let bytes = match emu.arch.endian {
         Endianness::Little => tid.to_le_bytes(),
         Endianness::Big => tid.to_be_bytes(),
     };
-    emu.state.write_space(ram, address, &bytes)
+    emu.hle_write(address, &bytes)
 }
 
 fn read_guest_u32(emu: &Emulator, bytes: [u8; 4]) -> u32 {
@@ -1094,7 +1093,7 @@ mod tests {
             .heap_alloc(bytes.len() as u64)
             .expect("allocate guest bytes");
         emu.state
-            .write_space(emu.state.ram_space(), address, bytes)
+            .write_ram_unwatched(address, bytes)
             .expect("write guest bytes");
         address
     }
@@ -1123,9 +1122,7 @@ mod tests {
         let page = read_syscall_result(&mut emu) as u64;
         assert!(!emu.state.page_map.is_mapped(page + 0x1000));
         let text = page + 0x1000 - 5;
-        emu.state
-            .write_space(emu.state.ram_space(), text, b"hello")
-            .unwrap();
+        emu.state.write_ram_unwatched(text, b"hello").unwrap();
 
         dispatch_syscall(&env, &mut emu, 1, [1, text, u64::MAX, 0, 0, 0]);
         assert_eq!(read_syscall_result(&mut emu), 5);
@@ -1155,8 +1152,8 @@ mod tests {
         let base = read_syscall_result(&mut emu) as u64;
         let ram = emu.state.ram_space();
         let (near, far) = (base + 0x800, base + 0x28_0000);
-        emu.state.write_space(ram, near, b"near").unwrap();
-        emu.state.write_space(ram, far, b"far!").unwrap();
+        emu.state.write_ram_unwatched(near, b"near").unwrap();
+        emu.state.write_ram_unwatched(far, b"far!").unwrap();
         // Positive control: the bytes are there before the remap.
         assert_eq!(emu.state.read_space(ram, far, 4).unwrap(), b"far!");
 
@@ -1201,7 +1198,7 @@ mod tests {
         // Past the end of the file within the partial EOF page the mapping is
         // zero, and it stays read-only to the guest.
         assert_eq!(emu.state.read_space(ram, base + 16, 8).unwrap(), [0u8; 8]);
-        assert!(emu.state.write_space(ram, base, b"x").is_err());
+        assert!(emu.state.write_ram_unwatched(base, b"x").is_err());
     }
 
     /// A terabyte of address space is one mapping, as it is to a kernel --
@@ -1229,11 +1226,10 @@ mod tests {
         // length that runs to the end of the address space.
         dispatch_syscall(&env, &mut emu, 10, [base + (LEN >> 1), 0x2000, 3, 0, 0, 0]);
         assert_eq!(read_syscall_result(&mut emu), 0);
-        let ram = emu.state.ram_space();
         emu.state
-            .write_space(ram, base + (LEN >> 1), b"data")
+            .write_ram_unwatched(base + (LEN >> 1), b"data")
             .expect("the re-protected page takes a write");
-        assert!(emu.state.write_space(ram, base, b"data").is_err());
+        assert!(emu.state.write_ram_unwatched(base, b"data").is_err());
         dispatch_syscall(&env, &mut emu, 11, [base, u64::MAX - base, 0, 0, 0, 0]);
         assert_eq!(read_syscall_result(&mut emu), 0);
         assert!(!emu.state.page_map.is_mapped(base + (LEN >> 1)));
@@ -1714,7 +1710,7 @@ mod tests {
             .page_map
             .map_region(rw_base, 0x1000, crate::pcode::page_map::prot::RW, true);
         let partial = rw_base + 0x1000 - 4;
-        emu.state.write_space(ram, partial - 1, &[0xAA]).unwrap();
+        emu.state.write_ram_unwatched(partial - 1, &[0xAA]).unwrap();
 
         let fd = emu.vfs.open("cross1.bin", b"0123456789".to_vec());
         dispatch_syscall(&env, &mut emu, 0, [fd, partial, 10, 0, 0, 0]);

@@ -268,7 +268,7 @@ fn a_file_that_is_not_an_executable_is_an_unsupported_input_with_exit_3() {
 
 fn switch_fixture() -> String {
     format!(
-        "{}/../fission-sleigh/testdata/x64_pie_relative_switch.elf",
+        "{}/../fission-sleigh/fixtures/x64_pie_relative_switch.elf",
         env!("CARGO_MANIFEST_DIR")
     )
 }

@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Command;
 
-const A64: &str = "crates/fission-sleigh/testdata/a64_csel_select.so";
+const A64: &str = "crates/fission-sleigh/fixtures/a64_csel_select.so";
 /// A dynamic x86-64 executable: imports, unresolved relocations, and a
 /// string in the ELF header outside every section.
 const X64: &str = "crates/fission-emulator/fixtures/x64_dyn_printf_malloc.elf";

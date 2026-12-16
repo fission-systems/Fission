@@ -16,6 +16,7 @@
 mod debug_capabilities;
 mod dependency_boundary;
 mod emulator_debug_session;
+mod emulator_stdin;
 mod event_bus;
 mod forensic_memory_evidence;
 mod live_acquisition_epochs;

@@ -1766,10 +1766,6 @@ fn is_compiler_runtime_param_suppressed_name(name: &str) -> bool {
     lower.contains("crtstartup") || lower.contains("__dyn_tls_")
 }
 
-pub(super) fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
-    self::materialize::test_refine_partitions(accesses)
-}
-
 #[cfg(test)]
 mod entry_param_suppression_tests {
     use super::PreviewBuilder;
