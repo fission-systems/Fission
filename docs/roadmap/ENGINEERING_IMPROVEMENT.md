@@ -27,9 +27,9 @@ decompiler quality work follows [RUST_DECOMPILER_ROADMAP.md](RUST_DECOMPILER_ROA
 | Performance engineering | P1 | Faster and leaner with the same output, proven by numbers | `decomp --benchmark` (per-function `decomp_sec`, run wall/CPU), [BUILD_PERFORMANCE.md](../BUILD_PERFORMANCE.md), work budgets | A report that turns a benchmark run into percentiles, phase and pass time and peak RSS, and compares runs fairly; a written protocol |
 | Library API | P2 | Rust projects can use Fission without spawning the CLI | `fission_cli::cli::oneshot::embed` (in-process CLI contract, used by `fission-wasm`), `fission-analysis-protocol` result shapes | A decision on how that seam becomes a crate (made: ADR 0027), then the crate |
 
-## Pull requests (all open as of 2026-12-15)
+## Pull requests
 
-Each item is a separate PR; none is merged yet, so the items below describe proposed changes.
+Each item is a separate PR. As of 2026-12-16, #2425, #2427, #2430 and #2431 are merged; #2428 (ADR 0027, accepted by the owner) and #2432 are in review.
 
 | Track | PR | What it adds |
 |---|---|---|
