@@ -1995,14 +1995,25 @@ fn div_mod_unsigned_rules_hold() {
     run_some("arith/div_mod.rs", "(unsigned");
 }
 
+// The signed division and remainder queries grow with the width (a few
+// seconds each past w=48), so the widths are split across three tests each
+// to keep every test well under the nextest timeout on a loaded runner
+// (`.config/nextest.toml` also starts them first).
 #[test]
-fn div_mod_signed_division_holds() {
-    run_some("arith/div_mod.rs", "(signed /)");
+fn div_mod_signed_division_holds_up_to_w40() {
+    run_widths("arith/div_mod.rs", "(signed /)", 1..=40);
 }
 
-// The signed remainder queries grow with the width (a few seconds each past
-// w=48), so the widths are split across three tests to keep each well under
-// the nextest timeout on a loaded runner.
+#[test]
+fn div_mod_signed_division_holds_w41_to_w56() {
+    run_widths("arith/div_mod.rs", "(signed /)", 41..=56);
+}
+
+#[test]
+fn div_mod_signed_division_holds_w57_to_w64() {
+    run_widths("arith/div_mod.rs", "(signed /)", 57..=64);
+}
+
 #[test]
 fn div_mod_signed_remainder_holds_up_to_w40() {
     run_widths("arith/div_mod.rs", "(signed %)", 1..=40);
