@@ -31,10 +31,13 @@ mod flatten;
 mod go;
 #[cfg(test)]
 mod go_tests;
+mod python;
 #[cfg(test)]
 mod python_check;
 #[cfg(test)]
 mod python_rt_tests;
+#[cfg(test)]
+mod python_tests;
 mod rust;
 #[cfg(test)]
 mod rust_tests;
@@ -110,5 +113,7 @@ pub(crate) fn render_final_surface(
         OutputLanguage::C => Ok(c::render(hir_tree, options, type_context, definitions)),
         OutputLanguage::Go => Ok((go::render(hir_tree, options), Vec::new())),
         OutputLanguage::Rust => Ok((rust::render(hir_tree, options), Vec::new())),
+        // Not available until the emitter is complete.
+        OutputLanguage::Python => Err(UnsupportedOutputLanguage(options.output_language)),
     }
 }

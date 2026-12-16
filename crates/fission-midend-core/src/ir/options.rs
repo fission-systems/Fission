@@ -17,11 +17,12 @@ pub enum OutputLanguage {
     C,
     Go,
     Rust,
+    Python,
 }
 
 impl OutputLanguage {
     /// Every language, in the order the CLI lists them.
-    pub const ALL: [Self; 3] = [Self::C, Self::Go, Self::Rust];
+    pub const ALL: [Self; 4] = [Self::C, Self::Go, Self::Rust, Self::Python];
 
     /// The spelling the CLI flag and the JSON contract use.
     pub fn as_str(self) -> &'static str {
@@ -29,6 +30,7 @@ impl OutputLanguage {
             Self::C => "c",
             Self::Go => "go",
             Self::Rust => "rust",
+            Self::Python => "python",
         }
     }
 
