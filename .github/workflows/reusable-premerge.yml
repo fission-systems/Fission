@@ -103,7 +103,7 @@ jobs:
         uses: ./.github/actions/setup-z3
       - name: Compare bit-vectors and arrays
         run: |
-          cargo nextest run --locked --no-tests=fail --release -p fission-solver --test differential_z3 --run-ignored only \
+          cargo nextest run --locked --no-tests=fail --release -p fission-solver --test differential --run-ignored only \
             -E 'test(the_solver_agrees_with_z3_on_random_bitvector_formulas) | test(array_formulas_agree_with_z3)'
 
   # Single instructions on the real CPU against Fission's SLEIGH lift and

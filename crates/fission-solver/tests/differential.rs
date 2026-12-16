@@ -4,7 +4,7 @@
 //! never linked. Run it with
 //!
 //! ```text
-//! cargo test --release -p fission-solver --test differential_z3 -- --ignored --nocapture
+//! cargo test --release -p fission-solver --test differential -- --ignored --nocapture
 //! FISSION_Z3=/opt/homebrew/bin/z3 FISSION_DIFF_CASES=2000 FISSION_DIFF_SEED=7 ...
 //! ```
 //!

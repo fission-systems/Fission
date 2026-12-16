@@ -2,7 +2,7 @@
 //!
 //! The crate's contract is a `Result`: a spec that does not compile comes back
 //! as `CompileError` carrying the compiler's own diagnostics, and the library
-//! prints nothing. Nothing tested that. `compiled_parity.rs` compiles the
+//! prints nothing. Nothing tested that. `tests/golden.rs` compiles the
 //! specs this repository ships, which all compile; the diagnostic path -- the
 //! one a caller reaches with a spec tree of its own, through
 //! `compile_slaspec_with_reader` -- had no test at all, and the crate has seven
