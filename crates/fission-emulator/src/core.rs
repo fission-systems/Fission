@@ -326,6 +326,10 @@ pub struct Emulator {
     /// ARM has an encoding for nearly every 32-bit word -- so the emulator
     /// executed plausible nonsense instead.
     pub(crate) decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    /// Decode-time `globalset` context overrides queued for target addresses
+    /// (for example Blackfin LSETUP's `lpend = 1` at the loop end).
+    pub(crate) context_commit_overrides:
+        std::collections::BTreeMap<u64, fission_sleigh::runtime::PackedContextOverride>,
     /// ARMv7-M system registers. See [`crate::arch::cortex_m`]; inert on every
     /// other architecture, because nothing reaches for them.
     pub cortex_m: crate::arch::cortex_m::CortexMState,
@@ -496,6 +500,30 @@ type TtdRuntimeEntry = Result<Arc<TtdRuntimeSnapshot>, String>;
 pub(crate) struct TaintOpSnapshot {
     inputs: Vec<Vec<u32>>,
     loaded_bytes: Vec<Option<u32>>,
+}
+
+fn merge_decode_context(
+    base: Option<fission_sleigh::runtime::PackedContextOverride>,
+    pending: Option<fission_sleigh::runtime::PackedContextOverride>,
+) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+    match (base, pending) {
+        (Some(base), Some(pending)) => Some(base.merge_override(pending)),
+        (Some(base), None) => Some(base),
+        (None, Some(pending)) => Some(pending),
+        (None, None) => None,
+    }
+}
+
+fn effective_decode_context(
+    base: Option<fission_sleigh::runtime::PackedContextOverride>,
+    flowing: &mut Option<fission_sleigh::runtime::PackedContextOverride>,
+    pending_at_current: Option<fission_sleigh::runtime::PackedContextOverride>,
+    flow_masks: &[u32],
+) -> Option<fission_sleigh::runtime::PackedContextOverride> {
+    if let Some(pending_flow) = pending_at_current.and_then(|p| p.retain_flow_mask(flow_masks)) {
+        *flowing = merge_decode_context(*flowing, Some(pending_flow));
+    }
+    merge_decode_context(merge_decode_context(base, *flowing), pending_at_current)
 }
 
 impl Emulator {
@@ -717,6 +745,7 @@ impl Emulator {
             task_switch_requested: false,
             magic_range,
             decode_context,
+            context_commit_overrides: std::collections::BTreeMap::new(),
             cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
             image_info: None,
             pe_image_info: None,
@@ -4184,6 +4213,8 @@ impl Emulator {
         let mut cur = self.pc;
         let page = cur & !0xFFF;
         let ram = self.state.ram_space();
+        let flow_masks = self.sleigh.flowing_context_masks().to_vec();
+        let mut flowing_override: Option<fission_sleigh::runtime::PackedContextOverride> = None;
 
         for _ in 0..MAX_TB_INSNS {
             if (cur & !0xFFF) != page {
@@ -4210,10 +4241,43 @@ impl Emulator {
                 .read_space(ram, cur, 16)
                 .map_err(|_| anyhow::anyhow!("Failed to fetch instruction bytes at 0x{:X}", cur))?;
 
+            let pending = self.context_commit_overrides.get(&cur).copied();
+            let decode_context = effective_decode_context(
+                self.decode_context,
+                &mut flowing_override,
+                pending,
+                &flow_masks,
+            );
             let (pcode_ops, inst_len, details) = self
                 .sleigh
-                .decode_and_lift_with_context_override(&bytes_vec, cur, self.decode_context)
+                .decode_and_lift_with_context_override(&bytes_vec, cur, decode_context)
                 .map_err(|e| anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, e))?;
+
+            let mut queued_commit = false;
+            for &(target_addr, word_index, mask, value) in &details.pending_context_commits {
+                let flow_word = flow_masks.get(word_index as usize).copied().unwrap_or(0);
+                let flow_mask = mask & flow_word;
+                if target_addr == cur && flow_mask != 0 {
+                    let entry = flowing_override.get_or_insert_with(
+                        fission_sleigh::runtime::PackedContextOverride::default,
+                    );
+                    entry.merge_commit_word(word_index, flow_mask, value)?;
+                } else {
+                    let entry = self
+                        .context_commit_overrides
+                        .entry(target_addr)
+                        .or_default();
+                    let old_entry = *entry;
+                    entry.merge_commit_word(word_index, mask, value)?;
+                    if *entry != old_entry {
+                        queued_commit = true;
+                    }
+                }
+            }
+            if queued_commit {
+                // A block decoded earlier at the target lacks this context.
+                self.block_cache.flush_all();
+            }
 
             let table = std::sync::Arc::as_ptr(&details.userops) as usize;
             if table != self.registered_userops {
