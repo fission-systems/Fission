@@ -128,7 +128,7 @@ pub fn apply_rela_x86_64(
                         R_X86_64_NONE => {}
                         R_X86_64_RELATIVE => {
                             let val = (effective_bias as i64).wrapping_add(r_addend) as u64;
-                            state.write_space(state.ram_space(), slot, &val.to_le_bytes())?;
+                            state.write_ram_unwatched(slot, &val.to_le_bytes())?;
                             stats.relative += 1;
                         }
                         R_X86_64_JUMP_SLOT | R_X86_64_GLOB_DAT => {
@@ -143,7 +143,7 @@ pub fn apply_rela_x86_64(
                             };
                             if let Some(target) = target {
                                 let val = target.wrapping_add(r_addend as u64);
-                                state.write_space(state.ram_space(), slot, &val.to_le_bytes())?;
+                                state.write_ram_unwatched(slot, &val.to_le_bytes())?;
                                 if r_type == R_X86_64_JUMP_SLOT {
                                     stats.jump_slot += 1;
                                 } else {
@@ -156,7 +156,7 @@ pub fn apply_rela_x86_64(
                         R_X86_64_64 => {
                             if r_sym == 0 {
                                 let val = effective_bias.wrapping_add(r_addend as u64);
-                                state.write_space(state.ram_space(), slot, &val.to_le_bytes())?;
+                                state.write_ram_unwatched(slot, &val.to_le_bytes())?;
                                 stats.absolute += 1;
                             } else {
                                 let (name, defined_value) =
@@ -170,11 +170,7 @@ pub fn apply_rela_x86_64(
                                 };
                                 if let Some(target) = target {
                                     let val = target.wrapping_add(r_addend as u64);
-                                    state.write_space(
-                                        state.ram_space(),
-                                        slot,
-                                        &val.to_le_bytes(),
-                                    )?;
+                                    state.write_ram_unwatched(slot, &val.to_le_bytes())?;
                                     stats.absolute += 1;
                                 } else {
                                     stats.other += 1;
@@ -254,7 +250,7 @@ pub fn apply_rela_x86_64(
                 R_X86_64_NONE => {}
                 R_X86_64_RELATIVE => {
                     let val = (effective_bias as i64).wrapping_add(r_addend) as u64;
-                    state.write_space(state.ram_space(), slot, &val.to_le_bytes())?;
+                    state.write_ram_unwatched(slot, &val.to_le_bytes())?;
                     stats.relative += 1;
                 }
                 R_X86_64_JUMP_SLOT | R_X86_64_GLOB_DAT => {
@@ -269,7 +265,7 @@ pub fn apply_rela_x86_64(
                     };
                     if let Some(target) = target {
                         let val = target.wrapping_add(r_addend as u64);
-                        state.write_space(state.ram_space(), slot, &val.to_le_bytes())?;
+                        state.write_ram_unwatched(slot, &val.to_le_bytes())?;
                         if r_type == R_X86_64_JUMP_SLOT {
                             stats.jump_slot += 1;
                         } else {
@@ -282,7 +278,7 @@ pub fn apply_rela_x86_64(
                 R_X86_64_64 => {
                     if r_sym == 0 {
                         let val = effective_bias.wrapping_add(r_addend as u64);
-                        state.write_space(state.ram_space(), slot, &val.to_le_bytes())?;
+                        state.write_ram_unwatched(slot, &val.to_le_bytes())?;
                         stats.absolute += 1;
                     } else {
                         let name = sym_name(elf_bytes, symtab, strtab, r_sym).unwrap_or_default();
@@ -296,7 +292,7 @@ pub fn apply_rela_x86_64(
                         };
                         if let Some(target) = target {
                             let val = target.wrapping_add(r_addend as u64);
-                            state.write_space(state.ram_space(), slot, &val.to_le_bytes())?;
+                            state.write_ram_unwatched(slot, &val.to_le_bytes())?;
                             stats.absolute += 1;
                         } else {
                             stats.other += 1;
@@ -495,10 +491,9 @@ pub(super) fn apply_rela_x86_64_strict(
     // Every record validated above; the caller passes a staging copy of the
     // machine state (it is discarded on error), so write in place rather than
     // cloning the whole address space once per module.
-    let ram = state.ram_space();
     for (slot, val) in writes {
         state
-            .write_space(ram, slot, &val.to_le_bytes())
+            .write_ram_unwatched(slot, &val.to_le_bytes())
             .with_context(|| format!("write relocation slot 0x{slot:X} for `{module_name}`"))?;
     }
     Ok(stats)

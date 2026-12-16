@@ -1002,3 +1002,42 @@ fn a_returned_value_nobody_observes_is_not_evaluated() {
         "the call is still made, and a stub-less call is refused"
     );
 }
+
+#[test]
+fn big_endian_world_reads_and_writes_bytes_in_msb_first_order() {
+    let ptr_u32 = NirType::Ptr(Box::new(u32_ty()));
+    let body = vec![
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Deref {
+                ptr: Box::new(HirExpr::Const(0x2000, ptr_u32.clone())),
+                ty: u32_ty(),
+            },
+            rhs: HirExpr::Const(0x1234_5678, u32_ty()),
+        },
+        HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Const(0x1000, ptr_u32)),
+                ty: u32_ty(),
+            }),
+            Default::default(),
+        ),
+    ];
+    let world = World {
+        address_bits: Some(64),
+        big_endian: true,
+        image: &[
+            (0x1000, 0x00),
+            (0x1001, 0x00),
+            (0x1002, 0x00),
+            (0x1003, 0x0b),
+        ],
+        ..World::default()
+    };
+    let run = run_hir(&body, &[], &[], &[], &world).expect("big-endian run");
+    assert_eq!(run.ret, Some(11));
+    assert_eq!(run.writes.get(&0x2000), Some(&0x12));
+    assert_eq!(run.writes.get(&0x2001), Some(&0x34));
+    assert_eq!(run.writes.get(&0x2002), Some(&0x56));
+    assert_eq!(run.writes.get(&0x2003), Some(&0x78));
+}

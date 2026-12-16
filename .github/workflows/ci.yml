@@ -186,6 +186,43 @@ jobs:
       crates: ${{ needs.changes.outputs.test_crates }}
       exclude_crates: "fission-signatures"
 
+  # Clippy for the code only a Windows build compiles (`#[cfg(windows)]`: the
+  # Win32 debugger in fission-dynamic and the like). The Linux lint job never
+  # sees it, so `undocumented_unsafe_blocks` and `-D warnings` did not apply
+  # there. Packages are those with `cfg(windows)` sources; the CLI's default
+  # features switch the Win32 debugger on for the others.
+  lint-windows:
+    name: Lint (Windows)
+    needs: [changes]
+    if: needs.changes.outputs.run_lint == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+      - uses: ./.github/actions/setup-utils
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: fission-lint-${{ runner.os }}
+          cache-on-failure: true
+          # Main only; pull requests and merge candidates restore main's entry.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy (Windows-only code, deny warnings)
+        # bash, not PowerShell: PowerShell takes the last command's status.
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --all-targets \
+            -p fission-dynamic -p fission-cli -p fission-util -p fission-core -p fission-decompiler \
+            -- -D warnings -A clippy::style -A clippy::complexity
+
   # scripts/ci-only / scripts-only: syntax + owner boundary scripts (no cargo test matrix)
   script-checks:
     name: Script Checks
@@ -390,8 +427,9 @@ jobs:
           node --version
           node crates/fission-wasm/tests/node/smoke.mjs \
             target/wasm32-wasip1/quick-release/fission_wasm.wasm \
-            crates/fission-dir/testdata/ground_truth_fixture.elf \
-            crates/fission-loader/testdata/go_hello_linux_amd64.elf
+            crates/fission-dir/fixtures/ground_truth_fixture.elf \
+            crates/fission-loader/fixtures/go_hello_linux_amd64.elf \
+            crates/fission-emulator/testdata/compress_o2_stripped.elf
       - name: sccache stats
         if: always() && steps.sccache.outputs.enabled == 'true'
         run: sccache --show-stats || true
@@ -712,6 +750,7 @@ jobs:
         replay-checks,
         security-check,
         lint-format,
+        lint-windows,
         script-checks,
         pass-gate-lint,
         test-linux,
@@ -779,6 +818,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_replay_checks }}" "Native fixture replay and Python port" "${{ needs.replay-checks.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_security }}" "Security" "${{ needs.security-check.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_lint }}" "Lint/format" "${{ needs.lint-format.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_lint }}" "Lint (Windows)" "${{ needs.lint-windows.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_script_checks }}" "Script checks" "${{ needs.script-checks.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_pass_gate }}" "Pass-gate lint" "${{ needs.pass-gate-lint.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_tests }}" "Linux tests" "${{ needs.test-linux.result }}" || FAILED=1

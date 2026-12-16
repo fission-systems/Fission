@@ -565,6 +565,7 @@ dependencies = [
  "fission-sleigh",
  "fission-static",
  "fission-util",
+ "fission-wasm",
  "jemallocator",
  "libc",
  "miette",
@@ -683,6 +684,7 @@ version = "1.2.0"
 dependencies = [
  "anyhow",
  "bincode",
+ "fission-cspec",
  "fission-loader",
  "fission-pcode-ir",
  "fission-sleigh",
@@ -808,6 +810,7 @@ dependencies = [
  "fission-midend-prehir",
  "fission-midend-structuring",
  "fission-pcode-ir",
+ "fission-presentation",
  "fission-signatures",
  "fission-sleigh",
  "indexmap",
@@ -824,6 +827,14 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "fission-presentation"
+version = "1.2.0"
+dependencies = [
+ "fission-midend-core",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -911,6 +922,7 @@ dependencies = [
  "fission-util",
  "flate2",
  "rkyv",
+ "rustc-hash",
  "serde",
  "serde_json",
  "smallvec",

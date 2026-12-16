@@ -99,6 +99,14 @@ unsafe extern "C" {
 }
 
 pub unsafe fn write_code(code: *mut u8, page: &[u8]) {
+    // SAFETY: `code` is the `REGION_LEN` mapping owned by the runner and `page.len()` fits in it
+    // (caller contract); `page` is a Rust slice outside that mapping, so the ranges cannot overlap.
+    // On macOS the region is `MAP_JIT`: `pthread_jit_write_protect_np(0)` makes it writable for
+    // this thread only and `(1)` restores execute, and `sys_icache_invalidate` covers exactly the
+    // written bytes. On Linux the `mprotect` results are not checked: a failed protection change
+    // would surface as a fault on the copy or on the first instruction fetch. The cache
+    // maintenance instructions (`dc cvau`, `ic ivau`, `dsb`, `isb`) are permitted at EL0, take
+    // addresses inside the mapping and write no memory or registers.
     unsafe {
         #[cfg(target_os = "macos")]
         {
@@ -140,6 +148,8 @@ pub unsafe fn write_code(code: *mut u8, page: &[u8]) {
 
 pub fn host_control() -> u64 {
     let fpcr: u64;
+    // SAFETY: `mrs {0}, fpcr` reads the floating-point control register into a general register.
+    // It is permitted at EL0, writes no memory and no flags, and the output is a plain integer.
     unsafe { std::arch::asm!("mrs {0}, fpcr", out(reg) fpcr) };
     fpcr
 }
@@ -178,11 +188,16 @@ mod ctx {
     const FPSIMD_MAGIC: u32 = 0x4650_8001;
 
     unsafe fn mc(ctx: *mut c_void) -> *mut libc::mcontext_t {
+        // SAFETY: `ctx` is the `ucontext_t` the kernel passes to an `SA_SIGINFO` handler (caller
+        // contract), valid for the handler's duration; this only takes a field's address.
         unsafe { &mut (*(ctx as *mut libc::ucontext_t)).uc_mcontext }
     }
 
     /// The `fpsimd_context` record in `__reserved`: {magic, size, fpsr, fpcr, vregs[32]}.
     unsafe fn fpsimd(ctx: *mut c_void) -> Option<*mut u8> {
+        // SAFETY: `ctx` is the handler's kernel-provided `ucontext_t` (caller contract). The walk
+        // stays inside the 4096-byte `__reserved` area of its `mcontext_t`, reading each record's
+        // 8-byte `{magic, size}` header, and stops at the terminating zero record or a zero size.
         unsafe {
             // `__reserved` follows `pstate` and is 16-byte aligned: offset 288.
             let mut p = (mc(ctx) as *mut u8).add(288);
@@ -203,10 +218,15 @@ mod ctx {
     }
 
     pub unsafe fn ctx_pc(ctx: *mut c_void) -> u64 {
+        // SAFETY: as for `mc`, `ctx` is the handler's kernel-provided context, readable for the
+        // handler's duration.
         unsafe { (*mc(ctx)).pc }
     }
 
     pub unsafe fn save_state(ctx: *mut c_void, out: &mut RawState) {
+        // SAFETY: as for `mc`, `ctx` is the handler's kernel-provided context. Indices stay within
+        // the saved register arrays and `out`; any FP/SIMD record is read only where the kernel's
+        // signal frame holds one.
         unsafe {
             let m = &*mc(ctx);
             out.gpr[..31].copy_from_slice(&m.regs);
@@ -222,6 +242,9 @@ mod ctx {
     }
 
     pub unsafe fn resume_at_exit(ctx: *mut c_void, exit_pc: u64, host_sp: u64, control: u64) {
+        // SAFETY: as for `mc`, `ctx` is the handler's kernel-provided context, which the kernel
+        // restores on return from the handler, so these writes redirect the interrupted thread to
+        // `exit_pc` with `host_sp`. FP state is written only where the signal frame holds it.
         unsafe {
             let m = &mut *mc(ctx);
             m.pc = exit_pc;
@@ -278,14 +301,22 @@ mod ctx {
     }
 
     unsafe fn mc(ctx: *mut c_void) -> *mut MContext {
+        // SAFETY: `ctx` is the `ucontext_t` the kernel passes to an `SA_SIGINFO` handler (caller
+        // contract), valid for the handler's duration; `UContext` mirrors its `repr(C)` layout and
+        // `mcontext` points at the saved machine state in the same signal frame.
         unsafe { (*(ctx as *mut UContext)).mcontext }
     }
 
     pub unsafe fn ctx_pc(ctx: *mut c_void) -> u64 {
+        // SAFETY: as for `mc`, `ctx` is the handler's kernel-provided context, readable for the
+        // handler's duration.
         unsafe { (*mc(ctx)).ss.pc }
     }
 
     pub unsafe fn save_state(ctx: *mut c_void, out: &mut RawState) {
+        // SAFETY: as for `mc`, `ctx` is the handler's kernel-provided context. Indices stay within
+        // the saved register arrays and `out`; any FP/SIMD record is read only where the kernel's
+        // signal frame holds one.
         unsafe {
             let m = &*mc(ctx);
             out.gpr[..29].copy_from_slice(&m.ss.x);
@@ -301,6 +332,9 @@ mod ctx {
     }
 
     pub unsafe fn resume_at_exit(ctx: *mut c_void, exit_pc: u64, host_sp: u64, control: u64) {
+        // SAFETY: as for `mc`, `ctx` is the handler's kernel-provided context, which the kernel
+        // restores on return from the handler, so these writes redirect the interrupted thread to
+        // `exit_pc` with `host_sp`. FP state is written only where the signal frame holds it.
         unsafe {
             let m = &mut *mc(ctx);
             m.ss.pc = exit_pc;

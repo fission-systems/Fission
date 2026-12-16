@@ -747,7 +747,25 @@ impl<'a> PreviewBuilder<'a> {
         }
         let materialized_key = MaterializedVarnodeKey::new(vn, op);
         if let Some(name) = self.materialized_vns.get(&materialized_key) {
-            return Some(PreHirExpr::Var(name.clone()));
+            let expr = PreHirExpr::Var(name.clone());
+            // `prove_same_block_register_join` intentionally lets an implicit
+            // 32->64 widening op (`IntZExt`/`IntSExt`) share the narrow carrier
+            // so 32-bit functions stay 32-bit. When a consumer reads that wider
+            // `vn` (e.g. 64-bit `cmovneq %rdx, %rax`), returning a bare narrow
+            // `Var` would sign-extend if the carrier is typed `int`; re-state
+            // the widening cast over `Var` so PreHIR and normalize keep the
+            // extension kind.
+            if matches!(op.opcode, PcodeOpcode::IntZExt | PcodeOpcode::IntSExt)
+                && let NirType::Int { bits, .. } = self.lookup_expr_source_type(&expr)
+                && bits > 0
+                && bits < vn.size.saturating_mul(8)
+            {
+                return Some(PreHirExpr::Cast {
+                    ty: pcode_output_type_from_size(op.opcode, vn.size),
+                    expr: Box::new(expr),
+                });
+            }
+            return Some(expr);
         }
         // Look-through passthrough: when the best def op is a widening passthrough
         // (ZExt/SExt/Copy/Cast) that reads exactly `vn` (same space/offset/size), the
@@ -1088,6 +1106,9 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(expr) = self.try_lower_observed_low_lane_partial_register(vn, visiting)? {
             return Ok(expr);
         }
+        if let Some(expr) = self.try_lower_spliced_partial_register(vn, visiting)? {
+            return Ok(expr);
+        }
         // The diamond path reconstructs a merge from the CFG shape, and it
         // runs even when a definite reaching definition was already found
         // above. Probed on `TIM_OC4Init`: every input at the sites it fires
@@ -1108,6 +1129,12 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if def_site.is_none() {
+            if !merged_read
+                && !self.register_alias_written_before_site(vn)
+                && let Some(param) = self.register_param(vn)
+            {
+                return Ok(PreHirExpr::Var(param));
+            }
             if is_register_space_id(vn.space_id)
                 && self.current_lowering_site.is_some_and(|site| {
                     self.predecessors

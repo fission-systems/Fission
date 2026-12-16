@@ -1,7 +1,7 @@
 {
   "command": [
     "disasm",
-    "crates/fission-loader/testdata/x64_dwarf5_strx.elf",
+    "crates/fission-loader/fixtures/x64_dwarf5_strx.elf",
     "--addr",
     "0x201130",
     "--function",
