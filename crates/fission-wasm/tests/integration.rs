@@ -15,7 +15,7 @@ const BUFFER: &str = "0x7fffffffec00";
 
 fn fixture() -> Option<Vec<u8>> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fission-dir/testdata/ground_truth_fixture.elf");
+        .join("../fission-dir/fixtures/ground_truth_fixture.elf");
     std::fs::read(path).ok()
 }
 

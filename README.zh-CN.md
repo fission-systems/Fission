@@ -262,6 +262,28 @@ mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fiss
 对其他智能体，在其 `AGENTS.md` 中写上"使用 fission_cli 之前先运行
 `fission_cli skill`"。
 
+## Python SDK
+
+[`fission-python`](https://github.com/fission-systems/fission-python) 是同一 Rust
+引擎的官方 Python SDK，支持 Python 3.9 及以上版本。它通过类型化对象提供二进制加载、
+反汇编、p-code IR、CFG 和反编译功能，会话线程安全且缓存有容量限制：
+
+```bash
+pip install fission-python
+```
+
+```python
+import fission
+
+with fission.load("hello") as binary:
+    target = binary.function(name="sum_to")
+    print(binary.decompile(target.address).code)
+```
+
+SDK 直接调用 Fission 的 Rust 库，而不是解析 CLI 输出。安装选项、完整 API 和示例见
+[SDK README](https://github.com/fission-systems/fission-python#readme) 和
+[API 参考](https://github.com/fission-systems/fission-python/blob/main/docs/api.md)。
+
 ## 支持的格式
 
 ELF、PE、Mach-O,以及通过 `--language` 和 `--base` 读取的原始映像(固件、

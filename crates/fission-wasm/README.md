@@ -24,7 +24,7 @@ export CFLAGS_wasm32_wasip1=--sysroot=/path/to/wasi-sysroot
 cargo build --release -p fission-wasm --target wasm32-wasip1
 node crates/fission-wasm/tests/node/smoke.mjs \
   target/wasm32-wasip1/release/fission_wasm.wasm \
-  crates/fission-dir/testdata/ground_truth_fixture.elf
+  crates/fission-dir/fixtures/ground_truth_fixture.elf
 ```
 
 `FISSION_WASM_PROCESSORS` (comma separated, default `x86`) chooses which

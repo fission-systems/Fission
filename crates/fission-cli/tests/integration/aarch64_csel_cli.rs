@@ -10,7 +10,7 @@ use std::process::Command;
 
 const FIXTURE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../fission-sleigh/testdata/a64_csel_select.so"
+    "/../fission-sleigh/fixtures/a64_csel_select.so"
 );
 
 fn cli(args: &[&str]) -> Vec<u8> {

@@ -1,5 +1,5 @@
 //! ZIP and gzip members, through the `ar` member contract. The fixtures are
-//! made by `zip` and `gzip` (see `tests/fixtures/containers/README.md`); the
+//! made by `zip` and `gzip` (see `fixtures/containers/README.md`); the
 //! oracle for the bytes is `unzip -p` / `gzip -dc`, i.e. the original files.
 
 use fission_loader::loader::containers::{
@@ -13,7 +13,7 @@ use std::path::Path;
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
+            .join("fixtures")
             .join(name),
     )
     .expect("read fixture")
