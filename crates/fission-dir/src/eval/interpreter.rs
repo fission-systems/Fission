@@ -221,10 +221,37 @@ macro_rules! define_interp {
                 bits.div_ceil(8).clamp(1, 8)
             }
 
+            /// Entries of [`Env`]'s table of resolved name nodes (a power of two).
+            const BY_NODE_ENTRIES: usize = 1024;
+
+            /// One variable of the body: its value, once it has one, and its
+            /// declared type, once it has one. Either may exist without the
+            /// other (a local with no initializer is typed and unbound).
+            #[derive(Default)]
+            struct Var {
+                value: Option<Value>,
+                ty: Option<NirType>,
+            }
+
             struct Env<'w> {
-                values: HashMap<String, Value>,
+                /// Every variable this run has named, in the order it was
+                /// first named. `index` maps a name to its place here.
+                vars: Vec<Var>,
+                index: HashMap<String, u32>,
+                /// Name nodes already resolved, by where the name's text
+                /// lives: `(address, length)`. Every name looked up is
+                /// borrowed from the body, the parameter list or the local
+                /// list the run was given, none of which can move or change
+                /// while it runs, so one node always names one variable.
+                /// A body reads and assigns the same few variables over and
+                /// over, and each node then costs one probe of this
+                /// direct-mapped table instead of hashing and comparing its
+                /// text; a node that loses its entry to another is looked up
+                /// by name again. Each entry is `(address, length << 32 |
+                /// slot)`. Only names found in `index` are remembered, so a
+                /// name that becomes a variable later is still found.
+                by_node: Box<[std::cell::Cell<(usize, u64)>]>,
                 ptr_ty: NirType,
-                types: HashMap<String, NirType>,
                 /// Behind a cell because a call, evaluated inside an
                 /// expression, writes what its stub says it writes.
                 mem: RefCell<Memory<'w>>,
@@ -305,6 +332,58 @@ macro_rules! define_interp {
                         .and_then(|addresses| addresses.get(name).copied())
                 }
 
+                /// The place of `name` among the variables, if it has one.
+                #[inline]
+                fn slot(&self, name: &str) -> Option<usize> {
+                    let (at, len) = (name.as_ptr() as usize, name.len() as u64);
+                    let entry = &self.by_node[((at >> 3) ^ (at >> 12) ^ len as usize) & (BY_NODE_ENTRIES - 1)];
+                    let (cached_at, cached) = entry.get();
+                    if cached_at == at && cached >> 32 == len {
+                        debug_assert_eq!(self.index.get(name).map(|&i| u64::from(i)), Some(cached & 0xFFFF_FFFF));
+                        return Some((cached & 0xFFFF_FFFF) as usize);
+                    }
+                    let i = *self.index.get(name)?;
+                    entry.set((at, len << 32 | u64::from(i)));
+                    Some(i as usize)
+                }
+
+                /// The place of `name`, giving it one if it has none.
+                fn intern(&mut self, name: &str) -> usize {
+                    if let Some(i) = self.slot(name) {
+                        return i;
+                    }
+                    let i = self.vars.len();
+                    self.vars.push(Var::default());
+                    self.index.insert(name.to_string(), i as u32);
+                    i
+                }
+
+                /// Declare `name`'s type.
+                fn declare(&mut self, name: &str, ty: NirType) {
+                    let i = self.intern(name);
+                    self.vars[i].ty = Some(ty);
+                }
+
+                /// Give `name` a value, bypassing memory-resident locals (the
+                /// run's setup, before any body runs).
+                fn bind(&mut self, name: &str, value: Value) {
+                    let i = self.intern(name);
+                    self.vars[i].value = Some(value);
+                }
+
+                /// Take `name`'s value away, if it has one.
+                fn unbind(&mut self, name: &str) {
+                    if let Some(&i) = self.index.get(name) {
+                        self.vars[i as usize].value = None;
+                    }
+                }
+
+                /// `name`'s declared type among this body's variables.
+                #[inline]
+                fn declared_ty(&self, name: &str) -> Option<&NirType> {
+                    self.vars[self.slot(name)?].ty.as_ref()
+                }
+
                 fn get(&self, name: &str) -> Result<Value> {
                     if let Some(addr) = self.local_address(name) {
                         let ty = self.ty(name)?;
@@ -313,8 +392,10 @@ macro_rules! define_interp {
                             ty,
                         ));
                     }
-                    if let Some(v) = self.values.get(name) {
-                        return Ok(*v);
+                    if let Some(i) = self.slot(name)
+                        && let Some(v) = self.vars[i].value
+                    {
+                        return Ok(v);
                     }
                     if let Some(addr) = self.global(name) {
                         // Its declaration's width: guessing eight bytes for a
@@ -331,8 +412,7 @@ macro_rules! define_interp {
                 }
 
                 fn ty(&self, name: &str) -> Result<&NirType> {
-                    self.types
-                        .get(name)
+                    self.declared_ty(name)
                         .or_else(|| self.global_types.and_then(|types| types.get(name)))
                         .ok_or_else(|| {
                             anyhow::anyhow!("interp: no declared type for variable '{name}'")
@@ -341,18 +421,14 @@ macro_rules! define_interp {
 
                 fn set(&mut self, name: &str, v: Value) {
                     if let Some(addr) = self.local_address(name) {
-                        let bits = self.types.get(name).map_or(64, |ty| self.width(ty));
+                        let bits = self.declared_ty(name).map_or(64, |ty| self.width(ty));
                         self.mem.borrow_mut().write(addr, bits, v);
                         return;
                     }
                     // Overwrite in place: allocating the name again on every
                     // assignment to a variable that already has a value is
                     // pure overhead.
-                    if let Some(slot) = self.values.get_mut(name) {
-                        *slot = v;
-                        return;
-                    }
-                    self.values.insert(name.to_string(), v);
+                    self.bind(name, v);
                 }
             }
 
@@ -1003,7 +1079,7 @@ macro_rules! define_interp {
                         // is cloned or re-inserted. Loops assign the same
                         // few names every iteration, and cloning the name
                         // and its type there was most of a statement's cost.
-                        if let Some(ty) = env.types.get(name.as_str()) {
+                        if let Some(ty) = env.declared_ty(name) {
                             let v = eval_as(rhs, ty, env)?;
                             let bits = env.width(ty);
                             if let Some(addr) = env.global(name) {
@@ -1020,10 +1096,10 @@ macro_rules! define_interp {
                         let v = eval_as(rhs, &ty, env)?;
                         if let Some(addr) = env.global(name) {
                             env.mem.borrow_mut().write(addr, env.width(&ty), v);
-                            env.types.insert(name.clone(), ty);
+                            env.declare(name, ty);
                             return Ok(Flow::Normal);
                         }
-                        env.types.insert(name.clone(), ty);
+                        env.declare(name, ty);
                         env.set(name, v);
                         Ok(Flow::Normal)
                     }
@@ -1731,7 +1807,9 @@ macro_rules! define_interp {
                     mem.put(*addr, *byte, false);
                 }
                 let mut env = Env {
-                    values: HashMap::default(),
+                    vars: Vec::new(),
+                    index: HashMap::default(),
+                    by_node: vec![std::cell::Cell::new((0, 0)); BY_NODE_ENTRIES].into_boxed_slice(),
                     ptr_ty: if world.address_bits == Some(32) {
                         NirType::Int {
                             bits: 32,
@@ -1740,7 +1818,6 @@ macro_rules! define_interp {
                     } else {
                         PTR_TY
                     },
-                    types: HashMap::default(),
                     mem: RefCell::new(mem),
                     call_writes: world.call_writes,
                     globals: world.globals,
@@ -1755,22 +1832,22 @@ macro_rules! define_interp {
                 };
                 // Machine state first, so a real declaration below wins.
                 for (name, v) in bound {
-                    env.types.insert(name.clone(), env.ptr_ty.clone());
+                    env.declare(name, env.ptr_ty.clone());
                     let value = env.address(*v);
-                    env.values.insert(name.clone(), value);
+                    env.bind(name, value);
                 }
                 if let Some(ty) = typed_return {
                     ensure_float_enabled(ty, &env)?;
                 }
                 for (p, a) in params.iter().zip(args) {
                     ensure_float_enabled(&p.ty, &env)?;
-                    env.types.insert(p.name.clone(), p.ty.clone());
+                    env.declare(&p.name, p.ty.clone());
                     let value = env.normalize(*a, &p.ty);
-                    env.values.insert(p.name.clone(), value);
+                    env.bind(&p.name, value);
                 }
                 for l in locals {
                     ensure_float_enabled(&l.ty, &env)?;
-                    env.types.insert(l.name.clone(), l.ty.clone());
+                    env.declare(&l.name, l.ty.clone());
                     // Only a local with an initializer gets a value. An
                     // uninitialized one stays unbound, so `Env::get` refuses a
                     // read that reaches it before any assignment -- which is
@@ -1792,7 +1869,7 @@ macro_rules! define_interp {
                 // width of its loads, but never a value of its own.
                 if let Some(globals) = world.globals {
                     for name in globals.keys() {
-                        env.values.remove(name);
+                        env.unbind(name);
                     }
                 }
                 let (ret, ended_in_no_return) = match exec_block(body, &mut env) {

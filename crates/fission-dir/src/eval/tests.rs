@@ -360,3 +360,68 @@ fn store_target_handles_field_access_lvalue() {
     let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
     assert_eq!(val, Some(99));
 }
+
+/// Thousands of variables, each named by several separate nodes: far more
+/// names than the evaluator's table of resolved name nodes has entries, so
+/// nodes evict one another constantly. Every read must still reach the
+/// variable of its own name, and a variable assigned the same value through
+/// one node must read back through another.
+#[test]
+fn name_nodes_that_evict_each_other_still_reach_their_own_variable() {
+    const COUNT: usize = 3000;
+    let ty = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let name = |i: usize| format!("variable_{i}");
+    let locals: Vec<NirBinding> = (0..COUNT)
+        .map(|i| NirBinding {
+            name: name(i),
+            ty: ty.clone(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        })
+        .collect();
+    let mut locals = locals;
+    locals.push(NirBinding {
+        name: "acc".to_string(),
+        ty: ty.clone(),
+        surface_type_name: None,
+        origin: None,
+        initializer: Some(u32_const(0)),
+    });
+    let mut body = Vec::new();
+    // Assign each variable its index through one node...
+    for i in 0..COUNT {
+        body.push(HirStmt::Assign {
+            lhs: HirLValue::Var(name(i)),
+            rhs: u32_const(i as i64 + 1),
+            origin: Default::default(),
+        });
+    }
+    // ...and add them all into one accumulator through other nodes, three
+    // times over so the later passes meet a table the first filled. (A
+    // running variable, not one long expression: the evaluator recurses.)
+    for _ in 0..3 {
+        for i in 0..COUNT {
+            body.push(HirStmt::Assign {
+                lhs: HirLValue::Var("acc".to_string()),
+                rhs: binary(
+                    HirBinaryOp::Add,
+                    HirExpr::Var("acc".to_string()),
+                    HirExpr::Var(name(i)),
+                    ty.clone(),
+                ),
+                origin: Default::default(),
+            });
+        }
+    }
+    body.push(HirStmt::Return(
+        Some(HirExpr::Var("acc".to_string())),
+        Default::default(),
+    ));
+    let expected = 3 * (COUNT as i64 * (COUNT as i64 + 1) / 2);
+    let got = interpret_hir(&body, &[], &locals, &[]).unwrap();
+    assert_eq!(got, Some(expected & 0xFFFF_FFFF));
+}

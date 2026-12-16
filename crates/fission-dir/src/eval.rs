@@ -53,7 +53,18 @@ pub type Value = i64;
 /// [`crate::ground_truth`], which needs the same width to mask a real
 /// emulator register value for a fair comparison against an interpreted
 /// result.
+#[inline(always)]
 pub fn width_of(ty: &NirType) -> u32 {
+    // An integer is nearly every type this evaluator asks about, and the
+    // match below is a jump table: a branch the predictor cannot learn.
+    if let NirType::Int { bits, .. } = ty {
+        return *bits;
+    }
+    width_of_other(ty)
+}
+
+#[inline(never)]
+fn width_of_other(ty: &NirType) -> u32 {
     match ty {
         NirType::Bool => 1,
         NirType::Int { bits, .. } | NirType::Float { bits } => *bits,
@@ -64,6 +75,7 @@ pub fn width_of(ty: &NirType) -> u32 {
     }
 }
 
+#[inline]
 pub fn is_signed(ty: &NirType) -> bool {
     matches!(ty, NirType::Int { signed: true, .. })
 }
@@ -125,7 +137,28 @@ fn divmod_operand_type(lhs: &NirType, rhs: &NirType) -> Option<(u32, bool)> {
 }
 
 /// Mask `raw` to `ty`'s declared width, sign-extending if `ty` is signed.
+#[inline(always)]
 pub fn normalize(raw: i64, ty: &NirType) -> i64 {
+    // The integer case of `normalize_any`, without the jump table behind
+    // `width_of_other`.
+    if let NirType::Int { bits, signed } = *ty {
+        let bits = bits.clamp(1, 64);
+        if bits >= 64 {
+            return raw;
+        }
+        let mask = crate::scalar_semantics::mask(bits) as i64;
+        let v = raw & mask;
+        return if signed && (v & (1i64 << (bits - 1))) != 0 {
+            v | !mask
+        } else {
+            v
+        };
+    }
+    normalize_any(raw, ty)
+}
+
+#[inline(never)]
+fn normalize_any(raw: i64, ty: &NirType) -> i64 {
     let bits = width_of(ty).clamp(1, 64);
     if bits >= 64 {
         return raw;
