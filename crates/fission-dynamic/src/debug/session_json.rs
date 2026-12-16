@@ -12,6 +12,7 @@ use super::traits::ExecutionBackend;
 use super::types::{DebugEvent, DebugStatus, RegisterState};
 use fission_core::Result as FissionResult;
 use fission_emulator::call_stack::{CallFrame, FrameOrigin};
+use fission_emulator::reverse::ReverseOutcome;
 use fission_loader::loader::LoadedBinary;
 
 /// `{"pc": "0x..", "<name>": "0x..", ...}`.
@@ -56,6 +57,7 @@ pub fn event_json(event: &DebugEvent) -> Value {
             size,
             write,
             pc,
+            procedure,
             thread_id,
         } => json!({
             "event": "watchpoint_hit",
@@ -63,6 +65,7 @@ pub fn event_json(event: &DebugEvent) -> Value {
             "size": size,
             "write": write,
             "pc": format!("0x{pc:x}"),
+            "procedure": procedure,
             "thread_id": thread_id,
         }),
         DebugEvent::SingleStep { thread_id } => json!({
@@ -193,6 +196,48 @@ pub fn execution_progress(
     }))
 }
 
+/// What `reverse_continue` answers: [`execution_progress`] for where the
+/// machine is now, plus `outcome` (`hit`, `no_write`, `history_truncated`),
+/// `hit` (the write landed on, else null), `first_step` (where the
+/// recording starts, for `history_truncated`; else null) and `searched_from`
+/// (the step the search started from, for `no_write`; else null).
+pub fn reverse_continue_json(
+    backend: &mut dyn ExecutionBackend,
+    thread_id: u32,
+    outcome: &ReverseOutcome,
+) -> FissionResult<Value> {
+    let mut value = execution_progress(backend, thread_id, "reverse_continue")?;
+    let (name, hit, first_step, searched_from) = match outcome {
+        ReverseOutcome::Hit(hit) => (
+            "hit",
+            json!({
+                "address": format!("0x{:x}", hit.address),
+                "size": hit.size,
+                "value": format!("0x{:x}", hit.value),
+                "pc": format!("0x{:x}", hit.pc),
+                "step": hit.step,
+                "procedure": hit.procedure,
+            }),
+            Value::Null,
+            Value::Null,
+        ),
+        ReverseOutcome::NoWrite { searched_from } => {
+            ("no_write", Value::Null, Value::Null, json!(searched_from))
+        }
+        ReverseOutcome::HistoryTruncated { first_step } => (
+            "history_truncated",
+            Value::Null,
+            json!(first_step),
+            Value::Null,
+        ),
+    };
+    value["outcome"] = json!(name);
+    value["hit"] = hit;
+    value["first_step"] = first_step;
+    value["searched_from"] = searched_from;
+    Ok(value)
+}
+
 /// The session's state: status, selected thread, its PC and the last stop.
 pub fn session_state_json(backend: &mut dyn ExecutionBackend, thread_id: u32) -> Value {
     let thread_id = active_thread(backend, thread_id);
@@ -233,5 +278,28 @@ mod tests {
             hit,
             json!({"event": "breakpoint_hit", "address": "0x201475", "thread_id": 1})
         );
+    }
+
+    /// A stub's write names the stub; the guest's own store names none.
+    #[test]
+    fn a_watchpoint_hit_names_its_procedure_or_null() {
+        let hit = |procedure: Option<&str>| {
+            event_json(&DebugEvent::WatchpointHit {
+                address: 0x7ffd_0000,
+                size: 1501,
+                write: true,
+                pc: 0x1002f01,
+                procedure: procedure.map(str::to_string),
+                thread_id: 1,
+            })
+        };
+        assert_eq!(
+            hit(Some("strcpy")),
+            json!({
+                "event": "watchpoint_hit", "address": "0x7ffd0000", "size": 1501,
+                "write": true, "pc": "0x1002f01", "procedure": "strcpy", "thread_id": 1,
+            })
+        );
+        assert_eq!(hit(None)["procedure"], serde_json::Value::Null);
     }
 }

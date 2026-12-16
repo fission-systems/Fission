@@ -345,8 +345,7 @@ pub fn answer_processor_userop(emu: &mut Emulator, name: &str, inputs: &[u64]) -
             bytes[4..8].copy_from_slice(&ebx.to_le_bytes());
             bytes[8..12].copy_from_slice(&edx.to_le_bytes());
             bytes[12..16].copy_from_slice(&ecx.to_le_bytes());
-            let ram = emu.state.ram_space();
-            if emu.state.write_space(ram, address, &bytes).is_err() {
+            if emu.state.write_ram_unwatched(address, &bytes).is_err() {
                 return false;
             }
             emu.callother_result = address;

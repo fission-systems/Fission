@@ -256,7 +256,7 @@ fn plt_lazy_bind_writes_got() {
     let got = 0x1000u64;
     state.page_map.map_region(got, 0x1000, prot::RW, true);
     state
-        .write_space(state.ram_space(), got, &make_lazy_mark(0).to_le_bytes())
+        .write_ram_unwatched(got, &make_lazy_mark(0).to_le_bytes())
         .unwrap();
     let mut table = PltLazyTable::default();
     table.entries.push((got, "puts".into()));
@@ -277,14 +277,10 @@ fn plt_lazy_bind_writes_got_32_does_not_corrupt_adjacent_slot() {
     state.page_map.map_region(got, 0x1000, prot::RW, true);
     // Write sentinel value into adjacent slot (got + 4)
     state
-        .write_space(state.ram_space(), got + 4, &[0xAA, 0xBB, 0xCC, 0xDD])
+        .write_ram_unwatched(got + 4, &[0xAA, 0xBB, 0xCC, 0xDD])
         .unwrap();
     state
-        .write_space(
-            state.ram_space(),
-            got,
-            &(make_lazy_mark_32(0) as u32).to_le_bytes(),
-        )
+        .write_ram_unwatched(got, &(make_lazy_mark_32(0) as u32).to_le_bytes())
         .unwrap();
     let mut table = PltLazyTable {
         entries: vec![(got, "puts".into())],
@@ -491,14 +487,10 @@ fn unsupported_aarch64_relocation_leaves_prior_slots_unchanged() {
     let before_relative = 0x1111_2222_3333_4444u64;
     let before_jump = 0x5555_6666_7777_8888u64;
     state
-        .write_space(
-            state.ram_space(),
-            relative_slot,
-            &before_relative.to_le_bytes(),
-        )
+        .write_ram_unwatched(relative_slot, &before_relative.to_le_bytes())
         .unwrap();
     state
-        .write_space(state.ram_space(), jump_slot, &before_jump.to_le_bytes())
+        .write_ram_unwatched(jump_slot, &before_jump.to_le_bytes())
         .unwrap();
 
     let error = apply_rela_aarch64(&mut state, &data, 0, |_| None)

@@ -166,9 +166,8 @@ impl CrtGlobals {
     }
 
     fn write_defaults(&mut self, state: &mut MachineState) -> Result<()> {
-        let ram = state.ram_space();
         let name = b"program.exe\0";
-        state.write_space(ram, self.program_name, name)?;
+        state.write_ram_unwatched(self.program_name, name)?;
 
         // argv = { name, NULL }; environ = { NULL }.
         self.put(state, self.argv_vector, self.program_name)?;
@@ -186,7 +185,7 @@ impl CrtGlobals {
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect();
-        state.write_space(ram, self.wide_program_name, &wide_name)?;
+        state.write_ram_unwatched(self.wide_program_name, &wide_name)?;
         self.put(state, self.wargv_vector, self.wide_program_name)?;
         self.put(state, self.wargv_vector + self.ptr, 0)?;
         self.put(state, self.wenviron_vector, 0)?;
@@ -203,14 +202,13 @@ impl CrtGlobals {
         }
         self.put(state, self.errno, 0)?;
         self.write_lconv(state)?;
-        state.write_space(ram, self.iob, &vec![0u8; STREAM_SIZE as usize])?;
+        state.write_ram_unwatched(self.iob, &vec![0u8; STREAM_SIZE as usize])?;
         Ok(())
     }
 
     fn put(&self, state: &mut MachineState, addr: u64, value: u64) -> Result<()> {
-        let ram = state.ram_space();
         let bytes = value.to_le_bytes();
-        state.write_space(ram, addr, &bytes[..self.ptr as usize])?;
+        state.write_ram_unwatched(addr, &bytes[..self.ptr as usize])?;
         Ok(())
     }
 
@@ -251,18 +249,17 @@ impl CrtGlobals {
     /// every numeric field is `CHAR_MAX`, which is how the standard spells
     /// "not available in this locale".
     fn write_lconv(&self, state: &mut MachineState) -> Result<()> {
-        let ram = state.ram_space();
         let strings = self.lconv + self.ptr * 10 + 8 + self.ptr * 8;
         let dot = strings; // ".\0"
         let empty = strings + 2; // "\0"
         let wide_dot = strings + 4; // L".\0"
         let wide_empty = strings + 8; // L"\0"
-        state.write_space(ram, strings, &[b'.', 0, 0, 0, b'.', 0, 0, 0, 0, 0, 0, 0])?;
+        state.write_ram_unwatched(strings, &[b'.', 0, 0, 0, b'.', 0, 0, 0, 0, 0, 0, 0])?;
         for i in 0..10 {
             let target = if i == 0 { dot } else { empty };
             self.put(state, self.lconv + i * self.ptr, target)?;
         }
-        state.write_space(ram, self.lconv + self.ptr * 10, &[127u8; 8])?;
+        state.write_ram_unwatched(self.lconv + self.ptr * 10, &[127u8; 8])?;
         for i in 0..8 {
             let target = if i == 0 { wide_dot } else { wide_empty };
             self.put(state, self.lconv + self.ptr * 10 + 8 + i * self.ptr, target)?;

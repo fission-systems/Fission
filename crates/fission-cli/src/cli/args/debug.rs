@@ -113,6 +113,8 @@ pub enum DebugCommand {
     BackStep,
     /// The calls the stopped program is inside, innermost first (an emulator session only)
     Backtrace(DebugJsonArgs),
+    /// Run backwards to the last write to a watched range (a recording emulator session only)
+    ReverseContinue(DebugJsonArgs),
     /// Move to an execution step, backwards or forwards (a recording emulator session only)
     Seek(DebugSeekArgs),
     /// Run a list of debugger commands against one live session

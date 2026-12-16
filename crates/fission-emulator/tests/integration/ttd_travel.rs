@@ -2237,6 +2237,48 @@ fn build_stub_jump_guest(ttd_interval: u64) -> (Emulator, u64, u64) {
     (emu, stub, slot)
 }
 
+/// The forward form of the test below: a seek with nothing recorded past
+/// the current step executes anew, and a breakpoint on the stub at the target
+/// or a watchpoint the jump tripped still must not end it with the stub
+/// undispatched; a second seek to the step answers the same machine.
+#[test]
+fn a_hit_at_a_step_on_a_stub_does_not_end_a_forward_seek_unsettled() {
+    use crate::signal_delivery_point::CODE;
+    let (mut probe, stub, slot) = build_stub_jump_guest(0);
+    probe.set_breakpoint(CODE);
+    let _ = probe.resume().expect("run to the jump");
+    let n = probe.inst_count + 1;
+    let (mut fresh, _, _) = build_stub_jump_guest(1000);
+    fresh.record_ttd_snapshot();
+    fresh.ttd_seek(n).expect("reference seek");
+    let want = runtime_facts(&mut fresh);
+
+    for arm in ["watchpoint", "breakpoint"] {
+        let (mut emu, _, _) = build_stub_jump_guest(1000);
+        emu.record_ttd_snapshot();
+        match arm {
+            "watchpoint" => emu.set_watchpoint(slot, 8, true, false),
+            _ => emu.set_breakpoint(stub),
+        }
+        for attempt in ["first", "second"] {
+            let outcome = emu
+                .ttd_seek(n)
+                .unwrap_or_else(|e| panic!("{arm}, {attempt} seek: {e:#}"));
+            assert_eq!(
+                (emu.inst_count, emu.pc),
+                (n, CODE + 14),
+                "{arm}, {attempt} seek ({outcome:?}) answered with the stub undispatched"
+            );
+            assert_eq!(outcome, RunOutcome::Stepped, "{arm}, {attempt} seek");
+            assert_same_facts(
+                &runtime_facts(&mut emu),
+                &want,
+                &format!("{arm}, {attempt} seek"),
+            );
+        }
+    }
+}
+
 /// A step that ends on an HLE stub is answered with the machine after the
 /// stub, whatever stopped the run there. A watchpoint the jumping instruction
 /// tripped, or a breakpoint on the stub, used to end the seek at the step with

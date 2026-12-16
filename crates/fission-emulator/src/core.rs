@@ -176,6 +176,16 @@ pub struct Emulator {
     /// there would be a machine no straight run has (`ttd_run_forward_to`
     /// refuses the seek instead).
     ttd_seek_run: bool,
+    /// Set while a seek replays steps the timeline already executed (up to
+    /// [`Self::ttd_furthest_step`]; see [`Self::ttd_advance_to`]).
+    /// Breakpoints and watchpoints do not stop such a replay: what it passes
+    /// already ran.
+    ttd_replaying: bool,
+    /// The furthest step this machine's timeline has executed to: raised by
+    /// every run that is not a seek's replay, lowered to the current step
+    /// when the recorded future is discarded (a hand change). A seek replays
+    /// up to it as history and runs past it anew.
+    ttd_furthest_step: u64,
     /// Consecutive zero-instruction HLE dispatches a seek tolerates once its
     /// budget is spent (default [`SEEK_SETTLE_DISPATCH_LIMIT`]).
     pub seek_settle_dispatch_limit: u64,
@@ -201,6 +211,11 @@ pub struct Emulator {
     /// Command-line tools that use stdout for a machine protocol disable this
     /// and surface guest output through their structured event channel instead.
     host_stdout: bool,
+
+    /// Set while [`Self::reverse_continue`] replays the recording: the guest's
+    /// output then goes to the VFS only (a seek puts that back), never echoed
+    /// to the host a second time.
+    pub(crate) replay_quiet: bool,
 
     /// The Virtual File System.
     pub vfs: crate::os::vfs::SimVFS,
@@ -248,6 +263,10 @@ pub struct Emulator {
     /// The access that tripped a watchpoint, waiting for the run loop to see
     /// it. Set inside a block, which runs to its end before the loop looks.
     watch_hit: Option<WatchHit>,
+    /// While an HLE stub runs: the index in `call_stack` of the frame of the
+    /// guest call that reached it, so a write the stub makes is attributed
+    /// to that call ([`Self::hle_write`]).
+    hle_call_frame: Option<usize>,
     /// The guest instruction currently executing, recorded while a watcher or
     /// taint sink needs its address. A watchpoint asks for provenance, while
     /// taint reporting needs the syscall's exact guest instruction.
@@ -640,6 +659,7 @@ impl Emulator {
             host_stdin_reader: None,
             host_stdin_consumed: 0,
             host_stdout: true,
+            replay_quiet: false,
             ttd: TTDRecorder::new(),
             ttd_runtime_snapshots: BTreeMap::new(),
             ttd_runtime_buffers: std::collections::HashMap::new(),
@@ -648,6 +668,8 @@ impl Emulator {
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
             ttd_seek_run: false,
+            ttd_replaying: false,
+            ttd_furthest_step: 0,
             seek_settle_dispatch_limit: SEEK_SETTLE_DISPATCH_LIMIT,
             tick_count: 0,
             tsc_reads: 0,
@@ -666,6 +688,7 @@ impl Emulator {
             call_stack: crate::call_stack::CallStack::default(),
             watchpoints: Vec::new(),
             watch_hit: None,
+            hle_call_frame: None,
             current_insn_pc: 0,
             current_insn_len: 0,
             breakpoints: std::collections::BTreeSet::new(),
@@ -2014,6 +2037,12 @@ impl Emulator {
     /// Only RAM: a register access is not what an observer asking about
     /// "memory" means, and every p-code op touches registers.
     pub(crate) fn notify_mem(&mut self, addr: u64, size: u32, write: bool, value: u64) {
+        self.notify_mem_from(addr, size, write, value, false);
+    }
+
+    /// [`Self::notify_mem`], for an access the guest's code made
+    /// (`from_hle == false`) or an HLE stub made on its behalf.
+    fn notify_mem_from(&mut self, addr: u64, size: u32, write: bool, value: u64, from_hle: bool) {
         if !self.watchpoints.is_empty() && self.watch_hit.is_none() {
             let end = addr.saturating_add(u64::from(size));
             if let Some(watch) = self.watchpoints.iter().find(|w| {
@@ -2021,20 +2050,53 @@ impl Emulator {
                     && addr < w.start.saturating_add(w.len)
                     && w.start < end
             }) {
+                let watch = *watch;
+                // A stub has no instruction of its own: the call that entered
+                // it is what a person reads as "who wrote this".
+                let call = from_hle
+                    .then(|| self.hle_call_frame)
+                    .flatten()
+                    .and_then(|index| self.call_stack.frames().get(index))
+                    .map(|frame| (frame.call_site, frame.procedure.clone()));
+                let (pc, procedure) = call.unwrap_or((self.current_insn_pc, None));
                 self.watch_hit = Some(WatchHit {
                     address: addr,
                     size,
                     write,
                     value,
-                    pc: self.current_insn_pc,
+                    pc,
+                    procedure,
                     step: self.inst_count,
-                    watch: *watch,
+                    watch,
                 });
             }
         }
         for o in &mut self.observers {
             o.on_mem(addr, size, write, value);
         }
+    }
+
+    /// Write `bytes` to guest RAM at `addr` on the guest's behalf, as an HLE
+    /// stub or syscall does (`strcpy`'s destination, `read`'s buffer,
+    /// `errno`), and report it like a store the guest made: a watchpoint the
+    /// range overlaps trips, attributed to the guest call that entered the
+    /// stub, and memory observers see it. The reported value is the first
+    /// eight (or fewer) bytes, little-endian.
+    ///
+    /// Every guest-visible write in `os/` goes through here. Memory the
+    /// loader or the emulator itself fills, outside anything the program
+    /// asked for, uses [`MachineState::write_ram_unwatched`] instead.
+    pub fn hle_write(&mut self, addr: u64, bytes: &[u8]) -> Result<()> {
+        let ram = self.state.ram_space();
+        self.state.write_space(ram, addr, bytes)?;
+        if self.observe.mem && !bytes.is_empty() {
+            let mut first = [0u8; 8];
+            let n = bytes.len().min(8);
+            first[..n].copy_from_slice(&bytes[..n]);
+            let size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+            self.notify_mem_from(addr, size, true, u64::from_le_bytes(first), true);
+        }
+        Ok(())
     }
 
     pub(crate) fn next_behavior_event_id(&mut self) -> u64 {
@@ -2173,7 +2235,9 @@ impl Emulator {
 
         let hle_misses_before = self.metrics.hle_miss_count(func_name);
         let os_ref = Arc::clone(&self.os);
+        let outer_call_frame = std::mem::replace(&mut self.hle_call_frame, stub_frame);
         let result = os_ref.dispatch_hle(self, func_name);
+        self.hle_call_frame = outer_call_frame;
         if let Ok(HleResult::JumpTo(target)) = &result {
             self.note_stub_jump(stub_frame, *target);
         }
@@ -2498,7 +2562,7 @@ impl Emulator {
         bytes: &[u8],
     ) -> std::result::Result<usize, crate::os::vfs::VfsError> {
         let written = self.vfs.write(fd, bytes)?;
-        if written > 0 {
+        if written > 0 && !self.replay_quiet {
             match fd {
                 1 if self.host_stdout => print!("{}", String::from_utf8_lossy(&bytes[..written])),
                 2 => eprint!("{}", String::from_utf8_lossy(&bytes[..written])),
@@ -2664,14 +2728,12 @@ impl Emulator {
     /// Store `value` in the guest's `errno` cell.
     pub fn set_errno(&mut self, value: i32) -> Result<()> {
         let address = self.errno_address()?;
-        let ram = self.state.ram_space();
         let bytes = crate::pcode::state::encode_u64(
             value as u32 as u64,
             4,
             self.state.spaces_layout.big_endian,
         );
-        self.state.write_space(ram, address, &bytes[..4])?;
-        Ok(())
+        self.hle_write(address, &bytes[..4])
     }
 
     /// Guest-visible scratch: `len` writable bytes at an address the guest
@@ -2764,6 +2826,76 @@ impl Emulator {
     #[inline]
     pub fn watch_pending(&self) -> bool {
         self.watch_hit.is_some()
+    }
+
+    /// Replace the recorded watch hit ([`Self::last_watch_hit`]), returning
+    /// the one it held. For [`Self::reverse_continue`], which runs the machine
+    /// and then puts back the hit the user's last stop reported, or names the
+    /// write it landed on.
+    pub(crate) fn replace_watch_hit(&mut self, hit: Option<WatchHit>) -> Option<WatchHit> {
+        std::mem::replace(&mut self.watch_hit, hit)
+    }
+
+    /// Replace the armed watchpoints, returning the old list, without
+    /// touching the observe mask or the block cache. For a caller that puts
+    /// the list back before anything else runs and swaps in a list that
+    /// needs the same instrumentation ([`Self::reverse_continue`]'s
+    /// write-only copy: with at least one watch armed the mask is the same).
+    pub(crate) fn swap_watchpoints(&mut self, watchpoints: Vec<Watchpoint>) -> Vec<Watchpoint> {
+        std::mem::replace(&mut self.watchpoints, watchpoints)
+    }
+
+    /// Run from here to step `end`, the way the recording ran, and collect
+    /// every write to a watched range that `keep` accepts into `hits`, in
+    /// order. Watch and breakpoint stops are resumed, not reported; no
+    /// snapshot is recorded. Stops short of `end` (an exit, an unimplemented
+    /// call, an interrupt) are an error: the replay did not cover the window.
+    ///
+    /// An HLE stub the program counter stands on at `end` is not dispatched:
+    /// its write belongs to step `end`, which [`Self::reverse_continue`]
+    /// collects from the seek that starts the next window.
+    pub(crate) fn replay_collecting_writes(
+        &mut self,
+        end: u64,
+        keep: impl Fn(&WatchHit) -> bool,
+        hits: &mut Vec<WatchHit>,
+    ) -> Result<()> {
+        let saved_max = self.max_inst;
+        let saved_interval = self.ttd_snapshot_interval;
+        self.max_inst = Some(end);
+        self.ttd_snapshot_interval = 0;
+        let result = loop {
+            if self.inst_count >= end {
+                break Ok(());
+            }
+            let outcome = match self.resume() {
+                Ok(outcome) => outcome,
+                Err(error) => break Err(error),
+            };
+            if let Some(hit) = self.watch_hit.take()
+                && hit.write
+                && keep(&hit)
+            {
+                hits.push(hit);
+            }
+            match outcome {
+                // Resuming leaves the breakpoint's address without stopping
+                // there again (`run_inner`'s first iteration).
+                RunOutcome::HitWatchpoint(_) | RunOutcome::HitBreakpoint(_) => {}
+                _ if self.inst_count >= end => break Ok(()),
+                other => {
+                    break Err(anyhow::anyhow!(
+                        "replaying the recording toward step {end} stopped at step {} \
+                         (pc 0x{:X}) with {other:?}; the recording does not replay",
+                        self.inst_count,
+                        self.pc
+                    ));
+                }
+            }
+        };
+        self.max_inst = saved_max;
+        self.ttd_snapshot_interval = saved_interval;
+        result
     }
 
     // ── Breakpoints ─────────────────────────────────────────────────────────
@@ -3094,13 +3226,40 @@ impl Emulator {
     /// from the machine the snapshot was taken of.
     pub fn ttd_discard_future(&mut self) {
         self.ttd.truncate_after(self.inst_count);
+        self.ttd_furthest_step = self.inst_count;
         let inst_count = self.inst_count;
         self.prune_ttd_runtime(0, inst_count);
     }
 
+    /// Bring the machine from the current step to `target_step` on its
+    /// timeline: the part up to the furthest step the timeline has executed
+    /// to ([`Self::ttd_furthest_step`]) is replayed as history, the rest is
+    /// run anew. A target within history is one replay.
+    fn ttd_advance_to(&mut self, target_step: u64) -> Result<RunOutcome> {
+        if target_step <= self.ttd_furthest_step {
+            return self.ttd_run_forward_to(target_step, true);
+        }
+        if self.inst_count < self.ttd_furthest_step {
+            let furthest = self.ttd_furthest_step;
+            self.ttd_run_forward_to(furthest, true)?;
+            // History ended in the program's exit: nothing runs past it.
+            if self.halt_requested {
+                return Err(TtdSeekRefused::BeyondProgramExit {
+                    halt_step: self.inst_count,
+                    target_step,
+                }
+                .into());
+            }
+        }
+        self.ttd_run_forward_to(target_step, false)
+    }
+
     /// Run from the current state until `target_step` instructions have
-    /// retired (or the program stops first), recording as the run loop
-    /// always does.
+    /// retired (or the program stops first). `pause_recording` is for a run
+    /// over steps the timeline has already executed ([`Self::ttd_advance_to`]
+    /// decides): it records no snapshot, and breakpoints and watchpoints do
+    /// not stop it. Without, the run executes anew, recording as the run
+    /// loop always does and stopping where a run would.
     fn ttd_run_forward_to(
         &mut self,
         target_step: u64,
@@ -3133,8 +3292,10 @@ impl Emulator {
         self.halt_requested = false;
         self.sym_stop_requested = false;
         self.ttd_seek_run = true;
+        self.ttd_replaying = pause_recording;
         let result = self.resume();
         self.ttd_seek_run = false;
+        self.ttd_replaying = false;
         self.max_inst = saved_max;
         self.ttd_snapshot_interval = saved_ttd_interval;
         if !self.halt_requested {
@@ -3482,6 +3643,8 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        // `record_change_at` drops the future past this step.
+        self.ttd_furthest_step = self.inst_count;
         self.record_ttd_runtime_state();
         self.ttd_last_snapshot_inst = self.inst_count;
     }
@@ -3534,6 +3697,13 @@ impl Emulator {
     /// ends the seek at the target with a stub undispatched or a signal
     /// undelivered is [`TtdSeekIncomplete`], not Ok.
     ///
+    /// The steps up to the furthest one the timeline has executed to are
+    /// replayed as history: a watched access or a breakpoint the replay
+    /// passes does not stop it, since neither is a new event. Steps past it
+    /// run anew, recording, and stop where a run would. Watchpoints and
+    /// breakpoints stay set either way. (A hand change discards the future,
+    /// so the furthest step drops to the changed machine's.)
+    ///
     /// A breakpoint, a watchpoint hit or a symbolic-gate stop never ends a
     /// seek with a stub at the target undispatched: the seek settles the
     /// call first (one dispatch bound for the whole chain) and answers with
@@ -3577,7 +3747,7 @@ impl Emulator {
                 }
                 .into());
             }
-            return self.ttd_run_forward_to(target_step, false);
+            return self.ttd_advance_to(target_step);
         }
         // Preflight: everything that can refuse the seek is checked before
         // the machine is touched, so a refused seek leaves it where it was
@@ -3705,7 +3875,7 @@ impl Emulator {
         // the machine before that stub's HLE; the machine at the step is the
         // one after it, so that is settled too.
         if self.inst_count < target_step || (!self.halt_requested && self.pc_is_hle_stub()) {
-            let outcome = self.ttd_run_forward_to(target_step, true)?;
+            let outcome = self.ttd_advance_to(target_step)?;
             if self.halt_requested {
                 return Err(TtdSeekRefused::HaltedAtTarget {
                     step: target_step,
@@ -4337,7 +4507,13 @@ impl Emulator {
             // rather than after the first executed instruction, so an
             // iteration that only rewrites the PC (an HLE `JumpTo`) still
             // arms it.
-            if started && !self.seek_is_settling() && self.is_breakpoint(self.pc) {
+            // A seek's replay of recorded history: a breakpoint it passes is
+            // not a stop. Breakpoints stay set for the next run.
+            if started
+                && !self.ttd_replaying
+                && !self.seek_is_settling()
+                && self.is_breakpoint(self.pc)
+            {
                 break RunOutcome::HitBreakpoint(self.pc);
             }
             started = true;
@@ -4412,6 +4588,9 @@ impl Emulator {
                     pc: magic,
                     func_name: func_name.clone(),
                 });
+                // A seek settling on this stub ends at its step whatever the
+                // stub touches, as a block's hit does not end it either.
+                let settling = self.seek_is_settling();
                 let result = self.dispatch_hle_observed(magic, &func_name)?;
 
                 match result {
@@ -4468,6 +4647,21 @@ impl Emulator {
                         RunOutcome::LoopExit
                     };
                 }
+                // A stub's write to a watched range stops here, after the
+                // stub has returned, as a store stops after its instruction.
+                // Outside a settling seek a hit still pending is the stub's:
+                // one from the block before would have stopped that block.
+                if let Some(hit) = &self.watch_hit
+                    && !settling
+                {
+                    if self.ttd_replaying {
+                        // A seek re-executes recorded history: a watched
+                        // write it passes is not a new event to stop for.
+                        self.watch_hit = None;
+                    } else {
+                        break RunOutcome::HitWatchpoint(hit.clone());
+                    }
+                }
                 if self.single_step {
                     break RunOutcome::Stepped;
                 }
@@ -4513,10 +4707,15 @@ impl Emulator {
             if self.halt_requested {
                 break RunOutcome::Halted;
             }
-            if let Some(hit) = self.watch_hit
+            if let Some(hit) = &self.watch_hit
                 && !self.seek_is_settling()
             {
-                break RunOutcome::HitWatchpoint(hit);
+                if self.ttd_replaying {
+                    // Replayed history, as above.
+                    self.watch_hit = None;
+                } else {
+                    break RunOutcome::HitWatchpoint(hit.clone());
+                }
             }
             if self.single_step {
                 break RunOutcome::Stepped;
@@ -4560,6 +4759,9 @@ impl Emulator {
                 stats.count,
                 stats.memory_bytes
             );
+        }
+        if !self.ttd_replaying {
+            self.ttd_furthest_step = self.ttd_furthest_step.max(self.inst_count);
         }
         self.metrics.instructions = self.inst_count;
         self.metrics.stop_pc = self.pc;
@@ -4655,7 +4857,7 @@ pub struct Watchpoint {
 }
 
 /// The access that tripped a [`Watchpoint`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchHit {
     /// Address of the access, which is not necessarily the watched address:
     /// an eight-byte store can straddle a one-byte watch.
@@ -4663,8 +4865,12 @@ pub struct WatchHit {
     pub size: u32,
     pub write: bool,
     pub value: u64,
-    /// The instruction that made the access.
+    /// The instruction that made the access. For a write an HLE stub made
+    /// on the guest's behalf, the guest instruction that called the stub.
     pub pc: u64,
+    /// The HLE stub that made the access (`strcpy`, `read`), when one did;
+    /// `None` for an access the guest's own code made.
+    pub procedure: Option<String>,
     /// The retired-instruction count at the access -- the same number a TTD
     /// snapshot is indexed by, so "seek back to just before this write" is a
     /// `ttd_seek` away.

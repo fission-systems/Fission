@@ -77,6 +77,12 @@ fn windows_command_line(path: &str, args: &[String]) -> String {
         .join(" ")
 }
 
+/// The most instructions [`EmulatorBackend::reverse_continue`] re-executes
+/// while searching the recording (100 million), so a search over a long
+/// recording ends instead of running on unbounded. A search that needs more
+/// stops, says how far back it looked, and leaves the machine where it was.
+pub const REVERSE_CONTINUE_BUDGET: u64 = 100_000_000;
+
 pub struct EmulatorBackend {
     pub emulator: Option<Emulator>,
     /// Session-owned timeline receiving one snapshot for each emulated stop.
@@ -138,6 +144,7 @@ impl EmulatorBackend {
                 size: hit.size,
                 write: hit.write,
                 pc: hit.pc,
+                procedure: hit.procedure,
                 thread_id: EMULATED_THREAD_ID,
             }),
             RunOutcome::Stepped => Some(DebugEvent::SingleStep {
@@ -332,6 +339,38 @@ impl EmulatorBackend {
         // There is no OS process, so there is no pid. This is the handle the
         // rest of the debug layer uses to refer to "the emulated process".
         Ok(EMULATED_PID)
+    }
+
+    /// Run backwards to the last write to a watched range
+    /// ([`Emulator::reverse_continue`]), re-executing at most
+    /// [`REVERSE_CONTINUE_BUDGET`] instructions of the recording. Works after
+    /// the program has ended too: a crash is where this is most wanted.
+    ///
+    /// A write found is a stop like a forward watch hit (a `WatchpointHit`
+    /// event, `stop` = `watchpoint:0x..`), and the session can run on from
+    /// it. With no write found the machine is back where it was and the last
+    /// stop stands. Output the replays produce is not reported again: guest
+    /// output events only report past the furthest point ever reported.
+    pub fn reverse_continue(&mut self) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
+        use fission_emulator::reverse::ReverseOutcome;
+        if self.ttd_interval == 0 {
+            return Err(fission_core::err!(
+                debug,
+                "this session records no execution history; start it with --record to \
+                 reverse-continue"
+            ));
+        }
+        let emu = self
+            .emulator
+            .as_mut()
+            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?;
+        let outcome = emu
+            .reverse_continue(Some(REVERSE_CONTINUE_BUDGET))
+            .map_err(|error| fission_core::err!(debug, "reverse-continue: {error:#}"))?;
+        if let ReverseOutcome::Hit(hit) = &outcome {
+            self.record_stop(RunOutcome::HitWatchpoint(hit.clone()));
+        }
+        Ok(outcome)
     }
 
     /// Why execution last stopped, or `None` if it has not run yet.
@@ -572,6 +611,10 @@ impl ExecutionBackend for EmulatorBackend {
 
     fn loaded_binary(&self) -> Option<&fission_loader::loader::LoadedBinary> {
         self.emulator.as_ref().map(|emu| &emu.binary)
+    }
+
+    fn reverse_continue(&mut self) -> FissionResult<fission_emulator::reverse::ReverseOutcome> {
+        EmulatorBackend::reverse_continue(self)
     }
 
     fn seek_step(&mut self, step: u64) -> FissionResult<()> {

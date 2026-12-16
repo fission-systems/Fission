@@ -59,16 +59,15 @@ impl LinuxStdio {
         } else {
             FILE_FILENO_OFFSET_64
         };
-        let ram = emu.state.ram_space();
         for fd in 0..3u64 {
             let file = block + FILES_OFFSET + fd * FILE_STRIDE;
             let cell = guest_word(emu, file);
-            emu.state.write_space(ram, block + fd * 8, &cell)?;
+            emu.state.write_ram_unwatched(block + fd * 8, &cell)?;
             let flags = guest_bytes(emu, u64::from(IO_MAGIC), 4);
             emu.state
-                .write_space(ram, file + FILE_FLAGS_OFFSET, &flags)?;
+                .write_ram_unwatched(file + FILE_FLAGS_OFFSET, &flags)?;
             let fileno = guest_bytes(emu, fd, 4);
-            emu.state.write_space(ram, file + fileno_at, &fileno)?;
+            emu.state.write_ram_unwatched(file + fileno_at, &fileno)?;
         }
         emu.stdio_block = Some(block);
         Ok(block)
@@ -133,7 +132,7 @@ impl LinuxStdio {
                 block + fd as u64 * 8
             };
             let bytes = guest_word(emu, address);
-            emu.state.write_space(ram, slot, &bytes[..ptr])?;
+            emu.state.write_ram_unwatched(slot, &bytes[..ptr])?;
         }
         Ok(())
     }
@@ -349,9 +348,7 @@ mod tests {
     }
 
     fn put(emu: &mut Emulator, at: u64, bytes: &[u8]) {
-        emu.state
-            .write_space(emu.state.ram_space(), at, bytes)
-            .unwrap();
+        emu.state.write_ram_unwatched(at, bytes).unwrap();
     }
 
     fn ret(emu: &mut Emulator) -> u64 {
