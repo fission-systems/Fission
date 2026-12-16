@@ -339,14 +339,19 @@ impl SimVFS {
         self.host_files == HostFiles::Allow && Path::new(path).is_file()
     }
 
-    /// Remove `path` from the guest namespace. A path known only through the
-    /// host filesystem is not removable (`EACCES`): the host is never
-    /// modified. Unknown paths are `ENOENT`.
+    /// Remove `path` from the guest namespace. A path that exists on the host
+    /// (`HostFiles::Allow`), seeded or not, is not removable (`EACCES`): the
+    /// host is never modified and the guest never sees a false success. Unknown paths are `ENOENT`.
     pub fn unlink(&mut self, path: &str) -> std::result::Result<(), i32> {
+        // A file the host still has would stay visible after a "successful"
+        // unlink, so it is refused whether or not it is also seeded.
+        if self.host_path_exists(path) {
+            return Err(13);
+        }
         let seeded = self.path_seeds.remove(path);
         let aliased = self.host_aliases.remove(path);
         if seeded.is_none() && aliased.is_none() {
-            return Err(if self.host_path_exists(path) { 13 } else { 2 });
+            return Err(2);
         }
         // `seed_path`/`alias_host` also register the basename; drop it when
         // it still names the same content.

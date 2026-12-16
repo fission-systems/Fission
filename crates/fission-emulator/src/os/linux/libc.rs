@@ -362,12 +362,18 @@ impl SimProcedure for Stat {
             st.st_nlink = 1;
             st.st_blksize = 4096;
             st.st_blocks = (content.len() as i64 + 511) / 512;
-        } else {
-            // Missing path: still return a regular file stub so simple tools proceed
-            // (ENOENT would be more correct; keep pragmatic HLE for CRT probes).
+        } else if emu.vfs.path_known(&name) {
+            // Known to the host only (HostFiles::Allow): size is not read.
             st.st_mode = 0x81B4;
             st.st_nlink = 1;
             st.st_blksize = 4096;
+        } else if emu.vfs.dir_entries(&name).is_some() {
+            st.st_mode = 0x41ED; // directory, 0755
+            st.st_nlink = 2;
+            st.st_blksize = 4096;
+        } else {
+            tracing::info!("SimProcedure: stat(\"{}\") -> -1 (ENOENT)", name);
+            return fail(emu, ENOENT);
         }
         let bytes = st.to_bytes(layout, emu.state.spaces_layout.big_endian);
         let _ = emu
@@ -1559,6 +1565,31 @@ mod tests {
     }
 
     #[test]
+    fn stat_of_unknown_path_is_enoent() {
+        let mut emu = denied_emu();
+        emu.vfs.seed_path("/d/known.txt", b"k".to_vec());
+        let base = text_region(&mut emu);
+        for (path, ok) in [("/d/missing", false), ("/d/known.txt", true), ("/d", true)] {
+            put_path(&mut emu, base, path.as_bytes());
+            put(&mut emu, base + 0x800, &[0xEE; 144]);
+            emu.write_register_u64("RDI", base).unwrap();
+            emu.write_register_u64("RSI", base + 0x800).unwrap();
+            Stat::Plain.run(&mut emu).unwrap();
+            if ok {
+                assert_eq!(ret(&mut emu), 0, "{path}");
+            } else {
+                assert_eq!(ret(&mut emu) as i64, -1, "{path}");
+                assert_eq!(errno_value(&mut emu), 2, "{path}");
+                assert_eq!(
+                    get(&mut emu, base + 0x800, 4),
+                    [0xEE; 4],
+                    "buffer untouched"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn open_of_missing_path_sets_enoent() {
         let mut emu = denied_emu();
         let base = text_region(&mut emu);
@@ -1612,6 +1643,26 @@ mod tests {
         Unlink.run(&mut emu).unwrap();
         assert_eq!(ret(&mut emu) as i64, -1);
         assert_eq!(errno_value(&mut emu), 2);
+    }
+
+    #[test]
+    fn unlink_of_host_file_is_eacces_seeded_or_not() {
+        let host = std::env::current_exe().unwrap();
+        let host = host.to_str().unwrap().to_string();
+        for seed in [false, true] {
+            let mut emu = tiny_emu();
+            emu.vfs.host_files = crate::os::vfs::HostFiles::Allow;
+            if seed {
+                emu.vfs.seed_path(host.clone(), b"x".to_vec());
+            }
+            let base = text_region(&mut emu);
+            put_path(&mut emu, base, host.as_bytes());
+            emu.write_register_u64("RDI", base).unwrap();
+            Unlink.run(&mut emu).unwrap();
+            assert_eq!(ret(&mut emu) as i64, -1, "seed={seed}");
+            assert_eq!(errno_value(&mut emu), 13, "seed={seed}");
+            assert!(emu.vfs.path_known(&host), "seed={seed}");
+        }
     }
 
     #[test]
