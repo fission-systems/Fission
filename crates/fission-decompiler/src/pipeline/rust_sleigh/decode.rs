@@ -929,12 +929,12 @@ mod tests {
     use fission_pcode::PcodeOpcode;
     use std::path::Path;
 
-    /// `testdata/arm_switch.c`, whose header has the build lines. These two
+    /// `fixtures/arm_switch.c`, whose header has the build lines. These two
     /// tests read a `benchmark/binary/...` tree that no checkout has, and
     /// returned without decoding anything.
     fn arm_switch_fixture(name: &str) -> LoadedBinary {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("testdata")
+            .join("fixtures")
             .join(name);
         LoadedBinary::from_file(&path)
             .unwrap_or_else(|e| panic!("load committed fixture {}: {e}", path.display()))
@@ -1054,7 +1054,7 @@ mod tests {
         );
     }
 
-    /// `testdata/hoisted_switch.c`'s `route` at -O2: a 16-case switch in a
+    /// `fixtures/hoisted_switch.c`'s `route` at -O2: a 16-case switch in a
     /// loop, whose jump table's address the compiler loads once before the
     /// loop. The dispatch block reads it from a register, so nothing in the
     /// block alone names the table; the targets come from the constant the
