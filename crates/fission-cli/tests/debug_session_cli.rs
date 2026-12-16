@@ -986,3 +986,252 @@ fn the_one_shot_reverse_continue_is_refused_by_name() {
     assert!(stderr.contains("reverse-continue"), "{stderr}");
     assert!(stderr.contains("session"), "{stderr}");
 }
+
+fn compress_fixture() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/compress_o2_stripped.elf"
+    )
+    .to_string()
+}
+
+/// A scratch file under the target directory's temp area, unique to `name`.
+fn scratch_file(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("fission-debug-session-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).expect("write scratch file");
+    path
+}
+
+/// One emulated session over `binary` with `extra` flags and `commands`, and
+/// its JSON report (the guest's own stderr and the config banner are noise
+/// around it).
+fn emulated_session(
+    binary: &str,
+    extra: &[&str],
+    commands: &[String],
+) -> (bool, serde_json::Value) {
+    let mut command = cli();
+    command.args(["debug", "--emulator", "session", binary, "--json"]);
+    command.args(extra);
+    for c in commands {
+        command.args(["-c", c]);
+    }
+    let output = command.output().expect("run the CLI");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let start = text.rfind("{\n  \"backend\"").unwrap_or_else(|| {
+        panic!(
+            "no report in output.\nstdout: {text}\nstderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    let report = serde_json::from_str(&text[start..]).expect("report JSON");
+    (output.status.success(), report)
+}
+
+fn stdin_fixture() -> String {
+    concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-emulator/testdata/x64_binary_stdin_sys.elf"
+    )
+    .to_string()
+}
+
+fn guest_output(report: &serde_json::Value) -> String {
+    report["results"]
+        .as_array()
+        .expect("results")
+        .iter()
+        .flat_map(|r| r["events"].as_array().into_iter().flatten())
+        .filter(|e| e["event"] == "output")
+        .map(|e| e["message"].as_str().expect("message"))
+        .collect()
+}
+
+#[test]
+fn session_stdin_file_reaches_the_guest() {
+    let input = scratch_file("four.bin", b"wxyz");
+    let (ok, report) = emulated_session(
+        &stdin_fixture(),
+        &["--stdin", input.to_str().unwrap()],
+        &["continue".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    assert_eq!(guest_output(&report), "wxyz", "{report:#}");
+}
+
+/// The program's entry pushes nothing before the second instruction, so the
+/// stack pointer there plus 0x10 (the fixture's `sub rsp, 0x10`) is where the
+/// kernel left `argc`. The stack pointer is read from the session, not assumed.
+#[test]
+fn session_arg_reaches_argv() {
+    let stop = ["bp 0x40007c".to_string(), "continue".to_string()];
+    let (ok, report) = emulated_session(
+        &stdin_fixture(),
+        &["--arg", "foo", "--arg", "--bar"],
+        &[&stop[..], &["regs".to_string()]].concat(),
+    );
+    assert!(ok, "{report:#}");
+    let rsp = hex(report["results"][2]["registers"]["rsp"]
+        .as_str()
+        .expect("rsp"));
+    let argc_slot = rsp + 0x10;
+    let (ok, report) = emulated_session(
+        &stdin_fixture(),
+        &["--arg", "foo", "--arg", "--bar"],
+        &[&stop[..], &[format!("read 0x{argc_slot:x} -s 8")]].concat(),
+    );
+    assert!(ok, "{report:#}");
+    // argv[0] is the program; the two --arg values follow it.
+    assert_eq!(
+        report["results"][2]["bytes"], "0300000000000000",
+        "{report:#}"
+    );
+}
+
+#[test]
+fn stdin_with_native_backend_is_refused() {
+    let input = scratch_file("native.bin", b"x");
+    let output = cli()
+        .args(["debug", "session", &stdin_fixture(), "--stdin"])
+        .arg(&input)
+        .args(["-c", "continue"])
+        .output()
+        .expect("run the CLI");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--stdin"), "{stderr}");
+}
+
+#[test]
+fn stdin_dash_is_refused() {
+    let output = cli()
+        .args([
+            "debug",
+            "--emulator",
+            "session",
+            &stdin_fixture(),
+            "--stdin",
+            "-",
+            "-c",
+            "continue",
+        ])
+        .output()
+        .expect("run the CLI");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--stdin -"), "{stderr}");
+}
+
+/// A name long enough to overflow `comprexx`'s buffer in its `strcpy`
+/// (testdata/compress_o2_stripped.PROVENANCE.md: 1,500 bytes ends in SIGSEGV).
+fn overflowing_name() -> String {
+    "A".repeat(1500)
+}
+
+/// `rsp` read from a `regs` result.
+fn rsp_of(result: &serde_json::Value) -> u64 {
+    hex(result["registers"]["rsp"].as_str().expect("rsp"))
+}
+
+/// Run the overflowing name to the crash with recording on, watch the saved
+/// return slot (the eight bytes below the stack pointer after the faulting
+/// `ret`) and reverse-continue to the write that clobbered it.
+fn compress_reverse_continue() -> serde_json::Value {
+    let name = overflowing_name();
+    let (ok, report) = emulated_session(
+        &compress_fixture(),
+        &["--record", "--arg", &name],
+        &["continue".to_string(), "regs".to_string()],
+    );
+    assert!(ok, "{report:#}");
+    assert_eq!(report["results"][0]["stop"], "signal:11", "{report:#}");
+    let slot = rsp_of(&report["results"][1]) - 8;
+    let (ok, report) = emulated_session(
+        &compress_fixture(),
+        &["--record", "--arg", &name],
+        &[
+            "continue".to_string(),
+            format!("mem-bp 0x{slot:x} -s 8 -k write"),
+            "reverse-continue".to_string(),
+            "regs".to_string(),
+        ],
+    );
+    assert!(ok, "{report:#}");
+    report
+}
+
+/// The acceptance scenario through the CLI: the crash's saved-return slot was
+/// written by `strcpy`, attributed to the guest `call` that made it, and the
+/// session stands on that call afterwards.
+#[test]
+fn debug_session_reverse_continue_on_compress() {
+    let report = compress_reverse_continue();
+    let result = &report["results"][2];
+    assert_eq!(result["status"], "ok", "{report:#}");
+    assert_eq!(result["outcome"], "hit", "{report:#}");
+    let hit = &result["hit"];
+    assert_eq!(hit["procedure"], "strcpy", "{report:#}");
+    let regs = &report["results"][3]["registers"];
+    assert_eq!(
+        regs["pc"], hit["pc"],
+        "the session is not on the call: {report:#}"
+    );
+}
+
+/// Stopped at the `strcpy` call, the innermost frame is the one the program
+/// is in (no stub entered, so no procedure) and its caller's callee is the
+/// start of the function that contains the call.
+///
+/// The call's address is the one reverse-continue reports for the overwritten
+/// return slot (found at test time, see above); the containing function's
+/// start is the greatest `list` address at or below it.
+#[test]
+fn debug_session_backtrace_on_compress() {
+    let site = hex(compress_reverse_continue()["results"][2]["hit"]["pc"]
+        .as_str()
+        .expect("the strcpy call"));
+    let listed = cli()
+        .args(["list", &compress_fixture(), "--json"])
+        .output()
+        .expect("run list");
+    let text = String::from_utf8_lossy(&listed.stdout);
+    let functions: serde_json::Value =
+        serde_json::from_str(&text[text.find('[').expect("a JSON list")..]).expect("list JSON");
+    let containing = functions
+        .as_array()
+        .expect("functions")
+        .iter()
+        .map(|f| hex(f["address"].as_str().expect("address")))
+        .filter(|a| *a <= site)
+        .max()
+        .expect("a function at or below the call");
+
+    let name = overflowing_name();
+    let (ok, report) = emulated_session(
+        &compress_fixture(),
+        &["--arg", &name],
+        &[
+            format!("bp 0x{site:x}"),
+            "continue".to_string(),
+            "backtrace".to_string(),
+        ],
+    );
+    assert!(ok, "{report:#}");
+    assert_eq!(
+        report["results"][1]["stop"],
+        format!("breakpoint:0x{site:x}")
+    );
+    let trace = &report["results"][2];
+    assert_eq!(trace["status"], "ok", "{report:#}");
+    let frames = trace["frames"].as_array().expect("frames");
+    assert!(frames.len() >= 2, "{report:#}");
+    assert!(frames[0]["procedure"].is_null(), "{report:#}");
+    assert_eq!(
+        frames[0]["callee"],
+        format!("0x{containing:x}"),
+        "{report:#}"
+    );
+}

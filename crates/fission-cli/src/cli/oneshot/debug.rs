@@ -635,7 +635,18 @@ pub fn run_debug_command(args: crate::cli::args::DebugArgs) -> Result<()> {
         }
 
         DebugCommand::Init(args) => {
-            let mut session = build_session();
+            let guest_stdin =
+                super::debug_session::read_guest_stdin(args.stdin.as_deref(), emulator)?;
+            let mut session = {
+                let mut builder = fission_dynamic::debug::DebugSession::new();
+                if emulator {
+                    builder = builder.with_emulator();
+                    if let Some(bytes) = guest_stdin {
+                        builder = builder.with_emulator_stdin(bytes);
+                    }
+                }
+                builder.build()
+            };
             let pid = session.launch(&args.path, &args.args)?;
 
             let state = DebugStateFile {

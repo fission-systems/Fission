@@ -191,6 +191,19 @@ pub struct DebugSessionArgs {
     #[arg(long)]
     pub keep_going: bool,
 
+    /// An argument for the launched program (after its `argv[0]`), repeatable,
+    /// in order
+    #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+    pub args: Vec<String>,
+
+    /// A file whose bytes the program reads from standard input (emulator
+    /// only); an empty file is an immediate end-of-file
+    ///
+    /// Without it the program's standard input is empty. `-` is refused: a
+    /// session already reads its commands from standard input.
+    #[arg(long, value_name = "FILE")]
+    pub stdin: Option<std::path::PathBuf>,
+
     /// The global `--db`: where the saved breakpoints and watchpoints are
     /// read from (default: beside the binary).
     #[arg(skip)]
@@ -240,6 +253,10 @@ pub struct DebugInitArgs {
     /// Arguments to pass to the executable
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
+    /// A file whose bytes the program reads from standard input (emulator
+    /// only); an empty file is an immediate end-of-file
+    #[arg(long, value_name = "FILE")]
+    pub stdin: Option<std::path::PathBuf>,
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,

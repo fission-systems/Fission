@@ -102,6 +102,10 @@ pub struct EmulatorBackend {
     /// Record a time-travel snapshot every this many instructions, so the
     /// session can seek backwards; 0 records nothing.
     ttd_interval: u64,
+    /// Bytes the guest reads from standard input, applied at the next launch.
+    /// `None` leaves the machine's default (end-of-file); `Some` of an empty
+    /// vector is an explicit, immediate end-of-file.
+    stdin: Option<Vec<u8>>,
 }
 
 impl EmulatorBackend {
@@ -114,7 +118,14 @@ impl EmulatorBackend {
             stdout_reported: 0,
             deadline: None,
             ttd_interval: 0,
+            stdin: None,
         }
+    }
+
+    /// Standard input for the next launch: the guest's `read(0, ..)` returns
+    /// these bytes, then end-of-file. `None` keeps the default.
+    pub fn set_stdin(&mut self, bytes: Option<Vec<u8>>) {
+        self.stdin = bytes;
     }
 
     /// Record the launched machine's execution (a snapshot every `interval`
@@ -303,6 +314,9 @@ impl EmulatorBackend {
         // a made-up return value is a state the user would debug as the
         // program's own.
         emu.set_strict_hle(true);
+        if let Some(stdin) = &self.stdin {
+            emu.seed_stdin(stdin);
+        }
         match image {
             Ok(pe) => emu
                 .apply_windows_image(pe)

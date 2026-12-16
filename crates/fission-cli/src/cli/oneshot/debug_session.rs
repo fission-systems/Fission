@@ -289,6 +289,32 @@ fn execute(
     Ok(value)
 }
 
+/// The bytes `--stdin FILE` names, or `None` without the flag.
+///
+/// Standard input is the guest's only on the emulator, and a session reads its
+/// own commands from this process's stdin, so `-` cannot also be the guest's.
+pub(super) fn read_guest_stdin(
+    stdin: Option<&std::path::Path>,
+    use_emulator: bool,
+) -> Result<Option<Vec<u8>>> {
+    let Some(path) = stdin else {
+        return Ok(None);
+    };
+    if !use_emulator {
+        bail!(
+            "--stdin needs the emulator backend (`debug --emulator ...`); a native process reads the real standard input"
+        );
+    }
+    if path == std::path::Path::new("-") {
+        bail!(
+            "--stdin - is not supported: give a file; standard input carries the session's own commands"
+        );
+    }
+    std::fs::read(path)
+        .map(Some)
+        .with_context(|| format!("failed to read --stdin file {}", path.display()))
+}
+
 fn start_session(
     args: &DebugSessionArgs,
     use_emulator: bool,
@@ -302,9 +328,13 @@ fn start_session(
         bail!("--rhai requires a launched binary path and cannot be used with --attach");
     }
 
+    let guest_stdin = read_guest_stdin(args.stdin.as_deref(), use_emulator)?;
     let mut builder = fission_dynamic::debug::DebugSession::new();
     if use_emulator {
         builder = builder.with_emulator();
+        if let Some(bytes) = guest_stdin {
+            builder = builder.with_emulator_stdin(bytes);
+        }
         if args.record {
             builder = builder.with_emulator_recording(args.record_interval);
         }
@@ -330,7 +360,7 @@ fn start_session(
             .context("a binary path is required unless --attach is used")?;
         session
             .debugger
-            .launch(path, &[])
+            .launch(path, &args.args)
             .with_context(|| format!("failed to launch {path}"))?
     };
     let thread_id = session.debugger.get_state().main_thread_id.unwrap_or(pid);
