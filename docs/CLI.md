@@ -1552,6 +1552,12 @@ Requests a more Ghidra-compatible output mode.
 
 Use this when you want output closer to current benchmark and comparison surfaces.
 
+#### `--no-stats` (alias `--brief`)
+
+Omits the `preview_build_stats` and `preview_hint_stats` telemetry objects from
+JSON rows. Useful for scripts and agent calls that only need `code` and the
+recovered variables/mappings. Conflicts with `--benchmark`.
+
 #### `--benchmark`
 
 Adds timing metadata in JSON output.

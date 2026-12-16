@@ -51,7 +51,7 @@ pub(crate) struct FunctionRenderResult {
 #[cfg(test)]
 impl FunctionRenderResult {
     pub(crate) fn json_entry(&self) -> serde_json::Value {
-        record_to_json(&self.record, false)
+        record_to_json(&self.record, false, false)
     }
 
     pub(crate) fn plain_output(&self) -> String {
@@ -725,7 +725,7 @@ pub(crate) fn decomp_address_value(
             .iter()
             .map(|func| {
                 let res = render_one_function_inner(&binary, &facts, func, config);
-                record_to_json(&res.record, false)
+                record_to_json(&res.record, false, false)
             })
             .collect(),
     ))
@@ -888,6 +888,7 @@ fn run_with_functions(
             .map(|entry| StreamingRecordJson {
                 record: &entry.record,
                 benchmark: cli.benchmark,
+                no_stats: cli.no_stats,
                 debug_decomp: cli
                     .debug_decomp
                     .then_some(entry.debug_bundle.as_ref())
