@@ -68,7 +68,7 @@ The question this ADR answers: *what is the contract between the p-code `cpool` 
 2. Language tag tables plus the spec-drift test (item 3).
 3. `fission-analysis-db`: `PoolRecord` table, IDs, provenance, snapshot ordering test.
 4. Emulator: handle-returning `CPoolRef` with the unresolved path kept; consumer lookup helper shared with static analysis.
-5. Value model and gate removal, separately proposed.
+5. Value model and gate removal, separately proposed: [ADR 0031](0031-stack-and-frame-value-model-for-bytecode-languages.md).
 
 ## Owner decisions (2026-12-16)
 
