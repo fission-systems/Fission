@@ -79,29 +79,39 @@ Remotion으로 애니메이션만 입혔습니다. 다시 입력하거나 편집
 디컴파일된 C, `verify`의 판정을 볼 수 있습니다. 파일은 탭 안에만 있습니다.
 아무것도 업로드되지 않고, 파일을 실행하는 것은 Fission 자체 에뮬레이터뿐입니다.
 
+> **신뢰할 수 없는 바이너리.** Fission은 입력 파일을 데이터로 다룹니다. `call`,
+> `sandbox`, `fuzz`, `verify`는 게스트 코드를 호스트에서 직접 실행하지 않고
+> Fission 자체 에뮬레이터 안에서 명령어 예산을 두고 실행하며, `patch`는 원본을
+> 덮어쓰지 않고 새 파일을 씁니다. 샘플 처리 규칙은
+> [`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md)에 있고,
+> 취약점은 [`SECURITY.md`](SECURITY.md)에 따라 비공개로 제보해 주세요.
+
 ## 설치
 
-**Homebrew** (macOS, Linux):
+모든 설치 방법과 플랫폼별 선택 도구는
+<https://fission-systems.dev/install/>에 있습니다.
 
-```bash
-brew install fission-systems/tap/fission-cli
-```
+- **Homebrew**(macOS, Linux): `brew install fission-systems/tap/fission-cli`
+- **설치 스크립트**(macOS, Linux, Android/Termux): `curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh`. `~/.local`에 설치하고 다운로드한 파일의 SHA-256을 검증합니다. `FISSION_PREFIX`로 설치 경로를, `FISSION_VERSION`으로 릴리스 태그를 지정할 수 있습니다.
+- **릴리스 아카이브**(아래 6개 타깃): 아무 곳에나 풀고 `bin/fission_cli`를 실행합니다.
+- **Linux 패키지**(x86-64, arm64): [최신 릴리스](https://github.com/fission-systems/Fission/releases/latest)의 `.deb`와 `.rpm`; 아래를 참고하세요.
+- **Cargo**(소스): `cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli`.
+- **Nix**(flakes, 소스): `nix run github:fission-systems/Fission -- --version` 또는 `nix profile install github:fission-systems/Fission`.
 
-**설치 스크립트** (macOS, Linux, Android/Termux). `~/.local`에 설치하고
-다운로드한 파일의 SHA-256을 검증합니다. `FISSION_PREFIX`로 설치 경로를,
-`FISSION_VERSION`으로 릴리스 태그를 지정할 수 있습니다.
+[릴리스 페이지](https://github.com/fission-systems/Fission/releases/latest)의 **릴리스 타깃**:
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh
-```
+| 타깃 | 아카이브 / 패키지 |
+|---|---|
+| Linux x86-64 | `.tar.gz`; `fission-cli_amd64.deb`, `fission-cli.x86_64.rpm` |
+| Linux arm64 | `.tar.gz`; `fission-cli_arm64.deb`, `fission-cli.aarch64.rpm` |
+| Android arm64(Termux) | `.tar.gz` 또는 설치 스크립트 |
+| macOS Apple silicon | `.tar.gz`; Homebrew 또는 설치 스크립트 |
+| macOS Intel | `.tar.gz`; Homebrew 또는 설치 스크립트 |
+| Windows x64 | `.zip` |
 
-**릴리스 아카이브**는 6개 타깃용으로
-[릴리스 페이지](https://github.com/fission-systems/Fission/releases/latest)에
-있습니다: Linux x86-64·arm64, Android arm64(Termux), macOS Apple silicon·Intel,
-Windows x64. 아무 곳에나 풀고 `bin/fission_cli`를 실행하면 됩니다. v0.8.0부터는
-바이너리가 리소스를 직접 담고 있습니다. 그 이전 릴리스는 옆의 `share/fission/`을
-찾아 쓰며, Android에서는 찾지 못하므로 `--resource-root <prefix>/share/fission`을
-넘겨야 합니다.
+v0.8.0부터 바이너리가 리소스를 직접 담고 있습니다. v0.8.0 이전 릴리스 관련 안내는
+[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md#releases-before-v080)에 있습니다.
+`fission_cli resources status`로 리소스를 어디서 찾았는지 확인할 수 있습니다.
 
 **Linux 패키지**: v0.5.0 이후 릴리스에는 x86-64·arm64용 `.deb`와 `.rpm`이
 첨부되며 `/usr` 아래에 설치됩니다(glibc 2.35 이상: Debian 12, Ubuntu 22.04,
@@ -115,10 +125,18 @@ sudo apt install ./fission-cli_amd64.deb
 sudo dnf install https://github.com/fission-systems/Fission/releases/latest/download/fission-cli.x86_64.rpm
 ```
 
+**다운로드 검증.** 모든 릴리스는 각 자산의 SHA-256을 `SHA256SUMS`에 싣고,
+릴리스 워크플로가 빌드 출처(커밋과 워크플로 실행)에 서명한 증명을 첨부합니다.
+손으로 받은 아카이브나 패키지는 설치 전에 둘 다 확인하세요:
+
+```bash
+sha256sum --ignore-missing -c SHA256SUMS      # macOS: shasum -a 256 --ignore-missing -c SHA256SUMS
+gh attestation verify fission-x86_64-unknown-linux-gnu.tar.gz --repo fission-systems/Fission
+```
+
 그 밖의 배포 채널과 상태: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
-**Cargo**는 소스에서 빌드합니다. v0.8.0부터 리소스는 바이너리에 컴파일되어
-들어가며, 태그로 릴리스를 고릅니다:
+**Cargo**는 소스에서 빌드하며, `TAG`로 릴리스를 고릅니다:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
@@ -126,29 +144,11 @@ TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/l
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
 ```
 
-v0.8.0 이전 태그는 그 릴리스의 리소스도 받아야 합니다:
-
-```bash
-mkdir -p ~/.cargo/share/fission
-curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
-  | tar -xz -C ~/.cargo/share/fission
-```
-
-**cargo binstall**은 컴파일 대신 릴리스 아카이브를 내려받습니다. v0.8.0 이전에는
-리소스를 위와 같은 `fission-resources.tar.gz` 단계로 받습니다:
+**cargo binstall**은 컴파일 대신 릴리스 아카이브를 내려받습니다:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
-
-**Nix**(flakes)는 소스에서 빌드합니다:
-
-```bash
-nix run github:fission-systems/Fission -- --version
-nix profile install github:fission-systems/Fission
-```
-
-`fission_cli resources status`로 리소스를 어디서 찾았는지 확인할 수 있습니다.
 
 ## 빠른 시작
 
@@ -177,10 +177,18 @@ zig 0.15.2. 어떤 컴파일러든 되며 주소는 달라집니다):
 
 ```text
 $ fission_cli info hello
-║ Format:     ELF64                                          ║
-║ Arch:       x86 64-bit (default)                           ║
-║ Language:   x86:LE:64:default  /  gcc                      ║
-║ Entry:      0x10014b0                                      ║
+Binary information
+  Path:        hello
+  Format:      ELF64
+  Arch:        x86 64-bit (default)
+  Language:    x86:LE:64:default  /  gcc
+  Entry:       0x10014b0
+  Image Base:  0x1000000
+  Sections:    32
+  Functions:   5
+  IAT:         3
+  Imports:     5
+  Exports:     5
 
 $ fission_cli list hello
 Functions (5):
@@ -196,7 +204,7 @@ $ fission_cli decomp hello --name sum_to --no-header
 int sum_to(int n)
 {
     if (n >= 0) {
-        return (uint)((n - 1) * n >> 1) + n;
+        return (uint)((int)(n - 1) * (unsigned long long)(uint)n >> 1) + n;
     } else {
         return 0;
     }
@@ -205,6 +213,14 @@ int sum_to(int n)
 
 컴파일러가 루프를 닫힌 식으로 바꿨고, 출력은 소스가 아니라 바이너리가 실제로 하는
 일을 보여 줍니다. `decomp hello --all`은 모든 함수를, `disasm`은 명령어를 출력합니다.
+
+`verify`는 디컴파일된 C와 원본 기계어를 Fission 에뮬레이터에서 같은 입력으로 실행해
+결과를 비교합니다:
+
+```text
+$ fission_cli verify hello --addr 0x10014e0 --tier ground-truth
+ground_truth: Equivalent { checked: 256 } (256/256 checked)
+```
 
 교차 참조, 호출 그래프, 패치, 스크립팅, 에뮬레이터 샌드박스, 디버깅, 그리고
 디컴파일 결과를 에뮬레이션한 기계어와 비교하는 `verify`까지 모든 명령은
@@ -218,6 +234,29 @@ int sum_to(int n)
 
 ```bash
 fission_cli --contract v1 decomp hello --name sum_to --json
+```
+
+명령의 전체 응답은 envelope 하나이며, `jq`로 안정적인 필드만 추리면 다음과 같습니다:
+
+```bash
+$ fission_cli --contract v1 info hello --json | jq '{contract, command, ok, data}'
+{
+  "contract": "fission-cli/1",
+  "command": "info",
+  "ok": true,
+  "data": {
+    "arch": "x86_64",
+    "bits": 64,
+    "entry": "0x10014b0",
+    "exports": 5,
+    "format": "ELF64",
+    "functions": 5,
+    "image_base": "0x1000000",
+    "imports": 5,
+    "path": "hello",
+    "sections": 32
+  }
+}
 ```
 
 `fission_cli schema`는 envelope의 JSON Schema를, `fission_cli schema
@@ -305,11 +344,29 @@ SDK는 CLI 출력을 파싱하지 않고 Fission의 Rust 라이브러리를 직�
 
 ## 지원 형식
 
-ELF, PE, Mach-O, 그리고 `--language`와 `--base`로 읽는 raw 이미지(펌웨어,
-셸코드). ELF x86-64·x86-32·ARM32와 PE x64·x86은 테스트된 조합이고, AArch64도
-FreshBench 코퍼스에 포함됩니다. Sleigh가 기술하는 그 밖의 아키텍처는 best-effort로 로드·디컴파일됩니다. 측정한 지원
-매트릭스는 [`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)에
+Fission은 ELF, PE, Mach-O 바이너리와 `--language`·`--base`로 읽는 raw 이미지
+(펌웨어, 셸코드)를 로드합니다. `fission_cli languages`는 `--language`가 받는
+SLEIGH 언어 ID 목록을 보여 줍니다. 측정한 지원 매트릭스와 방법은
+[`docs/roadmap/1.0-criteria.md`](docs/roadmap/1.0-criteria.md#support-matrix-measured-2026-11-13)에
 있습니다.
+
+| 컨테이너 | 지원 |
+|---|---|
+| ELF | 로드 및 분석 |
+| PE | 로드 및 분석 |
+| Mach-O | 로드 및 분석 |
+| Raw 이미지 | 펌웨어 및 셸코드 (`--language`, `--base`) |
+
+| 아키텍처 지원 | 대상 |
+|---|---|
+| 테스트됨 (1.0 약속) | ELF x86-64, x86-32, ARM32/Thumb; PE x64, x86 |
+| FreshBench 코퍼스 | ELF x86-64, x86-32, ARM32/Thumb, AArch64 |
+| 측정된 best-effort | ELF MIPS32 (BE/LE), PPC32, PPC64 LE, RISC-V 64; PE ARM64; Mach-O x86-64, arm64 |
+| 그 밖의 SLEIGH 아키텍처 | Best-effort 로드·디컴파일 |
+
+Best-effort는 측정 probe에서 아키텍처가 로드되고 디컴파일된다는 뜻이며 정확성을
+보증하지는 않습니다. 정확성과 에뮬레이터 근거는
+[`docs/EVALUATION.md`](docs/EVALUATION.md)에 별도로 정리되어 있습니다.
 
 ## 동작 방식과 측정
 
@@ -345,12 +402,6 @@ cargo fmt --all --check
 확인되면 Hall of Fame에 이름이 올라갑니다.
 Fission이 쓸모 있었다면 [Patreon](https://www.patreon.com/c/Fissionsystem)에서 후원할 수 있습니다. 후원과 관계없이
 모든 기능은 무료이고 오픈 소스로 남습니다.
-
-Android arm64(Termux) 빌드를 기여해 준 [@cingxcong](https://github.com/cingxcong)에게 감사드립니다([#1458](https://github.com/fission-systems/Fission/pull/1458)).
-
-Fission은 신뢰할 수 없는 바이너리를 읽습니다. 샘플 취급 규칙은
-[`docs/MALWARE_SAMPLE_POLICY.md`](docs/MALWARE_SAMPLE_POLICY.md)에 있고,
-취약점은 [`SECURITY.md`](SECURITY.md)에 따라 비공개로 제보해 주세요.
 
 ## 라이선스
 
