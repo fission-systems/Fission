@@ -249,6 +249,10 @@
          <lastmod>2026-12-16</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0030-constant-pool-resolution-contract/</loc>
+         <lastmod>2026-12-16</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
          <lastmod>2026-12-16</lastmod>
     </url>
@@ -2050,6 +2054,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/roadmap/1.0-criteria/</loc>
+         <lastmod>2026-12-16</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/roadmap/ENGINEERING_IMPROVEMENT/</loc>
          <lastmod>2026-12-16</lastmod>
     </url>
     <url>

@@ -1885,6 +1885,10 @@
 <td><a href="0029-standard-crate-layout/">0029</a></td>
 <td>Every workspace crate follows one standard layout: tests grouped by purpose (heavy crates: one binary with purpose modules), benches by measurement, <code>fixtures/</code> replaces <code>testdata/</code>; migration is move-only, one crate per PR, tracked by <code>scripts/check/crate_layout.py</code> (Accepted 2026-12-16)</td>
 </tr>
+<tr>
+<td><a href="0030-constant-pool-resolution-contract/">0030</a></td>
+<td>Constant-pool (<code>cpool</code>) resolution contract: the lifter keeps <code>CPOOLREF</code>; pool entries are typed analysis-db facts supplied by the loaders, resolved through one per-language tag table; the JVM/Dalvik decompile gate stays until a value model exists (Accepted 2026-12-16)</td>
+</tr>
 </tbody>
 </table>
 <p>New decisions: copy <a href="0000-template/"><code>0000-template.md</code></a>, bump the next number, link from this table.</p>
