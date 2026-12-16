@@ -3116,7 +3116,7 @@ spells any name that is not a C identifier) and the real name in its header
 comment. Where a function stores a vtable address, <code>decomp</code> now writes the
 <code>Class::vftable</code> global instead of the bare integer.</p>
 <p>The recovery is checked against real compiler output: the x86-32 and x64
-fixtures under <code>crates/fission-loader/testdata/</code> (<code>msvc_rtti_vtables.cpp</code>,
+fixtures under <code>crates/fission-loader/fixtures/</code> (<code>msvc_rtti_vtables.cpp</code>,
 built with clang-cl and lld-link for the MSVC ABI) are compared with the PDB
 written beside each image, with and without the PDB present at load time.</p>
 <p><code>disasm --json</code> rows carry <code>source: {file, line}</code> wherever a DWARF line table

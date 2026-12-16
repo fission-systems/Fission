@@ -2465,7 +2465,7 @@
 </ul>
 <h2 id="evaluation-sample-set">Evaluation Sample Set<a class="headerlink" href="#evaluation-sample-set" title="Permanent link">&para;</a></h2>
 <p>Use the checked-in Windows x64 PE fixture
-<a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-loader/testdata/x64_pdb_struct_test.exe"><code>x64_pdb_struct_test.exe</code></a>.
+<a href="https://github.com/fission-systems/Fission/blob/main/crates/fission-loader/fixtures/x64_pdb_struct_test.exe"><code>x64_pdb_struct_test.exe</code></a>.
 Use the entry at <code>0x140001040</code> for the first disassembly and decompilation.
 These commands inspect the file from any supported host.</p>
 <h2 id="30-minute-evaluation-path">30-Minute Evaluation Path<a class="headerlink" href="#30-minute-evaluation-path" title="Permanent link">&para;</a></h2>
@@ -2477,7 +2477,7 @@ These commands inspect the file from any supported host.</p>
 <!-- cli-smoke: setup -->
 
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nv">cli</span><span class="o">=</span><span class="si">${</span><span class="nv">FISSION_DOC_CLI</span><span class="k">:-</span><span class="p">./target/release/fission_cli</span><span class="si">}</span>
-</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nv">sample</span><span class="o">=</span>crates/fission-loader/testdata/x64_pdb_struct_test.exe
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nv">sample</span><span class="o">=</span>crates/fission-loader/fixtures/x64_pdb_struct_test.exe
 </span></code></pre></div>
 <p>On Windows, use the <code>fission_cli.exe</code> suffix.</p>
 <h3 id="2-inspect-binary-metadata">2. Inspect binary metadata<a class="headerlink" href="#2-inspect-binary-metadata" title="Permanent link">&para;</a></h3>

@@ -1986,7 +1986,8 @@ links. That is the part this change shrinks.</p>
   <code>corpus_dev_sweep</code>;</li>
 <li>installs a global allocator or a panic hook, which would apply to every
   test in the binary: <code>forensic_provenance_memory</code>, the loader's three
-  <code>*_malformed_headers</code> sweeps (<code>support/mutation.rs</code>);</li>
+  <code>*_malformed_headers</code> sweeps (now one binary, <code>boundary</code>, with
+  <code>boundary/mutation.rs</code>);</li>
 <li>sets a process-wide environment variable it documents no other test reads:
   <code>linux_guest_abi</code> (<code>FISSION_LIB_PATH</code>).</li>
 </ul>
