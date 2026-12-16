@@ -440,18 +440,17 @@ pub(super) fn with_render_name(func: &FunctionInfo) -> Cow<'_, FunctionInfo> {
     }
 }
 
-pub(crate) fn render_one_function_inner(
-    binary: &LoadedBinary,
-    facts: &fission_static::analysis::decomp::facts::FactStore,
-    func: &FunctionInfo,
-    config: RenderConfig,
-) -> FunctionRenderResult {
-    let start = std::time::Instant::now();
-    let named_func = match facts.chosen_name_fact(func.address) {
+fn function_with_resolved_name<'a>(
+    func: &'a FunctionInfo,
+    fact: Option<&fission_static::analysis::decomp::facts::NameFact>,
+) -> Cow<'a, FunctionInfo> {
+    match fact {
         Some(fact)
-            if fact.provenance
-                == fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb
-                && func.name_is_generic() =>
+            if matches!(
+                fact.provenance,
+                fission_static::analysis::decomp::facts::FactProvenance::StrongFunctionDb
+                    | fission_static::analysis::decomp::facts::FactProvenance::StrongFid
+            ) && func.name_is_generic() =>
         {
             Cow::Owned(FunctionInfo {
                 name: fact.name.clone(),
@@ -459,7 +458,17 @@ pub(crate) fn render_one_function_inner(
             })
         }
         _ => with_render_name(func),
-    };
+    }
+}
+
+pub(crate) fn render_one_function_inner(
+    binary: &LoadedBinary,
+    facts: &fission_static::analysis::decomp::facts::FactStore,
+    func: &FunctionInfo,
+    config: RenderConfig,
+) -> FunctionRenderResult {
+    let start = std::time::Instant::now();
+    let named_func = function_with_resolved_name(func, facts.chosen_name_fact(func.address));
     let func = named_func.as_ref();
 
     // One meter per function: every stage, retry and recovery attempt of
@@ -1209,6 +1218,60 @@ mod project_call_arity_tests {
             !project.code.contains("extern unsigned long long main();"),
             "the stale inferred declaration must not shadow the project definition:\n{}",
             project.code
+        );
+    }
+}
+
+#[cfg(test)]
+mod resolved_render_name_tests {
+    use super::function_with_resolved_name;
+    use fission_loader::loader::FunctionInfo;
+    use fission_static::analysis::decomp::facts::{FactProvenance, NameFact};
+
+    #[test]
+    fn strong_fact_names_override_generic_loader_names() {
+        let func = FunctionInfo {
+            name: FunctionInfo::generic_name(0x401000),
+            address: 0x401000,
+            ..Default::default()
+        };
+        for provenance in [FactProvenance::StrongFunctionDb, FactProvenance::StrongFid] {
+            let fact = NameFact {
+                name: "known_library_fn".to_string(),
+                provenance,
+            };
+            let named = function_with_resolved_name(&func, Some(&fact));
+            assert_eq!(named.name, "known_library_fn", "{provenance:?}");
+        }
+    }
+
+    #[test]
+    fn resolved_render_name_keeps_loader_and_untrusted_names() {
+        let generic = FunctionInfo {
+            name: FunctionInfo::generic_name(0x401000),
+            address: 0x401000,
+            ..Default::default()
+        };
+        let user = NameFact {
+            name: "user_name".to_string(),
+            provenance: FactProvenance::UserRename,
+        };
+        assert_eq!(
+            function_with_resolved_name(&generic, Some(&user)).name,
+            "sub_401000"
+        );
+        let symbol = FunctionInfo {
+            name: "real_symbol".to_string(),
+            address: 0x401000,
+            ..Default::default()
+        };
+        let fid = NameFact {
+            name: "fid_name".to_string(),
+            provenance: FactProvenance::StrongFid,
+        };
+        assert_eq!(
+            function_with_resolved_name(&symbol, Some(&fid)).name,
+            "real_symbol"
         );
     }
 }
