@@ -288,7 +288,7 @@ binary32 tie/neighbour set, and the ignored z3 process test
 `fp_symbolic_rounding_modes_match_z3` (97,280 cases over binary16/32/64, x87
 extended80 and binary128, edge patterns plus random inputs; the opposite-zero
 cases are only checked to be some signed zero, since z3 leaves them
-unevaluated). Not covered here: `fp.rem`.
+unevaluated). Not covered here: see `fp.rem` below.
 
 ## Real literals in `to_fp`
 
@@ -328,7 +328,6 @@ invalid and overflow flags where IEEE leaves no latitude), and query-level
 identities (`fma(x, 1, z) = x + z`; an exact product makes fused and unfused
 agree; `(1 + 2^-10)^2 - (1 + 2^-9)` keeps its `2^-20`). Whether `inf * 0 + qNaN`
 raises invalid is implementation-defined in IEEE 754 and is not asserted.
-Not covered: `fp.rem`.
 
 ## Parametric `define-sort`
 
@@ -348,3 +347,41 @@ Independent checks: the three array queries of
 `tests/integration/smtlib_parametric_sorts.rs` agree with z3 (unsat, unsat,
 sat). Not covered: sort parameters in `declare-datatypes`, which the reader
 does not have.
+
+## `fp.rem`
+
+`FpOperation::Rem` is the IEEE 754 remainder `a - b * n`, `n` the integer
+nearest `a / b` with ties to even, read from SMT-LIB `fp.rem`. It never
+rounds, so the rounding-mode operand is ignored. A NaN operand, an infinite
+`a` or a zero `b` gives a quiet NaN (invalid, unless a quiet NaN was already
+an operand); an infinite `b` or a zero `a` gives `a`; a zero result keeps the
+sign of `a`; `|a| < |b| / 2` gives `a`.
+
+Two circuits compute `A * 2^(d+1) mod 2B` and the quotient's last bit (`A`,
+`B` the integer significands, `d` the exponent distance); the smaller is
+chosen per format. The long division does one `p + 2` bit subtract-and-select
+per bit of the shifted dividend, so it is linear in the exponent range (about
+97k AIG nodes for binary32, 1.4M for binary64). The modular exponentiation
+computes `2^(d+1) mod 4B` by square-and-multiply over the bits of `d + 1`, one
+modular squaring per bit, so it is logarithmic in the range and quadratic in
+the significand: binary64 0.82M nodes, extended80 1.5M, binary128 4.7M. z3's
+circuit is a `urem` as wide as the whole exponent range, and a symbolic
+binary128 query was killed after 70 seconds on this machine, so these two
+widths are beyond it for symbolic operands; here extended80 fits the default 2M-node budget and binary128
+needs `set_lowering_budget` raised unless an operand is constant.
+
+Independent checks: 5,184 z3 process cases over binary16/32/64, extended80
+and binary128 (`fp_rem_matches_z3`, ignored: every edge-pattern pair, random
+pairs, exponents within a few binades, exact ties `x = (2k + 1) * 2^(e - 1)`
+against `y = 2^e`, and near-multiples `(k + frac) * y`; z3 evaluates concrete
+operands of every width), and the host (always run: an IEEE remainder derived
+from `fmod`, every binary16 dividend against two divisors plus samples against
+the rest, binary32 edge/random/near-multiple pairs, binary64 pairs, with both
+cores on each; the invalid flag is compared too). Query-level checks cover
+ties to even, the identity `x rem 1 = x - roundToIntegral(RNE, x)` over every
+finite binary16, the half-divisor bound for a concrete divisor, the special
+values and the sign of a zero result, binary128 on concrete and
+constant-divisor operands, and (ignored, 4.7M nodes) a fully symbolic binary128
+query under a raised budget. extended80 is not read by the SMT-LIB reader yet
+(`(_ FloatingPoint 15 64)` is an unsupported format there), so its circuit is
+checked through the AIG only.

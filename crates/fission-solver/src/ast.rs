@@ -280,6 +280,12 @@ pub enum FpOperation {
     RoundToIntegral,
     /// SMT-LIB `fp.fma`: `a * b + c` with a single rounding. Three operands.
     Fma,
+    /// SMT-LIB `fp.rem`: the IEEE 754 remainder `a - b * n` with `n` the
+    /// integer nearest `a / b` (ties to even). Always exact, so the
+    /// rounding-mode operand is ignored. NaN for a NaN operand, an infinite
+    /// `a` or a zero `b`; `a` for an infinite `b` or a zero `a`; a zero result
+    /// keeps the sign of `a`.
+    Rem,
     Convert(FpConversion),
 }
 impl FpOperation {
@@ -295,7 +301,7 @@ impl FpOperation {
     pub fn binary(self) -> bool {
         matches!(
             self,
-            Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Min | Self::Max
+            Self::Add | Self::Sub | Self::Mul | Self::Div | Self::Min | Self::Max | Self::Rem
         )
     }
     pub fn result_sort(self, source: &Sort) -> Sort {

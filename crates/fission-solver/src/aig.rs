@@ -2091,6 +2091,7 @@ impl AigManager {
                                 return self.fresh_bits(out_width);
                             }
                             match op {
+                                FpOperation::Rem => self.fp_rem(layout, &aa, &bb),
                                 FpOperation::Min | FpOperation::Max => {
                                     self.fp_minmax(layout, &aa, &bb, matches!(op, FpOperation::Max))
                                 }

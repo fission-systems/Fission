@@ -9,6 +9,13 @@ const T: AigLit = AigLit::TRUE;
 // exponent sums/differences, including when converting between formats.
 const EXP_WIDTH: u32 = 19;
 
+/// How `fp.rem` finds `A * 2^d' mod B'`; see [`AigManager::fp_rem`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RemStrategy {
+    LongDivision,
+    ModularExponent,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum BinaryOp {
     Add,
@@ -729,6 +736,195 @@ impl AigManager {
         let special = self.fp_any(&[nan, infinite, product_zero]);
         self.fp_mask_flags(&mut result, special, invalid, F);
         result
+    }
+
+    /// SMT-LIB `fp.rem`: the IEEE remainder `a - b * n`, `n` the integer
+    /// nearest `a / b` (ties to even). Both significands are integers of
+    /// `p` bits (`A`, `B`) and the exponent distance `d = ea - eb` makes
+    /// `a / b = A * 2^d / B`. With `d' = d + 1`, the division of
+    /// `M = A * 2^d'` by `B' = 2B` has the same quotient, and its remainder
+    /// `R` is the exact remainder in units of `2^(eb - p)`. A *core*
+    /// ([`RemStrategy`]) returns `R` and the quotient's last bit; the
+    /// remainder is `R`, or `B' - R` with the sign flipped when `R > B` (or
+    /// `R == B` and the quotient is odd). The result is exact, so the packing
+    /// step never rounds. `d' < 0` means `|a| < |b| / 2`: the result is `a`.
+    pub(super) fn fp_rem(&mut self, l: FloatLayout, x: &[AigLit], y: &[AigLit]) -> Outcome {
+        self.fp_rem_with(l, x, y, Self::rem_strategy(l))
+    }
+
+    /// The cheaper core for a layout, by node count: the long division is
+    /// linear in the exponent range, the modular exponentiation is
+    /// logarithmic in it and quadratic in the significand.
+    pub(super) fn rem_strategy(l: FloatLayout) -> RemStrategy {
+        let p = l.fraction_bits as usize + 1;
+        let bias = (1usize << (l.exponent_bits - 1)) - 1;
+        let max_shift = 2 * bias + p - 1;
+        let width = p + 2;
+        let stages = (usize::BITS - max_shift.leading_zeros()) as usize;
+        let division = (max_shift + p) * width * 13;
+        let exponent = stages * width * width * 22;
+        if exponent < division {
+            RemStrategy::ModularExponent
+        } else {
+            RemStrategy::LongDivision
+        }
+    }
+
+    pub(super) fn fp_rem_with(
+        &mut self,
+        l: FloatLayout,
+        x: &[AigLit],
+        y: &[AigLit],
+        strategy: RemStrategy,
+    ) -> Outcome {
+        let a = self.fp_unpack(x, l);
+        let b = self.fp_unpack(y, l);
+        let p = l.fraction_bits as usize + 1;
+        let bias = (1i64 << (l.exponent_bits - 1)) - 1;
+        let max_shift = (2 * bias) as usize + p - 1;
+        let width = p + 2;
+
+        let diff = self.add_subtracter(&a.exp, &b.exp).0;
+        let shift = self.fp_exp_add(&diff, &Self::fp_exp_const(l, 1));
+        let far = shift[EXP_WIDTH as usize - 1];
+        let stages = (usize::BITS - max_shift.leading_zeros()) as usize;
+
+        // B' = 2B and B, both as `width`-bit values.
+        let mut doubled = vec![F];
+        doubled.extend_from_slice(&b.sig);
+        doubled.resize(width, F);
+        let mut half = b.sig.clone();
+        half.resize(width, F);
+
+        let (rem, odd) = match strategy {
+            RemStrategy::LongDivision => {
+                self.rem_long_division(&a.sig, &shift, stages, max_shift, &doubled)
+            }
+            RemStrategy::ModularExponent => {
+                self.rem_modular_exponent(&a.sig, &shift, stages, &doubled)
+            }
+        };
+
+        let above = self.add_ult(&half, &rem);
+        let tie = self.add_eq(&half, &rem);
+        let tie_odd = self.add_and(tie, odd);
+        let up = self.add_or(above, tie_odd);
+        let flipped = self.add_subtracter(&doubled, &rem).0;
+        let magnitude = self.mux_bits(up, &flipped, &rem);
+        let sign = self.add_xor(a.sign, up);
+        let (sig, exp) = self.fp_normalize(magnitude[..p + 1].to_vec(), b.exp.clone());
+        let sig = self.fp_resize_sig(&sig, p);
+        let mut value = self.fp_round_pack(l, sign, sig, exp, &[F; 3]).value;
+
+        let unchanged = self.fp_any(&[far, a.zero, b.infinity]);
+        value = self.mux_bits(unchanged, x, &value);
+        let nan = self.fp_any(&[a.nan, b.nan, a.infinity, b.zero]);
+        let nan_value = self.fp_nan(l);
+        value = self.mux_bits(nan, &nan_value, &value);
+        let any_nan = self.add_or(a.nan, b.nan);
+        let undefined = self.add_or(a.infinity, b.zero);
+        let fresh = self.add_and(any_nan.not(), undefined);
+        let invalid = self.fp_any(&[a.invalid, b.invalid, fresh]);
+        Outcome {
+            value,
+            flags: [invalid, F, F, F, F],
+        }
+    }
+
+    /// `A * 2^d' mod B'` and the last bit of the quotient, by one restoring
+    /// step per bit of the shifted dividend: `2 * bias + 2p - 1` steps of
+    /// `p + 2` bits. `shift` is `d'`; `doubled` is `B'`.
+    fn rem_long_division(
+        &mut self,
+        sig: &[AigLit],
+        shift: &[AigLit],
+        stages: usize,
+        max_shift: usize,
+        doubled: &[AigLit],
+    ) -> (Vec<AigLit>, AigLit) {
+        let width = doubled.len();
+        let steps = max_shift + sig.len();
+        // M = A << d', most significant bit last.
+        let mut dividend = sig.to_vec();
+        dividend.resize(steps, F);
+        for stage in 0..stages {
+            let by = 1usize << stage;
+            let mut moved = vec![F; by.min(steps)];
+            moved.extend_from_slice(&dividend[..steps.saturating_sub(by)]);
+            dividend = self.mux_bits(shift[stage], &moved, &dividend);
+        }
+        let mut rem = vec![F; width];
+        let mut odd = F;
+        for bit in (0..steps).rev() {
+            if self.call_budget_exceeded.is_some() {
+                break;
+            }
+            let mut next = vec![dividend[bit]];
+            next.extend_from_slice(&rem[..width - 1]);
+            let (reduced, no_borrow) = self.add_subtracter(&next, doubled);
+            rem = self.mux_bits(no_borrow, &reduced, &next);
+            odd = no_borrow;
+        }
+        (rem, odd)
+    }
+
+    /// The same pair from `A * 2^d' mod N` with `N = 2B'`: the remainder
+    /// modulo `2B'` is `R` plus `B'` exactly when the quotient is odd.
+    /// `2^d' mod N` is square-and-multiply over the bits of `d'`, so the
+    /// cost is `log2(range)` modular squarings of `p + 2` bits, not one step
+    /// per binade. This is what makes binary128 and extended80 possible.
+    fn rem_modular_exponent(
+        &mut self,
+        sig: &[AigLit],
+        shift: &[AigLit],
+        stages: usize,
+        doubled: &[AigLit],
+    ) -> (Vec<AigLit>, AigLit) {
+        let width = doubled.len();
+        // `doubled` has p + 1 significant bits, so N = 2B' has p + 2.
+        let mut n = vec![F];
+        n.extend_from_slice(&doubled[..width - 1]);
+        let mut power = vec![F; width];
+        power[0] = T;
+        for k in (0..stages).rev() {
+            if self.call_budget_exceeded.is_some() {
+                break;
+            }
+            let squared = self.fp_mod_mul(&power, &power, &n);
+            let mut twice = vec![F];
+            twice.extend_from_slice(&squared);
+            let (reduced, no_borrow) = self.add_subtracter(&twice, &n);
+            let twice = self.mux_bits(no_borrow, &reduced, &twice)[..width].to_vec();
+            power = self.mux_bits(shift[k], &twice, &squared);
+        }
+        let mut dividend = sig.to_vec();
+        dividend.resize(width, F);
+        let residue = self.fp_mod_mul(&dividend, &power, &n);
+        let (reduced, no_borrow) = self.add_subtracter(&residue, doubled);
+        let rem = self.mux_bits(no_borrow, &reduced, &residue);
+        (rem, no_borrow)
+    }
+
+    /// `a * b mod n` for `width`-bit operands below `n` (`n` has its top bit
+    /// set): the exact product, then one restoring step per low bit. The
+    /// high half of the product is already below `n`, so it is the first
+    /// remainder.
+    fn fp_mod_mul(&mut self, a: &[AigLit], b: &[AigLit], n: &[AigLit]) -> Vec<AigLit> {
+        let width = n.len();
+        let mut wide = a.to_vec();
+        wide.resize(2 * width, F);
+        let product = self.add_multiplier(&wide, b);
+        let mut rem = product[width..].to_vec();
+        for bit in (0..width).rev() {
+            if self.call_budget_exceeded.is_some() {
+                break;
+            }
+            let mut next = vec![product[bit]];
+            next.extend_from_slice(&rem);
+            let (reduced, no_borrow) = self.add_subtracter(&next, n);
+            rem = self.mux_bits(no_borrow, &reduced, &next)[..width].to_vec();
+        }
+        rem
     }
 
     /// SMT-LIB `fp.roundToIntegral`: the significand is shifted right by
@@ -1775,6 +1971,127 @@ mod conversion_tests {
         println!("{count} fma cases");
     }
 
+    /// Pairs for `fp.rem`: every edge pattern pair, random pairs, exponents
+    /// within a few binades of each other (the nearest-integer step), and
+    /// near-multiples `(k + frac) * y` in binary32/binary64 (ties included).
+    fn rem_pairs(l: FloatLayout, seed: &mut u128) -> Vec<(u128, u128)> {
+        let mask = u128::MAX >> (128 - l.width);
+        let edge = tests::patterns(l);
+        let mut out: Vec<(u128, u128)> = edge
+            .iter()
+            .flat_map(|&a| edge.iter().map(move |&b| (a, b)))
+            .collect();
+        for _ in 0..96 {
+            out.push((tests::random(seed) & mask, tests::random(seed) & mask));
+        }
+        let field_mask = (1u128 << l.exponent_bits) - 1;
+        for _ in 0..192 {
+            let a = tests::random(seed) & mask;
+            let ea = a >> l.exponent_lsb() & field_mask;
+            let eb = (ea as i64 + (tests::random(seed) % 7) as i64 - 3).clamp(0, field_mask as i64)
+                as u128;
+            let b = tests::random(seed) & mask;
+            let b = b & !(field_mask << l.exponent_lsb()) | eb << l.exponent_lsb();
+            out.push((a, b));
+        }
+        // Ties in every layout: y = 2^e, x = (2k + 1) * 2^(e - 1), so x / y
+        // is exactly half way between two integers.
+        let bias = (1i64 << (l.exponent_bits - 1)) - 1;
+        let build = |sign: u128, exp: i64, mantissa: u128, top: u32| -> u128 {
+            let j = if l.explicit_integer_bit {
+                1u128 << l.fraction_bits
+            } else {
+                0
+            };
+            let frac = (mantissa ^ (1u128 << top)) << (l.fraction_bits - top);
+            let field = (exp + top as i64 + bias) as u128;
+            sign << (l.width - 1) | field << l.exponent_lsb() | j | frac
+        };
+        for _ in 0..96 {
+            let e = (tests::random(seed) % 80) as i64 - 40;
+            let k = tests::random(seed) % 1000;
+            let m = 2 * k + 1;
+            let top = 127 - m.leading_zeros();
+            let sign = tests::random(seed) & 1;
+            let y = build(tests::random(seed) & 1, e, 1, 0);
+            out.push((build(sign, e - 1, m, top), y));
+        }
+        for _ in 0..192 {
+            let y = (tests::random(seed) as u64 % 400) as f64 / 8.0 + 0.125;
+            let k = (tests::random(seed) % 64) as f64;
+            let frac = [0.0, 0.5, 0.25, 0.75, 1.5][(tests::random(seed) % 5) as usize];
+            let scale = 2f64.powi((tests::random(seed) % 20) as i32 - 10);
+            let sign = if tests::random(seed) & 1 == 0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let (y, x) = (y * scale, sign * (k + frac) * y * scale);
+            match l.width {
+                32 => out.push((
+                    u128::from((x as f32).to_bits()),
+                    u128::from((y as f32).to_bits()),
+                )),
+                64 => out.push((u128::from(x.to_bits()), u128::from(y.to_bits()))),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// `fp.rem` in every layout, with the lowering budget raised for the
+    /// widest circuits.
+    #[test]
+    #[ignore = "requires Z3 process"]
+    fn fp_rem_matches_z3() {
+        let z3 = std::env::var("FISSION_Z3").unwrap_or_else(|_| "z3".into());
+        let mut count = 0;
+        let mut seed = 0x7e31_c0de_2a11u128;
+        for width in [16, 32, 64, 80, 128] {
+            let l = FloatLayout::from_width(width).unwrap();
+            let pairs = rem_pairs(l, &mut seed);
+            let (x, y) = (
+                SymExpr::new_float_var("x", width),
+                SymExpr::new_float_var("y", width),
+            );
+            let m = SymExpr::new_var("rm", 3);
+            let e = SymExpr::new_fp_eval(
+                crate::ast::FpOperation::Rem,
+                m.clone(),
+                x.clone(),
+                Some(y.clone()),
+                false,
+            );
+            let mut aig = AigManager::new();
+            aig.set_lowering_budget(crate::aig::LoweringBudget {
+                max_aig_nodes: 20_000_000,
+                ..Default::default()
+            });
+            let out = aig.lower_expr(&e);
+            assert!(aig.unsupported().is_empty(), "{:?}", aig.unsupported());
+            let script = pairs
+                .iter()
+                .map(|&(a, b)| {
+                    fp_oracle_term(&format!("(fp.rem {} {})", native(l, a), native(l, b)), l)
+                })
+                .collect();
+            let lines = oracle(&z3, script);
+            assert_eq!(lines.len(), pairs.len() * 2);
+            for (&(a, b), row) in pairs.iter().zip(lines.chunks_exact(2)) {
+                let expected = if row[0] == "true" {
+                    None
+                } else {
+                    assert_eq!(row[0], "false");
+                    Some(encode_target(l, raw_bv(&row[1])))
+                };
+                let got = tests::evaluate(&aig, &[(&x, a), (&y, b), (&m, 0)], &out);
+                tests::compare(l, got, expected, a, b, 0);
+                count += 1;
+            }
+        }
+        println!("{count} rem cases");
+    }
+
     #[test]
     #[ignore = "requires Z3 process"]
     fn fp_conversion_rounding_modes_match_z3() {
@@ -2045,5 +2362,284 @@ mod conversion_tests {
             }
         }
         println!("{count} native Z3 conversion cases");
+    }
+}
+
+/// `fp.rem` against the host: Rust's `%` is C `fmod` (exact, sign of the
+/// dividend), and the nearest-integer quotient is recovered from it.
+#[cfg(test)]
+mod rem_host_tests {
+    use super::{tests, *};
+    use crate::ast::{FpOperation, SymExpr};
+    use std::collections::HashMap;
+
+    /// IEEE 754 `remainder(x, y)` from `fmod`, for operands that are exact in
+    /// binary64.
+    fn host_rem(x: f64, y: f64) -> f64 {
+        if x.is_nan() || y.is_nan() || x.is_infinite() || y == 0.0 {
+            return f64::NAN;
+        }
+        if y.is_infinite() {
+            return x;
+        }
+        let r = x % y;
+        let (ay, ar) = (y.abs(), r.abs());
+        // ay - ar is exact once ar >= ay / 2; below that it is above ar anyway.
+        let other = ay - ar;
+        let step = |r: f64| r - ay.copysign(r);
+        if ar < other {
+            r
+        } else if ar > other {
+            step(r)
+        } else {
+            // Tie: the quotient `n` is odd exactly when |x| mod 2|y| >= |y|.
+            let odd = x.abs() % (2.0 * ay) >= ay;
+            if odd {
+                step(r)
+            } else {
+                r
+            }
+        }
+    }
+
+    fn f16_to_f64(raw: u128) -> f64 {
+        let sign = if raw >> 15 & 1 == 1 { -1.0 } else { 1.0 };
+        let exp = (raw >> 10 & 0x1f) as i32;
+        let frac = (raw & 0x3ff) as f64;
+        match exp {
+            0 => sign * frac * 2f64.powi(-24),
+            31 if frac == 0.0 => sign * f64::INFINITY,
+            31 => f64::NAN,
+            _ => sign * (1.0 + frac / 1024.0) * 2f64.powi(exp - 15),
+        }
+    }
+
+    fn next(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
+
+    struct Rem {
+        aig: AigManager,
+        x: SymExpr,
+        y: SymExpr,
+        value: Vec<AigLit>,
+        flags: Vec<AigLit>,
+    }
+
+    fn circuit(width: u32, strategy: Option<RemStrategy>) -> Rem {
+        let (x, y) = (
+            SymExpr::new_float_var("x", width),
+            SymExpr::new_float_var("y", width),
+        );
+        let m = SymExpr::new_var("rm", 3);
+        let mut aig = AigManager::new();
+        let (value, flags) = if let Some(strategy) = strategy {
+            let l = FloatLayout::from_width(width).unwrap();
+            let (xb, yb) = (aig.lower_expr(&x), aig.lower_expr(&y));
+            let out = aig.fp_rem_with(l, &xb, &yb, strategy);
+            (out.value, out.flags.to_vec())
+        } else {
+            let make = |flags| {
+                SymExpr::new_fp_eval(
+                    FpOperation::Rem,
+                    m.clone(),
+                    x.clone(),
+                    Some(y.clone()),
+                    flags,
+                )
+            };
+            (aig.lower_expr(&make(false)), aig.lower_expr(&make(true)))
+        };
+        assert!(aig.unsupported().is_empty(), "{:?}", aig.unsupported());
+        Rem {
+            aig,
+            x,
+            y,
+            value,
+            flags,
+        }
+    }
+
+    /// Check one pair; `to_f64` reads a pattern, `signaling` says whether a
+    /// pattern is a signaling NaN.
+    fn check(c: &Rem, a: u128, b: u128, to_f64: &dyn Fn(u128) -> f64, quiet_bit: u32, width: u32) {
+        let (fa, fb) = (to_f64(a), to_f64(b));
+        let given = [(&c.x, a), (&c.y, b)];
+        let got = tests::evaluate(&c.aig, &given, &c.value);
+        let want = host_rem(fa, fb);
+        let got_f = to_f64(got);
+        if want.is_nan() {
+            assert!(got_f.is_nan(), "{a:#x} rem {b:#x}: got {got:#x}");
+            assert_eq!(got >> quiet_bit & 1, 1, "{a:#x} rem {b:#x}: not quiet");
+        } else {
+            assert_eq!(
+                got_f.to_bits(),
+                want.to_bits(),
+                "{a:#x} rem {b:#x}: {fa} rem {fb}: got {got_f} ({got:#x}) want {want}"
+            );
+        }
+        let raised = tests::evaluate(&c.aig, &given, &c.flags);
+        let signaling =
+            |raw: u128, f: f64| f.is_nan() && raw >> quiet_bit & 1 == 0 && raw < 1 << width;
+        let any_nan = fa.is_nan() || fb.is_nan();
+        let invalid = signaling(a, fa) || signaling(b, fb) || (!any_nan && want.is_nan());
+        assert_eq!(raised, u128::from(invalid), "flags {a:#x} rem {b:#x}");
+    }
+
+    /// A pattern, and `k * y + frac * y` built in binary64 and kept only if
+    /// the narrower format holds it exactly (ties and near-ties).
+    fn near_multiple(
+        seed: &mut u64,
+        y: f64,
+        from_f64: &dyn Fn(f64) -> Option<u128>,
+    ) -> Option<u128> {
+        let k = (next(seed) % (1 << 12)) as f64;
+        let frac = [0.0, 0.5, 0.25, 0.75, 0.5, 1.0, 1.5][(next(seed) % 7) as usize];
+        let sign = if next(seed) & 1 == 0 { 1.0 } else { -1.0 };
+        from_f64(sign * (k + frac) * y)
+    }
+
+    #[test]
+    fn rem_matches_the_host_on_binary16() {
+        for strategy in [RemStrategy::LongDivision, RemStrategy::ModularExponent] {
+            rem_binary16(strategy);
+        }
+    }
+
+    fn rem_binary16(strategy: RemStrategy) {
+        let c = circuit(16, Some(strategy));
+        let to_f64 = |raw: u128| f16_to_f64(raw);
+        let table: HashMap<u64, u128> = (0..=0xffffu128)
+            .filter(|&r| !f16_to_f64(r).is_nan())
+            .map(|r| (f16_to_f64(r).to_bits(), r))
+            .collect();
+        let from_f64 = |v: f64| table.get(&v.to_bits()).copied();
+        // Every dividend against the smallest subnormal and 1.0 ...
+        for y in [0x0001u128, 0x3c00] {
+            for x in 0..=0xffffu128 {
+                check(&c, x, y, &to_f64, 9, 16);
+            }
+        }
+        // ... and a sample against the other edge divisors.
+        let mut seed = 0x1234_5678_9abc_def1u64;
+        for y in [0x0000u128, 0x03ff, 0x3800, 0x7bff, 0x7c00, 0x7e00, 0x5640] {
+            for _ in 0..2_000 {
+                let x = u128::from(next(&mut seed) & 0xffff);
+                check(&c, x, y, &to_f64, 9, 16);
+            }
+        }
+        for _ in 0..6_000 {
+            let a = u128::from(next(&mut seed) & 0xffff);
+            let b = u128::from(next(&mut seed) & 0xffff);
+            check(&c, a, b, &to_f64, 9, 16);
+            if let Some(a) = near_multiple(&mut seed, to_f64(b).abs(), &from_f64) {
+                if to_f64(b).is_finite() {
+                    check(&c, a, b, &to_f64, 9, 16);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rem_matches_the_host_on_binary32() {
+        for strategy in [RemStrategy::LongDivision, RemStrategy::ModularExponent] {
+            rem_binary32(strategy);
+        }
+    }
+
+    fn rem_binary32(strategy: RemStrategy) {
+        let c = circuit(32, Some(strategy));
+        let to_f64 = |raw: u128| f64::from(f32::from_bits(raw as u32));
+        let from_f64 =
+            |v: f64| (f64::from(v as f32) == v).then(|| u128::from((v as f32).to_bits()));
+        let edge: Vec<u128> = [
+            0u32,
+            0x8000_0000,
+            1,
+            0x007f_ffff,
+            0x0080_0000,
+            0x3f80_0000,
+            0x3f00_0000,
+            0x7f7f_ffff,
+            0xff7f_ffff,
+            0x7f80_0000,
+            0x7fc0_0000,
+            0x7fa0_0000,
+            0x4b00_0001,
+            0x0000_0100,
+        ]
+        .iter()
+        .map(|&v| u128::from(v))
+        .collect();
+        let mut seed = 0xfeed_beef_1234_5671u64;
+        for &a in &edge {
+            for &b in &edge {
+                check(&c, a, b, &to_f64, 22, 32);
+            }
+            for _ in 0..300 {
+                let r = u128::from(next(&mut seed) as u32);
+                check(&c, r, a, &to_f64, 22, 32);
+                check(&c, a, r, &to_f64, 22, 32);
+            }
+        }
+        for _ in 0..4_000 {
+            let a = u128::from(next(&mut seed) as u32);
+            let b = u128::from(next(&mut seed) as u32);
+            check(&c, a, b, &to_f64, 22, 32);
+            let y = to_f64(b).abs();
+            if y.is_finite() {
+                if let Some(a) = near_multiple(&mut seed, y, &from_f64) {
+                    check(&c, a, b, &to_f64, 22, 32);
+                }
+            }
+            // Equal exponents and small distances: the nearest-integer step.
+            let near = (b & 0x7f80_0000) | (u128::from(next(&mut seed) as u32) & 0x807f_ffff);
+            check(&c, near, b, &to_f64, 22, 32);
+        }
+    }
+
+    #[test]
+    fn rem_matches_the_host_on_binary64() {
+        // The default strategy, then the long division as a second opinion.
+        for strategy in [None, Some(RemStrategy::LongDivision)] {
+            rem_binary64(strategy);
+        }
+    }
+
+    fn rem_binary64(strategy: Option<RemStrategy>) {
+        let c = circuit(64, strategy);
+        let to_f64 = |raw: u128| f64::from_bits(raw as u64);
+        let from_f64 = |v: f64| Some(u128::from(v.to_bits()));
+        let mut seed = 0x0bad_cafe_dead_beefu64;
+        let edge: [u64; 8] = [
+            0,
+            1,
+            0x000f_ffff_ffff_ffff,
+            0x0010_0000_0000_0000,
+            0x3ff0_0000_0000_0000,
+            0x7fef_ffff_ffff_ffff,
+            0x7ff0_0000_0000_0000,
+            0x7ff8_0000_0000_0000,
+        ];
+        for &a in &edge {
+            for &b in &edge {
+                check(&c, u128::from(a), u128::from(b), &to_f64, 51, 64);
+            }
+        }
+        let cases = if strategy.is_some() { 24 } else { 150 };
+        for _ in 0..cases {
+            let a = u128::from(next(&mut seed));
+            let b = u128::from(next(&mut seed));
+            check(&c, a, b, &to_f64, 51, 64);
+            let y = to_f64(b).abs();
+            if y.is_finite() && y.is_normal() && y < 1e300 {
+                if let Some(a) = near_multiple(&mut seed, y, &from_f64) {
+                    check(&c, a, b, &to_f64, 51, 64);
+                }
+            }
+        }
     }
 }

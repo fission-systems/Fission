@@ -1241,11 +1241,10 @@ impl Reader {
                 ))
             }
             "fp.add" | "fp.sub" | "fp.mul" | "fp.div" | "fp.sqrt" | "fp.neg" | "fp.abs"
-            | "fp.min" | "fp.max" | "fp.roundToIntegral" | "fp.fma" | "fp.eq" | "fp.lt"
-            | "fp.leq" | "fp.gt" | "fp.geq" | "fp.isNaN" | "fp.isInfinite" | "fp.isZero"
-            | "fp.isNormal" | "fp.isSubnormal" | "fp.isNegative" | "fp.isPositive" => {
-                self.fp_application(op, args, at)
-            }
+            | "fp.min" | "fp.max" | "fp.rem" | "fp.roundToIntegral" | "fp.fma" | "fp.eq"
+            | "fp.lt" | "fp.leq" | "fp.gt" | "fp.geq" | "fp.isNaN" | "fp.isInfinite"
+            | "fp.isZero" | "fp.isNormal" | "fp.isSubnormal" | "fp.isNegative"
+            | "fp.isPositive" => self.fp_application(op, args, at),
             "=" => {
                 if args.len() == 2 {
                     self.equal(args, at)
@@ -1609,16 +1608,16 @@ impl Reader {
                     w,
                 ))
             }
-            ("fp.min" | "fp.max", [a, b]) => {
+            ("fp.min" | "fp.max" | "fp.rem", [a, b]) => {
                 let (a, w) = self.fp(a)?;
                 let (b, v) = self.fp(b)?;
                 if w != v {
                     return error(at, "FP sort mismatch");
                 }
-                let operation = if op == "fp.min" {
-                    FpOperation::Min
-                } else {
-                    FpOperation::Max
+                let operation = match op {
+                    "fp.min" => FpOperation::Min,
+                    "fp.max" => FpOperation::Max,
+                    _ => FpOperation::Rem,
                 };
                 Ok(Term::Fp(
                     SymExpr::new_fp_eval(operation, FpRounding::Rne.expr(), a, Some(b), false),
